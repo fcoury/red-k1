@@ -7,6 +7,8 @@ type offset = { byte: size, scalar: size }
 type position = { row: size, scalar: size }
 type text-range = { start: position, end: position }
 type text = {
+  gap: lifetime/region,
+  index: lifetime/region,
   bytes: buffer[u8],
   left: size,
   right: size,
@@ -19,15 +21,15 @@ type text = {
 ns for text {
   fn new(contents: string): text {
     let t: text = .0
-    t.starts.append-in(heap, offset.0)
+    t.starts.append-in(t.index.space(), offset.0)
     t.pivot = 1
     t.replace-raw(0, 0, contents, 0, 0)
     t
   }
 
   fn destroy(*self) {
-    self.starts.inner-buffer().free-in(heap)
-    self.bytes.free-in(heap)
+    self.index.release()
+    self.gap.release()
     self.* = .0
   }
 
@@ -146,11 +148,15 @@ ns for text {
   fn reserve-gap(*self, needed: size) {
     if self.right - self.left >= needed return
     let capacity = (self.len() + needed + 256).max(self.bytes.len * 2)
-    let b: buffer[u8] = buffer/allocate-in(heap, capacity)
+    // The gap and line index grow independently. Retire the old byte
+    // region only after moving the two live runs around the gap.
+    let next = lifetime/region.0
+    let b = next.acquire(capacity + types/stride[arena] + 8).alloc-buffer[u8](capacity)
     let suffix = self.bytes.len - self.right
     if self.left > 0 mem/copy(b.data, self.bytes.data, self.left)
     if suffix > 0 mem/copy(b.data.add-bytes(capacity - suffix), self.bytes.data.add-bytes(self.right), suffix)
-    self.bytes.free-in(heap)
+    self.gap.release()
+    self.gap = next
     self.bytes = b
     self.right = capacity - suffix
   }
@@ -179,7 +185,7 @@ ns for text {
     for c in insert { if c == '\n' { added = added + 1 } }
     self.pivot-to(first + 1)
     let count = self.starts.len + added - (last - first)
-    if count > self.starts.cap() self.starts.reserve-in(heap, count.max(self.starts.cap() * 2))
+    self.index.reserve(self.starts.&, count)
     let tail = self.starts.len - last - 1
     if count != self.starts.len and tail > 0 {
       let base = self.starts.data-ptr()

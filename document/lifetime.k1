@@ -133,3 +133,19 @@ ns for bytes {
   slot.release()
   assert-equals(census/live, before)
 }
+
+ns for region {
+  // Use only when this region owns a single list. Elements may point to
+  // other owners but must never borrow from the backing buffer being moved.
+  fn reserve[t](*self, items: *list[t], needed: size) {
+    if items.cap() >= needed return
+    let capacity = needed.max(items.cap() * 2).max(8)
+    let next = region.0
+    let a = next.acquire(capacity * types/stride[t] + types/stride[arena] + types/align[t] + 8)
+    let copy: list[t] = list/new-in(a, capacity)
+    copy.append-span-in(a, items.as-span())
+    self.release()
+    self.* = next
+    items.* = copy
+  }
+}

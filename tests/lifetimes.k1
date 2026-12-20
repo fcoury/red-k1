@@ -63,3 +63,28 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) storage-churn-keeps-only-the-live-capacity() {
+    let before = lifetime/census/live
+    let t = doc/text/new("tail")
+    let text = string-builder/new()
+    for 0.until(16384) { text.write("α\n") }
+    let lines = text.build()
+    let reserved: size = 0
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      t.replace-raw(0, 0, lines, 0, 0)
+      assert-equals(t.rows(), 16385)
+      assert-equals(t.line(16384), "tail")
+      if i == 0 { reserved = t.gap.reserved() + t.index.reserved() }
+      t.replace-raw(0, lines.len(), "", 0, 32768)
+      assert-equals(t.contents(), "tail")
+      assert-equals(t.gap.reserved() + t.index.reserved(), reserved)
+      assert-equals(lifetime/census/live, before + 2)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    t.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+}

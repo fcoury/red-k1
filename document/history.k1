@@ -28,6 +28,7 @@ type document = {
   id: size,
   text,
   saved: string,
+  baseline: lifetime/bytes,
   revision: size,
   dirty: bool,
   nodes: list[transaction],
@@ -74,14 +75,15 @@ fn destroy-step(t: transaction) {
 
 ns for document {
   fn new(id: size, contents: string): document {
-    let d: document = .0 | .{ id, text = text/new(contents), saved = owned/copy(contents) }
+    let d: document = .0 | .{ id, text = text/new(contents) }
+    d.saved = d.baseline.store(contents)
     d.nodes.append-in(heap, transaction.0)
     d
   }
 
   fn destroy(*self) {
     self.text.destroy()
-    owned/free(self.saved)
+    self.baseline.release()
     for node in self.nodes { destroy-step(node) }
     destroy-step(self.pending)
     self.nodes.inner-buffer().free-in(heap)
@@ -89,7 +91,7 @@ ns for document {
   }
 
   fn mark-saved(*self, snapshot: string) {
-    owned/set(self.saved.&, snapshot)
+    self.saved = self.baseline.store(snapshot)
     self.dirty = not self.text.matches(self.saved)
     self.saved-index = if self.dirty -1 else self.current
   }
