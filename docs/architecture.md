@@ -40,3 +40,30 @@ flowchart TB
 - Scratch memory lasts through an event or frame. Retained strings, output queues, undo records and previous frame rows have explicit owners. The TOML tree has one arena for the launch.
 - Before an existing file is written, the editor checkpoints local state, locks a non-truncating descriptor and compares identity and bytes. A failed write attempts rollback. An in-place write cannot guarantee atomicity against power loss or a competing process ignoring locks.
 - A late service result cannot silently edit a more recent document. Provider proposals also require a user decision. Only successful writes publish a new saved baseline.
+
+## Memory ownership
+
+The event loop owns the editor. A retained allocation belongs to the shortest lifetime that includes all its readers. Give it that owner's arena explicitly. Scratch space stays local to one tick, frame or callback. A queue, cache or undo record that survives the tick needs its own copy, including the strings inside any nested records.
+
+| Owner | Lifetime | What ends sooner |
+|---|---|---|
+| Launch configuration | Until the editor finishes | Each parse attempt can be discarded on error. The editor borrows the effective settings. |
+| App | One editor invocation | Buffer IDs identify independently closed documents. The pane table holds views, so several windows can share a document. |
+| Picker | Open through selection, cancellation or restart | Search results belong to one query. Reuse hit storage. Replace the preview and status when their contents change. Copy a chosen action before closing. |
+| Document | Buffer installation through removal | Text and line capacity grow with the largest live edit. The saved baseline changes on successful writes. Selection storage belongs to its current holder. |
+| Pending edit | Transaction start through commit or cancellation | Coalesce typing without retaining obsolete prefixes. Transfer only finalized changes and selection snapshots. |
+| Undo tree | Until rollover or document close | Rollover preserves the newest complete transaction, including when that transaction exceeds the usual budget. |
+| Modal commands | One prompt, recording, search, substitution or snippet | Replace register contents independently. Bound jump, selection and command histories. |
+| Language server | Start through shutdown or restart | Each document attachment owns its mirror and current diagnostics. Detach all clients before releasing a server. |
+| Plugin | One worker generation | A failed reload leaves the old worker running. Replace individual view contents and release consumed inbox entries while the worker is live. |
+| Child process | Spawn through cancellation or exit | Reuse pipe capacity as bytes drain. Close descriptors and reap children before releasing their storage. |
+| Renderer | A terminal, desktop or attached client's display | Each retained row must survive scratch reset. Replace changed rows without accumulating old frames. |
+| Session | One core, client connection or imported snapshot | Disconnecting the client releases client queues. The core, documents and background jobs survive. |
+| Husk | REPL until reset, language server until exit | Rebuild one document index per revision. A failed submission preserves the last accepted REPL state. |
+
+### Rules at ownership boundaries
+
+- Prefer an explicit destination allocator for helpers that copy data. A shallow copy of a list still borrows its elements' strings. Build the replacement before releasing the previous data when they can overlap.
+- Use stable IDs and revision checks across deferred work. Reacquire list elements after mutation. A reset, rewind or release ends all affected borrows. [K1 arena handles](https://github.com/kolemannix/k1/blob/v2026.12.02/modules/core/arena.k1#L190-L216) address the first region only. Use generation-checked slots for independently recycled identities.
+- Release native trees, regexes, files, sockets and processes explicitly. Releasing an arena only reclaims memory.
+- Document any independent heap allocation at its owner. Bound growth both while an owner is live and after it closes. [K1's used-bytes](https://github.com/kolemannix/k1/blob/v2026.12.02/modules/core/arena.k1#L26-L28) covers the current region. Check chained regions separately.

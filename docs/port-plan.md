@@ -1,6 +1,6 @@
 # Red K1 port plan
 
-**First make the whole project easier to read without changing behavior. Then match the current Rust Red and Revide implementation feature by feature.** Keep the two milestones in separate commits. [Milestone 1 passed](style-review.md) on macOS ARM64 and Linux x86-64. Milestone 2 is in progress.
+**Complete the style review, migrate memory ownership, then match Rust Red and Revide feature by feature.** Keep each milestone in separate commits. [Milestone 1 passed](style-review.md) on macOS ARM64 and Linux x86-64. Milestone 1.5 starts from `91430f8`, preserving the parity work already completed.
 
 ## Baselines
 
@@ -51,6 +51,17 @@ Start with [editor.k1](../editor.k1) and [build.k1](../build.k1). Give the long 
 - At the milestone boundary, run `make verify` and `make sanitize` on Apple Silicon macOS and Linux x86-64. On macOS run `make desktop` and the [desktop smoke test](testing.md#check-the-desktop-app). Exercise [Rust Red’s session client](../tools/wire-check.rs).
 - Compare saved bytes, modes, styled output, caret and desktop behavior against the baseline. Confirm the replay fixtures and exception list are byte-identical. Check for new allocations or slower redraws in touched hot paths with `make bench`.
 - Close the checklist with **zero unreviewed files, no new failures and no observable changes**. Label the final style commit so changes after it are easy to review.
+
+## Milestone 1.5 · Arena ownership
+
+Follow [Kole’s guidance](https://gist.github.com/kolemannix/f398c73b6f2cf91ed4e46da74bf130ec) and the [lifetime map](architecture.md#memory-ownership). Keep behavior, wire keys, saved data, settings and dependencies unchanged. The Windows checkpoint lives on a separate branch until parity work resumes.
+
+1. Measure the current tests, memory and latency. Add lifetime tests that force growth, scratch resets and repeated replacement. Prove memory levels off during use and returns to baseline after teardown.
+2. Finish the picker first. Review query replacement, cancellation and payloads that outlive a picker.
+3. Convert the app, buffer and text owners. Keep the document submodule independent. Move pending edits and committed undo trees in a separate change.
+4. Convert modal state, services and plugin workers. Test reload failures and late replies. Keep resource shutdown explicit.
+5. Bound retained rows, transport buffers, session state and Husk history. Remove redundant per-field cleanup and document each remaining independent allocation.
+6. After each batch run `git diff --check`, `make check` and affected tests. At the boundary repeat `make verify`, `make sanitize`, `make bench`, the session comparisons and desktop smoke checks. Compare to the starting build and record the results before resuming parity.
 
 ## Milestone 2 · Full parity with Rust Red
 
