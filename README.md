@@ -55,6 +55,8 @@ make verify
 
 Red K1 reads `$XDG_CONFIG_HOME/red-k1/config.toml` or `~/.config/red-k1/config.toml`. Runtime state goes under `$XDG_STATE_HOME/red-k1` or `~/.local/state/red-k1`. The editor leaves Rust Red's configuration and stored sessions alone.
 
+Put VS Code JSON themes under `~/.config/red-k1/themes/` or select a file with `:theme /path/to/theme.json`. The editor uses the theme's editor and terminal color roles.
+
 Start with [examples/config.toml](examples/config.toml). Options load in order from built-in defaults, the user file and repeated `-c key=value` arguments. `--config-file PATH` selects another TOML file for that launch.
 
 ```fish

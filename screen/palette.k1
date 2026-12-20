@@ -1,0 +1,76 @@
+// Map VS Code color roles to the same presentation in every frontend.
+ns screen
+
+type palette = { name: string, rgb: array[string, 16] }
+
+fn hex-digit(b: u8): size {
+  if b >= 48 and b <= 57 return b.as-size() - 48
+  if b >= 65 and b <= 70 return b.as-size() - 55
+  if b >= 97 and b <= 102 return b.as-size() - 87
+  -1
+}
+
+fn rgb-code(code: string): ?string {
+  if (code.len() != 7 and code.len() != 9) or code.[0] != '#' return :none
+  let values: array[size, 3] = .0
+  for i in 0.until(3) {
+    let high = hex-digit(code.[i * 2 + 1].as-u8())
+    let low = hex-digit(code.[i * 2 + 2].as-u8())
+    if high < 0 or low < 0 return :none
+    values.[i] = high * 16 + low
+  }
+  :some "${values.[0]};${values.[1]};${values.[2]}"
+}
+
+let style-keys: span[{ role, name: string }] = [
+  .{ role = :paper, name = "editor.background" }, .{ role = :text, name = "editor.foreground" },
+  .{ role = :active, name = "editor.lineHighlightBackground" }, .{ role = :panel, name = "statusBar.background" },
+  .{ role = :edge, name = "editorLineNumber.foreground" }, .{ role = :dim, name = "descriptionForeground" },
+  .{ role = :accent, name = "terminal.ansiBrightRed" }, .{ role = :bright, name = "tab.activeForeground" },
+  .{ role = :cyan, name = "terminal.ansiCyan" }, .{ role = :blue, name = "terminal.ansiBlue" },
+  .{ role = :green, name = "terminal.ansiGreen" }, .{ role = :amber, name = "terminal.ansiYellow" },
+  .{ role = :violet, name = "terminal.ansiMagenta" }, .{ role = :selection, name = "editor.selectionBackground" },
+  .{ role = :match, name = "editor.findMatchBackground" }, .{ role = :ink, name = "editor.background" }
+]
+
+ns for palette {
+  fn clear(*self) {
+    for i in 0.until(16) { owned/free(self.rgb.[i]) }
+    owned/free(self.name)
+    self.* = .0
+  }
+
+  fn load(*self, name: string, data: string): result[bool, string] {
+    require std/json/parse[std/json/json](data) is :ok theme else { return :err "Invalid theme JSON" }
+    let colors = value/field(theme, "colors")
+    if not colors is :object _ return :err "Expected VS Code theme colors"
+    self.clear()
+    self.name = owned/copy(name)
+    for key in style-keys {
+      if rgb-code(value/prop(colors, key.name)) is :some color {
+        self.rgb.[key.role.enum-value().as-size()] = owned/copy(color)
+      }
+    }
+    :ok(value/prop(theme, "type") == "light")
+  }
+}
+
+ns for frame {
+  fn rgb(*self, role: role): string {
+    if self.palette is :some p {
+      let value = p.rgb.[role.enum-value().as-size()]
+      if value.non-empty() return value
+    }
+    color(role, self.light)
+  }
+}
+
+fn(test-runtime) overrides-are-numeric-only() {
+  let p = palette.0
+  defer p.clear()
+  let light = p.load("custom", "{\"type\":\"light\",\"colors\":{\"editor.background\":\"#Fa0123\"}}").!
+  let f = frame/new(1, 1, light)
+  f.palette = :some p.&
+  assert-equals(f.rgb(:paper), "250;1;35")
+  assert(rgb-code("#1g2233") is :none)
+}

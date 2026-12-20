@@ -7,16 +7,16 @@ type style = { fg: color, bg: color, bold: bool, italic: bool }
 type run = { text: string, style }
 type line = { row: size, text: string, spans: span[run] }
 
-fn rgb-value(role: screen/role, light: bool): color {
-  let css = screen/color(role, light)
+fn rgb-value(f: *screen/frame, role: screen/role): color {
+  let css = f.rgb(role)
   let start = css.split-once(";")
   let tail = start.after.!.split-once(";")
   .{ Rgb = .{ r = terminal/number(start.before, 0), g = terminal/number(tail.before, 0),
                b = terminal/number(tail.after.!, 0) } }
 }
 
-fn styled(body: string, c: screen/cell, light: bool): run {
-  .{ text = body, style = .{ fg = rgb-value(c.fg, light), bg = rgb-value(c.bg, light), bold = c.bold, italic = false } }
+fn styled(body: string, c: screen/cell, f: *screen/frame): run {
+  .{ text = body, style = .{ fg = rgb-value(f, c.fg), bg = rgb-value(f, c.bg), bold = c.bold, italic = false } }
 }
 
 fn encode-line(f: *screen/frame, y: size): line {
@@ -27,12 +27,12 @@ fn encode-line(f: *screen/frame, y: size): line {
     let c = f.cells.[y * f.cols + x]
     if c.tail continue
     if x > 0 and (prev.fg != c.fg or prev.bg != c.bg or prev.bold != c.bold) {
-      spans.append(styled(text.build(), prev, f.light))
+      spans.append(styled(text.build(), prev, f))
     }
     text.write(c.text)
     prev = c
   }
-  spans.append(styled(text.build(), prev, f.light))
+  spans.append(styled(text.build(), prev, f))
   .{ row = y, text = f.row-text(y), spans = spans.as-span() }
 }
 

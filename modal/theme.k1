@@ -1,0 +1,21 @@
+ns editor
+
+ns for app {
+  fn set-theme(*self, name: string) {
+    if name == "red" or name == "red-light" or name == "red.json" or name == "red-light.json" {
+      self.palette.clear()
+      self.options.light = name.contains-string("light")
+      self.refresh = true
+      return
+    }
+    let file = if name.contains('/') name else "${config/directory()}/themes/$name"
+    if not file.ends-with(".json") { file = "$file.json" }
+    if disk/canonical(file) is :ok path and disk/read(path, 2097152) is :ok image {
+      if self.palette.load(name, image.content) is {
+        :ok style -> { self.options.light = style; self.refresh = true },
+        :err err -> self.warn(err)
+      }
+    } else self.warn("Unknown theme: $name. Use :themes or :theme path.json")
+  }
+}
+

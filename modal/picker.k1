@@ -54,8 +54,16 @@ ns for app {
         }
       },
       :themes -> {
-        p.add(.0 | .{ title = "Red Dark", path = "red.json", detail = if self.options.light "" else "active" })
-        p.add(.0 | .{ title = "Red Light", path = "red-light.json", detail = if self.options.light "active" else "" })
+        let custom = self.palette.name.non-empty()
+        p.add(.0 | .{ title = "Red Dark", path = "red.json", detail = if self.options.light or custom "" else "active" })
+        p.add(.0 | .{ title = "Red Light", path = "red-light.json", detail = if self.options.light and not custom "active" else "" })
+        if std/files/list-dir("${config/directory()}/themes") is :ok names {
+          for name in names {
+            if name.ends-with(".json") and name != "red.json" and name != "red-light.json" {
+              p.add(.0 | .{ title = name.drop-right(5), path = name })
+            }
+          }
+        }
       },
       :commands -> {
         for c in catalog { p.add(.0 | .{ title = c.name, detail = c.description }) }
@@ -89,7 +97,7 @@ ns for app {
     p.close()
     self.normal()
     if kind is {
-      :themes -> { self.options.light = path == "red-light.json"; self.say(title) },
+      :themes -> { self.set-theme(path); if not self.error self.say(title) },
       :commands -> self.command(title),
       :recovery -> { if self.recover(path) is :err err self.warn(err) },
       _ -> {

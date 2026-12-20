@@ -153,6 +153,19 @@ class WorkspaceTest(unittest.TestCase):
         e.send("\x1b")
         e.quit()
 
+    def test_custom_theme(self):
+        themes = self.root / "config/red-k1/themes"
+        themes.mkdir(parents=True)
+        (themes / "example.json").write_text(json.dumps({
+            "type": "dark", "colors": {"editor.background": "#131724",
+                                       "terminal.ansiBrightRed": "#ed6377"}}))
+        e = self.start("a.txt")
+        e.send(" texample\r")
+        e.sees("example")
+        self.assertIn(b"19;23;36", e.raw)
+        self.assertIn(b"237;99;119", e.raw)
+        e.quit()
+
     def test_explicit_osc52_clipboard(self):
         e = self.start("-c", "clipboard.backend=osc52", "a.txt")
         e.send("yy")
