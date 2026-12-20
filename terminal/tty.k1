@@ -1,0 +1,45 @@
+// libuv configures POSIX terminals. A Windows console needs both console
+// handles and their original modes restored together.
+#if (not params.windows) ns tty {
+  use uv/libuv
+  type(alias) handle = libuv/tty
+
+  fn init(h: *handle): bool {
+    libuv/tty_init(libuv/default_loop(), h.as(), 0, 1) == 0
+  }
+
+  fn dimensions(h: *handle, w: *i32, height: *i32) {
+    let _ = libuv/tty_get_winsize(h.as(), w.as(), height.as())
+  }
+
+  fn enter(h: *handle): bool { libuv/tty_set_mode(h.as(), :UV_TTY_MODE_IO) == 0 }
+
+  fn leave(h: *handle) {
+    let _ = libuv/tty_set_mode(h.as(), :UV_TTY_MODE_NORMAL)
+    let _ = libuv/tty_reset_mode()
+  }
+
+  fn closed(_handle: ?*libuv/handle) {}
+
+  fn close(h: *handle) {
+    libuv/close(h.narrow[*libuv/handle].as(), closed.&)
+    let _ = libuv/run(libuv/default_loop(), :UV_RUN_NOWAIT)
+  }
+}
+
+#if params.windows ns tty {
+  type handle = { input: u32, output: u32, code-in: u32, code-out: u32 }
+
+  ns(lib("rk")) os {
+    fn(extern("rk_tty_init")) init(h: *handle): i32
+    fn(extern("rk_tty_size")) dimensions(w: *i32, height: *i32)
+    fn(extern("rk_tty_enter")) enter(h: *handle): i32
+    fn(extern("rk_tty_leave")) leave(h: *handle)
+  }
+
+  fn init(h: *handle): bool { os/init(h) == 0 }
+  fn dimensions(_h: *handle, w: *i32, height: *i32) { os/dimensions(w, height) }
+  fn enter(h: *handle): bool { os/enter(h) == 0 }
+  fn leave(h: *handle) { os/leave(h) }
+  fn close(_h: *handle) {}
+}

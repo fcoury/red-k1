@@ -4,14 +4,18 @@ use std/json/json
 
 fn executable(command: string): ?string {
   if command.is-empty() or command.contains-string("\0") return :none
-  if command.contains('/') {
+  if command.contains('/') or (params.windows and command.contains('\\')) {
     if std/files/is-executable(command) return :some command
     return :none
   }
   let path = std/sys/env("PATH") ? ""
-  for dir in path.split(":") {
+  let separator = #if params.windows ";" else ":"
+  for dir in path.split(separator) {
     if dir.is-empty() continue
     let full = "$dir/$command"
+    #if params.windows {
+      if not full.to-ascii-lower().ends-with(".exe") { full = full.concat(".exe") }
+    }
     if std/files/is-executable(full) and disk/os/kind(full.to-c()) != 1 return :some full
   }
   :none

@@ -1,0 +1,355 @@
+diff --git a/modules/core/builtin.k1 b/modules/core/builtin.k1
+index 9af268a..69c6752 100644
+--- a/modules/core/builtin.k1
++++ b/modules/core/builtin.k1
+@@ -936 +936 @@ ns k1 {
+-  type platform = either { posix-linux, posix-macos, wasi, bare }
++  type platform = either { posix-linux, posix-macos, windows, wasi, bare }
+@@ -942 +942 @@ ns k1 {
+-      #if host-platform is { :posix-macos -> macos(), :posix-linux or :wasi or :bare -> linux() }
++      #if host-platform is { :posix-macos -> macos(), :posix-linux or :windows or :wasi or :bare -> linux() }
+@@ -944 +944 @@ ns k1 {
+-      #if platform is { :posix-macos -> macos(), :posix-linux or :wasi or :bare -> linux() }
++      #if platform is { :posix-macos -> macos(), :posix-linux or :windows or :wasi or :bare -> linux() }
+@@ -950 +950 @@ ns k1 {
+-    else #if platform is { :posix-macos or :posix-linux -> f(), :wasi or :bare -> crash(msg) }
++    else #if platform is { :posix-macos or :posix-linux or :windows -> f(), :wasi or :bare -> crash(msg) }
+@@ -952,5 +952,5 @@ ns k1 {
+-  let platform-macos: bool = #if platform is { :posix-macos -> true, :posix-linux or :wasi or :bare -> false }
+-  let platform-linux: bool = #if platform is { :posix-linux -> true, :posix-macos or :wasi or :bare -> false }
+-  let platform-wasi: bool = #if platform is { :wasi -> true, :posix-linux or :posix-macos or :bare -> false }
+-  let platform-bare: bool = #if platform is { :bare -> true, :posix-linux or :posix-macos or :wasi -> false }
+-  let platform-posix: bool = #if platform is { :posix-linux or :posix-macos -> true, :wasi or :bare -> false }
++  let platform-macos: bool = #if platform is { :posix-macos -> true, :posix-linux or :wasi or :bare or :windows -> false }
++  let platform-linux: bool = #if platform is { :posix-linux -> true, :posix-macos or :wasi or :bare or :windows -> false }
++  let platform-wasi: bool = #if platform is { :wasi -> true, :posix-linux or :posix-macos or :bare or :windows -> false }
++  let platform-bare: bool = #if platform is { :bare -> true, :posix-linux or :posix-macos or :wasi or :windows -> false }
++  let platform-posix: bool = #if platform is { :posix-linux or :posix-macos -> true, :wasi or :bare or :windows -> false }
+@@ -962,0 +963 @@ ns k1 {
++        :windows -> "dll",
+@@ -1003 +1004 @@ ns k1 {
+-  type target = either(u8) { intel64-linux, arm64-macos, wasm64-wasi, intel64-bare, arm64-bare, wasm64-bare }
++  type target = either(u8) { intel64-linux, arm64-macos, wasm64-wasi, intel64-bare, arm64-bare, wasm64-bare, intel64-windows }
+@@ -1266 +1267 @@ fn print-backtrace() {
+-    :wasi or :bare -> .{}
++    :wasi or :bare or :windows -> .{}
+diff --git a/modules/core/mem.k1 b/modules/core/mem.k1
+index 2ca2a09..9797404 100644
+--- a/modules/core/mem.k1
++++ b/modules/core/mem.k1
+@@ -184 +184 @@ ns mem {
+-      :posix-macos or :posix-linux or :wasi -> arena/init-fixed(1073741824).as[ptr],
++      :posix-macos or :posix-linux or :windows or :wasi -> arena/init-fixed(1073741824).as[ptr],
+diff --git a/modules/core/platform.k1 b/modules/core/platform.k1
+index b9456f1..2dcc843 100644
+--- a/modules/core/platform.k1
++++ b/modules/core/platform.k1
+@@ -20 +20 @@ ns platform {
+-        :bare -> impls/bare/reserve(min-size)
++        :windows or :bare -> impls/bare/reserve(min-size)
+@@ -29 +29 @@ ns platform {
+-        :bare -> impls/bare/commit(base, len)
++        :windows or :bare -> impls/bare/commit(base, len)
+@@ -38 +38 @@ ns platform {
+-        :bare -> impls/bare/release(r)
++        :windows or :bare -> impls/bare/release(r)
+@@ -58 +58 @@ ns platform {
+-        :bare -> impls/bare/alloc(size)
++        :windows or :bare -> impls/bare/alloc(size)
+@@ -66 +66 @@ ns platform {
+-        :bare -> impls/bare/realloc(old-ptr, new-size)
++        :windows or :bare -> impls/bare/realloc(old-ptr, new-size)
+@@ -74 +74 @@ ns platform {
+-        :bare -> impls/bare/free(p)
++        :windows or :bare -> impls/bare/free(p)
+@@ -109 +109 @@ ns platform {
+-          :bare -> impls/bare/write(file.raw, data, count)
++          :windows or :bare -> impls/bare/write(file.raw, data, count)
+@@ -118 +118 @@ ns platform {
+-        :bare -> impls/bare/is-tty(file.raw)
++        :windows or :bare -> impls/bare/is-tty(file.raw)
+@@ -129 +129 @@ ns platform {
+-        :bare -> impls/bare/exit(code)
++        :windows or :bare -> impls/bare/exit(code)
+@@ -138 +138 @@ ns platform {
+-        :bare -> impls/bare/abort()
++        :windows or :bare -> impls/bare/abort()
+diff --git a/modules/std/dylib.k1 b/modules/std/dylib.k1
+index c6caeb5..e2063b2 100644
+--- a/modules/std/dylib.k1
++++ b/modules/std/dylib.k1
+@@ -11 +11 @@ ns dylib {
+-        :posix-macos or :posix-linux -> posix/port/dylib-open(path),
++        :posix-macos or :posix-linux or :windows -> posix/port/dylib-open(path),
+@@ -23 +23 @@ ns dylib {
+-        :posix-macos or :posix-linux -> posix/port/dylib-open-self(),
++        :posix-macos or :posix-linux or :windows -> posix/port/dylib-open-self(),
+@@ -34 +34 @@ ns dylib {
+-        :posix-macos or :posix-linux -> posix/port/dylib-sym(lib.raw, name),
++        :posix-macos or :posix-linux or :windows -> posix/port/dylib-sym(lib.raw, name),
+@@ -44 +44 @@ ns dylib {
+-      :posix-macos or :posix-linux -> posix/port/dylib-close(lib.raw),
++      :posix-macos or :posix-linux or :windows -> posix/port/dylib-close(lib.raw),
+@@ -55 +55 @@ ns dylib {
+-        :posix-macos or :posix-linux -> posix/dlerror(),
++        :posix-macos or :posix-linux or :windows -> posix/dlerror(),
+diff --git a/modules/std/fd.k1 b/modules/std/fd.k1
+index 6661fe1..56d3751 100644
+--- a/modules/std/fd.k1
++++ b/modules/std/fd.k1
+@@ -10,0 +11 @@ ns fd {
++        :windows -> posix/windows/read(file.raw, buffer, count),
+@@ -37,0 +39 @@ ns fd {
++        :windows -> posix/windows/ready(file.raw) != 0,
+@@ -47,0 +50 @@ ns fd {
++        :windows -> posix/windows/open(path.to-c-tmp(), 0),
+@@ -58,0 +62 @@ ns fd {
++        :windows -> posix/windows/open(path.to-c-tmp(), 1),
+@@ -68 +72 @@ ns fd {
+-      :posix-macos or :posix-linux -> posix/port/close(file.raw),
++      :posix-macos or :posix-linux or :windows -> posix/port/close(file.raw),
+@@ -78,0 +83 @@ ns fd {
++        :windows -> posix/windows/file-size(file.raw),
+diff --git a/modules/std/files.k1 b/modules/std/files.k1
+index a1c9078..26e9b07 100644
+--- a/modules/std/files.k1
++++ b/modules/std/files.k1
+@@ -61,0 +62 @@ ns files {
++      :windows -> posix/windows/executable(path.to-c-tmp()) != 0,
+diff --git a/modules/std/posix.k1 b/modules/std/posix.k1
+index ebe2ced..399df63 100644
+--- a/modules/std/posix.k1
++++ b/modules/std/posix.k1
+@@ -196,0 +197,18 @@ ns posix {
++  #if (k1/platform is :windows) ns windows {
++    fn(extern("k1_win_clock")) clock(id: i32, out: *timespec): i32
++    fn(extern("k1_win_sleep")) sleep(ms: u64)
++    fn(extern("k1_win_open")) open(name: *u8, write: i32): i32
++    fn(extern("k1_win_read")) read(fd: i32, data: ptr, cap: size): i64
++    fn(extern("k1_win_size")) file-size(fd: i32): i64
++    fn(extern("k1_win_ready")) ready(fd: i32): i32
++    fn(extern("k1_win_executable")) executable(path: *u8): i32
++    fn(extern("k1_win_exe")) exe(path: ptr, capacity: size): size
++    fn(extern("k1_win_dir_open")) dir-open(path: *u8): ptr
++    fn(extern("k1_win_dir_next")) dir-next(handle: ptr): ?*u8
++    fn(extern("k1_win_dir_close")) dir-close(handle: ptr)
++    fn(extern("k1_win_fs")) fs(op: i32, path: *u8, other: ?*u8): i32
++    fn(extern("k1_win_env")) env(key: *u8): ?*u8
++    fn(extern("k1_win_environment")) env-list(): ?*?*u8
++    fn(extern("k1_win_args")) args(count: *u32): ptr
++  }
++
+@@ -231,5 +249,20 @@ ns posix {
+-    fn make-dir(path: string): i32 { or-errno(mkdir(path.to-c-tmp(), 0o755)) }
+-    fn link(from: string, to: string): i32 { or-errno(posix/link(from.to-c-tmp(), to.to-c-tmp())) }
+-    fn rename(from: string, to: string): i32 { or-errno(posix/rename(from.to-c-tmp(), to.to-c-tmp())) }
+-    fn remove(path: string): i32 { or-errno(unlink(path.to-c-tmp())) }
+-    fn remove-dir(path: string): i32 { or-errno(rmdir(path.to-c-tmp())) }
++    fn make-dir(path: string): i32 {
++      #if (k1/platform is :windows) { if not k1/is-static return windows/fs(0, path.to-c-tmp(), :none) }
++      or-errno(mkdir(path.to-c-tmp(), 0o755))
++    }
++    fn link(from: string, to: string): i32 {
++      #if (k1/platform is :windows) { if not k1/is-static return windows/fs(4, from.to-c-tmp(), :some to.to-c-tmp()) }
++      or-errno(posix/link(from.to-c-tmp(), to.to-c-tmp()))
++    }
++    fn rename(from: string, to: string): i32 {
++      #if (k1/platform is :windows) { if not k1/is-static return windows/fs(3, from.to-c-tmp(), :some to.to-c-tmp()) }
++      or-errno(posix/rename(from.to-c-tmp(), to.to-c-tmp()))
++    }
++    fn remove(path: string): i32 {
++      #if (k1/platform is :windows) { if not k1/is-static return windows/fs(2, path.to-c-tmp(), :none) }
++      or-errno(unlink(path.to-c-tmp()))
++    }
++    fn remove-dir(path: string): i32 {
++      #if (k1/platform is :windows) { if not k1/is-static return windows/fs(1, path.to-c-tmp(), :none) }
++      or-errno(rmdir(path.to-c-tmp()))
++    }
+@@ -237 +270,3 @@ ns posix {
+-      let dir = opendir(path.to-c-tmp())
++      let dir = #if (k1/platform is :windows) {
++        if k1/is-static opendir(path.to-c-tmp()) else windows/dir-open(path.to-c-tmp())
++      } else opendir(path.to-c-tmp())
+@@ -240,0 +276,3 @@ ns posix {
++      #if (k1/platform is :windows) {
++        if not k1/is-static { return :some string/wrap-c(windows/dir-next(dir).try) }
++      }
+@@ -245 +283,6 @@ ns posix {
+-    fn dir-close(dir: ptr) { let _ = closedir(dir) }
++    fn dir-close(dir: ptr) {
++      #if (k1/platform is :windows) {
++        if not k1/is-static { windows/dir-close(dir); return }
++      }
++      let _ = closedir(dir)
++    }
+@@ -255 +298,3 @@ ns posix {
+-      let v = libc/getenv(name.to-c-tmp())
++      let v = #if (k1/platform is :windows) {
++        if k1/is-static libc/getenv(name.to-c-tmp()) else windows/env(name.to-c-tmp())
++      } else libc/getenv(name.to-c-tmp())
+@@ -259 +304,3 @@ ns posix {
+-      let environ = environ-ptr()
++      let environ = #if (k1/platform is :windows) {
++        if k1/is-static environ-ptr() else windows/env-list()
++      } else environ-ptr()
+@@ -290 +337,4 @@ ns posix {
+-      clock_gettime(clockid, ts.&)
++      #if (k1/platform is :windows) {
++        if k1/is-static { let _ = clock_gettime(clockid, ts.&) }
++        else { let _ = windows/clock(clockid, ts.&) }
++      } else { let _ = clock_gettime(clockid, ts.&) }
+@@ -318,0 +369 @@ ns posix {
++      #if (k1/platform is :windows) { if not k1/is-static { windows/sleep(ms); return } }
+diff --git a/modules/std/sys.k1 b/modules/std/sys.k1
+index 0ddd239..8b30460 100644
+--- a/modules/std/sys.k1
++++ b/modules/std/sys.k1
+@@ -17,0 +18,6 @@ fn exe-path(): string {
++    :windows -> {
++      let buf = buffer/allocate[u8](32768)
++      let n = posix/windows/exe(buf.data, buf.len)
++      if n <= 0 crash("Cannot get executable path")
++      string/wrap-byte-buffer(buf.take(n))
++    },
+@@ -34 +40 @@ fn env(name: string): ?string {
+-    :posix-macos or :posix-linux -> posix/port/env-get(name),
++    :posix-macos or :posix-linux or :windows -> posix/port/env-get(name),
+@@ -44 +50 @@ fn list-env(): list[string] {
+-    :posix-macos or :posix-linux -> posix/port/env-list(),
++    :posix-macos or :posix-linux or :windows -> posix/port/env-list(),
+@@ -63 +69 @@ fn error-string(code: i32): string {
+-    :posix-macos or :posix-linux -> libc/strerror-string(code),
++    :posix-macos or :posix-linux or :windows -> libc/strerror-string(code),
+@@ -72 +78 @@ fn fill-random(bytes: buffer[u8]) {
+-    :posix-macos or :posix-linux -> posix/port/random-fill(bytes.data, bytes.len),
++    :posix-macos or :posix-linux or :windows -> posix/port/random-fill(bytes.data, bytes.len),
+@@ -89,0 +96,8 @@ fn parse-main-args(arg-count: u32, args: ptr): span[string] {
++  #if (k1/platform is :windows) {
++    if not k1/is-static {
++      let count: u32 = 0
++      let wide-args = posix/windows/args(count.&)
++      let words = buffer/wrap-raw[*u8](count = count.as-size(), ptr = wide-args)
++      return list/from-mapping(words, fn c. string/wrap-c(c)).as-span()
++    }
++  }
+diff --git a/modules/std/test-runner.k1 b/modules/std/test-runner.k1
+index fe47736..91d6feb 100644
+--- a/modules/std/test-runner.k1
++++ b/modules/std/test-runner.k1
+@@ -15 +15 @@ ns test-runner {
+-      :posix-macos or :posix-linux -> {
++      :posix-macos or :posix-linux or :windows -> {
+diff --git a/modules/std/thread.k1 b/modules/std/thread.k1
+index d22b56e..94899f2 100644
+--- a/modules/std/thread.k1
++++ b/modules/std/thread.k1
+@@ -53 +53 @@ fn sleep-ms(ms: u64) {
+-    :posix-macos or :posix-linux -> posix/port/sleep-ms(ms),
++    :posix-macos or :posix-linux or :windows -> posix/port/sleep-ms(ms),
+@@ -62 +62 @@ fn cpu-count(): size {
+-    :posix-macos or :posix-linux -> posix/port/cpu-count(),
++    :posix-macos or :posix-linux or :windows -> posix/port/cpu-count(),
+diff --git a/modules/std/time.k1 b/modules/std/time.k1
+index b2d29c8..4dc8687 100644
+--- a/modules/std/time.k1
++++ b/modules/std/time.k1
+@@ -7 +7 @@ ns time {
+-      :posix-macos or :posix-linux -> posix/port/counter(),
++      :posix-macos or :posix-linux or :windows -> posix/port/counter(),
+@@ -15 +15 @@ ns time {
+-      :posix-macos or :posix-linux -> posix/port/counter-to-nanos(counter),
++      :posix-macos or :posix-linux or :windows -> posix/port/counter-to-nanos(counter),
+@@ -28 +28 @@ ns time {
+-      :posix-macos or :posix-linux -> posix/port/wall-nanos(),
++      :posix-macos or :posix-linux or :windows -> posix/port/wall-nanos(),
+diff --git a/modules/std/watch.k1 b/modules/std/watch.k1
+index 68f74f9..fc61b36 100644
+--- a/modules/std/watch.k1
++++ b/modules/std/watch.k1
+@@ -193 +193 @@ ns watch {
+-      :wasi or :bare -> crash("watch is not available on this platform"),
++      :wasi or :bare or :windows -> crash("watch is not available on this platform"),
+@@ -203 +203 @@ ns watch {
+-        :wasi or :bare -> crash("watch is not available on this platform"),
++        :wasi or :bare or :windows -> crash("watch is not available on this platform"),
+@@ -213 +213 @@ ns watch {
+-        :wasi or :bare -> crash("watch is not available on this platform"),
++        :wasi or :bare or :windows -> crash("watch is not available on this platform"),
+@@ -221 +221 @@ ns watch {
+-        :wasi or :bare -> crash("watch is not available on this platform"),
++        :wasi or :bare or :windows -> crash("watch is not available on this platform"),
+diff --git a/src/k1/codegen_llvm.rs b/src/k1/codegen_llvm.rs
+index 859225d..de48936 100644
+--- a/src/k1/codegen_llvm.rs
++++ b/src/k1/codegen_llvm.rs
+@@ -5746,0 +5747,3 @@ impl<'ctx, 'module> Cg<'ctx, 'module> {
++            compiler::Target::Intel64Windows => {
++                inkwell::targets::TargetTriple::create("x86_64-w64-windows-gnu")
++            }
+diff --git a/src/k1/compiler.rs b/src/k1/compiler.rs
+index 867a9e3..e5653ee 100644
+--- a/src/k1/compiler.rs
++++ b/src/k1/compiler.rs
+@@ -34,0 +35 @@ pub enum Platform {
++    Windows,
+@@ -43,0 +45 @@ impl Platform {
++            Platform::Windows => "windows",
+@@ -52,0 +55 @@ impl Platform {
++            Platform::Windows => "dll",
+@@ -68,0 +72 @@ pub fn detect_host_target() -> Option<Target> {
++        "windows" => Some(Platform::Windows),
+@@ -102,0 +107 @@ pub enum Target {
++    Intel64Windows,
+@@ -106 +111 @@ impl Target {
+-    pub const ALL: [Target; 6] = [
++    pub const ALL: [Target; 7] = [
+@@ -112,0 +118 @@ impl Target {
++        Target::Intel64Windows,
+@@ -121,0 +128 @@ impl Target {
++            (Arch::Intel, Some(Platform::Windows)) => Some(Target::Intel64Windows),
+@@ -133,0 +141 @@ impl Target {
++            Target::Intel64Windows => Platform::Windows,
+@@ -141,0 +150 @@ impl Target {
++            Target::Intel64Windows => "intel64-windows",
+@@ -150 +159 @@ impl Target {
+-            Target::Intel64Linux | Target::Intel64Bare => Arch::Intel,
++            Target::Intel64Linux | Target::Intel64Bare | Target::Intel64Windows => Arch::Intel,
+@@ -343 +352,3 @@ fn logical_name_to_lib_filename(
+-        // In Windows we'd skip the 'lib' prefix and add extension dll or lib
++        (Platform::Windows, LibRefLinkType::Dynamic) => {
++            kpath::join_tmp(mem, idents, module_libs_dir, format_args!("{logical_name}.dll"))
++        }
+@@ -347 +358 @@ fn logical_name_to_lib_filename(
+-        (Platform::PosixLinux | Platform::PosixMacos, LibRefLinkType::Default) => {
++        (Platform::PosixLinux | Platform::PosixMacos | Platform::Windows, LibRefLinkType::Default) => {
+@@ -1843,0 +1855,6 @@ pub fn write_linked_output(
++        Platform::Windows => {
++            if kind == LinkOutputKind::Dylib {
++                build_cmd.arg("-shared");
++            }
++            build_cmd.arg("-Wl,--stack,8388608");
++        }
+@@ -1944 +1961 @@ pub fn write_library_export_files(k1: &TypedProgram, module_name: &str) -> Resul
+-        Platform::Wasi | Platform::Bare => {
++        Platform::Windows | Platform::Wasi | Platform::Bare => {
+@@ -1986 +2003 @@ pub fn write_library_archive(
+-        Platform::Wasi | Platform::Bare => {
++        Platform::Windows | Platform::Wasi | Platform::Bare => {
+@@ -2103 +2120 @@ pub fn codegen_module(ctx: &Context, k1: &mut TypedProgram) -> Result<()> {
+-                Platform::Wasi | Platform::Bare => {
++                Platform::Windows | Platform::Wasi | Platform::Bare => {
+@@ -2339 +2356 @@ fn write_reload_dylib(ctx: &Context, k1: &mut TypedProgram, ns_id: NamespaceId)
+-        Platform::PosixLinux => {
++        Platform::PosixLinux | Platform::Windows => {
+diff --git a/src/k1/plan.rs b/src/k1/plan.rs
+index b9acffa..a56b8b4 100644
+--- a/src/k1/plan.rs
++++ b/src/k1/plan.rs
+@@ -217,2 +217,5 @@ impl BuildPlan {
+-        let runtime =
+-            if self.config.target == Target::Intel64Linux { "k1rt-linux" } else { "k1rt" };
++        let runtime = match self.config.target {
++            Target::Intel64Linux => "k1rt-linux",
++            Target::Intel64Windows => "k1rt-windows",
++            _ => "k1rt",
++        };

@@ -1,0 +1,228 @@
+#include "win.h"
+
+static HANDLE file_handle(const char *name, DWORD access, DWORD create, DWORD flags,
+                          SECURITY_ATTRIBUTES *sa) {
+    wchar_t *path = rk_path(name);
+    if (!path) { SetLastError(ERROR_INVALID_NAME); return INVALID_HANDLE_VALUE; }
+    HANDLE h = CreateFileW(path, access, RK_SHARING, sa, create, flags, NULL);
+    DWORD error = GetLastError();
+    free(path);
+    SetLastError(error);
+    return h;
+}
+
+static int stamp(HANDLE h, struct rk_stamp *out) {
+    BY_HANDLE_FILE_INFORMATION info;
+    FILE_BASIC_INFO times;
+    if (!GetFileInformationByHandle(h, &info) ||
+        !GetFileInformationByHandleEx(h, FileBasicInfo, &times, sizeof times))
+        return rk_win_error(GetLastError());
+    if (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) ||
+        GetFileType(h) != FILE_TYPE_DISK) return -EINVAL;
+    const int64_t epoch = 11644473600LL;
+    int64_t write = times.LastWriteTime.QuadPart, change = times.ChangeTime.QuadPart;
+    *out = (struct rk_stamp){
+        info.dwVolumeSerialNumber,
+        ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow,
+        ((int64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow,
+        write / 10000000 - epoch, (write % 10000000) * 100,
+        change / 10000000 - epoch, (change % 10000000) * 100
+    };
+    return 0;
+}
+
+int rk_fstat(int fd, struct rk_stamp *out) {
+    return stamp((HANDLE)_get_osfhandle(fd), out);
+}
+
+int rk_lstat(const char *name, struct rk_stamp *out) {
+    HANDLE h = file_handle(name, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) return rk_win_error(GetLastError());
+    int rc = stamp(h, out);
+    CloseHandle(h);
+    return rc;
+}
+
+int rk_kind(const char *name) {
+    wchar_t *path = rk_path(name);
+    if (!path) return -EINVAL;
+    DWORD flags = GetFileAttributesW(path);
+    int error = rk_win_error(GetLastError());
+    free(path);
+    if (flags == INVALID_FILE_ATTRIBUTES) return error;
+    if (flags & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)) return 2;
+    return (flags & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+}
+
+int rk_resolve(const char *path, char *dst, size_t cap) {
+    HANDLE h = file_handle(path, FILE_READ_ATTRIBUTES, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return rk_win_error(GetLastError());
+    wchar_t *buf = calloc(32768, sizeof *buf);
+    int rc = -ENOMEM;
+    if (buf) {
+        DWORD n = GetFinalPathNameByHandleW(h, buf, 32768, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+        if (!n) rc = rk_win_error(GetLastError());
+        else if (n >= 32768) rc = -ENAMETOOLONG;
+        else rc = rk_local_path(buf, dst, cap);
+    }
+    free(buf);
+    CloseHandle(h);
+    return rc;
+}
+
+int rk_open(const char *path, int mode) {
+    // OPEN_EXISTING keeps old bytes until the shared K1 save path has
+    // acquired the lock and compared both file identity and content.
+    DWORD flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
+    HANDLE h = file_handle(path, GENERIC_READ | (mode ? GENERIC_WRITE : 0),
+                           mode == 2 ? CREATE_NEW : OPEN_EXISTING, flags, NULL);
+    if (h == INVALID_HANDLE_VALUE) return rk_win_error(GetLastError());
+    struct rk_stamp initial;
+    int rc = stamp(h, &initial);
+    if (rc < 0) { CloseHandle(h); return rc; }
+    return rk_descriptor(h, mode ? _O_RDWR : _O_RDONLY);
+}
+
+int rk_close(int fd) { return _close(fd) == 0 ? 0 : -errno; }
+
+int rk_lock(int fd) {
+    OVERLAPPED at = {0};
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0,
+                    MAXDWORD, MAXDWORD, &at)) return rk_win_error(GetLastError());
+    return 0;
+}
+
+int rk_read_exact(int fd, char *bytes, size_t len) {
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    if (!SetFilePointerEx(h, (LARGE_INTEGER){0}, NULL, FILE_BEGIN)) return rk_win_error(GetLastError());
+    for (size_t offset = 0; offset < len;) {
+        DWORD n;
+        if (!ReadFile(h, bytes + offset, (DWORD)(len - offset), &n, NULL)) return rk_win_error(GetLastError());
+        if (!n) return -EIO;
+        offset += n;
+    }
+    return 0;
+}
+
+int rk_write_exact(int fd, const char *bytes, size_t len) {
+    HANDLE h = (HANDLE)_get_osfhandle(fd);
+    if (!SetFilePointerEx(h, (LARGE_INTEGER){0}, NULL, FILE_BEGIN)) return rk_win_error(GetLastError());
+    for (size_t offset = 0; offset < len;) {
+        DWORD n;
+        if (!WriteFile(h, bytes + offset, (DWORD)(len - offset), &n, NULL)) return rk_win_error(GetLastError());
+        if (!n) return -EIO;
+        offset += n;
+    }
+    if (!SetEndOfFile(h) || !FlushFileBuffers(h)) return rk_win_error(GetLastError());
+    return 0;
+}
+
+int rk_private_dir(const char *name) {
+    SECURITY_ATTRIBUTES sa;
+    if (rk_security(&sa) < 0) return -EACCES;
+    wchar_t *path = rk_path(name);
+    int rc = -EINVAL;
+    if (path) {
+        if (CreateDirectoryW(path, &sa) || GetLastError() == ERROR_ALREADY_EXISTS) rc = 0;
+        else rc = rk_win_error(GetLastError());
+    }
+    LocalFree(sa.lpSecurityDescriptor);
+    free(path);
+    if (rc < 0) return rc;
+    HANDLE h = file_handle(name, READ_CONTROL | FILE_READ_ATTRIBUTES, OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return rk_win_error(GetLastError());
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle(h, &info) || !(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT || !rk_owned(h)) rc = -EACCES;
+    CloseHandle(h);
+    return rc;
+}
+
+int rk_owner_lock(const char *path) {
+    SECURITY_ATTRIBUTES sa;
+    if (rk_security(&sa) < 0) return -EACCES;
+    HANDLE h = file_handle(path, GENERIC_READ | GENERIC_WRITE | READ_CONTROL, OPEN_ALWAYS,
+                           FILE_FLAG_OPEN_REPARSE_POINT, &sa);
+    int err = rk_win_error(GetLastError());
+    LocalFree(sa.lpSecurityDescriptor);
+    if (h == INVALID_HANDLE_VALUE) return err;
+    BY_HANDLE_FILE_INFORMATION info;
+    struct rk_stamp st;
+    if (stamp(h, &st) < 0 || !GetFileInformationByHandle(h, &info) ||
+        info.nNumberOfLinks != 1 || !rk_owned(h)) {
+        CloseHandle(h);
+        return -EPERM;
+    }
+    int fd = rk_descriptor(h, _O_RDWR);
+    if (fd >= 0 && rk_lock(fd) < 0) { rk_close(fd); return -EBUSY; }
+    return fd;
+}
+
+static int publish(const char *name, const char *data, size_t len, int replace) {
+    SECURITY_ATTRIBUTES sa;
+    if (rk_security(&sa) < 0) return -EACCES;
+    wchar_t *path = rk_path(name);
+    wchar_t *temp = path ? calloc(wcslen(path) + 30, sizeof *path) : NULL;
+    int rc = -ENOMEM;
+    uint64_t salt;
+    if (!temp || rk_random(&salt, sizeof salt) != 0) goto done;
+    swprintf(temp, wcslen(path) + 30, L"%ls.%016llx", path, (unsigned long long)salt);
+    HANDLE h = CreateFileW(temp, GENERIC_READ | GENERIC_WRITE, 0, &sa, CREATE_NEW,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) { rc = rk_win_error(GetLastError()); goto done; }
+    int fd = rk_descriptor(h, _O_RDWR);
+    rc = fd;
+    if (fd >= 0) {
+        rc = rk_write_exact(fd, data, len);
+        int closed = rk_close(fd);
+        if (!rc) rc = closed;
+    }
+    if (!rc && !MoveFileExW(temp, path, MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0)))
+        rc = rk_win_error(GetLastError());
+    if (rc < 0) DeleteFileW(temp);
+done:
+    LocalFree(sa.lpSecurityDescriptor);
+    free(temp);
+    free(path);
+    return rc;
+}
+
+int rk_checkpoint(const char *path, const char *data, size_t len) {
+    return publish(path, data, len, 1);
+}
+
+int rk_grammar_stage(const char *path, const char *bytes, size_t len) {
+    int rc = publish(path, bytes, len, 0);
+    return rc == -EEXIST ? 0 : rc;
+}
+
+void *rk_grammar_open(const char *path, const char *symbol, void **owner) {
+    *owner = NULL;
+    wchar_t *name = rk_path(path);
+    if (!name) return NULL;
+    HMODULE library = LoadLibraryExW(name, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    free(name);
+    if (!library) return NULL;
+    typedef const void *(*entry_fn)(void);
+    entry_fn entry = (entry_fn)GetProcAddress(library, symbol);
+    const void *language = entry ? entry() : NULL;
+    if (!language) { FreeLibrary(library); return NULL; }
+    *owner = library;
+    return (void *)language;
+}
+
+void rk_grammar_close(void *owner) { if (owner) FreeLibrary(owner); }
+
+int rk_package_mode(const char *path, int mode) {
+    // Windows has no POSIX execute bit. Still require a plain, single-link
+    // artifact before the package manager can mark it ready for use.
+    (void)mode;
+    int fd = rk_open(path, 0);
+    if (fd < 0) return fd;
+    BY_HANDLE_FILE_INFORMATION info;
+    int ok = GetFileInformationByHandle((HANDLE)_get_osfhandle(fd), &info) && info.nNumberOfLinks == 1;
+    rk_close(fd);
+    return ok ? 0 : -EPERM;
+}

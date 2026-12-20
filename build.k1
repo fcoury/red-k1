@@ -1,6 +1,6 @@
 use std/process
 
-let params: { desktop: bool } = k1/module-params(.{ desktop = false })
+let params: { desktop: bool, windows: bool } = k1/module-params(.{ desktop = false, windows = false })
 
 fn module(build: k1/build-config): k1/module {
   let link: list[k1/library-ref] = [
@@ -10,7 +10,18 @@ fn module(build: k1/build-config): k1/module {
     .{ name = "patterns", link-type = :static }
   ]
   let link-args: list[string] = []
-  if params.desktop {
+  if params.windows {
+    link-args.append("libs/red-k1-res.o")
+    for name in ["bcrypt", "advapi32", "user32", "gdi32", "shell32", "shlwapi", "ole32", "comdlg32"]: span[string] {
+      link.append(.{ name, link-type = :default })
+    }
+    if params.desktop {
+      link-args.append("-mwindows")
+      for name in ["imm32", "windowscodecs", "uuid"]: span[string] {
+        link.append(.{ name, link-type = :default })
+      }
+    }
+  } else if params.desktop {
     if (build.target is :intel64-linux) {
       // K1 emits link-args before librk. On Linux the linker must see
       // window.o before it decides which shared libraries to retain.
@@ -25,14 +36,19 @@ fn module(build: k1/build-config): k1/module {
     }
   }
   .0 | .{
-    depend       = ["uv"],
+    depend       = if params.windows [] else ["uv"],
     link-args,
     submodules   = [.{ dir = "document", depend = [] }],
     link,
     setup-inputs = [
       "tools/native.sh",
+      "tools/windows-native.sh",
       "desktop/window.m",
       "desktop/window.h",
+      "desktop/window-win.c",
+      "desktop/RedK1.ico",
+      "desktop/red-k1.rc",
+      "desktop/red-k1.manifest",
       "desktop/window.c",
       "native",
       "vendor/utf8proc",
@@ -52,5 +68,6 @@ fn module(build: k1/build-config): k1/module {
 
 fn setup(_ctx: k1/setup-ctx) {
   let frontend = if params.desktop "desktop" else "terminal"
-  let _ = process/run-command("sh", ["tools/native.sh", frontend], :inherit).!
+  let script = if params.windows "tools/windows-native.sh" else "tools/native.sh"
+  let _ = process/run-command("sh", [script, frontend], :inherit).!
 }

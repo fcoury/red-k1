@@ -1,5 +1,4 @@
 ns terminal
-use uv/libuv
 use std/fd
 
 let ESC: string = string/wrap-bytes([27u8])
@@ -12,7 +11,7 @@ ns(lib("rk")) os {
 }
 
 type device = {
-  tty: libuv/tty,
+  tty: tty/handle,
   active: bool,
   alternate: bool,
   automatic: bool,
@@ -29,7 +28,7 @@ fn emit(text: string): bool {
 fn measure(d: *device): bool {
   let w: i32 = 0
   let h: i32 = 0
-  let _ = libuv/tty_get_winsize(d.tty.&.as(), w.&.as(), h.&.as())
+  tty/dimensions(d.tty.&, w.&, h.&)
   let cols: size = if w > 0 w.as-size().min(1024) else 80
   let rows: size = if h > 0 h.as-size().min(512) else 24
   let changed = d.cols != cols or d.rows != rows
@@ -40,7 +39,7 @@ fn measure(d: *device): bool {
 
 fn init(d: *device): bool {
   if std/posix/isatty(0) == 0 or std/posix/isatty(1) == 0 return false
-  if libuv/tty_init(libuv/default_loop(), d.tty.&.as(), 0, 1) != 0 return false
+  if not tty/init(d.tty.&) return false
   os/setup-signals()
   true
 }
@@ -48,7 +47,7 @@ fn init(d: *device): bool {
 fn enter(d: *device): bool { enter-with(d, "auto", true) }
 
 fn enter-with(d: *device, requested: string, alternate: bool): bool {
-  if libuv/tty_set_mode(d.tty.&.as(), :UV_TTY_MODE_IO) != 0 return false
+  if not tty/enter(d.tty.&) return false
   d.active = true
   let _ = measure(d)
   negotiate(d, requested)
@@ -61,15 +60,11 @@ fn leave(d: *device) {
   if not d.active return
   protocol(d, "legacy")
   if d.alternate { let _ = emit("${ESC}[0m${ESC}[0 q${ESC}[?25h${ESC}[?1006l${ESC}[?1002l${ESC}[?1004l${ESC}[?2004l${ESC}[?7h${ESC}[?1049l") }
-  let _ = libuv/tty_set_mode(d.tty.&.as(), :UV_TTY_MODE_NORMAL)
-  let _ = libuv/tty_reset_mode()
+  tty/leave(d.tty.&)
   d.active = false
 }
 
-fn closed(_handle: ?*libuv/handle) {}
-
 fn close(d: *device) {
   leave(d)
-  libuv/close(d.tty.&.narrow[*libuv/handle].as(), closed.&)
-  let _ = libuv/run(libuv/default_loop(), :UV_RUN_NOWAIT)
+  tty/close(d.tty.&)
 }

@@ -82,7 +82,9 @@ def build(units, archive):
         objects = list(pool.map(compile_c, units))
     fresh = LIBS / (archive + ".tmp.a")
     fresh.unlink(missing_ok=True)
-    subprocess.run(["ar", "rcs", str(fresh), *map(str, objects)], check=True)
+    subprocess.run(
+        [os.environ.get("AR", "ar"), "rcs", str(fresh), *map(str, objects)], check=True
+    )
     fresh.replace(LIBS / (archive + ".a"))
 
 
@@ -95,8 +97,13 @@ def main():
         path = source(dep)
         if name == "lua-src":
             lua = path / "lua-5.5.1"
+            flags = (
+                []
+                if os.environ.get("RED_K1_TARGET") == "windows"
+                else ["-DLUA_USE_POSIX"]
+            )
             units = [
-                (src, ["-DLUA_USE_POSIX"], "lua")
+                (src, flags, "lua")
                 for src in sorted(lua.glob("*.c"))
                 if src.name not in ("lua.c", "luac.c")
             ]
