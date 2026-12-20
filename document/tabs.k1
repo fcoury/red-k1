@@ -1,0 +1,82 @@
+// A tab is measured from the logical line start, even on a wrapped row.
+// The final configured interval repeats after the last explicit boundary.
+ns unicode
+
+type stops = { step: size, boundaries: span[size] }
+type interval = { start: size, width: size }
+
+ability tab-policy {
+  fn tab-cells(self, column: size): size
+}
+
+impl tab-policy for size {
+  fn tab-cells(self: size, column: size): size {
+    let step = self.max(1)
+    step - column % step
+  }
+}
+
+impl tab-policy for stops {
+  fn tab-cells(self: stops, column: size): size {
+    let interval = self.at(column)
+    interval.width - (column - interval.start) % interval.width
+  }
+}
+
+ns for stops {
+  fn fixed(width: size): stops { .{ step = width.max(1), boundaries = [] } }
+
+  fn new(width: size, boundaries: span[size]): stops {
+    let len = boundaries.len()
+    if len == 0 return fixed(width)
+    let step = boundaries.[len - 1] - (if len > 1 boundaries.[len - 2] else 0)
+    .{ step, boundaries }
+  }
+
+  fn at(self, column: size): interval {
+    let first: size = 0
+    let end = self.boundaries.len()
+    while first < end {
+      let middle = (first + end) / 2
+      if self.boundaries.[middle] <= column { first = middle + 1 }
+      else { end = middle }
+    }
+    let start = if first == 0 0 else self.boundaries.[first - 1]
+    let width = if first == self.boundaries.len() self.step else self.boundaries.[first] - start
+    .{ start, width }
+  }
+
+  fn next(self, column: size): size { column + self.tab-cells(column) }
+
+  fn floor(self, column: size): size {
+    let interval = self.at(column)
+    column - (column - interval.start) % interval.width
+  }
+
+  fn shift(self, column: size, levels: size): size {
+    if self.boundaries.is-empty() return (column + self.step * levels).max(0)
+    let col = column
+    for 0.until(levels.abs()) {
+      if levels > 0 { col = col + self.at(col).width }
+      else {
+        let before = (self.floor(col) - 1).max(0)
+        col = (col - self.at(before).width).max(0)
+        if col == 0 break
+      }
+    }
+    col
+  }
+}
+
+fn(test-runtime) variable-intervals() {
+  let stops = stops/new(8, [3, 8, 10])
+  assert-equals(stops.next(0), 3)
+  assert-equals(stops.next(3), 8)
+  assert-equals(stops.next(12), 14)
+  assert-equals(stops.floor(9), 8)
+  assert-equals(stops.shift(4, 1), 9)
+  assert-equals(stops.shift(4, -1), 1)
+  let line = "\t雪\t\t"
+  assert-equals(column(line, line.len(), stops), 10)
+  assert-equals(at-column(line, 7, stops), 4)
+}

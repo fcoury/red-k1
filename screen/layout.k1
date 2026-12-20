@@ -15,7 +15,7 @@ type layout = {
   cursor-column: size
 }
 
-fn segments(t: *doc/text, row: size, width: size, tabs: size, wrap: bool, helix: bool, result: *list[segment]) {
+fn segments(t: *doc/text, row: size, width: size, tabs: unicode/stops, wrap: bool, helix: bool, result: *list[segment]) {
   let first = t.start(row)
   let end = t.end(row)
   if (not wrap) or end - first > 16384 {
@@ -61,7 +61,7 @@ fn measure(a: *app, id: size): layout {
   let t = b.data.text.&
   let row = t.row(w.cursor)
   let rows = t.rows().max(row + 1)
-  let column = unicode/source-column(t.line(row), w.cursor - t.start(row), b.indentation.tabstop, a.hx.enabled)
+  let column = unicode/source-column(t.line(row), w.cursor - t.start(row), b.indentation.tabs(), a.hx.enabled)
   let area = w.area
   let cfg = if (a.config is :null) config/BUILTIN else a.config
   let configured = value/nested(cfg, "plugins", "barbecue") is :str _
@@ -83,7 +83,7 @@ fn measure(a: *app, id: size): layout {
   // Store the line start separately so edits above the viewport can remap it.
   let view-start = w.top + w.skip
   for i in (row - height).max(0).until((row + height + 1).min(rows)) {
-    segments(t, i, width, b.indentation.tabstop, w.wrap ? a.options.wrap, a.hx.enabled, lines.&)
+    segments(t, i, width, b.indentation.tabs(), w.wrap ? a.options.wrap, a.hx.enabled, lines.&)
   }
   for line in lines {
     if line.start <= w.cursor { cursor = it-index }
@@ -137,7 +137,7 @@ fn selected(a: *app, t: *doc/text, at: size, row: size, col: size): bool {
   let end = t.row(w.cursor)
   if row < start.min(end) or row > start.max(end) return false
   if a.mode is :lines return true
-  let left = unicode/column(t.line(start), w.anchor - t.start(start), a.indent-options().tabstop)
-  let right = unicode/column(t.line(end), w.cursor - t.start(end), a.indent-options().tabstop)
+  let left = unicode/column(t.line(start), w.anchor - t.start(start), a.indent-options().tabs())
+  let right = unicode/column(t.line(end), w.cursor - t.start(end), a.indent-options().tabs())
   col >= left.min(right) and col <= left.max(right)
 }

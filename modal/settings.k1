@@ -37,6 +37,10 @@ ns for app {
         "ic" or "ignorecase" -> :some s.ignorecase.&,
         "scs" or "smartcase" -> :some s.smartcase.&,
         "et" or "expandtab" -> :some indent.expandtab.&,
+        "sta" or "smarttab" -> :some indent.smarttab.&,
+        "sr" or "shiftround" -> :some indent.shiftround.&,
+        "ci" or "copyindent" -> :some indent.copyindent.&,
+        "pi" or "preserveindent" -> :some indent.preserveindent.&,
         "ai" or "autoindent" -> :some indent.autoindent.&,
         "ro" or "readonly" -> :some self.active().readonly.&,
         _ -> :none
@@ -51,6 +55,41 @@ ns for app {
         else self.say(if s.light "light" else "dark")
         continue
       }
+      if key == "vts" or key == "vsts" or key == "vartabstop" or key == "varsofttabstop" {
+        let soft = key == "vsts" or key == "varsofttabstop"
+        let stored = if soft indent.soft-stops.& else indent.hard-stops.&
+        if pair.after.is-none() {
+          let parts: list[string] = []
+          let prev: size = 0
+          for end in stored.* { parts.append("${end - prev}"); prev = end }
+          self.say("$key=${string/join(parts, ",")}")
+          continue
+        }
+        let widths: list[std/json/json] = []
+        if v.non-empty() {
+          for width in v.split(",") {
+            let n = terminal/number(width, 0)
+            if n <= 0 or n > 9999 { self.warn("Invalid $key value"); return }
+            widths.append(:int n)
+          }
+        }
+        stored.inner-buffer().free-in(heap)
+        stored.* = intervals(:array widths.as-span())
+        if indent.shift-tabs { indent.shiftwidth = indent.tabs().at(0).width }
+        if soft { indent.explicit-soft = true }
+        continue
+      }
+      if key == "sts" or key == "softtabstop" {
+        if v.is-empty() { self.say("$key=${indent.soft}"); continue }
+        let n = if v.starts-with("-") 0 - terminal/number(v.drop(1), -1) else terminal/number(v, -1)
+        if n > 9999 or (n < 0 and not v.starts-with("-")) or (n > 0 and v.starts-with("-")) {
+          self.warn("Invalid $key value")
+          return
+        }
+        indent.soft = n
+        indent.explicit-soft = true
+        continue
+      }
       let number: ?*size = if key is {
         "ts" or "tabstop" -> :some indent.tabstop.&,
         "sw" or "shiftwidth" -> :some indent.shiftwidth.&,
@@ -61,12 +100,14 @@ ns for app {
         if v.is-empty() { self.say("$key=${dest.*}"); continue }
         let n = terminal/number(v, -1)
         let tabstop = dest.as[ptr] == indent.tabstop.&.as[ptr]
-        let limit = if dest.as[ptr] == s.scrolloff.&.as[ptr] 512 else 32
+        let limit = if dest.as[ptr] == s.scrolloff.&.as[ptr] 512 else 9999
         if n < 0 or (tabstop and n == 0) or n > limit {
           self.warn("Invalid $key value")
           return
         }
-        dest.* = if n == 0 and dest.as[ptr] == indent.shiftwidth.&.as[ptr] indent.tabstop else n
+        dest.* = n
+        if dest.as[ptr] == indent.shiftwidth.&.as[ptr] { indent.shift-tabs = n == 0 }
+        if indent.shift-tabs { indent.shiftwidth = indent.tabs().at(0).width }
       } else { self.warn("Unknown option: $key"); return }
     }
   }

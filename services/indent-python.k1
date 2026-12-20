@@ -6,14 +6,14 @@ fn keyword(line: string, names: span[string]): bool {
   false
 }
 
-fn dedent(actual: size, expected: size, shift: size): ?size {
-  if actual == expected or actual + shift <= expected :none else :some expected
+fn dedent(actual: size, expected: size, shift: unicode/stops): ?size {
+  if actual == expected or shift.shift(actual, 1) <= expected :none else :some expected
 }
 
 // Python combines physical suite indentation with hanging alignment. Blank
 // opaque captures without changing byte positions for bracket matching.
 fn python(
-  t: *doc/text, line: size, tabs: size, shift: size, ignored: span[event], typed: bool
+  t: *doc/text, line: size, tabs: unicode/stops, shift: unicode/stops, ignored: span[event], typed: bool
 ): ?size {
   let current = t.line(line)
   let trimmed = current.trim-ascii-space()
@@ -33,7 +33,7 @@ fn python(
     if previous(t, prev) is :some n and source.slice(t.start(n), t.end(n)).trim-ascii-space().ends-with("\\") {
       return :some above
     }
-    return :some(above + shift * 2)
+    return :some shift.shift(above, 2)
   }
   let stack: list[event] = []
   let last: ?event = :none
@@ -61,9 +61,9 @@ fn python(
       return :some unicode/column(t.line(open.line), open.end - t.start(open.line), tabs)
     }
     if prev > open.line return :some above
-    return :some(base + shift * (if stack.len > 1 1 else 2))
+    return :some shift.shift(base, if stack.len > 1 1 else 2)
   }
-  if prior.ends-with(":") return :some(above + shift)
+  if prior.ends-with(":") return :some shift.shift(above, 1)
   if keyword(target, ["except", "finally"]) {
     let row = line
     while row > 0 {
@@ -76,10 +76,10 @@ fn python(
   }
   if keyword(target, ["elif", "else"]) {
     if keyword(prior, ["for", "if", "elif", "try"]) return :some above
-    return dedent(actual, (above - shift).max(0), shift)
+    return dedent(actual, shift.shift(above, -1), shift)
   }
   if keyword(prior, ["break", "continue", "raise", "return", "pass"]) {
-    return dedent(actual, (above - shift).max(0), shift)
+    return dedent(actual, shift.shift(above, -1), shift)
   }
   if last is :some open and prior.ends-with(open.key) {
     return dedent(actual, width(t.line(open.line), tabs), shift)

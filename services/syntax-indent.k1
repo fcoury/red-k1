@@ -140,7 +140,7 @@ fn analyze(state: *syntax/state, d: *doc/document, end: size): analysis {
   .{ events = records.as-span().take(kept), ignored = ignored.as-span() }
 }
 
-fn width(text: string, tabs: size): size {
+fn width(text: string, tabs: unicode/stops): size {
   let leading = text.take-while(fn c. c == ' ' or c == '\t')
   unicode/column(leading, leading.len(), tabs)
 }
@@ -176,7 +176,7 @@ fn depth(stack: *list[event]): size {
 }
 
 fn columns(
-  state: *syntax/state, d: *doc/document, line: size, tabs: size, shift: size, typed: bool
+  state: *syntax/state, d: *doc/document, line: size, tabs: unicode/stops, shift: unicode/stops, typed: bool
 ): ?size {
   let t = d.text.&
   if line < 0 or line >= t.starts.len or t.len() > 2097152 return :none
@@ -211,7 +211,7 @@ fn columns(
   if continuations.[prev] or (prev > 0 and continuations.[prev - 1]) {
     let anchor = prev
     while anchor > 0 and continuations.[anchor - 1] { anchor = anchor - 1 }
-    return :some(width(t.line(anchor), tabs) + (if continuations.[prev] shift else 0))
+    return :some shift.shift(width(t.line(anchor), tabs), if continuations.[prev] 1 else 0)
   }
   let start = editor/first-text(t, prev)
   stack.clear()
@@ -233,7 +233,7 @@ fn columns(
     stack.len = index
     last = e.end
   }
-  :some((width(t.line(prev), tabs) + (target - depth(stack.&)) * shift).max(0))
+  :some shift.shift(width(t.line(prev), tabs), target - depth(stack.&))
 }
 
 fn empty-pair(state: *syntax/state, d: *doc/document, at: size): bool {

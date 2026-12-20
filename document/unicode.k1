@@ -26,12 +26,11 @@ fn is-control(cp: i32): bool {
 
 // Call only at a grapheme boundary. Resetting the break state there is valid.
 // Width belongs to the cluster: a family emoji does not occupy eight cells.
-fn next(text: string, at: size, column: size, tabs: size): cluster {
+fn next[policy: tab-policy](text: string, at: size, column: size, tabs: policy): cluster {
   if at >= text.len() return .{ end = text.len(), cells = 0, printable = false }
   let first = decode(text, at)
   if first.value == 9 {
-    let t = tabs.max(1)
-    return .{ end = first.end, cells = t - column % t, printable = false }
+    return .{ end = first.end, cells = tabs.tab-cells(column), printable = false }
   }
   if first.value == 13 and first.end < text.len() and text.[first.end] == '\n' {
     return .{ end = first.end + 1, cells = 1, printable = false }
@@ -83,7 +82,7 @@ fn floor(text: string, at: size): size {
   i
 }
 
-fn column(text: string, at: size, tabs: size): size {
+fn column[policy: tab-policy](text: string, at: size, tabs: policy): size {
   let col: size = 0
   let i: size = 0
   while i < at.min(text.len()) {
@@ -94,7 +93,7 @@ fn column(text: string, at: size, tabs: size): size {
   col
 }
 
-fn at-column(text: string, wanted: size, tabs: size): size {
+fn at-column[policy: tab-policy](text: string, wanted: size, tabs: policy): size {
   let col: size = 0
   let i: size = 0
   while i < text.len() {
@@ -158,7 +157,7 @@ fn source-width(text: string, at: size, g: cluster, helix: bool): size {
   width.max(1)
 }
 
-fn source-column(line: string, pos: size, tabs: size, helix: bool): size {
+fn source-column[policy: tab-policy](line: string, pos: size, tabs: policy, helix: bool): size {
   let col: size = 0
   let i: size = 0
   while i < pos.min(line.len()) {
@@ -170,7 +169,7 @@ fn source-column(line: string, pos: size, tabs: size, helix: bool): size {
   col
 }
 
-fn source-offset(line: string, wanted: size, tabs: size, helix: bool): size {
+fn source-offset[policy: tab-policy](line: string, wanted: size, tabs: policy, helix: bool): size {
   let col: size = 0
   let i: size = 0
   while i < line.len() {

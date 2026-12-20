@@ -8,22 +8,13 @@ ns for indentation {
     if self.preserveindent or (auto and self.copyindent) {
       for c in current {
         if c != ' ' and c != '\t' break
-        let next = if c == '\t' column + self.tabstop - column % self.tabstop else column + 1
+        let next = if c == '\t' self.tabs().next(column) else column + 1
         if next > end break
         column = next
         n = n + 1
       }
     }
-    let out = string-builder/with-capacity(end)
-    out.write(current.take(n))
-    if not self.expandtab {
-      while column + self.tabstop - column % self.tabstop <= end {
-        out.write("\t")
-        column = column + self.tabstop - column % self.tabstop
-      }
-    }
-    out.write(spaces(end - column))
-    out.build()
+    current.take(n).concat(self.whitespace(column, end))
   }
 }
 
@@ -33,7 +24,7 @@ ns for app {
     if not s.autoindent return ""
     let t = self.text()
     let leading = t.slice(t.start(row), first-text(t, row))
-    let base = s.prefix(leading, unicode/column(leading, leading.len(), s.tabstop), true)
+    let base = s.prefix(leading, unicode/column(leading, leading.len(), s.tabs()), true)
     let cfg = value/field(self.config, "commenting")
     let option = if open "continue_on_open_line" else "continue_on_enter"
     if not value/yes(value/field(cfg, option), true) return base
@@ -60,7 +51,7 @@ ns for app {
     let old = first-text(t, row)
     let cursor = self.view().cursor
     let focused = t.row(cursor) == row
-    if indent/columns(b.syntax.&, b.data.&, row, s.tabstop, s.shiftwidth, typed) is :some width {
+    if indent/columns(b.syntax.&, b.data.&, row, s.tabs(), s.shifts(), typed) is :some width {
       let prefix = s.prefix(t.slice(start, old), width, true)
       if self.edit(start, old, prefix) and focused self.moved(start + prefix.len() + (cursor - old).max(0))
     }

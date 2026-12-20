@@ -26,19 +26,16 @@ ns for app {
 
   fn indent(*self, start: size, end: size, right: bool, count: size) {
     let t = self.text()
-    let width = self.indent-options().shiftwidth * count.min(100)
-    let prefix = if self.indent-options().expandtab spaces(width)
-                 else repeated("\t", width / self.indent-options().tabstop).concat(spaces(width % self.indent-options().tabstop))
+    let s = self.indent-options()
     self.begin(:user)
     for i in start.until(end + 1) {
       let pos = t.start(i)
-      if right {
-        if t.end(i) > pos { let _ = self.edit(pos, pos, prefix) }
-      } else {
-        let first = first-text(t, i)
-        let n = unicode/column(t.slice(pos, first), first - pos, self.indent-options().tabstop)
-        let _ = self.edit(pos, first, spaces((n - width).max(0)))
-      }
+      if t.end(i) <= pos continue
+      let first = first-text(t, i)
+      let prefix = t.slice(pos, first)
+      let current = unicode/column(prefix, prefix.len(), s.tabs())
+      let target = s.shifted(current, count, right)
+      let _ = self.edit(pos, first, s.prefix(prefix, target, false))
     }
     self.normal()
     self.moved(t.start(start))
@@ -101,7 +98,7 @@ ns for app {
     let b = t.row(w.cursor)
     let first = a.min(b)
     let last = a.max(b)
-    let tabs = self.indent-options().tabstop
+    let tabs = self.indent-options().tabs()
     let ca = unicode/column(t.line(a), w.anchor - t.start(a), tabs)
     let cb = unicode/column(t.line(b), w.cursor - t.start(b), tabs)
     let lo = ca.min(cb)
@@ -156,8 +153,8 @@ ns for app {
     let col = v.block-column
     for row in (v.block-first + 1).until((v.block-last + 1).min(t.rows())) {
       let line = t.line(row)
-      let rel = unicode/at-column(line, col, self.indent-options().tabstop)
-      let actual = unicode/column(line, rel, self.indent-options().tabstop)
+      let rel = unicode/at-column(line, col, self.indent-options().tabs())
+      let actual = unicode/column(line, rel, self.indent-options().tabs())
       let text = if rel == line.len() and actual < col spaces(col - actual).concat(ins) else ins
       let at = t.start(row) + rel
       let _ = self.edit(at, at, text)
@@ -193,13 +190,13 @@ ns for app {
       let start = if after t.after(row) else t.start(row)
       if self.edit(start, start, value) self.moved(first-text(t, (row + (if after 1 else 0)).min(t.rows() - 1)))
     } else if reg.block {
-      let width = unicode/column(t.line(row), at - t.start(row), self.indent-options().tabstop)
+      let width = unicode/column(t.line(row), at - t.start(row), self.indent-options().tabs())
       for chunk in reg.value.split("\n") {
         let r = row + it-index
         if r >= t.starts.len and not self.edit(t.len(), t.len(), t.newline(t.rows() - 1)) break
         let line = t.line(r)
-        let offset = unicode/at-column(line, width, self.indent-options().tabstop)
-        let pad = (width - unicode/column(line, offset, self.indent-options().tabstop)).max(0)
+        let offset = unicode/at-column(line, width, self.indent-options().tabs())
+        let pad = (width - unicode/column(line, offset, self.indent-options().tabs())).max(0)
         let pos = t.start(r) + offset
         let _ = self.edit(pos, pos, spaces(pad).concat(repeated(chunk, count)))
       }

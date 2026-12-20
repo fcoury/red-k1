@@ -1,9 +1,15 @@
 ns editor
+use std/json/json
+use unicode/stops
 
 type indentation = {
   tabstop: size,
   shiftwidth: size,
   soft: size,
+  hard-stops: list[size],
+  soft-stops: list[size],
+  shift-tabs: bool,
+  explicit-soft: bool,
   expandtab: bool,
   autoindent: bool,
   smarttab: bool,
@@ -12,60 +18,127 @@ type indentation = {
   shiftround: bool
 }
 
-fn indentation-for(cfg: std/json/json, s: settings, lang: string): indentation {
+fn intervals(option: json): list[size] {
+  let ends: list[size] = []
+  let column: size = 0
+  for n in value/elements(option) {
+    column = column + value/number(n, 1).max(1).min(9999)
+    ends.append-in(heap, column)
+  }
+  ends
+}
+
+fn indentation-for(cfg: json, s: settings, lang: string): indentation {
   let local = value/nested(cfg, "languages", lang)
   let baseline: size = if lang is {
     "javascript" or "jsx" or "typescript" or "tsx" or "json" or "jsonc" or
     "toml" or "yaml" or "bash" or "sh" or "zsh" -> 2,
     _ -> 4
   }
-  let fallback = value/number(value/field(local, "indent_width"), baseline).max(1).min(32)
-  let tab = value/number(value/field(local, "tabstop"), value/number(value/field(cfg, "tabstop"), fallback)).max(1).min(32)
-  let shift = value/number(value/field(local, "shiftwidth"), value/number(value/field(cfg, "shiftwidth"), fallback))
-  let smart = value/yes(value/field(cfg, "smarttab"), false)
+  let fallback = value/number(value/field(local, "indent_width"), baseline).max(1).min(9999)
+  let get = fn[local, cfg] (key: string) { local.get(key) ? value/field(cfg, key) }
+  let hard = intervals(get("vartabstop"))
+  let soft = intervals(get("varsofttabstop"))
+  let tab = value/number(get("tabstop"), fallback).max(1).min(9999)
+  let shift = value/number(get("shiftwidth"), fallback)
   .{
-    tabstop    = tab,
-    shiftwidth = if shift == 0 tab else shift.max(1).min(32),
-    soft       = value/number(
-      value/field(local, "softtabstop"),
-      value/number(value/field(cfg, "softtabstop"), fallback)
-    ).max(-1).min(32),
-    expandtab  = value/yes(value/field(local, "expandtab"), s.expandtab),
-    autoindent = value/yes(value/field(local, "autoindent"), s.autoindent),
-    smarttab       = value/yes(value/field(local, "smarttab"), smart),
-    copyindent     = value/yes(value/field(local, "copyindent"), value/yes(value/field(cfg, "copyindent"), false)),
-    preserveindent = value/yes(value/field(local, "preserveindent"), value/yes(value/field(cfg, "preserveindent"), false)),
-    shiftround     = value/yes(value/field(local, "shiftround"), value/yes(value/field(cfg, "shiftround"), false))
+    tabstop        = tab,
+    shiftwidth     = if shift == 0 stops/new(tab, hard.as-span()).at(0).width else shift.max(1).min(9999),
+    soft           = value/number(get("softtabstop"), fallback).max(-1).min(9999),
+    hard-stops     = hard,
+    soft-stops     = soft,
+    shift-tabs     = shift == 0,
+    explicit-soft  = (not get("softtabstop") is :null) or soft.len > 0,
+    expandtab      = value/yes(get("expandtab"), s.expandtab),
+    autoindent     = value/yes(get("autoindent"), s.autoindent),
+    smarttab       = value/yes(get("smarttab"), false),
+    copyindent     = value/yes(get("copyindent"), false),
+    preserveindent = value/yes(get("preserveindent"), false),
+    shiftround     = value/yes(get("shiftround"), false)
+  }
+}
+
+ns for indentation {
+  fn destroy(*self) {
+    self.hard-stops.inner-buffer().free-in(heap)
+    self.soft-stops.inner-buffer().free-in(heap)
+    self.* = .0
+  }
+
+  fn tabs(*self): stops { stops/new(self.tabstop, self.hard-stops.as-span()) }
+
+  fn shifts(*self): stops {
+    if self.shift-tabs self.tabs() else stops/fixed(self.shiftwidth)
+  }
+
+  fn editing(*self, leading: bool): ?stops {
+    if self.smarttab and leading return :some stops/fixed(self.shiftwidth)
+    if self.soft == 0 and self.soft-stops.len == 0 return :none
+    :some stops/new(if self.soft < 0 self.shiftwidth else self.soft, self.soft-stops.as-span())
+  }
+
+  fn whitespace(*self, from: size, to: size): string {
+    if self.expandtab return spaces(to - from)
+    let tabs = self.tabs()
+    let at = from
+    let out = string-builder/new()
+    while tabs.next(at) <= to {
+      out.write("\t")
+      at = tabs.next(at)
+    }
+    out.write(spaces(to - at))
+    out.build()
+  }
+
+  fn shifted(*self, width: size, count: size, right: bool): size {
+    let stops = self.shifts()
+    let levels = count.max(1).min(65535)
+    let start = width
+    if self.shiftround {
+      start = stops.floor(width)
+      if (not right) and start < width { levels = levels - 1 }
+    }
+    stops.shift(start, if right levels else 0 - levels)
   }
 }
 
 ns for app {
   fn indent-options(*self): *indentation { self.active().indentation.& }
 
-  fn soft-step(*self, at: size): size {
-    let t = self.text()
+  fn edit-tab(*self, backspace: bool) {
     let s = self.indent-options()
-    if s.smarttab and at <= first-text(t, t.row(at)) return s.shiftwidth
-    if s.soft < 0 s.shiftwidth else if s.soft == 0 s.tabstop else s.soft
-  }
-
-  fn tab-text(*self, at: size): string {
-    let s = self.indent-options()
-    if not s.expandtab return "\t"
     let t = self.text()
-    let row = t.row(at)
-    let step = self.soft-step(at)
-    let col = unicode/column(t.line(row), at - t.start(row), s.tabstop)
-    spaces(step - col % step)
-  }
-
-  fn backspace-at(*self, at: size): size {
-    let t = self.text()
-    let row = t.row(at)
-    let s = self.indent-options()
-    if s.soft == 0 or at == t.start(row) or at > first-text(t, row) return prev-byte(t, at)
-    let col = unicode/column(t.line(row), at - t.start(row), s.tabstop)
-    let step = self.soft-step(at)
-    t.start(row) + unicode/at-column(t.line(row), ((col - 1) / step) * step, s.tabstop)
+    let at = self.view().cursor
+    let base = t.start(t.row(at))
+    let prefix = t.slice(base, at)
+    let text = prefix.drop-right-while(fn c. c == ' ' or c == '\t')
+    let editing = s.editing(text.is-empty())
+    if backspace and (text.len() == prefix.len() or editing.is-none() or (text.non-empty() and not s.explicit-soft)) {
+      let start = prev-byte(t, at)
+      if self.edit(start, at, "") self.moved(start)
+      return
+    }
+    let hard = s.tabs()
+    let soft = editing ? hard
+    let column = unicode/column(prefix, prefix.len(), hard)
+    let keep = prefix.len()
+    let start = column
+    let target = soft.next(column)
+    if backspace or ((not s.expandtab) and editing.is-some()) {
+      keep = text.len()
+      start = unicode/column(text, keep, hard)
+    }
+    if backspace {
+      target = soft.floor((column - 1).max(0)).max(start)
+      while keep < prefix.len() {
+        let next = if prefix.[keep] == '\t' hard.next(start) else start + 1
+        if next > target break
+        start = next
+        keep = keep + 1
+      }
+    }
+    let inserted = s.whitespace(start, target)
+    if self.edit(base + keep, at, inserted) self.moved(base + keep + inserted.len())
+    self.active().generated-indent = :none
   }
 }

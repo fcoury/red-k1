@@ -148,7 +148,17 @@ fn viewport(a: *app, request: size): json {
   let layout = editor/measure(a, a.focus)
   let rows: list[json] = []
   let key = string-builder/new()
-  let tabs = b.indentation.tabstop
+  let tabs = b.indentation.tabs()
+  let shifts = b.indentation.shifts()
+  let indentation = std/json/to-value(.{ shift_width = shifts.at(0).width, tab_width = tabs.at(0).width })
+  // Lua treats an empty table as truthy. Omit optional arrays when the
+  // interval is constant so the plugin can use its fixed-width fallback.
+  if shifts.boundaries.len() > 1 {
+    indentation = value/with-field(indentation, "shift_stops", std/json/to-value(shifts.boundaries))
+  }
+  if tabs.boundaries.len() > 1 {
+    indentation = value/with-field(indentation, "tab_stops", std/json/to-value(tabs.boundaries))
+  }
   for segment in layout.lines {
     let line = segment.row
     let first = t.start(line)
@@ -186,7 +196,7 @@ fn viewport(a: *app, request: size): json {
     vleft           = v.left,
     skipcol         = v.skip,
     indentation_key = key.build(),
-    indentation     = .{ shift_width = b.indentation.shiftwidth, tab_width = tabs },
+    indentation,
     cursor          = .{
       x             = pos.scalar,
       y             = pos.row,

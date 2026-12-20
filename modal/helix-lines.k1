@@ -19,13 +19,13 @@ ns for app {
     let t = self.text()
     let rows = hx-selected-lines(t, s)
     let unit = self.hx-unit()
-    let tabs = self.indent-options().tabstop
+    let tabs = self.indent-options().tabs()
     if right and count > disk/LIMIT / rows.len().max(1) / unit.len().max(1) {
       self.warn("Indentation too large")
       return
     }
     let prefix = if right repeated(unit, count) else ""
-    let limit = count * (if (unit == "\t") tabs else unit.len())
+    let limit = count * (if (unit == "\t") tabs.at(0).width else unit.len())
     for row in rows {
       let start = t.start(row)
       if right {
@@ -36,7 +36,7 @@ ns for app {
         while pos < t.end(row) and column < limit {
           let b = t.byte-at(pos)
           if b != 9 and b != 32 break
-          column = column + (if b == 9 tabs - column % tabs else 1)
+          column = column + (if b == 9 tabs.next(column) - column else 1)
           pos = pos + 1
         }
         plan.add(start, pos, "")
@@ -139,7 +139,7 @@ ns for app {
   fn hx-align(*self) {
     let t = self.text()
     let s = self.hx-set()
-    let tabs = self.indent-options().tabstop
+    let tabs = self.indent-options().tabs()
     let columns: list[size] = []
     let positions: list[{ index: size, column: size }] = []
     let previous: size = -1

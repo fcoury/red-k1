@@ -191,6 +191,22 @@ class WorkspaceTest(unittest.TestCase):
         e.quit(":wq\r")
         self.assertEqual(source.read_bytes(), "bar 👋 bar\r\n".encode())
 
+    def test_variable_tab_cursor_and_mouse_share_the_same_columns(self):
+        target = self.root / "a.txt"
+        target.write_text("\t雪\tend\n\tAB\tghi\n")
+        e = self.start("-c", "vartabstop=[3,5,2]", "a.txt")
+        e.send("3l")
+        e.sees("1:9")
+        self.assertEqual(e.cursor, (13, 2))
+        e.send("j")
+        e.sees("2:9")
+        e.send("\x1b[<0;8;2M\x1b[<0;8;2m")
+        e.sees("1:4")
+        e.send("i!")
+        e.send("\x1b")
+        e.quit(":wq\r")
+        self.assertEqual(target.read_text(), "\t!雪\tend\n\tAB\tghi\n")
+
     def test_shiftwidth_alone_keeps_default_insert_tab_width(self):
         e = self.start("-c", "languages.rust.shiftwidth=2", "src/main.rs")
         e.send("i\t")

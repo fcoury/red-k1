@@ -119,12 +119,17 @@ def replay(root, case, binary, reference, size, pause):
     }
     cmd = [binary, str(path)]
     log = None
+    options = case.get("config", "")
+    if options and not reference:
+        config = root / "config/red-k1"
+        config.mkdir(parents=True)
+        (config / "config.toml").write_text(options + "\n" + CONFIG, encoding="utf-8")
     if reference:
         log = root / "red.log"
         config = root / "config/red"
         config.mkdir(parents=True)
         (config / "config.toml").write_text(
-            f"log_file = {json.dumps(str(log))}\n" + CONFIG, encoding="utf-8"
+            f"log_file = {json.dumps(str(log))}\n{options}\n" + CONFIG, encoding="utf-8"
         )
         env["RED_PERF"] = "trace"
         cmd = [binary, "--root", str(root), str(path)]
@@ -178,7 +183,8 @@ def main():
     binary = str(Path(found).resolve())
     suite = json.loads(CASES.read_text(encoding="utf-8"))
     indent = json.loads(CASES.with_name("indent-pty.json").read_text(encoding="utf-8"))
-    inputs = suite["cases"] + indent
+    tabs = json.loads(CASES.with_name("tabs-pty.json").read_text(encoding="utf-8"))
+    inputs = suite["cases"] + indent + tabs
     cases = {case["id"]: case for case in inputs}
     if len(cases) != len(inputs):
         raise ValueError("Duplicate terminal scenario name")
