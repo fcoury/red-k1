@@ -12,6 +12,9 @@ fn send-input(s: *stream, seq: *size, event: terminal/event) {
       if key == "<C-\\>" or key == "<C-z>" s.send("{\"type\":\"detach\"}")
       else if encode-key(key) is :some data send-event(s, seq, data)
     },
+    :repeat key -> {
+      if encode-key(key) is :some data send-event(s, seq, "${data.drop-right(1)},\"key_kind\":\"repeat\"}")
+    },
     :mouse m -> send-event(s, seq, encode-mouse(m)),
     :focus focused -> s.send("{\"type\":\"focus\",\"focused\":$focused}"),
     :paste text -> {
@@ -104,7 +107,11 @@ fn attached(s: *stream, token: string): result[empty, string] {
     let n = terminal/os/read(input.data-ptr(), 8192, 0)
     if n < 0 return :ok
     if n > 0 { decoder.feed(string/wrap-raw(input.data-ptr(), n.as-size())); escape = time/read-cpu-counter() }
-    while decoder.take(time/elapsed-ms(escape) >= 25) is :some event { send-input(s, seq.&, event) }
+    terminal/update-protocol(d.&, "")
+    while decoder.take(time/elapsed-ms(escape) >= 25) is :some event {
+      if event is :protocol answer terminal/update-protocol(d.&, answer)
+      else send-input(s, seq.&, event)
+    }
     if s.output.view().is-empty() os/idle(s.fd, 0, -1, if decoder.escape-wait() 10 else 80)
   }
 }

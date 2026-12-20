@@ -27,6 +27,7 @@ desktop:
 
 .PHONY: verify sanitize bench
 verify: build
+	python3 tests/key_protocol.py
 	./tools/k1 test .
 	./tools/k1 test . --optimize
 	python3 tests/replay.py --k1 bin/red-k1

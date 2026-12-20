@@ -1,7 +1,7 @@
 ns terminal
 
 type mouse = { button: size, x: size, y: size, release: bool }
-type event = either { key(string), paste(string), mouse(mouse), focus(bool), ignore, problem(string) }
+type event = either { key(string), repeat(string), release(string), protocol(string), paste(string), mouse(mouse), focus(bool), ignore, problem(string) }
 type decoder = {
   bytes: list[u8], head: size, pasting: bool, scanned: size,
   discard: bool, string-control: bool
@@ -53,18 +53,23 @@ fn number(s: string, default: size): size {
 }
 
 fn csi(args: string, last: char): event {
-  if args.starts-with("?") or args.starts-with(">") return :ignore
+  if args.starts-with("?") {
+    if last == 'u' return :protocol "kitty"
+    if last == 'c' return :protocol "device"
+    return :ignore
+  }
+  if args.starts-with(">") return :ignore
   let mouse-event = args.starts-with("<")
   let parts = (if mouse-event args.drop(1) else args).split(";").to-list()
   let first = if parts.len > 0 number(parts.[0].split-once(":").before, 1) else 1
   let second = if parts.len > 1 parts.[1] else ""
   let flags = second.split-once(":")
-  if number(flags.after ? "", 1) == 3 return :ignore
+  let kind = number(flags.after ? "", 1)
   let mod = (number(flags.before, 1) - 1).max(0)
   if mouse-event and parts.len == 3 and (last == 'M' or last == 'm') {
     return :mouse .{ button = first, x = mod, y = (number(parts.[2], 1) - 1).max(0), release = last == 'm' }
   }
-  if last == 'u' return encoded-key(first, mod)
+  if last == 'u' return lifecycle(encoded-key(first, mod), kind)
   if last == '~' and first == 27 and parts.len >= 3 return encoded-key(number(parts.[2], -1), mod)
   if last == 'I' return :focus true
   if last == 'O' return :focus false
@@ -80,7 +85,7 @@ fn csi(args: string, last: char): event {
     },
     _ -> ""
   }
-  if name.is-empty() :ignore else :key modified(name, true, mod)
+  if name.is-empty() :ignore else lifecycle(:key modified(name, true, mod), kind)
 }
 
 ns for decoder {

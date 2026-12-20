@@ -1,0 +1,108 @@
+ns terminal
+
+// Negotiate without holding up the first frame or competing for stdin.
+fn protocol(d: *device, selection: string) {
+  if d.protocol == selection return
+  if d.protocol == "kitty" { let _ = emit("${esc}[<1u") }
+  if d.protocol == "xterm" { let _ = emit("${esc}[>4m") }
+  if selection == "kitty" { let _ = emit("${esc}[>1u") }
+  if selection == "xterm" { let _ = emit("${esc}[>4;2m") }
+  d.protocol = selection
+}
+
+fn negotiate(d: *device, requested: string) {
+  if requested == "legacy" or requested == "kitty" or requested == "xterm" {
+    d.automatic = false
+    protocol(d, requested)
+    return
+  }
+  let term = std/sys/env("TERM") ? ""
+  d.automatic = term.non-empty() and term != "dumb"
+  d.probed = std/time/read-cpu-counter()
+  if d.automatic { let _ = emit("${esc}[?u${esc}[c") }
+}
+
+fn update-protocol(d: *device, answer: string) {
+  if not d.automatic return
+  if answer == "kitty" {
+    protocol(d, "kitty")
+    d.automatic = false
+  } else if answer == "device" or std/time/elapsed-ms(d.probed) >= 180 {
+    let term = std/sys/env("TERM") ? ""
+    let xterm = term.starts-with("xterm") or term.starts-with("tmux") or term.starts-with("screen")
+    protocol(d, if xterm "xterm" else "legacy")
+    d.automatic = false
+  }
+}
+
+fn lifecycle(key: event, kind: size): event {
+  if key is :key name {
+    if kind == 2 return :repeat name
+    if kind == 3 return :release name
+  }
+  key
+}
+
+fn describe(key: string, kind: string): string {
+  let mods: list[string] = []
+  if key.starts-with("<C-") { mods.append("CONTROL") }
+  if key.starts-with("<A-") or key.starts-with("<C-A-") { mods.append("ALT") }
+  if key.starts-with("<S-") or key.contains-string("-S-") { mods.append("SHIFT") }
+  let label = if key == "<C-j>" { "Ctrl+J" } else if key.ends-with("Enter>") "Enter"
+              else if key.ends-with("Tab>") "Tab" else "other key (hidden)"
+  let flags = if mods.len == 0 "0x0" else string/join(mods, " | ")
+  "code=$label modifiers=KeyModifiers($flags) kind=$kind\r\n"
+}
+
+fn keys(args: span[string]): i32 {
+  let requested = "auto"
+  let limit: size = 0
+  let i: size = 2
+  while i < args.len() {
+    if i + 1 >= args.len() return 2
+    if args.[i] == "--protocol" { requested = args.[i + 1] }
+    else if args.[i] == "--count" { limit = number(args.[i + 1], -1) }
+    else return 2
+    i = i + 2
+  }
+  if requested != "auto" and requested != "legacy" and requested != "kitty" and requested != "xterm" return 2
+  if limit < 0 return 2
+  let d = device.0
+  if not init(d.&) return 2
+  defer close(d.&)
+  if not enter-with(d.&, requested, false) return 1
+  let input = decoder.0
+  defer input.destroy()
+  let buf: array[u8, 1024] = .0
+  let count: size = 0
+  let ready = false
+  let mark = mem/current-arena().mark()
+  while limit == 0 or count < limit {
+    mem/current-arena().pop-to-mark(mark)
+    if os/take-signal() == 1 break
+    update-protocol(d.&, "")
+    if (not ready) and not d.automatic {
+      let _ = emit("red-k1 keys · ${d.protocol} · Esc or Ctrl-C exits. Text is not recorded.\r\n")
+      ready = true
+    }
+    let n = os/read(buf.data-ptr(), 1024, if input.escape-wait() 25 else 50)
+    if n < 0 break
+    if n > 0 input.feed(string/wrap-raw(buf.data-ptr(), n.as-size()))
+    while input.take(n == 0) is :some e {
+      let line = if e is {
+        :protocol name -> { update-protocol(d.&, name); continue },
+        :key name -> {
+          if name == "<Esc>" or name == "<C-c>" return 0
+          describe(name, "Press")
+        },
+        :repeat name -> describe(name, "Repeat"),
+        :release name -> describe(name, "Release"),
+        _ -> { continue }
+      }
+      if not emit(line) return 1
+      count = count + 1
+      if limit > 0 and count >= limit break
+    }
+  }
+  0
+}

@@ -11,7 +11,7 @@ ns(lib("rk")) os {
   fn(extern("rk_input")) read(data: ptr, capacity: size, timeout-ms: i32): i32
 }
 
-type device = { tty: libuv/tty, active: bool, cols: size, rows: size }
+type device = { tty: libuv/tty, active: bool, alternate: bool, automatic: bool, protocol: string, probed: u64, cols: size, rows: size }
 
 fn emit(text: string): bool {
   fd/write-all(.{ raw = 1 }, text.span-bytes()).is-ok()
@@ -36,16 +36,22 @@ fn init(d: *device): bool {
   true
 }
 
-fn enter(d: *device): bool {
+fn enter(d: *device): bool { enter-with(d, "auto", true) }
+
+fn enter-with(d: *device, requested: string, alternate: bool): bool {
   if libuv/tty_set_mode(d.tty.&.as(), :UV_TTY_MODE_IO) != 0 return false
   d.active = true
   let _ = measure(d)
+  negotiate(d, requested)
+  d.alternate = alternate
+  if not alternate return true
   emit("${esc}[?1049h${esc}[?7l${esc}[?2004h${esc}[?1004h${esc}[?1002h${esc}[?1006h")
 }
 
 fn leave(d: *device) {
   if not d.active return
-  let _ = emit("${esc}[0m${esc}[0 q${esc}[?25h${esc}[?1006l${esc}[?1002l${esc}[?1004l${esc}[?2004l${esc}[?7h${esc}[?1049l")
+  protocol(d, "legacy")
+  if d.alternate { let _ = emit("${esc}[0m${esc}[0 q${esc}[?25h${esc}[?1006l${esc}[?1002l${esc}[?1004l${esc}[?2004l${esc}[?7h${esc}[?1049l") }
   let _ = libuv/tty_set_mode(d.tty.&.as(), :UV_TTY_MODE_NORMAL)
   let _ = libuv/tty_reset_mode()
   d.active = false
