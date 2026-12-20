@@ -15,6 +15,7 @@ type event = either {
 }
 
 type decoder = {
+  memory: lifetime/region,
   bytes: list[u8],
   head: size,
   pasting: bool,
@@ -110,12 +111,12 @@ fn csi(args: string, last: char): event {
 }
 
 ns for decoder {
-  fn destroy(*self) { self.bytes.inner-buffer().free-in(heap); self.* = .0 }
+  fn destroy(*self) { self.memory.release(); self.* = .0 }
 
   fn feed(*self, chunk: string) {
     let n = self.bytes.len - self.head
     if n == 0 and self.bytes.cap() > 65536 {
-      self.bytes.inner-buffer().free-in(heap)
+      self.memory.release()
       self.bytes = .0
     } else if n > 0 and self.head > 0 {
       let p = self.bytes.data-ptr()
@@ -123,7 +124,10 @@ ns for decoder {
     }
     self.bytes.len = n
     self.head = 0
-    self.bytes.append-span-in(heap, chunk.span-bytes())
+    if chunk.non-empty() {
+      self.memory.reserve(self.bytes.&, n + chunk.len())
+      self.bytes.append-span-in(self.memory.space(), chunk.span-bytes())
+    }
   }
 
   fn escape-wait(*self): bool {

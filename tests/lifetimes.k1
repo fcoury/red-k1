@@ -225,3 +225,35 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) bounded-pipes-and-decoder() {
+    let before = lifetime/census/live
+    let q = child/queue.0
+    let d = terminal/decoder.0
+    let large = string-builder/new()
+    for 0.until(10000) { large.write("example ") }
+    let data = large.build()
+    assert(q.append(data))
+    q.consume(data.len())
+    d.feed(data)
+    d.head = data.len()
+    for i in 0.until(1000) {
+      assert(q.append("a\nb\n"))
+      assert-equals(q.take-line("\n").!, "a")
+      assert(q.append("c\n"))
+      assert-equals(q.take-line("\n").!, "b")
+      assert-equals(q.take-line("\n").!, "c")
+      d.feed("a")
+      assert(d.take(false) is :some :key "a")
+      if i % 10 == 0 {
+        assert(q.storage.reserved() <= 65536)
+        assert(d.memory.reserved() <= 65536)
+        assert-equals(lifetime/census/live, before + 2)
+      }
+    }
+    d.destroy()
+    q.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+}

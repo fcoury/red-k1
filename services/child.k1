@@ -10,7 +10,7 @@ ns(lib("rk")) os {
   fn(extern("rk_stop_group")) stop(pid: i32, force: i32)
 }
 
-type queue = { data: list[u8], head: size }
+type queue = { storage: lifetime/region, data: list[u8], head: size }
 let LIMIT: size = 32 * 1024 * 1024
 
 ns for queue {
@@ -20,15 +20,22 @@ ns for queue {
   fn append(*self, data: string): bool {
     let remain = self.data.len - self.head
     if remain + data.len() > LIMIT return false
-    if self.head > 0 and (remain == 0 or self.head > self.data.len / 2) {
+    if remain == 0 and self.data.cap() > 65536 and data.len() < self.data.cap() / 4 {
+      self.destroy()
+    } else if self.head > 0 and (remain == 0 or self.head > self.data.len / 2 or
+                               self.data.len + data.len() > self.data.cap()) {
       if remain > 0 mem/move(self.data.data-ptr(), self.data.data-ptr().add-bytes(self.head), remain)
       self.data.len = remain
       self.head = 0
     }
-    self.data.append-span-in(heap, data.span-bytes())
+    if data.non-empty() {
+      self.storage.reserve(self.data.&, self.data.len + data.len())
+      self.data.append-span-in(self.storage.space(), data.span-bytes())
+    }
     true
   }
 
+  // The next append may compact the queue or replace its entire region.
   fn take-line(*self, separator: string): ?string {
     let v = self.view()
     let n = v.index-of-string(separator).try
@@ -36,7 +43,7 @@ ns for queue {
     :some v.take(n)
   }
 
-  fn destroy(*self) { self.data.inner-buffer().free-in(heap); self.* = .0 }
+  fn destroy(*self) { self.storage.release(); self.* = .0 }
 }
 
 type process = {
@@ -44,6 +51,7 @@ type process = {
   fds: array[i32, 3],
   outgoing: queue,
   incoming: queue,
+  error-storage: lifetime/region,
   errors: list[u8],
   ended: bool,
   status: i32,
@@ -91,7 +99,7 @@ ns for process {
     }
     self.outgoing.destroy()
     self.incoming.destroy()
-    self.errors.inner-buffer().free-in(heap)
+    self.error-storage.release()
     self.* = .0
   }
 
@@ -132,7 +140,11 @@ ns for process {
         } else {
           let limit = self.error-limit.max(8192)
           if self.error-limit > 0 and self.errors.len + chunk.len() > limit { self.failed = true; break }
-          self.errors.append-span-in(heap, chunk.take(limit - self.errors.len).span-bytes())
+          let data = chunk.take(limit - self.errors.len)
+          if data.non-empty() {
+            self.error-storage.reserve(self.errors.&, self.errors.len + data.len())
+            self.errors.append-span-in(self.error-storage.space(), data.span-bytes())
+          }
         }
       }
     }
