@@ -23,7 +23,10 @@ ns for app {
       return
     }
     if pending == "g" {
-      if key == "g" self.moved(t.start(0))
+      if key == "g" self.jump(t.start(0))
+      else if key == "v" self.restore-visual()
+      else if key == "e" or key == "E" self.moved(prior-end(t, w.cursor, key == "E", count))
+      else if key == "0" or key == "^" or key == "\$" or key == "j" or key == "k" self.screen-key(key, count)
       else if key == "d" self.request-language(:definition, "")
       else if key == "W" { self.options.wrap = not self.options.wrap }
       else if key == "+" or key == "-" self.command(if (key == "+") "undonext" else "undoprev")
@@ -121,7 +124,10 @@ ns for app {
       "^" -> self.moved(first-text(t, row)),
       "w" or "W" or "e" or "E" or "b" or "B" or "<C-Right>" or "<C-Left>" -> self.moved(self.word(key, count)),
       "g" -> { self.pending = "g"; return },
-      "G" -> self.moved(first-text(t, if self.count == 0 t.rows() - 1 else (count - 1).min(t.rows() - 1))),
+      "G" -> self.jump(self.at-row(if self.count == 0 t.rows() - 1 else (count - 1).min(t.rows() - 1))),
+      "H" or "M" or "L" -> self.viewport-key(key, count),
+      "<C-a>" or "<C-x>" -> self.adjust-number(if key == "<C-a>" count else 0 - count),
+      "<C-o>" or "<Tab>" or "<C-i>" -> self.traverse(key != "<C-o>", count),
       "<PageDown>" or "<C-f>" -> self.vertical((w.area.height - 2).max(1) * count),
       "<PageUp>" or "<C-b>" -> self.vertical(0 - (w.area.height - 2).max(1) * count),
       "<C-d>" -> self.vertical((w.area.height / 2).max(1) * count),
@@ -189,6 +195,7 @@ ns for app {
     }
     if self.snippet-input(key, false) return
     if self.remap(key) return
+    if self.multi-key(key) return
     if self.hx.enabled and self.hx-key(key) return
     if self.mode is {
       :insert -> self.insert-key(key),
@@ -214,7 +221,7 @@ ns for app {
           if (self.mode is :picker) self.filter-picker()
         }
       },
-      :insert -> { if self.hx.enabled self.hx-edit("type", text) else self.type-text(text) },
+      :insert -> { if self.hx.enabled or self.multi.id != 0 self.hx-edit("type", text) else self.type-text(text) },
       :select-query -> { self.prompt-edit(self.prompt-at, self.prompt-at, text); self.hx-query("") },
       :agent -> {
         if self.assist.stage is :compose { self.prompt-edit(self.prompt-at, self.prompt-at, text) }

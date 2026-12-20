@@ -8,7 +8,7 @@ Run `make verify` to build the optimized terminal binary and run both K1 test co
 |---|---|
 | [Keyboard protocols](../tests/key_protocol.py) | 22 Red cases for legacy input, Kitty and xterm negotiation, fragmented CSI and OSC, repeats and releases |
 | [Fourteen terminal replays](../tests/red-k1-pty.json) | Real key bytes, process exit, exact saved content and restored terminal modes for Red 0.16.3 and red-k1 |
-| [Per-key reference states](../tests/reference.json) | 51 sequences and 330 checkpoints for text, dirty flag, mode, grapheme cursor, windows and selection. Three CRLF states have an explicit, byte-checked exception. |
+| [Per-key reference states](../tests/reference.json) | 138 sequences and 734 checkpoints for text, dirty flag, mode, grapheme cursor, windows and selection. The [nine differences](../tests/differences.json) are checked field by field. |
 | [Helix reference](../tests/select-change.json) | Red's 17-step change of two matches, buffer switch, undo and redo, including directed selection ranges |
 | [Randomized edits](../tests/text.k1) and [input](../tests/invariants.k1) | 4,000 replacements against flat text and two deterministic runs of mixed keys, Unicode, splits and resizes |
 | [Process tests](../tests/) | Crash recovery, storage permissions, stale edits, LSP, providers, plugins, project navigation, Git and live sessions |

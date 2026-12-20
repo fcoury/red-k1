@@ -42,6 +42,8 @@ make verify
 | Find and replace | **/**, **?**, **n**, **N**, `:%s/pattern/replacement/gc` |
 | Edit history | **u**, **Ctrl-R**, **g-**, **g+** |
 | Select, copy, paste | **v**, **V**, **Ctrl-V**, **y**, **p**, `"+y` for the system clipboard |
+| Select more occurrences | **Ctrl-N**, then **c** to edit or **d** to delete |
+| Jump back or forward | **Ctrl-O**, **Tab** |
 | Comment or change a function | **gcc**, **cif**, **daf** in supported syntax trees |
 | Inspect Git changes | **Space G**, **Ctrl-D** to view a diff, `:GitDiff` |
 | Switch between Red Dark and Red Light | **Space t** |

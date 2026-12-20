@@ -1,0 +1,88 @@
+ns editor
+
+type multi = { id: size, word: string, whole: bool }
+
+ns for app {
+  fn clear-multi(*self) {
+    if self.multi.id == 0 return
+    if self.lookup(self.multi.id) is :some b b.selected.destroy()
+    owned/free(self.multi.word)
+    self.multi = .0
+  }
+
+  fn next-occurrence(*self) {
+    let b = self.active()
+    let t = self.text()
+    let s = b.selected.&
+    let at = self.view().cursor
+    if self.multi.id != b.data.id or self.multi.word.is-empty() {
+      self.clear-multi()
+      let visual = self.mode is :visual
+      let r = if visual self.selection() else between(word-start(t, at, false), word-stop(t, at, false))
+      if r.to <= r.from or t.row(r.from) != t.row(r.to) or r.to - r.from > 4096 return
+      self.multi.id = b.data.id
+      self.multi.whole = not visual
+      self.multi.word = owned/copy(t.slice(r.from, r.to))
+      s.set([.{ anchor = r.from, head = r.to }], 0)
+      self.normal()
+      self.hx-cursor()
+      if not visual return
+    }
+    if s.ranges.len >= 10000 { self.warn("Too many selections"); return }
+    let term = self.multi.word
+    let source = t.contents()
+    let from = s.active().hi()
+    let i = from
+    let wrapped = false
+    loop {
+      if source.drop(i).index-of-string(term) is :some rel {
+        let start = i + rel
+        if wrapped and start >= from break
+        i = start + term.len()
+        if self.multi.whole and (word-start(t, start, false) != start or word-stop(t, start, false) != i) continue
+        let duplicate = false
+        for r in s.ranges { if r.lo() < i and r.hi() > start { duplicate = true; break } }
+        if duplicate continue
+        let out: list[doc/directed] = []
+        let insert: size = 0
+        for r in s.ranges { if r.lo() < start { out.append(r); insert = insert + 1 } }
+        out.append(.{ anchor = start, head = i })
+        for r in s.ranges { if r.lo() >= start out.append(r) }
+        s.set(out.as-span(), insert)
+        self.hx-cursor()
+        return
+      } else if not wrapped { wrapped = true; i = 0 }
+      else break
+    }
+    self.say("All matches selected")
+  }
+
+  fn multi-key(*self, key: string): bool {
+    if self.hx.enabled return false
+    if key == "<C-n>" and (self.mode is :visual or self.mode is :normal) {
+      self.next-occurrence()
+      return true
+    }
+    if (key == "<C-Up>" or key == "<C-Down>") and (self.mode is :normal) {
+      self.multi.id = self.active().data.id
+      let _ = self.hx-key(if (key == "<C-Down>") "C" else "<A-C>")
+      return true
+    }
+    if self.multi.id == 0 return false
+    if self.view().buffer-id != self.multi.id { self.clear-multi(); return false }
+    if self.mode is :insert {
+      self.hx-insert-key(key)
+      if (self.mode is :normal) self.clamp(false)
+      return true
+    }
+    if (self.mode is :normal) and
+       (key == "c" or key == "d" or key == "i" or key == "a" or key == "u" or key == "U" or
+        key == "<C-r>" or key == "y" or key == "p" or key == "P" or key == "~") {
+      let handled = self.hx-key(key)
+      if (self.mode is :normal) self.clamp(false)
+      return handled
+    }
+    self.clear-multi()
+    false
+  }
+}

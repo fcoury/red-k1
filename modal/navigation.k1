@@ -1,0 +1,162 @@
+ns editor
+
+type place = { id: size, byte: size }
+type jumps = { path: array[place, 32], len: size, index: size }
+type visual-area = { mode, anchor: size, cursor: size }
+
+ns for jumps {
+  fn push(*self, pos: place) {
+    if self.len > 0 and self.path.[self.index].id == pos.id and self.path.[self.index].byte == pos.byte return
+    if self.len > 0 { self.len = self.index + 1 }
+    if self.len == 32 {
+      for i in 0.until(31) { self.path.[i] = self.path.[i + 1] }
+      self.len = 31
+    }
+    self.path.[self.len] = pos
+    self.index = self.len
+    self.len = self.len + 1
+  }
+}
+
+fn prior-end(t: *doc/text, at: size, big: bool, count: size): size {
+  let p = at
+  for 0.until(count) {
+    if class(t, p, big) != 0 { p = word-start(t, p, big) }
+    p = prev-byte(t, p)
+    while p > 0 and class(t, p, big) == 0 { p = prev-byte(t, p) }
+    if p == 0 break
+  }
+  p
+}
+
+fn sentence-start(t: *doc/text, pos: size): bool {
+  if pos == 0 return true
+  if t.byte-at(pos) <= 32 or t.byte-at(pos - 1) > 32 return false
+  let byte = pos
+  let lines: size = 0
+  while byte > 0 and t.byte-at(byte - 1) <= 32 {
+    if t.byte-at(byte - 1) == 10 { lines = lines + 1 }
+    byte = byte - 1
+  }
+  if lines > 1 return true
+  while byte > 0 {
+    let c = t.byte-at(byte - 1)
+    if c == 46 or c == 33 or c == 63 return true
+    if c != 41 and c != 93 and c != 39 and c != 34 return false
+    byte = byte - 1
+  }
+  false
+}
+
+fn sentence(t: *doc/text, pos: size, forward: bool, count: size): size {
+  let p = pos
+  let n = count
+  while n > 0 {
+    p = if forward p + 1 else p - 1
+    if p <= 0 return 0
+    if p >= t.len() return t.len()
+    if sentence-start(t, p) { n = n - 1 }
+  }
+  p
+}
+
+ns for app {
+  fn location-here(*self): place { .{ id = self.view().buffer-id, byte = self.view().cursor } }
+
+  fn jump(*self, byte: size) {
+    let before = self.location-here()
+    self.moved(byte)
+    let after = self.location-here()
+    if before.byte == after.byte return
+    self.view().jumps.push(before)
+    self.view().jumps.push(after)
+  }
+
+  fn traverse(*self, forward: bool, count: size) {
+    let j = self.view().jumps.&
+    if j.len == 0 return
+    let delta = if forward 1 else -1
+    for 0.until(count) {
+      loop {
+        let i = j.index + delta
+        if i < 0 or i >= j.len return
+        j.index = i
+        let place = j.path.[i]
+        if self.lookup(place.id) is :some b {
+          self.switch-to(b)
+          self.moved(place.byte)
+          break
+        }
+      }
+    }
+  }
+
+  fn keep-visual(*self) {
+    if not self.visual() return
+    self.active().last-area = :some .{
+      mode = self.mode, anchor = self.view().anchor, cursor = self.view().cursor
+    }
+  }
+
+  fn restore-visual(*self) {
+    require self.active().last-area is :some previous else { self.say("No previous selection"); return }
+    self.keep-visual()
+    self.mode = previous.mode
+    self.moved(previous.cursor)
+    self.view().anchor = previous.anchor.min(self.text().len())
+  }
+
+  fn viewport-key(*self, key: string, count: size) {
+    self.layout()
+    if self.view().area.height == 0 return
+    let layout = measure(self, self.focus)
+    let rows = layout.lines.len()
+    if rows == 0 return
+    let slot = if key is { "H" -> (count - 1).min(rows - 1), "L" -> (rows - count).max(0), _ -> rows / 2 }
+    self.jump(first-text(self.text(), layout.lines.[slot].row))
+  }
+
+  fn screen-key(*self, key: string, count: size) {
+    self.layout()
+    if self.view().area.height == 0 return
+    let m = measure(self, self.focus)
+    let t = self.text()
+    let current = m.lines.[m.cursor-line]
+    if key == "0" self.moved(current.start)
+    else if key == "^" {
+      let text = t.slice(current.start, current.end)
+      let start = text.take-while(fn c. c == ' ' or c == '\t')
+      self.moved(current.start + start.len())
+    } else if key == "\$" self.moved(prev-byte(t, current.end).max(current.start))
+    else {
+      let down = key == "j"
+      let ix = m.cursor-line + (if down count else 0 - count)
+      if ix >= 0 and ix < m.lines.len() {
+        let dest = m.lines.[ix]
+        let pos = unicode/at-column(t.line(dest.row), dest.column + m.cursor-column, self.indent-options().tabstop)
+        self.moved((t.start(dest.row) + pos).min(dest.end))
+      } else self.vertical(if down count else 0 - count)
+    }
+  }
+
+  fn adjust-number(*self, amount: size) {
+    let t = self.text()
+    let at = self.view().cursor
+    let row = t.row(at)
+    let end = t.end(row)
+    let n = at
+    while n < end and (t.byte-at(n) < 48 or t.byte-at(n) > 57) { n = n + 1 }
+    if n >= end { self.say("No number on this line"); return }
+    let start = n
+    while start > t.start(row) and t.byte-at(start - 1) >= 48 and t.byte-at(start - 1) <= 57 { start = start - 1 }
+    if start > t.start(row) and t.byte-at(start - 1) == 45 { start = start - 1 }
+    while n < end and t.byte-at(n) >= 48 and t.byte-at(n) <= 57 { n = n + 1 }
+    let old = t.slice(start, n)
+    if old.len() > 18 { self.warn("Integer too large"); return }
+    require i64/from-string(old) is :ok value else { return }
+    let next = "${value + amount}"
+    self.begin(:user)
+    if self.edit(start, n, next) self.moved(start + next.len() - 1)
+    let _ = self.commit()
+  }
+}

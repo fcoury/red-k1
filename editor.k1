@@ -4,12 +4,12 @@ ns editor
 
 type mode = either(u8) { normal, insert, visual, lines, block, command, search, picker, help, confirm, agent, select-query }
 type item = {
-  generation: size, indentation, selected: doc/selections, language: lsp/attachment, marks: array[?size, 26], syntax: syntax/state, data: doc/document, file: disk/backing, record: recovery/record,
+  last-area: ?visual-area, generation: size, indentation, selected: doc/selections, language: lsp/attachment, marks: array[?size, 26], syntax: syntax/state, data: doc/document, file: disk/backing, record: recovery/record,
   restored: string, conflict: bool, missing: bool, readonly: bool, cursor: size
 }
 type rect = { x: size, y: size, width: size, height: size }
 type window = {
-  buffer-id: size, alternate: size, cursor: size, anchor: size, preferred: size,
+  jumps, buffer-id: size, alternate: size, cursor: size, anchor: size, preferred: size,
   top: size, skip: size, left: size, area: rect
 }
 type pane = {
@@ -22,7 +22,7 @@ type settings = {
 type app = {
   buffers: list[*item], next-id: size,
   panes: list[pane], focus: size, last-focus: size,
-  palette: screen/palette, snippet: snippet/state, copilot, mapping, clip: clipboard/state, clock, hx: helix, assist: agent/request, git-job, tree: tree/state, workers: list[*plugins/worker], servers: list[*lsp/server], info: panel, config: std/json/json, chooser: picker/state, vim, mode, options: settings, cols: size, rows: size,
+  palette: screen/palette, snippet: snippet/state, copilot, mapping, clip: clipboard/state, clock, multi, hx: helix, assist: agent/request, git-job, tree: tree/state, workers: list[*plugins/worker], servers: list[*lsp/server], info: panel, config: std/json/json, chooser: picker/state, vim, mode, options: settings, cols: size, rows: size,
   msg: string, error: bool, prompt: string, prompt-at: size,
   confirm: confirmation, search: search-state, pattern: string, backward: bool, state-dir: string, root: string,
   pending: string, op: string, count: size, op-count: size,
@@ -63,6 +63,7 @@ fn destroy(a: *app) {
   a.snippet.close()
   a.copilot.close()
   a.clip.free()
+  owned/free(a.multi.word)
   a.hx.destroy()
   a.assist.stop()
   stop-git(a.git-job.&)
@@ -117,6 +118,7 @@ ns for app {
   }
 
   fn normal(*self) {
+    self.keep-visual()
     self.mode = :normal
     self.reset-keys()
     self.clamp(false)
@@ -146,6 +148,9 @@ ns for app {
   fn track(*self, id: size, d: doc/delta) {
     let b = self.lookup(id).!
     b.cursor = doc/map-anchor(b.cursor, d)
+    if b.last-area is :some area {
+      b.last-area = :some(area | .{ anchor = doc/map-anchor(area.anchor, d), cursor = doc/map-anchor(area.cursor, d) })
+    }
     if not self.hx.applying {
       for i in 0.until(b.selected.ranges.len) {
         let range = b.selected.ranges.[i].&
@@ -158,7 +163,12 @@ ns for app {
     }
     for i in 0.until(self.panes.len) {
       let p = self.panes.[i].&
-      if (not p.used) or p.first != 0 or p.view.buffer-id != id continue
+      if (not p.used) or p.first != 0 continue
+      let jumps = p.view.jumps.&
+      for j in 0.until(jumps.len) {
+        if jumps.path.[j].id == id { jumps.path.[j].byte = doc/map-anchor(jumps.path.[j].byte, d) }
+      }
+      if p.view.buffer-id != id continue
       let w = p.view.&
       w.cursor = doc/map-anchor(w.cursor, d)
       w.anchor = doc/map-anchor(w.anchor, d)
@@ -229,7 +239,9 @@ ns for app {
     let previous = w.buffer-id
     if previous == b.data.id return
     if self.lookup(previous) is :some old { old.cursor = w.cursor }
-    w.* = window.0 | .{ buffer-id = b.data.id, alternate = previous, cursor = b.cursor,
+    if previous > 0 self.keep-visual()
+    self.mode = :normal
+    w.* = window.0 | .{ jumps = w.jumps, buffer-id = b.data.id, alternate = previous, cursor = b.cursor,
                          preferred = -1, area = w.area }
     self.splash = false
     self.normal()

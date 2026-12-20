@@ -19,7 +19,8 @@ This preview targets [Rust Red at 9887f406](https://github.com/codersauce/red/tr
 
 ## Decisions that matter when switching
 
-- **Line endings.** Opening a line with `o` in a CRLF document preserves CRLF for the new line. Rust Red 0.16.3 writes LF there. The tests retain Red's original expectations and validate this difference explicitly.
+- **Line endings.** Opening a line with `o` or Enter in a CRLF document preserves CRLF for the new line. Rust Red 0.16.3 writes LF there. The tests retain Red's original expectations and validate this difference explicitly.
+- **Two key differences.** Escape clears a pending count. Ctrl-W in Insert mode deletes the preceding word. The pinned Red key configuration retained the count and inserted a literal `w` in the corresponding cases.
 - **Settings.** The parser accepts TOML and common Red configuration fields. Unsupported keys may have no effect. Named action mappings cover a subset of Red's catalog. Runtime settings such as a theme change apply to the current session.
 - **Privacy.** Ordinary yanks stay local by default. Set `clipboard.sync_on_yank = true` to opt in. Normal and Insert mode macros do not trigger assisted submissions. The displayed context may include unsaved text.
 - **Processes.** Configured language servers, provider CLIs and trusted native RPC plugins run with the user's permissions. Only choose executables and workspaces you trust. Native plugin processes are not sandboxed.
