@@ -4,20 +4,49 @@ ns plugins
 use std/json/json
 
 let FRAME_LIMIT: size = 8 * 1024 * 1024
-let methods: span[string] = [
-  "red/MessageShow", "red/DocumentSnapshot", "red/DocumentApply", "red/DocumentUndo",
-  "red/PickerOpen", "red/ConfigGet", "red/StatuslineSet", "red/StatuslineClear",
-  "red/StorageGet", "red/StorageSet", "red/StorageDelete",
-  "red/TextPanelCreate", "red/TextPanelSetContent", "red/TextPanelFocus", "red/TextPanelDispose"
+let METHODS: span[string] = [
+  "red/MessageShow",
+  "red/DocumentSnapshot",
+  "red/DocumentApply",
+  "red/DocumentUndo",
+  "red/PickerOpen",
+  "red/ConfigGet",
+  "red/StatuslineSet",
+  "red/StatuslineClear",
+  "red/StorageGet",
+  "red/StorageSet",
+  "red/StorageDelete",
+  "red/TextPanelCreate",
+  "red/TextPanelSetContent",
+  "red/TextPanelFocus",
+  "red/TextPanelDispose"
 ]
 
 type worker = {
-  path: string, name: string, rpc: bool, child: child/process,
-  ready: bool, failed: bool, serial: size, pending: size, from-id: size,
-  from-revision: size, started: u64, commands: list[string], events: list[string],
-  declared: list[string], launch: string, applied: size, target-id: size,
-  queued: string, queued-id: size, queued-revision: size,
-  statusline: string, panel-id: string, panel-title: string, panel-text: string
+  path: string,
+  name: string,
+  rpc: bool,
+  child: child/process,
+  ready: bool,
+  failed: bool,
+  serial: size,
+  pending: size,
+  from-id: size,
+  from-revision: size,
+  started: u64,
+  commands: list[string],
+  events: list[string],
+  declared: list[string],
+  launch: string,
+  applied: size,
+  target-id: size,
+  queued: string,
+  queued-id: size,
+  queued-revision: size,
+  statusline: string,
+  panel-id: string,
+  panel-title: string,
+  panel-text: string
 }
 
 fn permitted(name: string): bool {
@@ -112,7 +141,17 @@ ns for worker {
 
 fn environment(): span[string] {
   let env: list[string] = []
-  for k in ["PATH", "HOME", "USER", "TMPDIR", "LANG", "LC_ALL", "TERM", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]: span[string] {
+  for k in [
+    "PATH",
+    "HOME",
+    "USER",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME"
+  ]: span[string] {
     if std/sys/env(k) is :some s env.append("$k=$s")
   }
   env.as-span()
@@ -156,10 +195,22 @@ fn start(name: string, rpc: bool, launch: string): result[*worker, string] {
   if not permitted(id) return :err "Invalid plugin name"
   let job = child/spawn(args.as-span(), dir, :some environment()).try
   let w: *worker = heap.new(worker.0 | .{
-    child = job, path = owned/copy(path), name = owned/copy(id), rpc, launch = owned/copy(launch)
+    child  = job,
+    path   = owned/copy(path),
+    name   = owned/copy(id),
+    rpc,
+    launch = owned/copy(launch)
   })
   for name in declared { w.declared.append-in(heap, owned/copy(name)) }
-  let params = .{ protocol_versions = [1]: span[size], red_api_version = "0.23.0", plugin_id = id, host_methods = methods }
-  if not w.request("initialize", std/json/to-string(params)) { w.destroy(); return :err "Cannot initialize plugin" }
+  let params = .{
+    protocol_versions = [1]: span[size],
+    red_api_version   = "0.23.0",
+    plugin_id         = id,
+    host_methods      = METHODS
+  }
+  if not w.request("initialize", std/json/to-string(params)) {
+    w.destroy()
+    return :err "Cannot initialize plugin"
+  }
   :ok w
 }

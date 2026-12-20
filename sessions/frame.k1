@@ -3,6 +3,7 @@ use std/json/json
 
 type rgb = { r: size, g: size, b: size }
 
+// The v5 client expects the exact variant spelling when decoding RGB colors.
 type color = { Rgb: rgb }
 
 type style = { fg: color, bg: color, bold: bool, italic: bool }
@@ -15,12 +16,25 @@ fn rgb-value(f: *screen/frame, role: screen/role): color {
   let css = f.rgb(role)
   let start = css.split-once(";")
   let tail = start.after.!.split-once(";")
-  .{ Rgb = .{ r = terminal/number(start.before, 0), g = terminal/number(tail.before, 0),
-               b = terminal/number(tail.after.!, 0) } }
+  .{
+    Rgb = .{
+      r = terminal/number(start.before, 0),
+      g = terminal/number(tail.before, 0),
+      b = terminal/number(tail.after.!, 0)
+    }
+  }
 }
 
 fn styled(body: string, c: screen/cell, f: *screen/frame): run {
-  .{ text = body, style = .{ fg = rgb-value(f, c.fg), bg = rgb-value(f, c.bg), bold = c.bold, italic = false } }
+  .{
+    text  = body,
+    style = .{
+      fg     = rgb-value(f, c.fg),
+      bg     = rgb-value(f, c.bg),
+      bold   = c.bold,
+      italic = false
+    }
+  }
 }
 
 fn encode-line(f: *screen/frame, y: size): line {
@@ -58,7 +72,11 @@ fn delta(f: *screen/frame, cache: *screen/cache, revision: size): string {
   let pos: json = if f.hide :null else :array [:int x, :int y]
   std/json/to-string(.{
     revision, lines = lines.as-span(), cursor = [x, y]: span[size],
-    cursor_state = .{ position = pos, shape = if f.bar "steady_bar" else "steady_block", color = json:null }
+    cursor_state = .{
+      position = pos,
+      shape    = if f.bar "steady_bar" else "steady_block",
+      color    = json:null
+    }
   })
 }
 

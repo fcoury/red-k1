@@ -3,8 +3,15 @@ use std/time
 use std/json/json
 
 type owner = {
-  editor: *editor/app, listener, peer: stream, candidate: stream,
-  push-updates: bool, frame: screen/cache, revision: size, paste: child/queue, chunking: bool
+  editor: *editor/app,
+  listener,
+  peer: stream,
+  candidate: stream,
+  push-updates: bool,
+  frame: screen/cache,
+  revision: size,
+  paste: child/queue,
+  chunking: bool
 }
 
 fn error-message(text: string): string {
@@ -12,6 +19,7 @@ fn error-message(text: string): string {
 }
 
 ns for owner {
+  // Only transport and frame state belong to the connection. Jobs live with the editor.
   fn disconnect(*self) {
     self.peer.close()
     self.paste.destroy()
@@ -52,10 +60,11 @@ ns for owner {
     let msg = if initial {
       let cfg = value/field(a.config, "clipboard")
       let policy = std/json/to-string(.{
-        enabled = value/yes(value/field(cfg, "enabled"), true),
-        backend = value/str(value/field(cfg, "backend"), "auto"),
-        max_bytes = value/number(value/field(cfg, "max_bytes"), 65536).max(1).min(262144),
-        sync_on_yank = value/yes(value/field(cfg, "sync_on_yank"), false), sync_on_paste = false
+        enabled       = value/yes(value/field(cfg, "enabled"), true),
+        backend       = value/str(value/field(cfg, "backend"), "auto"),
+        max_bytes     = value/number(value/field(cfg, "max_bytes"), 65536).max(1).min(262144),
+        sync_on_yank  = value/yes(value/field(cfg, "sync_on_yank"), false),
+        sync_on_paste = false
       })
       "{\"type\":\"connected\",\"protocol_version\":$VERSION,\"clipboard\":$policy,\"render\":$d}"
     } else "{\"type\":\"render\",\"sequence\":$sequence,\"delta\":$d}"
@@ -80,8 +89,14 @@ ns for owner {
       return
     }
     if value/prop(msg, "type") == "stop_control" { self.stop(s); return }
-    if value/prop(msg, "type") != "connect" { s.end(error-message("Expected connect")); return }
-    if self.peer.fd > 0 { s.end(error-message("Another terminal is attached")); return }
+    if value/prop(msg, "type") != "connect" {
+      s.end(error-message("Expected connect"))
+      return
+    }
+    if self.peer.fd > 0 {
+      s.end(error-message("Another terminal is attached"))
+      return
+    }
     if not self.resize(msg) { s.end(error-message("Unsupported screen size")); return }
     self.push-updates = value/yes(value/field(msg, "push_updates"), false)
     self.peer = self.candidate
@@ -131,14 +146,22 @@ ns for owner {
         }
       },
       "resize" -> {
-        if not self.resize(msg) { s.end(error-message("Invalid dimensions")); self.disconnect(); return }
+        if not self.resize(msg) {
+          s.end(error-message("Invalid dimensions"))
+          self.disconnect()
+          return
+        }
       },
       "focus" -> self.editor.event(:focus value/yes(value/field(msg, "focused"), true)),
       "heartbeat" -> {},
       "clipboard_result" -> self.editor.say(value/prop(msg, "message").take(4096)),
       "detach" -> { s.end("{\"type\":\"detached\"}"); self.disconnect(); return },
       "stop" -> { self.stop(s); return },
-      _ -> { s.end(error-message("Unexpected session message")); self.disconnect(); return }
+      _ -> {
+        s.end(error-message("Unexpected session message"))
+        self.disconnect()
+        return
+      }
     }
     if self.editor.quit { s.end("{\"type\":\"stopped\"}"); return }
     if self.editor.suspend {
@@ -184,8 +207,12 @@ ns for owner {
     if peer.input.view().contains-string("\n") return
     let fd = if peer.fd == 0 -1i32 else peer.fd
     let other = if candidate.fd == 0 -1i32 else candidate.fd
-    os/idle(if other < 0 self.listener.fd else -1, fd, other,
-            if peer.output.view().non-empty() 2 else self.editor.wait-ms())
+    os/idle(
+      if other < 0 self.listener.fd else -1,
+      fd,
+      other,
+      if peer.output.view().non-empty() 2 else self.editor.wait-ms()
+    )
   }
 }
 
@@ -194,8 +221,17 @@ fn serve(a: *editor/app, l: listener): i32 {
   a.clip.remote = true
   let pid = "${disk/os/pid()}"
   if disk/os/checkpoint(file(l.dir, "pid").to-c(), pid.data-ptr(), pid.len()) < 0 return 1
-  let s: owner = .{ editor = a, listener = l, peer = .0, candidate = .0, frame = .0,
-                    push-updates = false, revision = 0, paste = .0, chunking = false }
+  let s: owner = .{
+    editor       = a,
+    listener     = l,
+    peer         = .0,
+    candidate    = .0,
+    frame        = .0,
+    push-updates = false,
+    revision     = 0,
+    paste        = .0,
+    chunking     = false
+  }
   defer {
     s.peer.close()
     s.candidate.close()

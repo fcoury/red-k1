@@ -23,7 +23,10 @@ ns for app {
       }
     }
     if (not explicit) and value/prop(spec, "command").is-empty() return
-    if self.servers.len >= 32 { self.warn("Server limit reached. Use :LspStop"); return }
+    if self.servers.len >= 32 {
+      self.warn("Server limit reached. Use :LspStop")
+      return
+    }
     if lsp/spawn(lang, spec, self.root) is {
       :ok server -> {
         self.servers.append-in(heap, server)
@@ -71,8 +74,10 @@ ns for app {
         let detail = value/prop(d, "message")
         let size = unicode/floor(detail, 8192.min(detail.len()))
         att.diagnostics.append-in(heap, .{
-          line = row, column = byte - b.data.text.start(row),
-          severity = value/number(value/field(d, "severity"), 3), message = owned/copy(detail.take(size))
+          line     = row,
+          column   = byte - b.data.text.start(row),
+          severity = value/number(value/field(d, "severity"), 3),
+          message  = owned/copy(detail.take(size))
         })
         if att.diagnostics.len == 4096 break
       }
@@ -89,7 +94,11 @@ ns for app {
     }
     let id = value/number(value/field(msg, "id"), 0)
     if id == 1 and not s.ready {
-      if not s.initialized(msg) { s.failed = true; self.warn("LSP initialization failed"); return }
+      if not s.initialized(msg) {
+        s.failed = true
+        self.warn("LSP initialization failed")
+        return
+      }
       self.say("${s.lang} language server ready")
       return
     }
@@ -110,7 +119,10 @@ ns for app {
     self.say("")
     let result = value/field(msg, "result")
     if saving {
-      if self.apply-response(b, result, false) is :err err { self.warn("Save cancelled. $err"); return }
+      if self.apply-response(b, result, false) is :err err {
+        self.warn("Save cancelled. $err")
+        return
+      }
       if self.save(b, "", s.save-force) is :err err { self.warn(err); return }
       if s.save-close self.close-view(false)
     } else self.language-result(b, request, result)
@@ -121,7 +133,11 @@ ns for app {
     let update = false
     for b in self.buffers {
       if b.language.server is :some _ {
-        if b.data.text.len() > 8388608 { b.language.close(); self.warn("LSP suspended above 8 MiB"); update = true }
+        if b.data.text.len() > 8388608 {
+          b.language.close()
+          self.warn("LSP suspended above 8 MiB")
+          update = true
+        }
         else b.language.publish(b.data.&, b.file.path)
       }
     }
@@ -135,7 +151,12 @@ ns for app {
         if parsed is {
           :ok :none -> { break },
           :ok :some msg -> self.language-message(s, msg),
-          :err reason -> { self.warn(reason); s.failed = true; update = true; break }
+          :err reason -> {
+            self.warn(reason)
+            s.failed = true
+            update = true
+            break
+          }
         }
         update = true
         mem/current-arena().pop-to-mark(mark)
@@ -167,7 +188,10 @@ ns for app {
     if b.readonly or (not value/yes(value/field(cfg, "on_save"), fallback)) return false
     require b.language.server is :some srv else { return false }
     if srv.failed or (not srv.ready) or not srv.formatting return false
-    if self.vim.depth > 0 { self.warn("Use :w directly to format and save"); return true }
+    if self.vim.depth > 0 {
+      self.warn("Use :w directly to format and save")
+      return true
+    }
     self.request-language(:format, "")
     srv.saving = true
     srv.save-close = close
@@ -179,11 +203,20 @@ ns for app {
   fn request-language(*self, action: lsp/action, arg: string) {
     let b = self.active()
     let a = b.language.&
-    require a.server is :some s else { self.warn("No language server. Use :LspStart"); return }
-    if s.failed or not s.ready { self.warn("Language server unavailable. See :LspInfo"); return }
+    require a.server is :some s else {
+      self.warn("No language server. Use :LspStart")
+      return
+    }
+    if s.failed or not s.ready {
+      self.warn("Language server unavailable. See :LspInfo")
+      return
+    }
     a.publish(b.data.&, b.file.path)
     s.cancel()
-    let base = .{ textDocument = .{ uri = a.uri }, position = lsp/locate(self.text(), self.view().cursor) }
+    let base = .{
+      textDocument = .{ uri = a.uri },
+      position     = lsp/locate(self.text(), self.view().cursor)
+    }
     let doc = std/json/to-string(base.textDocument)
     let pos = std/json/to-string(base.position)
     let method = if action is {
@@ -192,9 +225,18 @@ ns for app {
       :symbols -> "documentSymbol", :code-actions -> "codeAction", :none -> { return }
     }
     let params = if action is {
-      :format -> std/json/to-string(.{ textDocument = base.textDocument,
-        options = .{ tabSize = self.indent-options().shiftwidth, insertSpaces = self.indent-options().expandtab } }),
-      :rename -> std/json/to-string(.{ textDocument = base.textDocument, position = base.position, newName = arg }),
+      :format -> std/json/to-string(.{
+        textDocument = base.textDocument,
+        options      = .{
+          tabSize      = self.indent-options().shiftwidth,
+          insertSpaces = self.indent-options().expandtab
+        }
+      }),
+      :rename -> std/json/to-string(.{
+        textDocument = base.textDocument,
+        position     = base.position,
+        newName      = arg
+      }),
       :references -> "{\"textDocument\":$doc,\"position\":$pos,\"context\":{\"includeDeclaration\":true}}",
       :code-actions -> "{\"textDocument\":$doc,\"range\":{\"start\":$pos,\"end\":$pos},\"context\":{\"diagnostics\":[]}}",
       _ -> std/json/to-string(base)
@@ -204,15 +246,25 @@ ns for app {
       for open in self.buffers {
         if open.language.server is :some attached and attached.as[ptr] == s.as[ptr] {
           open.language.publish(open.data.&, open.file.path)
-          s.versions.append-in(heap, .{ id = open.data.id, generation = open.generation,
-                                       revision = open.data.revision })
+          s.versions.append-in(heap, .{
+            id         = open.data.id,
+            generation = open.generation,
+            revision   = open.data.revision
+          })
         }
       }
     }
     let id = s.request("textDocument/$method", params)
-    s.pending = .{ id, action, doc-id = b.data.id, revision = b.data.revision,
-                   generation = b.generation, window = self.focus,
-                   cursor = self.view().cursor, started = std/time/read-cpu-counter() }
+    s.pending = .{
+      id,
+      action,
+      doc-id     = b.data.id,
+      revision   = b.data.revision,
+      generation = b.generation,
+      window     = self.focus,
+      cursor     = self.view().cursor,
+      started    = std/time/read-cpu-counter()
+    }
     self.say("Requesting $method…")
   }
 
@@ -224,8 +276,13 @@ ns for app {
       if b.language.diagnostics-revision != b.data.revision continue
       for d in b.language.diagnostics {
         if local and (b.data.id != id or d.line != row) continue
-        self.chooser.add(.0 | .{ id = b.data.id, row = d.line + 1, column = d.column, title = d.message,
-                          detail = "${disk/basename(b.file.path)}:${d.line + 1}" })
+        self.chooser.add(.0 | .{
+          id     = b.data.id,
+          row    = d.line + 1,
+          column = d.column,
+          title  = d.message,
+          detail = "${disk/basename(b.file.path)}:${d.line + 1}"
+        })
       }
     }
     if self.chooser.entries.len == 0 {

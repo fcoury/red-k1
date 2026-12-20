@@ -1,26 +1,65 @@
 ns lsp
 use std/json/json
 
-type action = either(u8) { none, definition, references, hover, completion, format, rename, symbols, code-actions }
-type request = { id: size, doc-id: size, generation: size, window: size, revision: size, cursor: size, action, started: u64 }
+type action = either(u8) {
+  none,
+  definition,
+  references,
+  hover,
+  completion,
+  format,
+  rename,
+  symbols,
+  code-actions
+}
+type request = {
+  id: size,
+  doc-id: size,
+  generation: size,
+  window: size,
+  revision: size,
+  cursor: size,
+  action,
+  started: u64
+}
 type version = { id: size, generation: size, revision: size }
 type server = {
   versions: list[version],
-  lang: string, language-id: string, command: string, child: child/process,
-  ready: bool, failed: bool, started: u64, serial: size,
-  sync: size, save-text: bool, formatting: bool, saving: bool, save-close: bool, save-force: bool, pending: request
+  lang: string,
+  language-id: string,
+  command: string,
+  child: child/process,
+  ready: bool,
+  failed: bool,
+  started: u64,
+  serial: size,
+  sync: size,
+  save-text: bool,
+  formatting: bool,
+  saving: bool,
+  save-close: bool,
+  save-force: bool,
+  pending: request
 }
 type diagnostic = { line: size, column: size, severity: size, message: string }
 type attachment = {
-  server: ?*server, uri: string, revision: size, mirror: string, save-pending: bool,
-  diagnostics: list[diagnostic], diagnostics-revision: size
+  server: ?*server,
+  uri: string,
+  revision: size,
+  mirror: string,
+  save-pending: bool,
+  diagnostics: list[diagnostic],
+  diagnostics-revision: size
 }
 
 fn defaults(lang: string): span[string] {
   if lang is {
     "k1" -> ["k1lsp"], "rust" -> ["rust-analyzer"], "python" -> ["pyright-langserver", "--stdio"],
     "fish" -> ["fish-lsp", "start"], "toml" -> ["taplo", "lsp", "stdio"],
-    "lua" -> ["lua-language-server"], "typescript" or "tsx" or "javascript" -> ["typescript-language-server", "--stdio"],
+    "lua" -> ["lua-language-server"], "typescript" or "tsx" or "javascript" -> [
+      "typescript-language-server",
+      "--stdio"
+    ],
     "go" -> ["gopls"], "c" or "cpp" -> ["clangd"], "bash" -> ["bash-language-server", "start"],
     _ -> []
   }
@@ -40,21 +79,29 @@ fn spawn(lang: string, config: json, root: string): result[*server, string] {
   let process = child/start(args.as-span()).try
   let language = value/str(value/field(config, "language_id"), lang)
   let srv: *server = heap.new(server.0 | .{
-    lang = owned/copy(lang), command = owned/copy(args.[0]), language-id = owned/copy(language),
-    child = process, started = std/time/read-cpu-counter()
+    lang        = owned/copy(lang),
+    command     = owned/copy(args.[0]),
+    language-id = owned/copy(language),
+    child       = process,
+    started     = std/time/read-cpu-counter()
   })
   let project = uri(root)
   let params = .{
-    processId = disk/os/pid(), rootUri = project,
-    clientInfo = .{ name = "red-k1", version = "0.1.0" },
-    workspaceFolders = [.{ uri = project, name = disk/basename(root) }]: span[{ uri: string, name: string }],
+    processId             = disk/os/pid(),
+    rootUri               = project,
+    clientInfo            = .{ name = "red-k1", version = "0.1.0" },
+    workspaceFolders      = [
+      .{ uri = project, name = disk/basename(root) }
+    ]: span[{ uri: string, name: string }],
     initializationOptions = value/field(config, "initialization_options"),
-    capabilities = .{
-      general = .{ positionEncodings = ["utf-16"]: span[string] },
-      workspace = .{ applyEdit = false, workspaceFolders = true },
-      textDocument = .{ publishDiagnostics = .{ versionSupport = true },
-                        synchronization = .{ didSave = true },
-                        completion = .{ completionItem = .{ snippetSupport = true } } }
+    capabilities          = .{
+      general      = .{ positionEncodings = ["utf-16"]: span[string] },
+      workspace    = .{ applyEdit = false, workspaceFolders = true },
+      textDocument = .{
+        publishDiagnostics = .{ versionSupport = true },
+        synchronization    = .{ didSave = true },
+        completion         = .{ completionItem = .{ snippetSupport = true } }
+      }
     }
   }
   let _ = srv.request("initialize", std/json/to-string(params))
@@ -138,7 +185,10 @@ ns for attachment {
 
   fn close(*self) {
     if self.server is :some srv and self.uri.non-empty() and (not srv.failed) {
-      srv.notify("textDocument/didClose", std/json/to-string(.{ textDocument = .{ uri = self.uri } }))
+      srv.notify(
+        "textDocument/didClose",
+        std/json/to-string(.{ textDocument = .{ uri = self.uri } })
+      )
     }
     self.clear-diagnostics()
     self.diagnostics.inner-buffer().free-in(heap)
@@ -161,7 +211,10 @@ ns for attachment {
       let doc = .{ uri = self.uri, version }
       let edit = if srv.sync == 2 std/json/to-string(difference(self.mirror, text))
                  else std/json/to-string(.{ text })
-      srv.notify("textDocument/didChange", "{\"textDocument\":${std/json/to-string(doc)},\"contentChanges\":[$edit]}")
+      srv.notify(
+        "textDocument/didChange",
+        "{\"textDocument\":${std/json/to-string(doc)},\"contentChanges\":[$edit]}"
+      )
     }
     self.revision = d.revision
     if srv.sync == 2 owned/set(self.mirror.&, text)

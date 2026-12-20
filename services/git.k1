@@ -1,8 +1,12 @@
 ns editor
 
 type git-job = {
-  proc: child/process, root: string, action: string, path: string,
-  started: u64, from: size
+  proc: child/process,
+  root: string,
+  action: string,
+  path: string,
+  started: u64,
+  from: size
 }
 
 fn stop-git(job: *git-job) {
@@ -28,14 +32,28 @@ ns for app {
     let b = self.active()
     let file = if filename.non-empty() filename else b.file.path
     let home = if file.non-empty() std/files/dir-of(file) else self.root
-    require git-root(home) is :some root else { self.warn("No Git repository here"); return }
+    require git-root(home) is :some root else {
+      self.warn("No Git repository here")
+      return
+    }
     let target = if file.non-empty() display-name(root, file) else ""
-    if action != "status" and target.is-empty() { self.warn("Open a file first"); return }
+    if action != "status" and target.is-empty() {
+      self.warn("Open a file first")
+      return
+    }
     if (action == "stage" or action == "unstage") and (b.data.dirty or b.conflict or b.readonly) {
       self.warn("Resolve unsaved or conflicting changes first")
       return
     }
-    let args: list[string] = ["git", "-C", root, "--literal-pathspecs", "--no-pager", "-c", "core.fsmonitor=false"]
+    let args: list[string] = [
+      "git",
+      "-C",
+      root,
+      "--literal-pathspecs",
+      "--no-pager",
+      "-c",
+      "core.fsmonitor=false"
+    ]
     if action is {
       "status" -> args.append-span(["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
       "stage" -> args.append-span(["add", "--", target]),
@@ -50,8 +68,14 @@ ns for app {
     if job.proc.pid > 0 { self.warn("Git request in progress"); return }
     if child/start(args.as-span()) is {
       :ok proc -> {
-        job.* = .{ proc, action, path = owned/copy(target), root = owned/copy(root),
-                   from = b.data.id, started = std/time/read-cpu-counter() }
+        job.* = .{
+          proc,
+          action,
+          path    = owned/copy(target),
+          root    = owned/copy(root),
+          from    = b.data.id,
+          started = std/time/read-cpu-counter()
+        }
         job.proc.close-after-write = true
         self.say("Git $action…")
       },
@@ -71,7 +95,11 @@ ns for app {
       let path = record.drop(3)
       if path.is-empty() or path.starts-with("/") or path.contains-string("../") continue
       let full = "${self.git-job.root}/$path"
-      p.add(.0 | .{ title = "$flags  $path", path = full, detail = if (flags == "??") "untracked" else "" })
+      p.add(.0 | .{
+        title  = "$flags  $path",
+        path   = full,
+        detail = if (flags == "??") "untracked" else ""
+      })
     }
     p.rank("", true)
     if p.total == 0 { self.cancel-picker(); self.say("Working tree clean") }
@@ -88,14 +116,23 @@ ns for app {
     }
     if not g.proc.done() return false
     defer stop-git(g)
-    if g.proc.status != 0 { self.warn(g.proc.stderr().split-once("\n").before); return true }
+    if g.proc.status != 0 {
+      self.warn(g.proc.stderr().split-once("\n").before)
+      return true
+    }
     if g.action == "stage" or g.action == "unstage" {
       self.say("${if g.action == "stage" { "Staged" } else { "Unstaged" }} ${g.path}")
       return true
     }
-    if self.active().data.id != g.from or (not self.mode is :normal) { self.say("Ignored late Git result"); return true }
+    if self.active().data.id != g.from or (not self.mode is :normal) {
+      self.say("Ignored late Git result")
+      return true
+    }
     let text = g.proc.incoming.view()
-    if not std/utf8/is-valid(text.span-bytes()) { self.warn("Non-UTF-8 Git output"); return true }
+    if not std/utf8/is-valid(text.span-bytes()) {
+      self.warn("Non-UTF-8 Git output")
+      return true
+    }
     self.say("")
     if g.action == "status" self.git-files(text)
     else if text.is-empty() self.say("No tracked changes on disk")

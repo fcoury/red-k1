@@ -47,7 +47,10 @@ ns for app {
     if result is :array items { for it in items { self.location(it, fallback, depth + 1) }; return }
     let text = value/prop(result, "name")
     let loc = result.get("location") ? result
-    let uri = value/str(value/field(loc, "uri"), value/str(value/field(loc, "targetUri"), fallback))
+    let uri = value/str(value/field(loc, "uri"), value/str(
+      value/field(loc, "targetUri"),
+      fallback
+    ))
     require lsp/path(uri) is :some path else { return }
     let range = loc.get("targetSelectionRange") ? (loc.get("selectionRange") ? value/field(loc, "range"))
     let pos = value/field(range, "start")
@@ -55,8 +58,14 @@ ns for app {
     let col = value/number(value/field(pos, "character"), -1)
     if row < 0 or col < 0 or row >= disk/LIMIT or col >= disk/LIMIT return
     let name = "${display-name(self.root, path)}:${row + 1}"
-    self.chooser.add(.0 | .{ title = if text.is-empty() name else text, detail = if text.non-empty() name else "",
-                             path, row = row + 1, column = col, utf16 = true })
+    self.chooser.add(.0 | .{
+      title  = if text.is-empty() name else text,
+      detail = if text.non-empty() name else "",
+      path,
+      row    = row + 1,
+      column = col,
+      utf16  = true
+    })
     if result.get("children") is :some children self.location(children, uri, depth + 1)
   }
 
@@ -75,7 +84,11 @@ ns for app {
         self.location(result, b.language.uri, 0)
         self.chooser.rank("", true)
         if self.chooser.total == 1 and request.action is :definition { self.choose("") }
-        else if self.chooser.total == 0 { self.chooser.close(); self.normal(); self.say("No locations") }
+        else if self.chooser.total == 0 {
+          self.chooser.close()
+          self.normal()
+          self.say("No locations")
+        }
       },
       :completion or :code-actions -> {
         let items = value/elements(result.get("items") ? result)
@@ -91,7 +104,11 @@ ns for app {
         for item in items.take(1000) {
           let title = value/prop(item, if completion "label" else "title")
           if title.non-empty() {
-            p.add(.0 | .{ title, detail = value/prop(item, "detail"), payload = std/json/to-string(item) })
+            p.add(.0 | .{
+              title,
+              detail  = value/prop(item, "detail"),
+              payload = std/json/to-string(item)
+            })
           }
         }
         p.rank("", true)
@@ -109,7 +126,10 @@ ns for app {
                              else {
       let start = at
       while start > 0 and class(t, prev-byte(t, start), false) == 1 { start = prev-byte(t, start) }
-      .{ start, stop = at, text = value/str(value/field(item, "insertText"), value/prop(item, "label")) }
+      .{ start, stop = at, text = value/str(
+        value/field(item, "insertText"),
+        value/prop(item, "label")
+      ) }
     }
     let expansion = snippet/expansion.0
     if snip {
@@ -137,7 +157,10 @@ ns for app {
     let data = item.payload.copied()
     self.cancel-picker()
     if not valid { self.warn("Suggestion is stale"); return }
-    require std/json/parse[json](data) is :ok entry else { self.warn("Invalid suggestion"); return }
+    require std/json/parse[json](data) is :ok entry else {
+      self.warn("Invalid suggestion")
+      return
+    }
     if completion {
       if self.complete-item(entry) is :err err self.warn(err)
     } else if entry.get("edit") is :some edit and entry.get("command") is :none {

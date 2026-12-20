@@ -15,6 +15,7 @@ ns(lib("rk")) toml {
   fn(extern("rk_toml_key")) key(p: ptr, i: i32): *u8
 }
 
+// The caller frees the TOML tree after conversion. Copy every string into the settings arena.
 fn convert(p: ptr, depth: size): json {
   if depth > 32 return :null
   if toml/tag(p) is {
@@ -55,10 +56,20 @@ fn directory(): string {
   if home.starts-with("/") "$home/.config/red-k1" else ""
 }
 
-let defaults: string = "theme = \"red.json\"\nediting_model = \"vim\"\nwrap = true\nline_numbers = true\nrelative_line_numbers = false\nscrolloff = 3\ntabstop = 4\nshiftwidth = 4\nexpandtab = true\nautoindent = true\nsplash = true\n"
+let DEFAULTS: string = "theme = \"red.json\"\nediting_model = \"vim\"\nwrap = true\nline_numbers = true\nrelative_line_numbers = false\nscrolloff = 3\ntabstop = 4\nshiftwidth = 4\nexpandtab = true\nautoindent = true\nsplash = true\n"
 
 fn validate(j: json): result[empty, string] {
-  for key in ["wrap", "line_numbers", "relative_line_numbers", "expandtab", "autoindent", "splash", "disable_ai", "ignorecase", "smartcase"]: span[string] {
+  for key in [
+    "wrap",
+    "line_numbers",
+    "relative_line_numbers",
+    "expandtab",
+    "autoindent",
+    "splash",
+    "disable_ai",
+    "ignorecase",
+    "smartcase"
+  ]: span[string] {
     if j.get(key) is :some v and not v is :bool _ return :err "$key must be true or false"
   }
   for key in ["tabstop", "shiftwidth", "scrolloff"]: span[string] {
@@ -80,22 +91,23 @@ fn settings(j: json): editor/settings {
   let shift = value/number(value/field(j, "shiftwidth"), 4).min(32)
   .{
     ignorecase = value/yes(value/nested(j, "search", "ignorecase"), false),
-    smartcase = value/yes(value/nested(j, "search", "smartcase"), false),
-    tabstop = tab, shiftwidth = if shift < 1 tab else shift,
-    expandtab = value/yes(value/field(j, "expandtab"), true),
+    smartcase  = value/yes(value/nested(j, "search", "smartcase"), false),
+    tabstop    = tab,
+    shiftwidth = if shift < 1 tab else shift,
+    expandtab  = value/yes(value/field(j, "expandtab"), true),
     autoindent = value/yes(value/field(j, "autoindent"), true),
-    scrolloff = value/number(value/field(j, "scrolloff"), 3).max(0).min(512),
-    number = value/yes(value/field(j, "line_numbers"), true),
-    relative = value/yes(value/field(j, "relative_line_numbers"), false),
-    wrap = value/yes(value/field(j, "wrap"), true),
-    light = value/prop(j, "theme").contains-string("light")
+    scrolloff  = value/number(value/field(j, "scrolloff"), 3).max(0).min(512),
+    number     = value/yes(value/field(j, "line_numbers"), true),
+    relative   = value/yes(value/field(j, "relative_line_numbers"), false),
+    wrap       = value/yes(value/field(j, "wrap"), true),
+    light      = value/prop(j, "theme").contains-string("light")
   }
 }
 
 // The tree is allocated once, in a dedicated arena. Overrides follow TOML
 // dotted keys. Bare strings on the command line are accepted as in Red.
 fn load(file: string, overrides: span[string]): result[json, string] {
-  let cfg = parse(defaults).!
+  let cfg = parse(DEFAULTS).!
   let dir = directory()
   let path = if file.non-empty() file else "$dir/config.toml"
   if file.non-empty() or (dir.non-empty() and disk/os/kind(path.to-c()) != -2) {
@@ -118,7 +130,7 @@ fn load(file: string, overrides: span[string]): result[json, string] {
 }
 
 fn(test-runtime) layered-settings() {
-  let base = parse(defaults).!
+  let base = parse(DEFAULTS).!
   let patch = parse("tabstop=2\nshiftwidth=0\ntheme='red-light.json'\n[lsp]\nenabled=false\n").!
   let cfg = base.merge(patch)
   assert(validate(cfg).is-ok())

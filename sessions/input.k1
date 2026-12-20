@@ -1,13 +1,19 @@
 ns session
 use std/json/json
 
-let codes: span[{ name: string, wire: string }] = [
-  .{ name = "BS", wire = "backspace" }, .{ name = "Esc", wire = "escape" },
-  .{ name = "Enter", wire = "enter" }, .{ name = "Tab", wire = "tab" },
-  .{ name = "Delete", wire = "delete" }, .{ name = "Home", wire = "home" },
-  .{ name = "End", wire = "end" }, .{ name = "Left", wire = "left" },
-  .{ name = "Right", wire = "right" }, .{ name = "Up", wire = "up" },
-  .{ name = "Down", wire = "down" }, .{ name = "PageDown", wire = "page_down" },
+let CODES: span[{ name: string, wire: string }] = [
+  .{ name = "BS", wire = "backspace" },
+  .{ name = "Esc", wire = "escape" },
+  .{ name = "Enter", wire = "enter" },
+  .{ name = "Tab", wire = "tab" },
+  .{ name = "Delete", wire = "delete" },
+  .{ name = "Home", wire = "home" },
+  .{ name = "End", wire = "end" },
+  .{ name = "Left", wire = "left" },
+  .{ name = "Right", wire = "right" },
+  .{ name = "Up", wire = "up" },
+  .{ name = "Down", wire = "down" },
+  .{ name = "PageDown", wire = "page_down" },
   .{ name = "PageUp", wire = "page_up" }
 ]
 
@@ -27,7 +33,7 @@ fn encode-key(key: string): ?string {
   } else if s.starts-with("F") and terminal/number(s.drop(1), 0) > 0 {
     code = std/json/to-string(.{ function = terminal/number(s.drop(1), 0) })
   } else {
-    for c in codes { if c.name == s { code = value/quote(c.wire) } }
+    for c in CODES { if c.name == s { code = value/quote(c.wire) } }
   }
   if code.is-empty() return :none
   :some "{\"kind\":\"key\",\"code\":$code,\"modifiers\":${std/json/to-string(mods.as-span())}}"
@@ -40,7 +46,7 @@ fn decode-key(item: json): ?string {
   }
   let key = value/field(item, "code")
   let name = value/str(key, "")
-  for c in codes { if c.wire == name return :some terminal/modified(c.name, true, mods) }
+  for c in CODES { if c.wire == name return :some terminal/modified(c.name, true, mods) }
   if name == "back_tab" return :some "<S-Tab>"
   let number = value/number(value/field(key, "function"), 0)
   if number > 0 and number < 256 return :some terminal/modified("F$number", true, mods)
@@ -58,7 +64,10 @@ fn encode-mouse(m: terminal/mouse): string {
     let button = if m.button & 3 == 0 "Left" else if m.button & 3 == 1 "Middle" else "Right"
     :object [.{ key = action, value = :str button }]
   }
-  std/json/to-string(.{ kind = "mouse", event = .{ kind = op, column = m.x, row = m.y, modifiers = "" } })
+  std/json/to-string(.{
+    kind  = "mouse",
+    event = .{ kind = op, column = m.x, row = m.y, modifiers = "" }
+  })
 }
 
 fn decode-mouse(j: json): terminal/event {

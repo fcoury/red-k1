@@ -3,8 +3,15 @@
 ns editor
 
 type shell = {
-  proc: child/process, filter: bool, id: size, revision: size, generation: size,
-  start: size, stop: size, result: string, command: string
+  proc: child/process,
+  filter: bool,
+  id: size,
+  revision: size,
+  generation: size,
+  start: size,
+  stop: size,
+  result: string,
+  command: string
 }
 
 fn close-shell(s: *shell) {
@@ -36,14 +43,28 @@ ns for app {
     let command = input.drop(sep + 1).trim-ascii-space()
     if command.is-empty() { self.warn("Expected a shell command"); return true }
     let s = self.shell.&
-    if s.proc.pid > 0 { self.say("Command already running. Ctrl-C stops it"); return true }
-    if filter and (b.readonly or to - from > 8388608) { self.warn("Cannot filter this range"); return true }
+    if s.proc.pid > 0 {
+      self.say("Command already running. Ctrl-C stops it")
+      return true
+    }
+    if filter and (b.readonly or to - from > 8388608) {
+      self.warn("Cannot filter this range")
+      return true
+    }
     let sh = std/sys/env("SHELL") ? "/bin/sh"
     if child/start([sh, "-c", command]) is {
       :ok proc -> {
         close-shell(s)
-        s.* = .0 | .{ proc, filter, start = from, stop = to, id = b.data.id, revision = b.data.revision,
-                       generation = b.generation, command = owned/copy(command) }
+        s.* = .0 | .{
+          proc,
+          filter,
+          start      = from,
+          stop       = to,
+          id         = b.data.id,
+          revision   = b.data.revision,
+          generation = b.generation,
+          command    = owned/copy(command)
+        }
         if filter { let _ = s.proc.send(t.slice(from, to)) }
         s.proc.close-after-write = true
         self.say("Running command · Ctrl-C stops it")
@@ -63,7 +84,11 @@ ns for app {
     let p = s.proc.&
     if p.pid <= 0 return false
     p.pump()
-    if p.failed or p.incoming.view().len() > 8388608 { self.cancel-shell(); self.warn("Command exceeded output limit"); return true }
+    if p.failed or p.incoming.view().len() > 8388608 {
+      self.cancel-shell()
+      self.warn("Command exceeded output limit")
+      return true
+    }
     if not p.done() return false
     defer p.destroy()
     let text = p.incoming.view()
@@ -77,7 +102,10 @@ ns for app {
       else self.say("Command finished. See :messages")
       return true
     }
-    require self.lookup(s.id) is :some target else { self.warn("Target closed. See :messages"); return true }
+    require self.lookup(s.id) is :some target else {
+      self.warn("Target closed. See :messages")
+      return true
+    }
     if target.generation != s.generation or target.data.revision != s.revision or
        target.data.recording or target.readonly or target.conflict {
       self.warn("Filter target changed. See :messages")

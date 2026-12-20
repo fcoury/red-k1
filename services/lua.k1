@@ -2,11 +2,11 @@
 // The worker can return host requests. Only the editor can apply them.
 ns lua
 
-let sdk: string = std/files/read-to-string("${k1/module-dir()}/plugins/sdk.lua").!
-let json-source: string = std/files/read-to-string("${k1/module-dir()}/vendor/jsonlua/json.lua").!
-let buffers: string = std/files/read-to-string("${k1/module-dir()}/plugins/buffer_picker.lua").!
-let themes: string = std/files/read-to-string("${k1/module-dir()}/plugins/theme_browser.lua").!
-let cool: string = std/files/read-to-string("${k1/module-dir()}/plugins/cool_search.lua").!
+let SDK: string = std/files/read-to-string("${k1/module-dir()}/plugins/sdk.lua").!
+let JSON_SOURCE: string = std/files/read-to-string("${k1/module-dir()}/vendor/jsonlua/json.lua").!
+let BUFFERS: string = std/files/read-to-string("${k1/module-dir()}/plugins/buffer_picker.lua").!
+let THEMES: string = std/files/read-to-string("${k1/module-dir()}/plugins/theme_browser.lua").!
+let COOL: string = std/files/read-to-string("${k1/module-dir()}/plugins/cool_search.lua").!
 
 ns(lib("rk")) vm {
   fn(extern("rk_lua_worker")) create(): ptr
@@ -25,9 +25,9 @@ fn result-text(p: ptr): string {
 
 fn source(name: string): result[string, string] {
   if name is {
-    "builtin:buffer_picker" -> :ok buffers,
-    "builtin:theme_browser" -> :ok themes,
-    "builtin:cool_search" -> :ok cool,
+    "builtin:buffer_picker" -> :ok BUFFERS,
+    "builtin:theme_browser" -> :ok THEMES,
+    "builtin:cool_search" -> :ok COOL,
     _ -> :ok disk/read(name, 1048576).try.content
   }
 }
@@ -39,19 +39,26 @@ fn dispatch(p: ptr, frame: string): bool {
   if success == 0 {
     require std/json/parse[std/json/json](frame) is :ok request else { return false }
     let id = value/field(request, "id")
-    payload = std/json/to-string(.{ jsonrpc = "2.0", id, error = .{ code = -32000, message = payload } })
+    payload = std/json/to-string(.{
+      jsonrpc = "2.0",
+      id,
+      error   = .{ code = -32000, message = payload }
+    })
   }
   if payload.is-empty() return true
   std/fd/write-all(.{ raw = 1 }, payload.concat("\n").span-bytes()).is-ok()
 }
 
 fn run(name: string): i32 {
-  let script = if source(name) is { :ok src -> src, :err why -> { eprintln(why); return 1 } }
+  let script = if source(name) is {
+    :ok src -> src,
+    :err why -> { eprintln(why); return 1 }
+  }
   let p = vm/create()
   if p == ptr/null return 1
   defer vm/close(p)
-  if vm/load(p, json-source.data-ptr(), json-source.len(), "json".to-c()) == 0 or
-     vm/load(p, sdk.data-ptr(), sdk.len(), "sdk".to-c()) == 0 or
+  if vm/load(p, JSON_SOURCE.data-ptr(), JSON_SOURCE.len(), "json".to-c()) == 0 or
+     vm/load(p, SDK.data-ptr(), SDK.len(), "sdk".to-c()) == 0 or
      vm/call(p, "activate".to-c(), script.data-ptr(), script.len()) == 0 {
     eprintln(result-text(p))
     return 1

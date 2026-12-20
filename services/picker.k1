@@ -1,14 +1,53 @@
 ns picker
 
-type kind = either(u8) { files, buffers, commands, themes, recovery, grep, locations, completion, actions, plugin, git }
-type choice = { payload: string, utf16: bool, title: string, detail: string, path: string, id: size, row: size, column: size }
+type kind = either(u8) {
+  files,
+  buffers,
+  commands,
+  themes,
+  recovery,
+  grep,
+  locations,
+  completion,
+  actions,
+  plugin,
+  git
+}
+type choice = {
+  payload: string,
+  utf16: bool,
+  title: string,
+  detail: string,
+  path: string,
+  id: size,
+  row: size,
+  column: size
+}
 type hit = { index: size, score: size }
 type state = {
-  use-rg: bool, owner: string, title: string, tag: string, doc-id: size, revision: size, caret: size, insert: bool,
-  kind, memory: ?*arena, entries: list[choice], hits: list[hit],
-  index: size, total: size, first: size, display-rows: size,
-  job: child/process, outside-git: bool, pending: bool, touched: u64,
-  preview: string, preview-key: string, issue: string
+  use-rg: bool,
+  owner: string,
+  title: string,
+  tag: string,
+  doc-id: size,
+  revision: size,
+  caret: size,
+  insert: bool,
+  kind,
+  memory: ?*arena,
+  entries: list[choice],
+  hits: list[hit],
+  index: size,
+  total: size,
+  first: size,
+  display-rows: size,
+  job: child/process,
+  outside-git: bool,
+  pending: bool,
+  touched: u64,
+  preview: string,
+  preview-key: string,
+  issue: string
 }
 let MAX_ENTRIES: size = 50000
 let MAX_HITS: size = 500
@@ -70,7 +109,10 @@ ns for state {
     if self.entries.len >= MAX_ENTRIES return
     let a = self.memory.!
     self.entries.append-in(heap, c | .{
-      payload = c.payload.copied-in(a), title = c.title.copied-in(a), detail = c.detail.copied-in(a), path = c.path.copied-in(a)
+      payload = c.payload.copied-in(a),
+      title   = c.title.copied-in(a),
+      detail  = c.detail.copied-in(a),
+      path    = c.path.copied-in(a)
     })
   }
 
@@ -109,21 +151,60 @@ ns for state {
     self.job.destroy()
     owned/set(self.issue.&, "")
     if child/start(args) is {
-      :ok p -> { self.job = p; self.job.close-after-write = true; true },
+      :ok p -> {
+        self.job = p
+        self.job.close-after-write = true
+        true
+      },
       :err reason -> { owned/set(self.issue.&, reason); false }
     }
   }
 
   fn local-files(*self) {
     self.outside-git = true
-    let _ = self.spawn(["find", ".", "(", "-name", ".git", "-o", "-name", "node_modules",
-      "-o", "-name", ".k1-out", "-o", "-name", ".toolchain", "-o", "-name", "target",
-      "-o", "-name", ".cache", ")", "-prune", "-o", "-type", "f", "-print0"])
+    let _ = self.spawn([
+      "find",
+      ".",
+      "(",
+      "-name",
+      ".git",
+      "-o",
+      "-name",
+      "node_modules",
+      "-o",
+      "-name",
+      ".k1-out",
+      "-o",
+      "-name",
+      ".toolchain",
+      "-o",
+      "-name",
+      "target",
+      "-o",
+      "-name",
+      ".cache",
+      ")",
+      "-prune",
+      "-o",
+      "-type",
+      "f",
+      "-print0"
+    ])
   }
 
   fn find-files(*self) {
-    if not self.spawn(["git", "-c", "core.fsmonitor=false", "ls-files", "--cached",
-                       "--others", "--exclude-standard", "-z", "--", "."]) self.local-files()
+    if not self.spawn([
+      "git",
+      "-c",
+      "core.fsmonitor=false",
+      "ls-files",
+      "--cached",
+      "--others",
+      "--exclude-standard",
+      "-z",
+      "--",
+      "."
+    ]) self.local-files()
   }
 
   fn queue-search(*self) {
@@ -140,8 +221,13 @@ ns for state {
     if not self.use-rg {
       let path = value/prop(msg, "path")
       let row = value/number(value/field(msg, "row"), 1)
-      self.add(.0 | .{ path, row, title = "$path:$row", detail = value/prop(msg, "detail"),
-                        column = value/number(value/field(msg, "column"), 0) })
+      self.add(.0 | .{
+        path,
+        row,
+        title  = "$path:$row",
+        detail = value/prop(msg, "detail"),
+        column = value/number(value/field(msg, "column"), 0)
+      })
       return
     }
     if value/prop(msg, "type") != "match" return
@@ -152,8 +238,14 @@ ns for state {
     let row = value/number(value/field(data, "line_number"), 1)
     let text = value/prop(value/field(data, "lines"), "text").trim-ascii-space()
     let matches = value/elements(value/field(data, "submatches"))
-    let col = if matches.len() > 0 value/number(value/field(matches.[0], "start"), 0) else 0
-    self.add(.0 | .{ path, title = "$path:$row", detail = text.take(unicode/floor(text, 512)), row, column = col })
+    let col = if matches.non-empty() value/number(value/field(matches.[0], "start"), 0) else 0
+    self.add(.0 | .{
+      path,
+      title  = "$path:$row",
+      detail = text.take(unicode/floor(text, 512)),
+      row,
+      column = col
+    })
   }
 
   fn poll(*self, query: string): bool {
@@ -162,8 +254,19 @@ ns for state {
       if query.is-empty() return true
       if not self.use-rg {
         if not self.spawn([std/sys/exe-path(), "--grep-worker", query]) return true
-      } else if not self.spawn(["rg", "--no-config", "--json", "--smart-case", "--max-count", "100",
-                         "--max-filesize", "2M", "--", query, "."]) {
+      } else if not self.spawn([
+        "rg",
+        "--no-config",
+        "--json",
+        "--smart-case",
+        "--max-count",
+        "100",
+        "--max-filesize",
+        "2M",
+        "--",
+        query,
+        "."
+      ]) {
         owned/set(self.issue.&, "Project search requires ripgrep (rg)")
         return true
       }

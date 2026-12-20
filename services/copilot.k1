@@ -5,9 +5,18 @@ use std/json/json
 fn(extern("fnmatch")) glob(pattern: *u8, path: *u8, options: i32): i32
 
 type copilot = {
-  enabled: bool, server: ?*lsp/server, document: lsp/attachment,
-  id: size, revision: size, at: size, path: string, suggestion: string,
-  preview: bool, wanted: bool, message-id: size, since: u64
+  enabled: bool,
+  server: ?*lsp/server,
+  document: lsp/attachment,
+  id: size,
+  revision: size,
+  at: size,
+  path: string,
+  suggestion: string,
+  preview: bool,
+  wanted: bool,
+  message-id: size,
+  since: u64
 }
 
 ns for copilot {
@@ -30,8 +39,15 @@ ns for copilot {
 ns for app {
   fn copilot-command(*self, cmd: string) {
     let c = self.copilot.&
-    if cmd == "disable" { c.close(); self.say("Copilot disabled"); return }
-    if value/yes(value/field(self.config, "disable_ai"), false) { self.warn("AI disabled"); return }
+    if cmd == "disable" {
+      c.close()
+      self.say("Copilot disabled")
+      return
+    }
+    if value/yes(value/field(self.config, "disable_ai"), false) {
+      self.warn("AI disabled")
+      return
+    }
     if cmd == "enable" {
       c.enabled = true
       self.say("Copilot enabled for this session. Alt-\\ sends the current file for a suggestion")
@@ -42,7 +58,10 @@ ns for app {
                else "Disabled. :Copilot enable allows requests with the current file")
       return
     }
-    if (not c.enabled) or self.vim.depth != 0 { self.warn("Copilot disabled. Use :Copilot enable"); return }
+    if (not c.enabled) or self.vim.depth != 0 {
+      self.warn("Copilot disabled. Use :Copilot enable")
+      return
+    }
     let cfg = value/field(self.config, "copilot")
     let b = self.active()
     let path = b.file.path
@@ -136,12 +155,21 @@ ns for app {
       let b = self.active()
       c.document.publish(b.data.&, b.file.path)
       let doc = .{ uri = c.document.uri, version = b.data.revision + 1 }
-      srv.notify("textDocument/didFocus", std/json/to-string(.{ textDocument = .{ uri = doc.uri } }))
+      srv.notify(
+        "textDocument/didFocus",
+        std/json/to-string(.{ textDocument = .{ uri = doc.uri } })
+      )
       let payload = std/json/to-string(.{
         textDocument = doc, position = lsp/locate(self.text(), c.at),
-        formattingOptions = .{ tabSize = b.indentation.shiftwidth, insertSpaces = b.indentation.expandtab }
+        formattingOptions = .{
+          tabSize      = b.indentation.shiftwidth,
+          insertSpaces = b.indentation.expandtab
+        }
       })
-      c.message-id = srv.request("textDocument/inlineCompletion", "${payload.drop-right(1)},\"context\":{\"triggerKind\":1}}")
+      c.message-id = srv.request(
+        "textDocument/inlineCompletion",
+        "${payload.drop-right(1)},\"context\":{\"triggerKind\":1}}"
+      )
     }
     srv.child.pump()
     for 0.until(32) {

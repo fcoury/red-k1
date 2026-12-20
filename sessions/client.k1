@@ -22,7 +22,11 @@ fn send-input(s: *stream, seq: *size, event: terminal/event) {
       while start < text.len() {
         let end = (start + 131072).min(text.len())
         while end < text.len() and text.[end].as-u8() & 192 == 128 { end = end - 1 }
-        let event = std/json/to-string(.{ kind = "paste_chunk", text = text.slice(start, end), final_chunk = end == text.len() })
+        let event = std/json/to-string(.{
+          kind        = "paste_chunk",
+          text        = text.slice(start, end),
+          final_chunk = end == text.len()
+        })
         send-event(s, seq, event)
         start = end
       }
@@ -82,7 +86,10 @@ fn attached(s: *stream, token: string): result[empty, string] {
       }
       let delta = if kind == "connected" {
         if value/number(value/field(msg, "protocol_version"), 0) != VERSION return :err "Unexpected protocol version"
-        owned/set(clipboard-policy.&, std/json/to-string(.{ clipboard = value/field(msg, "clipboard") }))
+        owned/set(
+          clipboard-policy.&,
+          std/json/to-string(.{ clipboard = value/field(msg, "clipboard") })
+        )
         connected = true
         value/field(msg, "render")
       } else if kind == "render" value/field(msg, "delta") else continue
@@ -106,7 +113,10 @@ fn attached(s: *stream, token: string): result[empty, string] {
     }
     let n = terminal/os/read(input.data-ptr(), 8192, 0)
     if n < 0 return :ok
-    if n > 0 { decoder.feed(string/wrap-raw(input.data-ptr(), n.as-size())); escape = time/read-cpu-counter() }
+    if n > 0 {
+      decoder.feed(string/wrap-raw(input.data-ptr(), n.as-size()))
+      escape = time/read-cpu-counter()
+    }
     terminal/update-protocol(d.&, "")
     while decoder.take(time/elapsed-ms(escape) >= 25) is :some event {
       if event is :protocol answer terminal/update-protocol(d.&, answer)
