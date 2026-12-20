@@ -17,6 +17,7 @@ ns for owner {
     self.paste.destroy()
     self.chunking = false
     self.frame.clear()
+    let _ = self.editor.clip.take()
     self.editor.checkpoint-all()
   }
 
@@ -39,8 +40,24 @@ ns for owner {
     let f = editor/paint(a)
     self.revision = self.revision + 1
     let d = delta(f.&, self.frame.&, self.revision)
+    if (not initial) and a.clip.take() is :some text {
+      let pos: size = 0
+      while pos < text.len() {
+        let end = (pos + 131072).min(text.len())
+        while end < text.len() and text.[end].as-u8() & 192 == 128 { end = end - 1 }
+        self.peer.send("{\"type\":\"clipboard_write\",\"text\":${value/quote(text.slice(pos, end))},\"final_chunk\":${end == text.len()}}")
+        pos = end
+      }
+    }
     let msg = if initial {
-      "{\"type\":\"connected\",\"protocol_version\":$VERSION,\"clipboard\":{\"enabled\":false},\"render\":$d}"
+      let cfg = value/field(a.config, "clipboard")
+      let policy = std/json/to-string(.{
+        enabled = value/yes(value/field(cfg, "enabled"), true),
+        backend = value/str(value/field(cfg, "backend"), "auto"),
+        max_bytes = value/number(value/field(cfg, "max_bytes"), 65536).max(1).min(262144),
+        sync_on_yank = value/yes(value/field(cfg, "sync_on_yank"), false), sync_on_paste = false
+      })
+      "{\"type\":\"connected\",\"protocol_version\":$VERSION,\"clipboard\":$policy,\"render\":$d}"
     } else "{\"type\":\"render\",\"sequence\":$sequence,\"delta\":$d}"
     self.peer.send(msg)
   }
@@ -118,6 +135,7 @@ ns for owner {
       },
       "focus" -> self.editor.event(:focus value/yes(value/field(msg, "focused"), true)),
       "heartbeat" -> {},
+      "clipboard_result" -> self.editor.say(value/prop(msg, "message").take(4096)),
       "detach" -> { s.end("{\"type\":\"detached\"}"); self.disconnect(); return },
       "stop" -> { self.stop(s); return },
       _ -> { s.end(error-message("Unexpected session message")); self.disconnect(); return }
@@ -169,6 +187,7 @@ ns for owner {
 
 fn serve(a: *editor/app, l: listener): i32 {
   terminal/os/setup-signals()
+  a.clip.remote = true
   let pid = "${disk/os/pid()}"
   if disk/os/checkpoint(file(l.dir, "pid").to-c(), pid.data-ptr(), pid.len()) < 0 return 1
   let s: owner = .{ editor = a, listener = l, peer = .0, candidate = .0, frame = .0,

@@ -46,17 +46,40 @@ fn attached(s: *stream, token: string): result[empty, string] {
   let escape: u64 = 0
   let seq: size = 0
   let connected = false
+  let clipboard-policy = ""
+  defer owned/free(clipboard-policy)
+  let local = clipboard/state.0
+  defer local.free()
+  let paste = child/queue.0
+  defer paste.destroy()
   let input: array[u8, 8192] = .0
   let mark = mem/current-arena().mark()
   loop {
     mem/current-arena().pop-to-mark(mark)
     s.pump()
+    if local.proc.pid > 0 {
+      local.proc.pump()
+      if local.proc.done() or time/elapsed-ms(local.started) > 3000 local.proc.destroy()
+    }
     while s.next() is :some msg {
       let kind = value/prop(msg, "type")
       if kind == "stopped" or kind == "detached" return :ok
       if kind == "error" return :err value/prop(msg, "message").copied()
+      if kind == "clipboard_write" and connected {
+        let text = value/prop(msg, "text")
+        if paste.view().len() + text.len() > 1048576 or not paste.append(text) return :err "Oversize clipboard write"
+        if value/yes(value/field(msg, "final_chunk"), false) {
+          let cfg = std/json/parse[std/json/json](clipboard-policy).!
+          if local.deliver(cfg, paste.view()) is :err reason {
+            s.send("{\"type\":\"clipboard_result\",\"message\":${value/quote(reason)}}")
+          }
+          paste.destroy()
+        }
+        continue
+      }
       let delta = if kind == "connected" {
         if value/number(value/field(msg, "protocol_version"), 0) != VERSION return :err "Unexpected protocol version"
+        owned/set(clipboard-policy.&, std/json/to-string(.{ clipboard = value/field(msg, "clipboard") }))
         connected = true
         value/field(msg, "render")
       } else if kind == "render" value/field(msg, "delta") else continue

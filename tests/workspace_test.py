@@ -120,6 +120,30 @@ class WorkspaceTest(unittest.TestCase):
         e.quit(":wq\r")
         self.assertEqual(source.read_bytes(), "bar 👋 bar\r\n".encode())
 
+    def test_language_tabs_and_keymap(self):
+        cfg = self.root / "config/red-k1/config.toml"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('[languages.rust]\nshiftwidth=2\nexpandtab=true\n'
+                       '[keys.normal." "]\ns=":w"\n[keys.insert]\n"Ctrl-s"=[{ EnterMode="Normal" }, "SaveBuffer"]\n')
+        e = self.start("src/main.rs")
+        e.send("i\t\x13")
+        e.sees("written")
+        self.assertTrue((self.root / "src/main.rs").read_text().startswith("  fn"))
+        e.send(" s")
+        e.sees("written")
+        e.send(" b")
+        e.sees("Open buffers")
+        e.send("\x1b")
+        e.quit()
+
+    def test_explicit_osc52_clipboard(self):
+        e = self.start("-c", "clipboard.backend=osc52", "a.txt")
+        e.send("yy")
+        self.assertNotIn(b"\x1b]52;", e.raw)
+        e.send('"+yy')
+        e.wait(lambda: b"\x1b]52;c;aGVsbG8K\x1b\\" in e.raw)
+        e.quit()
+
     def test_search_and_confirmed_substitute(self):
         e = self.start("src/main.rs")
         e.send("/val.e\r")

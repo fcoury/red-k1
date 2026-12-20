@@ -1,0 +1,67 @@
+// An explicit system register or named command is the default clipboard
+// boundary. Attached sessions deliver writes exactly once to their client.
+ns clipboard
+
+type state = {
+  copy: string, pending: bool, remote: bool, proc: child/process, reading: bool,
+  target: size, revision: size, cursor: size, started: u64
+}
+
+fn backend(config: std/json/json): string {
+  let cfg = value/field(config, "clipboard")
+  if not value/yes(value/field(cfg, "enabled"), true) return "none"
+  let explicit = value/prop(cfg, "backend")
+  if explicit == "none" or explicit == "osc52" or explicit == "native" return explicit
+  if std/sys/env("SSH_TTY").is-some() or std/sys/env("TMUX").is-some() return "osc52"
+  #if k1/platform-macos "native"
+  else if std/sys/env("WAYLAND_DISPLAY").is-some() or std/sys/env("DISPLAY").is-some() "native" else "osc52"
+}
+
+fn osc(text: string): string {
+  let data = core/base64/encode(text.span-bytes(), core/base64/alpha-standard, true)
+  let esc = terminal/esc
+  "${esc}]52;c;${data}${esc}\\"
+}
+
+fn args(read: bool): span[string] {
+  #if k1/platform-macos { if read ["/usr/bin/pbpaste"] else ["/usr/bin/pbcopy"] }
+  else if std/sys/env("WAYLAND_DISPLAY").is-some() {
+    if read ["wl-paste", "--no-newline"] else ["wl-copy"]
+  } else if read ["xclip", "-selection", "clipboard", "-out"] else ["xclip", "-selection", "clipboard", "-in"]
+}
+
+ns for state {
+  fn free(*self) {
+    self.proc.destroy()
+    owned/free(self.copy)
+  }
+
+  fn take(*self): ?string {
+    if not self.pending return :none
+    self.pending = false
+    let text = self.copy.copied()
+    owned/set(self.copy.&, "")
+    :some text
+  }
+
+  fn start(*self, input: ?string): result[empty, string] {
+    self.proc.destroy()
+    self.reading = input.is-none()
+    self.proc = child/start(args(self.reading)).try
+    self.started = std/time/read-cpu-counter()
+    self.proc.close-after-write = true
+    if input is :some value and not self.proc.send(value) return :err "Cannot queue clipboard write"
+    :ok
+  }
+
+  fn deliver(*self, config: std/json/json, data: string): result[empty, string] {
+    let cfg = value/field(config, "clipboard")
+    let mode = backend(config)
+    if mode == "none" return :err "System clipboard disabled"
+    if mode == "native" return self.start(:some data)
+    let limit = value/number(value/field(cfg, "max_bytes"), 65536).max(0).min(262144)
+    if data.len() > limit return :err "OSC 52 write exceeds clipboard limit"
+    if not terminal/emit(osc(data)) return :err "Clipboard delivery failed"
+    :ok
+  }
+}

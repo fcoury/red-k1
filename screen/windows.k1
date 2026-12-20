@@ -70,7 +70,21 @@ ns for app {
   }
 
   fn close-view(*self, force: bool) {
-    if self.focus == 0 { self.quit-all(force); return }
+    if self.focus == 0 {
+      // :q! discards only the visible document. Only :qa! can discard
+      // unsaved edits hidden in other buffers.
+      if force {
+        let current = self.view().buffer-id
+        for b in self.buffers {
+          if b.data.id != current and b.data.dirty {
+            self.warn("Other buffers have unsaved changes. Use :buffers, :wa or :qa!")
+            return
+          }
+        }
+      }
+      self.quit-all(force)
+      return
+    }
     let b = self.active()
     if b.data.dirty and not force {
       let shown = false

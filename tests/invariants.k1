@@ -1,0 +1,42 @@
+// Exercise interactions between commands instead of isolated happy paths.
+#if k1/test ns invariants {
+  fn exercise(hx: bool) {
+    let keys: span[string] = [
+      "i", "a", "o", "A", "b", "w", "e", "h", "j", "k", "l", "x", "d", "c",
+      "u", "U", "v", "V", "<C-v>", "👋", "界", "e", "́", "‍", "x", "r", "p", "P",
+      "0", "2", "G", "g", "J", "~", "}", "{", "s", "y", ">", "<", "<Enter>",
+      "<BS>", "<Delete>", "<Left>", "<Right>", "<Up>", "<Down>", "<Tab>", "X",
+      "<Esc>", "<Esc>", "<Esc>", "|", "O", "A", "I", "f", "(", ")", "%", ",", ";", "C"
+    ]
+    let seed: size = 777
+    for group in 0.until(256) {
+      let a = editor/new()
+      a.hx.enabled = hx
+      let b = a.install("test.txt", "a\r\nβ\n👨‍👩‍👧‍👦é\n", :none)
+      let _ = a.split(true)
+      for i in 0.until(400) {
+        let mark = mem/current-arena().mark()
+        let key = keys.[test-text/random(seed.&, keys.len())]
+        if b.data.text.len() > 32768 break
+        a.key(key)
+        if (group + i) % 16 == 0 {
+          a.cols = 1 + test-text/random(seed.&, 90)
+          a.rows = 1 + test-text/random(seed.&, 30)
+          let _ = editor/paint(a)
+        }
+        let t = b.data.text.&
+        assert(std/utf8/is-valid(t.contents().span-bytes()))
+        assert-equals(b.data.dirty, not t.matches(b.data.saved))
+        for id in a.windows() { assert(t.is-boundary(a.panes.[id].view.cursor)) }
+        for r in b.selected.ranges {
+          assert(t.is-boundary(r.lo()))
+          assert(t.is-boundary(r.hi()))
+        }
+        mem/current-arena().pop-to-mark(mark)
+      }
+      editor/destroy(a)
+    }
+  }
+  fn(test-runtime) vim-events() { exercise(false) }
+  fn(test-runtime) helix-events() { exercise(true) }
+}

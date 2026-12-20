@@ -91,6 +91,13 @@ fn remove-created(fd: i32, path: string) {
 
 // A private checkpoint must already exist when an in-place write begins.
 fn write(target: string, prior: backing, baseline: string, contents: string, force: bool): result[stamp, string] {
+  write-with(target, prior, baseline, contents, force, write-handle.&)
+}
+
+fn write-handle(fd: i32, text: string): i32 { os/write(fd, text.data-ptr(), text.len()) }
+
+fn write-with(target: string, prior: backing, baseline: string, contents: string, force: bool,
+              write-fn: *fn(i32, string) -> i32): result[stamp, string] {
   let known = prior.present and prior.path == target
   let creating = not known
   let fd = os/open(target.to-c(), if known 1 else 2)
@@ -110,7 +117,7 @@ fn write(target: string, prior: backing, baseline: string, contents: string, for
   }
   let current = stamp.0
   if os/stat(target.to-c(), current.&) < 0 or not unchanged(current, original.info) return :err CONFLICT
-  let rc = os/write(fd, contents.data-ptr(), contents.len())
+  let rc = write-fn(fd, contents)
   if rc < 0 {
     if creating remove-created(fd, target)
     else if os/write(fd, original.content.data-ptr(), original.content.len()) < 0 {
@@ -140,4 +147,25 @@ fn(test-runtime) same-size-conflict() {
   assert(write(path, .0, "", "local\n", false) is :err _)
   let _ = write(path, prior, "first\n", "new", true).!
   assert-equals(read(path, LIMIT).!.content, "new")
+}
+
+#if k1/test ns errors {
+  fn partial(fd: i32, value: string): i32 {
+    let rc = write-handle(fd, value.take(2))
+    assert-equals(rc, 0)
+    -28 // ENOSPC after a successful prefix
+  }
+
+  fn(test-runtime) partial-write-rolls-back() {
+    let dir = std/sys/env("TMPDIR") ? "/tmp"
+    let path = "${dir}/red-k1-write-${os/pid()}-${std/sys/random(1000000)}"
+    let fresh = write-with(path, .0, "", "hello", false, partial.&)
+    assert(fresh is :err _)
+    assert-equals(os/kind(path.to-c()), -2)
+    let info = write(path, .0, "", "original contents", false).!
+    defer { let _ = std/files/remove(path) }
+    let prior: backing = .{ path, info, present = true }
+    assert(write-with(path, prior, "original contents", "replacement", false, partial.&) is :err _)
+    assert-equals(read(path, 1024).!.content, "original contents")
+  }
 }

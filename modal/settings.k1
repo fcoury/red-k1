@@ -9,8 +9,9 @@ fn bool-option(key: string, out: *bool): bool {
 ns for app {
   fn set-option(*self, arg: string) {
     let s = self.options.&
+    let indent = self.indent-options()
     if arg.is-empty() {
-      self.say("tabstop=${s.tabstop}  shiftwidth=${s.shiftwidth}  wrap=${s.wrap}  number=${s.number}")
+      self.say("tabstop=${indent.tabstop}  shiftwidth=${indent.shiftwidth}  wrap=${s.wrap}  number=${s.number}")
       return
     }
     for text in arg.split-by-ascii-space() {
@@ -24,8 +25,8 @@ ns for app {
         "ic" or "ignorecase" -> :some s.ignorecase.&,
         "scs" or "smartcase" -> :some s.smartcase.&,
         "wrap" -> :some s.wrap.&,
-        "et" or "expandtab" -> :some s.expandtab.&,
-        "ai" or "autoindent" -> :some s.autoindent.&,
+        "et" or "expandtab" -> :some indent.expandtab.&,
+        "ai" or "autoindent" -> :some indent.autoindent.&,
         "ro" or "readonly" -> :some self.active().readonly.&,
         _ -> :none
       }
@@ -40,19 +41,19 @@ ns for app {
         continue
       }
       let number: ?*size = if key is {
-        "ts" or "tabstop" -> :some s.tabstop.&,
-        "sw" or "shiftwidth" -> :some s.shiftwidth.&,
+        "ts" or "tabstop" -> :some indent.tabstop.&,
+        "sw" or "shiftwidth" -> :some indent.shiftwidth.&,
         "so" or "scrolloff" -> :some s.scrolloff.&,
         _ -> :none
       }
       if number is :some dest {
         if v.is-empty() { self.say("$key=${dest.*}"); continue }
         let n = terminal/number(v, -1)
-        if n < 0 or (dest.as[ptr] == s.tabstop.&.as[ptr] and n == 0) or n > (if dest.as[ptr] == s.scrolloff.&.as[ptr] 512 else 32) {
+        if n < 0 or (dest.as[ptr] == indent.tabstop.&.as[ptr] and n == 0) or n > (if dest.as[ptr] == s.scrolloff.&.as[ptr] 512 else 32) {
           self.warn("Invalid $key value")
           return
         }
-        dest.* = if n == 0 and dest.as[ptr] == s.shiftwidth.&.as[ptr] s.tabstop else n
+        dest.* = if n == 0 and dest.as[ptr] == indent.shiftwidth.&.as[ptr] indent.tabstop else n
       } else { self.warn("Unknown option: $key"); return }
     }
   }

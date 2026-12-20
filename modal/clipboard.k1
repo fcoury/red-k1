@@ -1,0 +1,51 @@
+ns editor
+
+ns for app {
+  fn copy-text(*self, text: string) {
+    if self.vim.depth > 0 return
+    if clipboard/backend(self.config) == "none" { self.warn("Clipboard disabled"); return }
+    if text.len() > 1048576 { self.warn("Clipboard limit is 1 MiB. Text retained in register"); return }
+    owned/set(self.clip.copy.&, text)
+    self.clip.pending = true
+  }
+
+  fn read-clipboard(*self) {
+    let b = self.active()
+    if b.readonly { self.warn("Read-only buffer"); return }
+    if self.vim.depth > 0 or self.clip.remote or clipboard/backend(self.config) != "native" {
+      self.say("Use your terminal's paste shortcut here")
+      return
+    }
+    let c = self.clip.&
+    c.target = b.data.id
+    c.revision = b.data.revision
+    c.cursor = self.view().cursor
+    if c.start(:none) is :err reason self.warn(reason)
+  }
+
+  fn poll-clipboard(*self): bool {
+    let c = self.clip.&
+    if (not c.remote) and c.take() is :some text {
+      if c.deliver(self.config, text) is :err msg { self.warn(msg); return true }
+    }
+    if c.proc.pid == 0 return false
+    c.proc.pump()
+    if c.proc.failed or c.proc.incoming.view().len() > 1048576 or std/time/elapsed-ms(c.started) > 3000 {
+      c.proc.destroy()
+      self.warn("Clipboard timed out or exceeded 1 MiB")
+      return true
+    }
+    if not c.proc.done() return false
+    defer c.proc.destroy()
+    if c.proc.status != 0 { self.warn("Native clipboard unavailable"); return true }
+    if c.reading {
+      let b = self.active()
+      if b.data.id != c.target or b.data.revision != c.revision or self.view().cursor != c.cursor or
+         (not self.mode is :normal) { self.warn("Paste destination changed"); return true }
+      let value = c.proc.incoming.view()
+      if not std/utf8/is-valid(value.span-bytes()) { self.warn("Clipboard is not UTF-8"); return true }
+      self.paste(value)
+    }
+    true
+  }
+}

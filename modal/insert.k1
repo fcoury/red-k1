@@ -48,7 +48,7 @@ ns for app {
   fn open-line(*self, below: bool) {
     let t = self.text()
     let row = t.row(self.view().cursor)
-    let indent = if self.options.autoindent t.slice(t.start(row), first-text(t, row)).copied() else ""
+    let indent = if self.indent-options().autoindent t.slice(t.start(row), first-text(t, row)).copied() else ""
     let newline = t.newline(row)
     if below {
       self.start-insert(t.end(row))
@@ -68,7 +68,7 @@ ns for app {
     let start = if key is {
       "<C-w>" -> backward-word(t, at, false),
       "<C-u>" -> base,
-      _ -> prev-byte(t, at)
+      _ -> self.backspace-at(at)
     }
     if self.edit(start, at, "") self.moved(start)
   }
@@ -91,14 +91,10 @@ ns for app {
       "<C-Space>" -> self.request-language(:completion, ""),
       "<Delete>" -> { let _ = self.edit(w.cursor, next-byte(t, w.cursor), "") },
       "<Enter>" or "<C-j>" or "<C-m>" -> {
-        let indent = if self.options.autoindent t.slice(t.start(row), first-text(t, row).min(w.cursor)) else ""
+        let indent = if self.indent-options().autoindent t.slice(t.start(row), first-text(t, row).min(w.cursor)) else ""
         self.type-text(t.newline(row).concat(indent))
       },
-      "<Tab>" -> {
-        let width = self.options.shiftwidth.max(1)
-        let col = unicode/column(t.line(row), w.cursor - t.start(row), self.options.tabstop)
-        self.type-text(if self.options.expandtab spaces(width - col % width) else "\t")
-      },
+      "<Tab>" -> self.type-text(self.tab-text(w.cursor)),
       "<Up>" -> self.vertical(-1),
       "<Down>" -> self.vertical(1),
       "<Left>" -> self.moved(prev-byte(t, w.cursor)),

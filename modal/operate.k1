@@ -26,9 +26,9 @@ ns for app {
 
   fn indent(*self, start: size, end: size, right: bool, count: size) {
     let t = self.text()
-    let width = self.options.shiftwidth * count.min(100)
-    let prefix = if self.options.expandtab spaces(width)
-                 else repeated("\t", width / self.options.tabstop).concat(spaces(width % self.options.tabstop))
+    let width = self.indent-options().shiftwidth * count.min(100)
+    let prefix = if self.indent-options().expandtab spaces(width)
+                 else repeated("\t", width / self.indent-options().tabstop).concat(spaces(width % self.indent-options().tabstop))
     self.begin(:user)
     for i in start.until(end + 1) {
       let pos = t.start(i)
@@ -36,7 +36,7 @@ ns for app {
         if t.end(i) > pos { let _ = self.edit(pos, pos, prefix) }
       } else {
         let first = first-text(t, i)
-        let n = unicode/column(t.slice(pos, first), first - pos, self.options.tabstop)
+        let n = unicode/column(t.slice(pos, first), first - pos, self.indent-options().tabstop)
         let _ = self.edit(pos, first, spaces((n - width).max(0)))
       }
     }
@@ -68,7 +68,7 @@ ns for app {
     }
     self.begin(:user)
     if r.lines and op == "c" {
-      let indent = if self.options.autoindent t.slice(start, first-text(t, first)) else ""
+      let indent = if self.indent-options().autoindent t.slice(start, first-text(t, first)) else ""
       let size = indent.len()
       let rest = if t.after(last) != t.end(last) t.newline(last) else ""
       let _ = self.edit(start, end, indent.concat(rest))
@@ -96,7 +96,7 @@ ns for app {
     let b = t.row(w.cursor)
     let first = a.min(b)
     let last = a.max(b)
-    let tabs = self.options.tabstop
+    let tabs = self.indent-options().tabstop
     let ca = unicode/column(t.line(a), w.anchor - t.start(a), tabs)
     let cb = unicode/column(t.line(b), w.cursor - t.start(b), tabs)
     let lo = ca.min(cb)
@@ -144,8 +144,8 @@ ns for app {
     let col = v.block-column
     for row in (v.block-first + 1).until((v.block-last + 1).min(t.rows())) {
       let line = t.line(row)
-      let rel = unicode/at-column(line, col, self.options.tabstop)
-      let actual = unicode/column(line, rel, self.options.tabstop)
+      let rel = unicode/at-column(line, col, self.indent-options().tabstop)
+      let actual = unicode/column(line, rel, self.indent-options().tabstop)
       let text = if rel == line.len() and actual < col spaces(col - actual).concat(ins) else ins
       let at = t.start(row) + rel
       let _ = self.edit(at, at, text)
@@ -153,6 +153,7 @@ ns for app {
   }
 
   fn put-register(*self, after: bool, count: size) {
+    if self.active().readonly { self.warn("Read-only buffer"); return }
     let reg = self.vim.registers.[self.vim.target]
     if reg.value.is-empty() { self.say("Empty register"); return }
     if count > disk/LIMIT / reg.value.len() { self.warn("Paste exceeds size limit"); return }
@@ -177,13 +178,13 @@ ns for app {
       let start = if after t.after(row) else t.start(row)
       if self.edit(start, start, value) self.moved(first-text(t, (row + (if after 1 else 0)).min(t.rows() - 1)))
     } else if reg.block {
-      let width = unicode/column(t.line(row), at - t.start(row), self.options.tabstop)
+      let width = unicode/column(t.line(row), at - t.start(row), self.indent-options().tabstop)
       for chunk in reg.value.split("\n") {
         let r = row + it-index
-        if r >= t.starts.len { let _ = self.edit(t.len(), t.len(), t.newline(t.rows() - 1)) }
+        if r >= t.starts.len and not self.edit(t.len(), t.len(), t.newline(t.rows() - 1)) break
         let line = t.line(r)
-        let offset = unicode/at-column(line, width, self.options.tabstop)
-        let pad = (width - unicode/column(line, offset, self.options.tabstop)).max(0)
+        let offset = unicode/at-column(line, width, self.indent-options().tabstop)
+        let pad = (width - unicode/column(line, offset, self.indent-options().tabstop)).max(0)
         let pos = t.start(r) + offset
         let _ = self.edit(pos, pos, spaces(pad).concat(repeated(chunk, count)))
       }

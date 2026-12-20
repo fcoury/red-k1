@@ -1,0 +1,130 @@
+ns editor
+use std/json/json
+
+type mapping = { table: json, prefix: string, running: bool }
+
+fn setting-key(k: string): string {
+  if k.len() < 3 or k.[0] != '<' or k.[k.len() - 1] != '>' return k
+  let name = k.slice(1, k.len() - 1)
+  let result = string-builder/new()
+  if name.starts-with("C-") { result.write("Ctrl-"); name = name.drop(2) }
+  if name.starts-with("A-") { result.write("Alt-"); name = name.drop(2) }
+  if name.starts-with("S-") { result.write("Shift-"); name = name.drop(2) }
+  result.write(if (name == "BS") "Backspace" else name)
+  result.build()
+}
+
+fn action-key(name: string): string {
+  if name is {
+    "MoveUp" -> "<Up>", "MoveDown" -> "<Down>", "MoveLeft" -> "<Left>", "MoveRight" -> "<Right>",
+    "MoveToNextWord" -> "w", "MoveToPreviousWord" -> "b", "MoveToNextWordEnd" -> "e",
+    "MoveToBottom" -> "G", "MoveToLineStart" -> "0", "MoveToLineEnd" -> "\$",
+    "Undo" -> "u", "Redo" -> "<C-r>", "DeleteCharAtCursorPos" -> "x",
+    "InsertNewLine" -> "<Enter>", "InsertTab" -> "<Tab>", "DeletePreviousChar" -> "<BS>",
+    "InsertLineBelowCursor" -> "o", "InsertLineAtCursor" -> "O", "PasteBefore" -> "P",
+    "PasteAfter" -> "p", "Yank" -> "y", "Delete" -> "d", "ChangeSelection" -> "c",
+    "RepeatLastChange" -> ".", "ShowLineDiagnostics" -> "D", "StartRename" -> "",
+    _ -> ""
+  }
+}
+
+fn action-command(name: string): string {
+  if name is {
+    "FilePicker" -> "files", "CommandPalette" -> "commands", "KeyboardShortcuts" -> "help",
+    "NextBuffer" -> "bn", "PreviousBuffer" -> "bp", "AlternateBuffer" -> "b #",
+    "Save" or "SaveBuffer" -> "w", "Quit" -> "q", "FormatDocument" -> "format",
+    "ToggleWrap" -> "set wrap!", "SplitVertical" -> "vsplit", "SplitHorizontal" -> "split",
+    "CloseWindow" -> "close", "OpenDiagnosticsPicker" -> "diagnostics", "StartRename" -> "rename",
+    "OpenThemeBrowser" -> "themes", "InlineAssist" -> "Inline", "CodeAction" -> "CodeAction",
+    "SelectPreviousUndoBranch" -> "undoprev", "SelectNextUndoBranch" -> "undonext",
+    _ -> ""
+  }
+}
+
+ns for app {
+  fn mapped-action(*self, val: json, depth: size) {
+    if depth > 4 return
+    if val is :array actions {
+      for action in actions.take(32) {
+        self.mapped-action(action, depth + 1)
+        if self.error or self.quit break
+      }
+      return
+    }
+    let name = value/str(val, "")
+    if val is :object members and members.len() == 1 {
+      let item = members.[0]
+      let arg = value/str(item.value, "")
+      if item.key == "EnterMode" {
+        if arg == "Normal" { self.apply-key("<Esc>"); return }
+        let k = if arg is {
+          "Insert" -> "i", "Visual" -> "v", "VisualLine" -> "V", "VisualBlock" -> "<C-v>",
+          "Command" -> ":", _ -> ""
+        }
+        if k.non-empty() self.apply-key(k)
+        return
+      }
+      if item.key == "EnterSearch" { self.apply-key(if (arg == "Backward") "?" else "/"); return }
+      if item.key == "PluginCommand" or item.key == "Command" {
+        if self.mode is :insert { self.apply-key("<Esc>") }
+        self.command(arg)
+        return
+      }
+      name = item.key
+    }
+    if name == "MoveToTop" { self.moved(0); return }
+    if name == "GoToDefinition" { self.request-language(:definition, ""); return }
+    if name == "RequestCompletion" { self.request-language(:completion, ""); return }
+    let key = action-key(name)
+    if key.non-empty() { self.apply-key(key); return }
+    let command = if name.starts-with(":") name.drop(1) else action-command(name)
+    if command.non-empty() {
+      if self.mode is :insert { self.apply-key("<Esc>") }
+      self.command(command)
+    } else self.warn("Unsupported mapped action: $name")
+  }
+
+  fn remap(*self, key: string): bool {
+    let m = self.mapping.&
+    if m.running or self.config.get("keys").is-none() return false
+    let mode = if self.mode is {
+      :normal -> "normal", :insert -> "insert", :visual -> "visual",
+      :lines -> "visual_line", :block -> "visual_block", _ -> { return false }
+    }
+    if self.op.non-empty() or (self.pending.non-empty() and m.prefix.is-empty()) return false
+    let nested = m.prefix.non-empty()
+    let scope = if nested m.table else value/nested(self.config, "keys", mode)
+    let label = setting-key(key)
+    require scope.get(label) is :some bound else {
+      if nested {
+        let prefix = m.prefix.copied()
+        owned/set(m.prefix.&, "")
+        self.pending = ""
+        m.running = true
+        if key != "<Esc>" and (prefix == " " or prefix == "g" or prefix == "<C-w>") {
+          self.apply-key(prefix)
+          self.apply-key(key)
+        } else self.reset-keys()
+        m.running = false
+      }
+      return nested
+    }
+    if bound is :object bindings and bindings.len() > 0 {
+      let entry = bindings.[0].key
+      let action = bindings.len() == 1 and entry.len() >= 2 and entry.[0].is-ascii-upper() and
+                   (not entry.starts-with("Ctrl-")) and (not entry.starts-with("Alt-"))
+      if not action {
+        m.table = bound
+        owned/set(m.prefix.&, m.prefix.concat(key))
+        self.pending = "mapping"
+        return true
+      }
+    }
+    owned/set(m.prefix.&, "")
+    self.pending = ""
+    m.running = true
+    self.mapped-action(bound, 0)
+    m.running = false
+    true
+  }
+}

@@ -238,6 +238,17 @@ class EditorTest(unittest.TestCase):
         e.quit(":wq\r")
         self.assertEqual(self.file.read_text(), "界xx\néy\n")
 
+    def test_quit_bang_keeps_hidden_unsaved_buffers(self):
+        e = self.start()
+        e.send("iother ")
+        e.send("\x1b")
+        e.send(":enew\r:q!\r")
+        e.sees("Other buffers have unsaved")
+        e.send(":bp\r")
+        e.sees("other initial")
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_bytes(), b"other initial\n")
+
     def test_malformed_utf8_is_not_opened(self):
         self.file.write_bytes(b"\xff\xff")
         result = subprocess.run([BINARY, self.file], capture_output=True, timeout=3)
