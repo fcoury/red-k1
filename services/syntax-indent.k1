@@ -1,0 +1,253 @@
+// Tree-sitter identifies structural tokens. Keep the display-column policy
+// separate so the editor and the command-line fixture runner agree.
+ns indent
+use syntax/ts
+
+type kind = either(u8) { begin, end, branch, ignore, zero, continuation, tag }
+type event = { kind, start: size, end: size, line: size, key: string }
+type analysis = { events: span[event], ignored: span[event] }
+
+fn sources(): span[{ id: string, body: string }] {
+  let sources: list[{ id: string, body: string }] = []
+  for id in ["bash", "ecma", "fish", "json", "lua", "powershell", "python", "rust", "toml", "yaml"]: span[string] {
+    sources.append(.{ id, body = catalog/read("queries/indents/$id.scm") })
+  }
+  sources.as-span()
+}
+
+let QUERIES: span[{ id: string, body: string }] = sources()
+
+fn query-for(language: string): string {
+  let key = if language is {
+    "javascript" or "jsx" or "typescript" or "tsx" -> "ecma",
+    "jsonc" -> "json",
+    _ -> language
+  }
+  for spec in QUERIES { if spec.id == key return spec.body }
+  ""
+}
+
+fn capture-kind(query: ptr, index: u32): ?kind {
+  let length: u32 = 0
+  let addr = ts/name(query, index, length.&)
+  if string/wrap-raw(addr, length.as-size()) is {
+    "indent.begin" -> :some :begin, "indent.end" -> :some :end,
+    "indent.branch" -> :some :branch, "indent.ignore" -> :some :ignore,
+    "indent.zero" -> :some :zero, "indent.continuation" -> :some :continuation,
+    "indent.match" -> :some :tag, _ -> :none
+  }
+}
+
+fn group(query: ptr, pattern: u32): ?string {
+  let count: u32 = 0
+  let steps = ts/predicates(query, pattern, count.&)
+  if count == 0 return :some ""
+  if count != 4 return :none
+  let name = steps.ref-at[syntax/predicate-step](0).*
+  let key = steps.ref-at[syntax/predicate-step](1).*
+  let value = steps.ref-at[syntax/predicate-step](2).*
+  if name.kind != 2 or key.kind != 2 or value.kind != 2 return :none
+  if syntax/constant(query, name.id) != "set!" or syntax/constant(query, key.id) != "indent.match" return :none
+  let tag = syntax/constant(query, value.id)
+  if tag.non-empty() :some tag else :none
+}
+
+fn compile(lang: ptr, source: string): ptr {
+  if lang == ptr/null or source.is-empty() return ptr/null
+  let at: u32 = 0
+  let err: u32 = 0
+  let query = ts/query(lang, source.data-ptr(), source.len().low[u32], at.&, err.&)
+  if query == ptr/null return ptr/null
+  for i in 0.until(ts/names(query).as-size()) {
+    if capture-kind(query, i.low[u32]).is-none() { ts/free-query(query); return ptr/null }
+  }
+  for i in 0.until(ts/pattern-count(query).as-size()) {
+    if group(query, i.low[u32]).is-none() { ts/free-query(query); return ptr/null }
+  }
+  query
+}
+
+fn closing(text: string): string {
+  if text is { "{" -> "}", "[" -> "]", "(" -> ")", _ -> text }
+}
+
+fn ensure-query(state: *syntax/state): bool {
+  if state.indent-query == ptr/null {
+    state.indent-query = compile(syntax/grammar(state.lang), query-for(state.lang))
+  }
+  state.indent-query != ptr/null
+}
+
+fn analyze(state: *syntax/state, d: *doc/document, end: size): analysis {
+  if d.text.len() > 2097152 or not ensure-query(state) return .0
+  state.sync(d)
+  if state.tree == ptr/null return .0
+  let t = d.text.&
+  let query = state.indent-query
+  let cursor = ts/cursor()
+  defer ts/free-cursor(cursor)
+  ts/limit(cursor, 15000)
+  ts/bound(cursor, 8192)
+  let _ = ts/byte-range(cursor, 0, (end + 1).low[u32])
+  ts/exec(cursor, query, ts/root(state.tree))
+  let records: list[event] = []
+  let ignored: list[event] = []
+  let matched = syntax/query-match.0
+  while ts/next-match(cursor, matched.&) {
+    let tag = group(query, matched.pattern.as[u32]) ? ""
+    for i in 0.until(matched.count.as-size()) {
+      let c = matched.captures.ref-at[syntax/capture](i).*
+      if capture-kind(query, c.index) is :some :tag { tag = syntax/node-text(t, c.node) }
+    }
+    for i in 0.until(matched.count.as-size()) {
+      let c = matched.captures.ref-at[syntax/capture](i).*
+      if ts/missing(c.node) continue
+      let kind = capture-kind(query, c.index).!
+      if kind is :tag continue
+      let start = ts/start(c.node).as-size()
+      let stop = ts/end(c.node).as-size()
+      let key = tag
+      if key.is-empty() and not kind is :ignore {
+        key = t.slice(start, stop)
+        if kind is :begin { key = closing(key) }
+      }
+      let event: event = .{ kind, start, end = stop, line = t.row(start), key }
+      if (kind is :ignore) ignored.append(event) else records.append(event)
+      if ignored.len + records.len > 100000 return .0
+    }
+  }
+  if ts/exceeded(cursor) return .0
+  ignored.sort-by(fn e. e.start)
+  records.sort-by(fn e. e.start * 2097153 + e.end)
+  // A comment can contain token-shaped grammar nodes. Discard anything
+  // covered by an ignored region before manipulating the delimiter stack.
+  let covered: size = -1
+  let next: size = 0
+  let kept: size = 0
+  for event in records {
+    while next < ignored.len and ignored.[next].start <= event.start {
+      covered = covered.max(ignored.[next].end)
+      next = next + 1
+    }
+    if event.end <= covered continue
+    if kept > 0 {
+      let last = records.[kept - 1]
+      if event.start == last.start and event.end == last.end and event.kind == last.kind and event.key == last.key continue
+    }
+    records.[kept] = event
+    kept = kept + 1
+  }
+  .{ events = records.as-span().take(kept), ignored = ignored.as-span() }
+}
+
+fn width(text: string, tabs: size): size {
+  let leading = text.take-while(fn c. c == ' ' or c == '\t')
+  unicode/column(leading, leading.len(), tabs)
+}
+
+fn previous(t: *doc/text, line: size): ?size {
+  let at = line
+  while at > 0 {
+    at = at - 1
+    if t.line(at).trim-ascii-space().non-empty() return :some at
+  }
+  :none
+}
+
+fn find(stack: *list[event], key: string): ?size {
+  let n = stack.len
+  while n > 0 {
+    n = n - 1
+    if stack.[n].key == key return :some n
+  }
+  :none
+}
+
+fn push(stack: *list[event], e: event) {
+  if e.kind is :begin { stack.append(e) }
+  else if e.kind is :end and find(stack, e.key) is :some i { stack.len = i }
+}
+
+fn depth(stack: *list[event]): size {
+  let n: size = 0
+  let line: size = -1
+  for e in stack.* { if line != e.line { n = n + 1; line = e.line } }
+  n
+}
+
+fn columns(
+  state: *syntax/state, d: *doc/document, line: size, tabs: size, shift: size, typed: bool
+): ?size {
+  let t = d.text.&
+  if line < 0 or line >= t.starts.len or t.len() > 2097152 return :none
+  let info = analyze(state, d, t.end(line))
+  let first = editor/first-text(t, line)
+  for ignore in info.ignored {
+    if ignore.start < first and first < ignore.end return :none
+  }
+  if state.lang == "python" return python(t, line, tabs, shift, info.ignored, typed)
+  let events = info.events
+  if events.is-empty() return :none
+  let stack: list[event] = []
+  let continuations = buffer/filled(line + 1, false)
+  let closer: ?event = :none
+  for e in events {
+    if e.start > first break
+    if e.start == first {
+      if e.kind is :end or e.kind is :branch or e.kind is :zero { closer = :some e; break }
+      continue
+    }
+    if e.kind is :continuation and e.line <= line { continuations.[e.line] = true }
+    push(stack.&, e)
+  }
+  if closer is :some e {
+    if e.kind is :zero return :some 0
+    let index = find(stack.&, e.key).try
+    return :some width(t.line(stack.[index].line), tabs)
+  }
+  if typed return :none
+  let target = depth(stack.&)
+  require previous(t, line) is :some prev else { return :some 0 }
+  if continuations.[prev] or (prev > 0 and continuations.[prev - 1]) {
+    let anchor = prev
+    while anchor > 0 and continuations.[anchor - 1] { anchor = anchor - 1 }
+    return :some(width(t.line(anchor), tabs) + (if continuations.[prev] shift else 0))
+  }
+  let start = editor/first-text(t, prev)
+  stack.clear()
+  let last = start
+  let group: size = -1
+  for e in events {
+    if e.start < start { push(stack.&, e); continue }
+    if e.start == start and e.kind is :branch {
+      if find(stack.&, e.key) is :some index { stack.len = index }
+      break
+    }
+    // Adjacent closers such as "})" unwind a single visual level only
+    // when their opening delimiters also occur on the same source line.
+    if (not e.kind is :end) or e.line != prev or e.start < last or
+       (e.start != start and group < 0) or t.slice(last, e.start).trim-ascii-space().non-empty() break
+    require find(stack.&, e.key) is :some index else { break }
+    if group >= 0 and stack.[index].line != group break
+    group = stack.[index].line
+    stack.len = index
+    last = e.end
+  }
+  :some((width(t.line(prev), tabs) + (target - depth(stack.&)) * shift).max(0))
+}
+
+fn empty-pair(state: *syntax/state, d: *doc/document, at: size): bool {
+  let info = analyze(state, d, d.text.len())
+  let open: ?event = :none
+  for e in info.events {
+    if e.end <= at { open = :some e; continue }
+    if e.start < at continue
+    require open is :some start and start.kind is :begin and e.kind is :end and
+            start.key == e.key else { return false }
+    for c in d.text.slice(start.end, e.start) {
+      if c != ' ' and c != '\t' return false
+    }
+    return true
+  }
+  false
+}

@@ -6,25 +6,36 @@ type indentation = {
   soft: size,
   expandtab: bool,
   autoindent: bool,
-  smarttab: bool
+  smarttab: bool,
+  copyindent: bool,
+  preserveindent: bool,
+  shiftround: bool
 }
 
 fn indentation-for(cfg: std/json/json, s: settings, lang: string): indentation {
   let local = value/nested(cfg, "languages", lang)
-  let fallback = value/number(value/field(local, "indent_width"), s.shiftwidth)
-  let tab = value/number(value/field(local, "tabstop"), s.tabstop).max(1).min(32)
-  let shift = value/number(value/field(local, "shiftwidth"), fallback)
+  let baseline: size = if lang is {
+    "javascript" or "jsx" or "typescript" or "tsx" or "json" or "jsonc" or
+    "toml" or "yaml" or "bash" or "sh" or "zsh" -> 2,
+    _ -> 4
+  }
+  let fallback = value/number(value/field(local, "indent_width"), baseline).max(1).min(32)
+  let tab = value/number(value/field(local, "tabstop"), value/number(value/field(cfg, "tabstop"), fallback)).max(1).min(32)
+  let shift = value/number(value/field(local, "shiftwidth"), value/number(value/field(cfg, "shiftwidth"), fallback))
   let smart = value/yes(value/field(cfg, "smarttab"), false)
   .{
     tabstop    = tab,
     shiftwidth = if shift == 0 tab else shift.max(1).min(32),
     soft       = value/number(
       value/field(local, "softtabstop"),
-      value/number(value/field(cfg, "softtabstop"), -1)
+      value/number(value/field(cfg, "softtabstop"), fallback)
     ).max(-1).min(32),
     expandtab  = value/yes(value/field(local, "expandtab"), s.expandtab),
     autoindent = value/yes(value/field(local, "autoindent"), s.autoindent),
-    smarttab   = value/yes(value/field(local, "smarttab"), smart)
+    smarttab       = value/yes(value/field(local, "smarttab"), smart),
+    copyindent     = value/yes(value/field(local, "copyindent"), value/yes(value/field(cfg, "copyindent"), false)),
+    preserveindent = value/yes(value/field(local, "preserveindent"), value/yes(value/field(cfg, "preserveindent"), false)),
+    shiftround     = value/yes(value/field(local, "shiftround"), value/yes(value/field(cfg, "shiftround"), false))
   }
 }
 

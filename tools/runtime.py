@@ -22,6 +22,8 @@ def sync(red, check):
             "src/plugin/lua/values.lua",
             "src/plugin/lua/sdk.lua",
             "src/queries/felix",
+            "src/queries/indents",
+            "tests/fixtures/indent/bundled.json",
             "default_config.toml",
         ],
         cwd=red,
@@ -30,6 +32,8 @@ def sync(red, check):
     for name in inputs:
         source = red / name
         output = destination / name.removeprefix("src/plugin/").removeprefix("src/")
+        if name == "tests/fixtures/indent/bundled.json":
+            output = ROOT / "tests/indent.json"
         if source.suffix in (".json", ".lua") and name.startswith(
             ("themes/", "plugins/")
         ):

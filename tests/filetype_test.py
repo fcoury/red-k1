@@ -32,6 +32,29 @@ class FiletypeTest(unittest.TestCase):
             timeout=10,
         )
 
+    def test_indent_fixtures_report_the_first_wrong_decision(self):
+        def check(path):
+            return subprocess.run(
+                [BINARY, "language", "check-indent", path],
+                cwd=self.root,
+                env=self.env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+
+        fixture = Path(__file__).with_name("indent.json")
+        self.assertEqual(check(fixture).stdout, "Passed 20 indentation fixtures\n")
+        data = json.loads(fixture.read_text())
+        data[1]["expected"] = 1
+        bad = self.root / "invalid.json"
+        bad.write_text(json.dumps(data))
+        result = check(bad)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "python nested suite: expected 1 columns, got Columns(8)", result.stderr
+        )
+
     def test_multiple_sources_preserve_names_and_use_stdin_once(self):
         (self.root / "config.cfg").write_text("test\n")
         out = self.detect(

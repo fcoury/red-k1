@@ -1,0 +1,88 @@
+ns indent
+
+fn keyword(line: string, names: span[string]): bool {
+  let word = line.trim-ascii-space().take-while(fn c. c.is-ascii-letter() or c == '_' or (c >= '0' and c <= '9'))
+  for name in names { if name == word return true }
+  false
+}
+
+fn dedent(actual: size, expected: size, shift: size): ?size {
+  if actual == expected or actual + shift <= expected :none else :some expected
+}
+
+// Python combines physical suite indentation with hanging alignment. Blank
+// opaque captures without changing byte positions for bracket matching.
+fn python(
+  t: *doc/text, line: size, tabs: size, shift: size, ignored: span[event], typed: bool
+): ?size {
+  let current = t.line(line)
+  let trimmed = current.trim-ascii-space()
+  if typed and not (trimmed.ends-with(":") or trimmed.ends-with(")") or trimmed.ends-with("]") or
+                    trimmed.ends-with("}") or trimmed == "elif" or trimmed == "except") return :none
+  require previous(t, line) is :some prev else { return :some 0 }
+  let actual = width(current, tabs)
+  let above = width(t.line(prev), tabs)
+  let code = t.slice(0, t.end(line)).span-bytes().copied().inner-buffer()
+  for item in ignored {
+    for i in item.start.until(item.end.min(code.len)) { if code.[i] != 10 { code.[i] = 32 } }
+  }
+  let source = string/wrap-byte-buffer(code)
+  let prior = source.slice(t.start(prev), t.end(prev)).trim-ascii-space()
+  let target = source.drop(t.start(line)).trim-ascii-space()
+  if prior.ends-with("\\") {
+    if previous(t, prev) is :some n and source.slice(t.start(n), t.end(n)).trim-ascii-space().ends-with("\\") {
+      return :some above
+    }
+    return :some(above + shift * 2)
+  }
+  let stack: list[event] = []
+  let last: ?event = :none
+  for row in (line - 50).max(0).until(line) {
+    let start = t.start(row)
+    for c in source.slice(start, t.end(row)) {
+      let at = start + it-index
+      let char = source.slice(at, at + 1)
+      if c == '(' or c == '{' or c == '[' {
+        stack.append(.{ kind = :begin, line = row, start = at, end = at + 1, key = closing(char) })
+      } else if (c == ')' or c == '}' or c == ']') and stack.len > 0 {
+        let top = stack.[stack.len - 1]
+        if top.key == char {
+          if row == prev { last = :some top }
+          stack.len = stack.len - 1
+        }
+      }
+    }
+  }
+  if stack.len > 0 {
+    let open = stack.[stack.len - 1]
+    let base = width(t.line(open.line), tabs)
+    if target.starts-with(open.key) return dedent(actual, base, shift)
+    if source.slice(open.end, t.end(open.line)).trim-ascii-space().non-empty() {
+      return :some unicode/column(t.line(open.line), open.end - t.start(open.line), tabs)
+    }
+    if prev > open.line return :some above
+    return :some(base + shift * (if stack.len > 1 1 else 2))
+  }
+  if prior.ends-with(":") return :some(above + shift)
+  if keyword(target, ["except", "finally"]) {
+    let row = line
+    while row > 0 {
+      row = row - 1
+      if keyword(source.slice(t.start(row), t.end(row)), ["try", "except"]) {
+        return dedent(actual, width(t.line(row), tabs), shift)
+      }
+    }
+    return :none
+  }
+  if keyword(target, ["elif", "else"]) {
+    if keyword(prior, ["for", "if", "elif", "try"]) return :some above
+    return dedent(actual, (above - shift).max(0), shift)
+  }
+  if keyword(prior, ["break", "continue", "raise", "return", "pass"]) {
+    return dedent(actual, (above - shift).max(0), shift)
+  }
+  if last is :some open and prior.ends-with(open.key) {
+    return dedent(actual, width(t.line(open.line), tabs), shift)
+  }
+  :none
+}

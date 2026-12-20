@@ -1,0 +1,40 @@
+ns indent
+use std/json/json
+
+fn verify(source: string): result[size, string] {
+  require std/json/parse[json](source) is :ok data and data is :array items else {
+    return :err "invalid indentation fixtures"
+  }
+  for item in items {
+    let _ = value/validate-fields(item, ["name", "language", "source", "line", "expected", "width"]).try
+    let name = value/prop(item, "name")
+    let language = value/prop(item, "language")
+    let line = value/number(value/field(item, "line"), -1)
+    let expected = value/number(value/field(item, "expected"), -1)
+    let unit = value/number(value/field(item, "width"), 4)
+    require value/field(item, "source") is :str text else { return :err "Missing fixture source" }
+    if line < 0 or expected < 0 or unit <= 0 or unit > 1024 return :err "invalid indentation fixtures"
+    let state = syntax/state/create(language)
+    defer state.destroy()
+    if not ensure-query(state.&) return :err "$name: no indentation queries loaded for $language"
+    let d = doc/document/new(1, text)
+    defer d.destroy()
+    if line >= d.text.starts.len return :err "$name: target line is out of range"
+    let actual = columns(state.&, d.&, line, unit, unit, false) ? width(d.text.line(line), unit)
+    if actual != expected return :err "$name: expected $expected columns, got Columns($actual)"
+  }
+  :ok items.len()
+}
+
+fn run(path: string): i32 {
+  require disk/read(path, disk/LIMIT) is :ok data else { eprintln("Error: Cannot read $path"); return 1 }
+  if verify(data.content) is {
+    :ok count -> { println("Passed $count indentation fixtures"); 0 },
+    :err reason -> { eprintln("Error: $reason"); 1 }
+  }
+}
+
+fn(test-runtime) bundled-indentation() {
+  let cases = std/files/read-to-string("${k1/module-dir()}/tests/indent.json").!
+  assert-equals(verify(cases).!, 20)
+}

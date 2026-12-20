@@ -1,0 +1,127 @@
+ns editor
+
+ns for indentation {
+  fn prefix(*self, current: string, target: size, auto: bool): string {
+    let end = target.max(0).min(65536)
+    let column: size = 0
+    let n: size = 0
+    if self.preserveindent or (auto and self.copyindent) {
+      for c in current {
+        if c != ' ' and c != '\t' break
+        let next = if c == '\t' column + self.tabstop - column % self.tabstop else column + 1
+        if next > end break
+        column = next
+        n = n + 1
+      }
+    }
+    let out = string-builder/with-capacity(end)
+    out.write(current.take(n))
+    if not self.expandtab {
+      while column + self.tabstop - column % self.tabstop <= end {
+        out.write("\t")
+        column = column + self.tabstop - column % self.tabstop
+      }
+    }
+    out.write(spaces(end - column))
+    out.build()
+  }
+}
+
+ns for app {
+  fn new-prefix(*self, row: size, to: size, open: bool): string {
+    let s = self.indent-options()
+    if not s.autoindent return ""
+    let t = self.text()
+    let leading = t.slice(t.start(row), first-text(t, row))
+    let base = s.prefix(leading, unicode/column(leading, leading.len(), s.tabstop), true)
+    let cfg = value/field(self.config, "commenting")
+    let option = if open "continue_on_open_line" else "continue_on_enter"
+    if not value/yes(value/field(cfg, option), true) return base
+    let lang = self.active().syntax.lang
+    let format = value/prop(value/field(cfg, "languages"), lang)
+    let parts = format.split-once("%s")
+    if parts.after is :some tail and tail.non-empty() return base
+    let marker = if format.is-empty() filetype/comment(lang) else parts.before.trim-ascii-space()
+    let content = t.slice(t.start(row), to).drop-while(fn c. c == ' ' or c == '\t')
+    if marker.is-empty() or not content.starts-with(marker) return base
+    let last = marker.[marker.len() - 1]
+    let extra = content.drop(marker.len()).take-while(fn[last] c. c == last or c == '!')
+    let gap = if format.is-empty() " " else parts.before.drop(marker.len())
+    "$base$marker$extra$gap"
+  }
+
+  fn adjust-indent(*self, row: size, typed: bool) {
+    let b = self.active()
+    let s = b.indentation.&
+    if not s.autoindent return
+    let t = b.data.text.&
+    if row >= t.starts.len return
+    let start = t.start(row)
+    let old = first-text(t, row)
+    let cursor = self.view().cursor
+    let focused = t.row(cursor) == row
+    if indent/columns(b.syntax.&, b.data.&, row, s.tabstop, s.shiftwidth, typed) is :some width {
+      let prefix = s.prefix(t.slice(start, old), width, true)
+      if self.edit(start, old, prefix) and focused self.moved(start + prefix.len() + (cursor - old).max(0))
+    }
+    if focused and (not typed) and first-text(t, row) > start { b.generated-indent = :some row }
+  }
+
+  fn clear-generated-indent(*self) {
+    let b = self.active()
+    require b.generated-indent is :some row else { return }
+    b.generated-indent = :none
+    let t = b.data.text.&
+    if row >= t.starts.len or first-text(t, row) != t.end(row) return
+    let _ = self.edit(t.start(row), t.end(row), "")
+  }
+
+  fn insert-line(*self) {
+    let b = self.active()
+    let t = b.data.text.&
+    let w = self.view()
+    let row = t.row(w.cursor)
+    let prefix = self.new-prefix(row, w.cursor, false)
+    self.clear-generated-indent()
+    let at = w.cursor
+    let start = t.start(row)
+    let end = t.end(row)
+    let pair = b.indentation.autoindent and indent/empty-pair(b.syntax.&, b.data.&, at)
+    let left = t.slice(start, at)
+    let right = t.slice(at, end)
+    let text = t.line(row)
+    if text.trim-ascii-space().non-empty() {
+      let trimmed = text.drop-right-while(fn c. c == ' ' or c == '\t')
+      left = trimmed.take(at - start)
+      right = trimmed.drop((at - start).min(trimmed.len()))
+    }
+    if pair {
+      left = left.drop-right-while(fn c. c == ' ' or c == '\t')
+      right = right.drop-while(fn c. c == ' ' or c == '\t')
+    } else if prefix.trim-ascii-space().non-empty() {
+      right = right.drop-while(fn c. c == ' ' or c == '\t')
+    }
+    let replacement = if pair "$left\n$prefix\n$prefix$right" else "$left\n$prefix$right"
+    if self.edit(start, end, replacement) {
+      self.moved(start + left.len() + 1 + prefix.len())
+      self.adjust-indent(row + 1, false)
+      if pair self.adjust-indent(row + 2, false)
+    }
+  }
+
+  fn reindent-key(*self, key: string) {
+    if key.len() != 1 or not self.indent-options().autoindent return
+    let b = self.active()
+    if indent/query-for(b.syntax.lang).is-empty() return
+    let row = b.data.text.row(self.view().cursor)
+    let candidate = "})]>".contains(key.[0])
+    if key == ":" and b.syntax.lang == "python" { candidate = true }
+    if (not candidate) and key.[0].is-ascii-letter() {
+      let text = b.data.text.line(row).trim-ascii-space()
+      if text.len() > 32 return
+      if text.take-while(fn c. c.is-ascii-letter()).len() != text.len() return
+      candidate = true
+    }
+    if candidate self.adjust-indent(row, true)
+  }
+}

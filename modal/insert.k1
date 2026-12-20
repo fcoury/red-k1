@@ -37,6 +37,7 @@ ns for app {
       }
     }
     self.finish-block()
+    self.clear-generated-indent()
     let w = self.view()
     let t = self.text()
     if block { w.cursor = self.vim.block-origin.min(t.len()) }
@@ -50,7 +51,7 @@ ns for app {
   fn open-line(*self, below: bool) {
     let t = self.text()
     let row = t.row(self.view().cursor)
-    let indent = if self.indent-options().autoindent t.slice(t.start(row), first-text(t, row)).copied() else ""
+    let indent = self.new-prefix(row, t.end(row), true)
     // Red inserts a fresh LF after the entire original terminator, including
     // CRLF. Only a final unterminated line needs the separator before indent.
     let start = if below t.after(row) else t.start(row)
@@ -62,6 +63,7 @@ ns for app {
       self.type-text(indent.concat("\n"))
       self.moved(start + indent.len())
     }
+    self.adjust-indent(row + (if below 1 else 0), false)
   }
 
   fn insert-key(*self, key: string) {
@@ -73,6 +75,7 @@ ns for app {
       _ -> false
     }
     if motion {
+      self.active().generated-indent = :none
       let _ = self.active().data.commit(w.cursor)
       self.vim.insert-count = 0
     }
@@ -84,13 +87,7 @@ ns for app {
       },
       "<C-Space>" -> self.request-language(:completion, ""),
       "<Delete>" -> { let _ = self.edit(w.cursor, next-byte(t, w.cursor), "") },
-      "<Enter>" -> {
-        let indent = if self.indent-options().autoindent t.slice(
-          t.start(row),
-          first-text(t, row).min(w.cursor)
-        ) else ""
-        self.type-text("\n".concat(indent))
-      },
+      "<Enter>" -> self.insert-line(),
       "<Tab>" -> self.type-text(self.tab-text(w.cursor)),
       "<Up>" -> self.vertical(-1),
       "<Down>" -> self.vertical(1),
@@ -102,7 +99,10 @@ ns for app {
       _ -> {
         // Explicit keymaps have already run. Red inserts the character of
         // unmapped Ctrl-letter input, including Ctrl-W in the default map.
-        if literal(key) self.type-text(key)
+        if literal(key) {
+          self.type-text(key)
+          self.reindent-key(key)
+        }
         else if key.len() == 5 and key.starts-with("<C-") and key.[3].is-ascii-letter() {
           self.type-text(key.slice(3, 4))
         }

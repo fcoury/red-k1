@@ -101,7 +101,10 @@ def drive(proc, master, slave, path, steps, log, pause):
 
 
 def replay(root, case, binary, reference, size, pause):
-    path = root / "fixture.txt"
+    extension = case.get("extension", "txt")
+    if not extension.isalnum():
+        raise ValueError(f"Unexpected fixture extension {extension!r}")
+    path = root / f"fixture.{extension}"
     path.write_bytes(case["initial"].encode("utf-8"))
     env = {
         "HOME": str(root),
@@ -161,9 +164,7 @@ def main():
     which.add_argument(
         "--red", metavar="BINARY", help="Rust Red 0.16.3 with RED_PERF tracing"
     )
-    which.add_argument(
-        "--k1", metavar="BINARY", help="red-k1 binary with services off"
-    )
+    which.add_argument("--k1", metavar="BINARY", help="red-k1 binary with services off")
     parser.add_argument(
         "--pause", type=float, default=0.18, help="seconds between chunks"
     )
@@ -176,7 +177,11 @@ def main():
         parser.error("choose a pause greater than zero and at most 10 seconds")
     binary = str(Path(found).resolve())
     suite = json.loads(CASES.read_text(encoding="utf-8"))
-    cases = {case["id"]: case for case in suite["cases"]}
+    indent = json.loads(CASES.with_name("indent-pty.json").read_text(encoding="utf-8"))
+    inputs = suite["cases"] + indent
+    cases = {case["id"]: case for case in inputs}
+    if len(cases) != len(inputs):
+        raise ValueError("Duplicate terminal scenario name")
     selected = args.ids or list(cases)
     if missing := set(selected) - set(cases):
         parser.error(f"unknown case IDs {sorted(missing)}, choose from {list(cases)}")

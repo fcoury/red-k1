@@ -191,12 +191,19 @@ class WorkspaceTest(unittest.TestCase):
         e.quit(":wq\r")
         self.assertEqual(source.read_bytes(), "bar 👋 bar\r\n".encode())
 
+    def test_shiftwidth_alone_keeps_default_insert_tab_width(self):
+        e = self.start("-c", "languages.rust.shiftwidth=2", "src/main.rs")
+        e.send("i\t")
+        e.send("\x1b")
+        e.quit(":wq\r")
+        self.assertTrue((self.root / "src/main.rs").read_bytes().startswith(b"    fn"))
+
     def test_language_tabs_and_keymap(self):
         cfg = self.root / "config/red-k1/config.toml"
         cfg.parent.mkdir(parents=True)
         cfg.write_text(
-            "[languages.rust]\nshiftwidth=2\nexpandtab=true\n"
-            '[keys.normal." "]\ns=":w"\n[keys.insert]\n"Ctrl-s"=[{ EnterMode="Normal" }, "SaveBuffer"]\n'
+            "[languages.rust]\nshiftwidth=2\nsofttabstop=-1\nexpandtab=true\n"
+            '[keys.normal." "]\ns="Save"\n[keys.insert]\n"Ctrl-s"=[{ EnterMode="Normal" }, "Save"]\n'
         )
         e = self.start("src/main.rs")
         e.send("i\t\x13")

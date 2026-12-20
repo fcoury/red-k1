@@ -56,16 +56,8 @@ type fixture = {
   report: json
 }
 
-fn validate(data: json, keys: span[string]): result[empty, string] {
-  require data is :object items else { return :err "Expected a fixture object" }
-  for item in items {
-    if keys.find-index(fn[item] name. name == item.key).is-none() return :err "Unknown fixture field ${item.key}"
-  }
-  :ok
-}
-
 fn run-fixture(p: ptr, name: string, input: json): result[json, string] {
-  let _ = validate(input, ["buffers", "command", "args", "steps", "defer", "processes"]).try
+  let _ = value/validate-fields(input, ["buffers", "command", "args", "steps", "defer", "processes"]).try
   for key in ["buffers", "steps", "processes", "defer"]: span[string] {
     if input.get(key) is :some field and not field is :array _ return :err "Expected an array for $key"
   }
@@ -79,7 +71,7 @@ fn run-fixture(p: ptr, name: string, input: json): result[json, string] {
   a.config = value/with-field(a.config, "plugins", :object [])
   a.options = config/settings(a.config)
   for buffer in buffers {
-    let _ = validate(buffer, ["name", "text"]).try
+    let _ = value/validate-fields(buffer, ["name", "text"]).try
     require buffer.get("name") is :some key and key is :str file else { return :err "Missing buffer name" }
     if file.starts-with("~") or file.is-empty() return :err "buffer names must be workspace relative"
     for part in file.split("/") {
@@ -253,11 +245,11 @@ ns for fixture {
 
   fn step(*self, step: json): result[empty, string] {
     if step.get("advance_ms") is :some ms {
-      let _ = validate(step, ["advance_ms"]).try
+      let _ = value/validate-fields(step, ["advance_ms"]).try
       return self.advance(value/number(ms, -1))
     }
     if step.get("process") is :some name and name is :str command {
-      let _ = validate(step, ["process", "value"]).try
+      let _ = value/validate-fields(step, ["process", "value"]).try
       for i in 0.until(self.processes.len) {
         let process = self.processes.[i].&
         if process.command != command or not process.live continue
@@ -273,13 +265,13 @@ ns for fixture {
       return :err "process is not active"
     }
     if step.get("key") is :some name and name is :str key {
-      let _ = validate(step, ["key"]).try
+      let _ = value/validate-fields(step, ["key"]).try
       let response = sdk/dialog-key(self.a, self.w, key).try
       if response.non-empty() return self.dispatch(response)
       return :ok
     }
     if step.get("reload") is :some flag {
-      let _ = validate(step, ["reload"]).try
+      let _ = value/validate-fields(step, ["reload"]).try
       if value/yes(flag, false) {
         let _ = self.dispatch("{\"deactivate\":true}").try
         let _ = lua/call(self.p, "reset_runtime", "").try
@@ -287,9 +279,9 @@ ns for fixture {
       }
       return :ok
     }
-    if step.get("command").is-some() { let _ = validate(step, ["command", "args"]).try }
-    else if step.get("event").is-some() { let _ = validate(step, ["event", "payload"]).try }
-    else if step.get("reply").is-some() { let _ = validate(step, ["reply", "index", "value"]).try }
+    if step.get("command").is-some() { let _ = value/validate-fields(step, ["command", "args"]).try }
+    else if step.get("event").is-some() { let _ = value/validate-fields(step, ["event", "payload"]).try }
+    else if step.get("reply").is-some() { let _ = value/validate-fields(step, ["reply", "index", "value"]).try }
     else return :err "Unknown fixture step"
     self.dispatch(std/json/to-string(step))
   }
