@@ -1,0 +1,30 @@
+#if params.windows ns session {
+  ns(lib("rk")) os {
+    fn(extern("rk_owner_launch")) launch(argv: ptr): i32
+  }
+
+  // Win32 has no fork. Start a fresh core before changing the working
+  // directory, so relative file arguments are resolved exactly once.
+  fn launch-client(args: span[string], detach-at: size, name: string): i32 {
+    if std/posix/isatty(0) == 0 { eprintln("--detach requires a terminal"); return 2 }
+    require paths(name) is :ok address else { eprintln("Cannot prepare session directory"); return 1 }
+    let argv: list[ptr] = [std/sys/exe-path().to-c().as[ptr]]
+    for i in 1.until(args.len()) {
+      if i == detach-at {
+        argv.append("--core-session".to-c().as[ptr])
+        argv.append(name.to-c().as[ptr])
+      } else { argv.append(args.[i].to-c().as[ptr]) }
+    }
+    argv.append(ptr/null)
+    let pid = os/launch(argv.data-ptr())
+    if pid <= 0 { eprintln("Cannot start session owner"); return 1 }
+    let start = std/time/read-cpu-counter()
+    let path = file(address, "pid")
+    while std/time/elapsed-ms(start) < 10000 and disk/os/alive(pid) != 0 {
+      if disk/read(path, 32) is :ok record and record.content == "$pid" return attach(name, false)
+      std/thread/sleep-ms(10)
+    }
+    eprintln("Session failed to start or already has a live owner")
+    1
+  }
+}

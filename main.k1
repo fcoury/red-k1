@@ -20,7 +20,9 @@ fn usage() {
   println("Press i to insert, Escape to return to Normal mode, :w to save, :q to quit.")
 }
 
-fn(extern) chdir(path: *u8): i32
+#if (not params.windows) fn(extern) chdir(path: *u8): i32
+#if params.windows fn(extern("rk_chdir")) chdir(path: *u8): i32
+#if params.windows fn(extern("rk_clipboard_transfer")) win-clipboard(read: i32): i32
 
 fn main(argc: u32, argv: ptr): i32 {
   // K1's default scratch arena reserves 1 GiB on first use. Install a
@@ -29,6 +31,10 @@ fn main(argc: u32, argv: ptr): i32 {
   mem/set-tmp-arena(startup)
   defer startup.release()
   let args = std/sys/parse-main-args(argc, argv)
+  #if params.windows {
+    if args.len() == 2 and args.[1] == "--win-clipboard-read" return win-clipboard(1)
+    if args.len() == 2 and args.[1] == "--win-clipboard-write" return win-clipboard(0)
+  }
   if args.len() > 1 and args.[1] == "husk" return husk/run(args.drop(2))
   if args.len() > 1 and args.[1] == "keys" return terminal/keys(args)
   if args.len() == 3 and args.[1] == "--grep-worker" return grep/run(args.[2])
@@ -56,6 +62,7 @@ fn main(argc: u32, argv: ptr): i32 {
   let config-print = false
   let restore: string = ""
   let detach: string = ""
+  let _detach-at: size = 0
   let serve = false
   let restore-workspace = ""
   let legacy = false
@@ -117,6 +124,8 @@ fn main(argc: u32, argv: ptr): i32 {
       break
     }
     if arg.starts-with("--detach=") {
+      if detach.non-empty() { eprintln("Choose one session mode"); return 2 }
+      _detach-at = i - 1
       detach = arg.drop(9)
       if detach.is-empty() { eprintln("Session name is empty"); return 2 }
       continue
@@ -164,7 +173,11 @@ fn main(argc: u32, argv: ptr): i32 {
         legacy = arg == "--import-red"
         i = i + 1
       },
-      "--detach" -> { detach = "default" },
+      "--detach" -> {
+        if detach.non-empty() { eprintln("Choose one session mode"); return 2 }
+        _detach-at = i - 1
+        detach = "default"
+      },
       "--serve" or "--core-session" or "--attach" or "--stop" -> {
         if i >= args.len() { eprintln("Session name required"); return 2 }
         if attach.is-some() or serve { eprintln("Choose one session mode"); return 2 }
@@ -224,6 +237,9 @@ fn main(argc: u32, argv: ptr): i32 {
       }
     } else assets/print-files()
     return 0
+  }
+  #if params.windows {
+    if detach.non-empty() and not serve return session/launch-client(args, _detach-at, detach)
   }
   if root.non-empty() and chdir(root.to-c()) != 0 { eprintln("Cannot enter project directory"); return 2 }
   let directory = names.len == 1 and disk/os/kind(names.[0].to-c()) == 1
@@ -292,13 +308,15 @@ fn main(argc: u32, argv: ptr): i32 {
       :ok l -> l,
       :err reason -> { eprintln(reason); return 1 }
     }
-    if not serve {
-      let pid = session/os/fork-owner()
-      if pid < 0 { session/release(endpoint, true); eprintln("Cannot launch owner"); return 1 }
-      // Only the child owns the socket path. The parent becomes its first client.
-      if pid > 0 {
-        session/release(endpoint, false)
-        return session/attach(detach, false)
+    #if (not params.windows) {
+      if not serve {
+        let pid = session/os/fork-owner()
+        if pid < 0 { session/release(endpoint, true); eprintln("Cannot launch owner"); return 1 }
+        // Only the child owns the socket path. The parent becomes its first client.
+        if pid > 0 {
+          session/release(endpoint, false)
+          return session/attach(detach, false)
+        }
       }
     }
     owner = :some endpoint

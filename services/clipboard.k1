@@ -24,7 +24,7 @@ fn backend(config: std/json/json): string {
   let explicit = value/prop(cfg, "backend")
   if explicit == "none" or explicit == "osc52" or explicit == "native" return explicit
   if std/sys/env("SSH_TTY").is-some() or std/sys/env("TMUX").is-some() return "osc52"
-  #if k1/platform-macos "native"
+  #if (k1/platform-macos or params.windows) "native"
   else if std/sys/env("WAYLAND_DISPLAY").is-some() or std/sys/env("DISPLAY").is-some() "native" else "osc52"
 }
 
@@ -35,7 +35,8 @@ fn osc(text: string): string {
 }
 
 fn args(read: bool): span[string] {
-  #if k1/platform-macos { if read ["/usr/bin/pbpaste"] else ["/usr/bin/pbcopy"] }
+  #if params.windows { [std/sys/exe-path(), if read "--win-clipboard-read" else "--win-clipboard-write"] }
+  else #if k1/platform-macos { if read ["/usr/bin/pbpaste"] else ["/usr/bin/pbcopy"] }
   else if std/sys/env("WAYLAND_DISPLAY").is-some() {
     if read ["wl-paste", "--no-newline"] else ["wl-copy"]
   } else if read ["xclip", "-selection", "clipboard", "-out"] else [

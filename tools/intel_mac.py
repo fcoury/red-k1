@@ -5,79 +5,13 @@ Run the resulting programs on a compatible host to verify runtime behavior.
 """
 
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import platform
 import shutil
-import subprocess
 import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-VERSION = "v2026.12.02"
-TAG = "a5b74b2bd87b588428a9a2e2a62707b8b632ef8c"
-LLVM = "llvm-23.1.2-k1-1"
-SHA = "cda6fb9c2ffe2158fdfdd975ffb0b14032c574038ce593fe394877371c120961"
-UPSTREAM = "https://github.com/kolemannix/k1"
-PATCH = ROOT / "packaging/k1-intel-macos.patch"
-
-
-def run(*args, cwd=ROOT, **kwargs):
-    subprocess.run(args, cwd=cwd, check=True, **kwargs)
-
-
-def query(*args, cwd=ROOT):
-    return subprocess.check_output(args, cwd=cwd).decode().strip()
-
-
-def compiler(work):
-    source = work / "k1-source"
-    if not source.exists():
-        run(
-            "git",
-            "clone",
-            "--depth",
-            "1",
-            "--branch",
-            VERSION,
-            UPSTREAM + ".git",
-            source,
-        )
-    if query("git", "rev-parse", "HEAD", cwd=source) != TAG:
-        raise ValueError("The Intel build requires the pinned K1 source")
-    # Never reset a checkout. Reuse the applied patch, or require a clean
-    # source tree before applying it for the first time.
-    apply = ["git", "apply", "--unidiff-zero"]
-    if query("git", "status", "--porcelain", "--untracked-files=no", cwd=source):
-        run(*apply, "--reverse", "--check", PATCH, cwd=source)
-    else:
-        run(*apply, PATCH, cwd=source)
-
-    prefix = source / "llvm/install-llvm"
-    archive = source / "builds/llvm.tar.xz"
-    if not archive.is_file():
-        url = f"{UPSTREAM}/releases/download/{LLVM}/{LLVM}-macos-arm64.tar.xz"
-        run("curl", "-fsSL", "--retry", "3", "-o", archive, url)
-    digest = hashlib.sha256()
-    with archive.open("rb") as stream:
-        for block in iter(lambda: stream.read(1048576), b""):
-            digest.update(block)
-    if digest.hexdigest() != SHA:
-        raise ValueError("K1 LLVM checksum failed")
-    if not (prefix / "bin/llvm-config").is_file():
-        run("tar", "-xJf", archive, "-C", source / "llvm")
-    env = dict(os.environ, LLVM_SYS_231_PREFIX=str(prefix))
-    run(
-        "cargo",
-        "build",
-        "--locked",
-        "--bin",
-        "k1",
-        "--features=llvm-sys/force-static",
-        cwd=source,
-        env=env,
-    )
-    return source
+from cross import ROOT, VERSION, run, query, compiler, stage
 
 
 def runtime(work, source):
@@ -116,22 +50,6 @@ def runtime(work, source):
     )
 
 
-def stage(root):
-    paths = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
-    for item in paths.split(b"\0"):
-        if not item:
-            continue
-        name = os.fsdecode(item)
-        dest = root / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(ROOT / name, dest)
-    cache = root / ".cache/sources"
-    cache.mkdir(parents=True, exist_ok=True)
-    for pattern in ("*.crate", "*.tar.bz2"):
-        for archive in (ROOT / ".cache/sources").glob(pattern):
-            shutil.copy2(archive, cache / archive.name)
-
-
 def verify(exe):
     run("lipo", "-verify_arch", "x86_64", exe)
     for item in query("otool", "-L", exe).splitlines()[1:]:
@@ -144,7 +62,7 @@ def build(work):
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         raise ValueError("The cross-compiler requires an Apple Silicon Mac")
     work.mkdir(parents=True, exist_ok=True)
-    source = compiler(work)
+    source = compiler(work / "k1-source", ROOT / "packaging/k1-intel-macos.patch")
     env = runtime(work, source)
     out = ROOT / "bin/intel-macos"
     out.mkdir(parents=True, exist_ok=True)

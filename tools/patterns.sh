@@ -15,7 +15,12 @@ if hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()!=sys.argv[2]:
 if [ ! -d "$cache/$name" ]; then tar -xf "$archive" -C "$cache"; fi
 # CMake embeds absolute paths. Only .cache/sources is portable across checkouts.
 build=".cache/$name"
-cmake -S "$cache/$name" -B "$build" -DCMAKE_BUILD_TYPE=Release \
+set --
+if [ "${RED_K1_TARGET:-}" = windows ]; then
+  set -- -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+    "-DCMAKE_AR=$AR" "-DCMAKE_RANLIB=$RANLIB" "-DCMAKE_RC_COMPILER=$RC"
+fi
+cmake -S "$cache/$name" -B "$build" "$@" -DCMAKE_BUILD_TYPE=Release \
   -DPCRE2_BUILD_TESTS=OFF -DPCRE2_BUILD_PCRE2GREP=OFF -DPCRE2_SUPPORT_JIT=OFF \
   -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON >/dev/null
 cmake --build "$build" --target pcre2-8-static -j 6 >/dev/null
