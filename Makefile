@@ -33,9 +33,13 @@ else
 	mv bin/.red-k1-desktop-next bin/red-k1-desktop
 endif
 
-.PHONY: windows intel-mac package-intel-mac package
+.PHONY: windows stage-windows package-windows intel-mac package-intel-mac package
 windows:
 	python3 tools/windows.py
+stage-windows:
+	python3 tools/package.py --windows --stage-only
+package-windows:
+	python3 tools/package.py --windows
 intel-mac:
 	python3 tools/intel_mac.py
 package-intel-mac: intel-mac

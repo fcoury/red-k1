@@ -116,3 +116,10 @@ make windows
 Run `python tests/windows_smoke.py bin/windows` in a Windows desktop login. The [smoke test](../tests/windows_smoke.py) copies all four executables into a fresh temporary directory, checks file operations and worker startup, sends Unicode input to a private console, starts and stops a session, and captures a hidden desktop frame. Use `--capture test.png` to keep the image. With a font covering U+1F4A1, check that each lightbulb occupies one two-cell slot in both the text and the tree. If running the test executables directly, use an empty directory because they create files in their working directory.
 
 For an additional compatibility check, pass `--wine wine64` in an isolated Wine environment with an X display and the standard Z drive mapping. Keep native Windows results separate from Wine results.
+
+### Package for Windows
+
+- After `make windows`, run `make stage-windows` to generate the terminal ZIP and a separate desktop setup source ZIP under `bin/packages`. Each comes with a SHA-256 checksum. Unpack the source ZIP on a build host and run `ISCC.exe windows.iss` with [Inno Setup 7](https://jrsoftware.org/isdl.php).
+- With both executables in `bin/windows` and ISCC on PATH, `make package-windows` produces the terminal ZIP and the compiled installer. You can pass a compiler path with `python3 tools/package.py --windows --iscc /path/to/ISCC.exe`.
+- The [installer](../packaging/windows.iss) registers **Red K1** under **Open with** for text files in the current user's profile. It leaves the default editor up to the user. The optional desktop shortcut starts unchecked. These local builds are unsigned.
+- Test in a disposable profile. Record the existing text association, install to a path with a space, open a document with a space in its name and check the saved bytes. Reinstall before removing the app. Verify the text association and unrelated user files survived, and that the Red K1 shortcuts and registrations are gone.

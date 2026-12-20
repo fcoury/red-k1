@@ -7,10 +7,12 @@ from pathlib import Path
 import platform
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "bin"
@@ -189,7 +191,103 @@ def mac_desktop(stage, name, binaries, intel):
     return [archive, image]
 
 
-def package(out, kind, intel):
+WINDOWS = "x86_64-pc-windows-gnu"
+
+
+def terminal_docs(folder):
+    copy(ROOT / "README.md", folder / "README.md")
+    copy(ROOT / "runtime/default_config.toml", folder / "default_config.toml")
+    notices(folder)
+
+
+def check_win64(path, subsystem):
+    # A Windows packaging machine needs no LLVM toolchain. Verify the PE
+    # header again so a stale or swapped payload fails before distribution.
+    with path.open("rb") as stream:
+        header = stream.read(64)
+        if len(header) == 64 and header[:2] == b"MZ":
+            stream.seek(struct.unpack_from("<I", header, 60)[0])
+            pe = stream.read(94)
+            if (
+                len(pe) == 94
+                and pe[:4] == b"PE\0\0"
+                and struct.unpack_from("<H", pe, 4)[0] == 0x8664
+                and struct.unpack_from("<H", pe, 24)[0] == 0x20B
+                and struct.unpack_from("<H", pe, 92)[0] == subsystem
+            ):
+                return
+    raise ValueError(f"Unexpected PE architecture or subsystem in {path}")
+
+
+def zip_payload(folder, archive):
+    files = sorted(p for p in folder.rglob("*") if p.is_file())
+    names = [p.relative_to(folder).as_posix() for p in files]
+    # Source archives and disposable build images can carry the Unix
+    # epoch. ZIP's earliest representable file date is January 1980.
+    with zipfile.ZipFile(
+        archive, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False
+    ) as target:
+        for path, name in zip(files, names):
+            target.write(path, name)
+    with zipfile.ZipFile(archive) as payload:
+        if payload.namelist() != names:
+            raise ValueError(f"Unexpected Windows archive contents in {archive}")
+        for path, name in zip(files, names):
+            if payload.read(name) != path.read_bytes():
+                raise ValueError(f"Windows archive changed {name}")
+    return archive
+
+
+def windows(stage, kind, stage_only, iscc):
+    # Keep the native installer inputs portable. On a build Mac the ZIP
+    # can move to an isolated Windows worker without the compiler checkout.
+    binaries = BIN / "windows"
+    if kind != "desktop":
+        terminal = stage / "terminal"
+        exe = copy(binaries / "red-k1.exe", terminal / "red-k1.exe")
+        check_win64(exe, subsystem=3)
+        terminal_docs(terminal)
+        yield zip_payload(terminal, stage / f"red-k1-{WINDOWS}.zip")
+    if kind == "terminal":
+        return
+    setup = stage / "setup"
+    copy(RESOURCE / "windows.iss", setup / "windows.iss")
+    copy(ROOT / "desktop/RedK1.ico", setup / "RedK1.ico")
+    exe = copy(binaries / (GUI + ".exe"), setup / "app" / (GUI + ".exe"))
+    check_win64(exe, subsystem=2)
+    notices(setup / "app" / "Notices")
+    if stage_only:
+        yield zip_payload(setup, stage / f"{GUI}-{WINDOWS}-setup-source.zip")
+        return
+    if not iscc:
+        raise ValueError(
+            "Inno Setup 7 is required. Use --stage-only for a Windows build host."
+        )
+    subprocess.run([iscc, "windows.iss"], cwd=setup, check=True)
+    installer = setup / f"{GUI}-{WINDOWS}-setup.exe"
+    check_win64(installer, subsystem=2)
+    yield installer
+
+
+def publish(out, stage, artifacts):
+    for path in artifacts:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        line = f"{digest}  {path.name}\n"
+        print(line, end="")
+        checksum = stage / (path.name + ".sha256")
+        checksum.write_text(line)
+        path.replace(out / path.name)
+        checksum.replace(out / checksum.name)
+
+
+def package(out, kind, intel, win=False, stage_only=False, iscc=None):
+    if win:
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".stage-", dir=out) as tmp:
+            stage = Path(tmp)
+            artifacts = list(windows(stage, kind, stage_only, iscc))
+            publish(out, stage, artifacts)
+        return
     host = (platform.system(), platform.machine())
     if intel and host[0] != "Darwin":
         raise ValueError("Intel Mac packaging requires macOS")
@@ -205,7 +303,7 @@ def package(out, kind, intel):
             terminal = stage / "red-k1"
             exe = copy(binaries / "red-k1", terminal / "bin/red-k1")
             self_check(exe, stage, intel)
-            notices(terminal)
+            terminal_docs(terminal)
             output = stage / f"red-k1-{target}.tar.gz"
             tar(terminal, output)
             artifacts.append(output)
@@ -217,14 +315,7 @@ def package(out, kind, intel):
                 output = stage / f"{name}.tar.gz"
                 linux_desktop(stage, output)
                 artifacts.append(output)
-        for path in artifacts:
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            line = f"{digest}  {path.name}\n"
-            print(line, end="")
-            checksum = stage / (path.name + ".sha256")
-            checksum.write_text(line)
-            path.replace(out / path.name)
-            checksum.replace(out / checksum.name)
+        publish(out, stage, artifacts)
 
 
 if __name__ == "__main__":
@@ -233,10 +324,34 @@ if __name__ == "__main__":
     parser.add_argument(
         "--kind", choices=["desktop", "terminal", "both"], default="both"
     )
-    parser.add_argument(
+    platform_choice = parser.add_mutually_exclusive_group()
+    platform_choice.add_argument(
+        "--windows", action="store_true", help="Package the Win64 cross-build"
+    )
+    platform_choice.add_argument(
         "--intel-macos",
         action="store_true",
         help="Package the separate Intel cross-build",
     )
+    parser.add_argument(
+        "--stage-only",
+        action="store_true",
+        help="Zip installer inputs for an Inno Setup 7 host",
+    )
+    parser.add_argument(
+        "--iscc", type=Path, help="Path to ISCC.exe (defaults to ISCC on PATH)"
+    )
     args = parser.parse_args()
-    package(args.out.resolve(), args.kind, args.intel_macos)
+    if (args.stage_only or args.iscc) and (not args.windows or args.kind == "terminal"):
+        parser.error("Installer options require --windows and a desktop package")
+    if args.iscc and args.stage_only:
+        parser.error("Choose either --stage-only or --iscc")
+    iscc = args.iscc.resolve() if args.iscc else shutil.which("ISCC")
+    package(
+        args.out.resolve(),
+        args.kind,
+        args.intel_macos,
+        args.windows,
+        args.stage_only,
+        iscc,
+    )
