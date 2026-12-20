@@ -145,6 +145,7 @@ class FirstRunTest(unittest.TestCase):
             e.send(keys)
             e.sees(title)
             e.send("\x1b")
+            e.wait(lambda: f"╭─ {title} ─" not in e.screen)
         e.sees("Code intelligence")
         e.send("i")
         e.send("\x00")
@@ -185,6 +186,9 @@ class FirstRunTest(unittest.TestCase):
         e.send("\x10")
         e.sees("Find files")
         e.send("\x1b")
+        # A job can paint its results before the terminal delivers Esc.
+        # Wait for the coach, so the next command cannot enter the filter.
+        e.sees("search the project")
         e.send(":tutorial quit\r")
         e.sees("untouched")
         e.quit()
@@ -196,7 +200,9 @@ class FirstRunTest(unittest.TestCase):
         e.send("r")
         e.sees("search the project")
         e.send(" g")
+        e.sees("Search project")
         e.send("\x1b")
+        e.sees("An agent that knows your editor")
         e.send(" A")
         e.sees("AGENT · SAFE PRACTICE")
         e.send("r")
