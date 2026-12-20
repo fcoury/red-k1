@@ -1,0 +1,126 @@
+ns husk
+use std/json/json
+
+let RUNTIME: string = std/files/read-to-string("${k1/module-dir()}/husk/runtime.lua").!
+let PRELUDE: string = std/files/read-to-string("${k1/module-dir()}/husk/prelude.lua").!
+let RUNNER: string = std/files/read-to-string("${k1/module-dir()}/husk/runner.lua").!
+
+fn load(vm: ptr, name: string, source: string): result[empty, string] {
+  if lua/vm/load(vm, source.data-ptr(), source.len(), name.to-c()) == 0 {
+    return :err lua/result-text(vm).copied()
+  }
+  :ok
+}
+
+fn prepare(vm: ptr, code: string): result[empty, string] {
+  let _ = load(vm, "json", lua/JSON_SOURCE).try
+  let _ = load(vm, "runtime", RUNTIME).try
+  let _ = load(vm, "prelude", PRELUDE).try
+  let _ = load(vm, "instantiate", code).try
+  load(vm, "run_husk", RUNNER)
+}
+
+fn invoke(vm: ptr, sym: symbol, argv: span[string], repl: bool): result[json, string] {
+  let data = std/json/to-string(.{
+    name   = sym.name,
+    site   = location(sym.file.path, sym.item.site),
+    args   = sym.item.args.len == 2,
+    argv,
+    result = sym.item.hint,
+    repl
+  })
+  let raw = lua/call(vm, "run_husk", data).try
+  require std/json/parse[json](raw) is :ok report else { return :err "Invalid Husk result" }
+  :ok report
+}
+
+fn run-main(vm: ptr, p: *program, args: span[string]): result[i32, string] {
+  require p.find("main") is :some main else { return :err "script does not define `main`" }
+  if not (main.item.op is :function) return :err "script does not define a main function"
+  if args.non-empty() and main.item.args.len == 1 return :err "this script's main does not accept arguments"
+  let report = invoke(vm, main, args, false).try
+  print(value/prop(report, "output"))
+  let failure = value/prop(report, "failure")
+  if failure.non-empty() return :err failure
+  let status = value/number(value/field(report, "status"), 1)
+  :ok status.low[i32]
+}
+
+fn test-failure(vm: ptr, sym: symbol): string {
+  let failure = if invoke(vm, sym, [], false) is {
+    :ok report -> { print(value/prop(report, "output")); value/prop(report, "failure") },
+    :err message -> message
+  }
+  if sym.item.attribute("should_panic") is :some panic {
+    if failure.is-empty() return "test did not panic as expected"
+    let expected = panic.named("expected")
+    if expected.is-empty() or failure.contains-string(expected) return ""
+    return "panic did not contain $expected: $failure"
+  }
+  failure
+}
+
+fn tests(vm: ptr, p: *program, options: options): i32 {
+  let failures: list[string] = []
+  let passed: size = 0
+  let ignored: size = 0
+  let names: list[string] = []
+  for sym in p.symbols {
+    if not (sym.item.op is :function) continue
+    if not sym.item.attribute("test").is-some() continue
+    if options.filter.non-empty() and not sym.name.contains-string(options.filter) continue
+    names.append(sym.name)
+  }
+  names.sort()
+  for name in names {
+    let sym = p.find(name).!
+    if options.list-only { println(name); continue }
+    if (not options.include-ignored) and sym.item.attribute("ignore").is-some() {
+      ignored = ignored + 1
+      println("test $name ... ignored")
+      continue
+    }
+    // The runner builds fresh closure cells for every test, even when
+    // another test in the same file failed or changed captured state.
+    let error = test-failure(vm, sym)
+    if error.non-empty() {
+      println("test $name ... FAILED")
+      failures.append("\n---- $name ----\n$error")
+    } else {
+      passed = passed + 1
+      println("test $name ... ok")
+    }
+  }
+  if options.list-only return 0
+  if failures.non-empty() {
+    println("\nfailures:")
+    for failure in failures { println(failure) }
+  }
+  let status = if failures.is-empty() "ok" else "FAILED"
+  println("\ntest result: $status. $passed passed; ${failures.len} failed; $ignored ignored")
+  if failures.is-empty() 0 else 1
+}
+
+fn execute(op: string, path: string, options: options): result[i32, string] {
+  let pkg = open(path, options.locked, false).try
+  let p = resolve(pkg, op == "test").try
+  let code = emit(p.&).try
+  let vm = lua/vm/create()
+  if vm == ptr/null return :err "Cannot allocate Husk runtime"
+  defer lua/vm/close(vm)
+  let _ = prepare(vm, code).try
+  if op == "check" return :ok 0
+  if op == "test" return :ok tests(vm, p.&, options)
+  run-main(vm, p.&, options.argv)
+}
+
+fn(test-runtime) husk-execution() {
+  let p = program.0
+  let _ = p.include("demo", "", "fn main() -> i32 { let n = 0; for x in 1..=4 { n += x; } n }").!
+  let vm = lua/vm/create()
+  defer lua/vm/close(vm)
+  let _ = prepare(vm, emit(p.&).!).!
+  let report = invoke(vm, p.find("main").!, [], false).!
+  assert-equals(value/prop(report, "failure"), "")
+  assert-equals(value/number(value/field(report, "status"), 1), 10)
+}

@@ -1,0 +1,169 @@
+// Build a match descriptor and allocate cells together. Emit the cell
+// initializers inside the successful arm, so captures cannot shadow a
+// binding in the next arm or in the surrounding block.
+ns husk
+
+ns for compiler {
+  fn pattern(*self, n: *node, ty: string): result[string, string] {
+    if self.depth >= 192 return :err self.error(n, "pattern nesting limit exceeded")
+    self.depth = self.depth + 1
+    defer { self.depth = self.depth - 1 }
+    if n.op is {
+      :name -> {
+        if n.text == "_" return :ok "{'any'}"
+        if n.text == "None" or n.text == "Option::None" return :ok "{'tag','None',{}}"
+        if self.resolve(n.text) is :some def and def.item.op is :variant {
+          return :ok "{'tag',${literal(def.name)},{}}"
+        }
+        let _ = self.bind(n.text, ty)
+        :ok "{'bind',${literal(n.text)}}"
+      },
+      :number or :boolean or :string-literal or :unit or :unary -> {
+        let v = self.lower(n, ty).try
+        :ok "{'literal',${v.code}}"
+      },
+      :tuple or :array or :record or :call -> {
+        let args = n.args.as-span()
+        let tag = n.text
+        if (n.op is :tuple) { tag = "tuple" }
+        if (n.op is :call) {
+          tag = n.args.[0].text
+          args = args.drop(1)
+        }
+        if self.resolve(tag) is :some def { tag = def.name }
+        if tag.starts-with("Option::") or tag.starts-with("Result::") { tag = tail-name(tag) }
+        let parts: list[string] = []
+        for arg in args {
+          let key = if (n.op is :record) n.labels.[it-index] else ""
+          if key == ".." continue
+          let pat = self.pattern(arg, inner(ty)).try
+          parts.append(if key.non-empty() "[${literal(key)}]=$pat" else pat)
+        }
+        let body = string/join(parts, ",")
+        :ok "{'tag',${literal(tag)},{$body}}"
+      },
+      _ -> :err self.error(n, "invalid binding pattern")
+    }
+  }
+
+  fn init(*self, mark: size): string {
+    let out = string-builder/new()
+    for var in self.locals.as-span().drop(mark) {
+      out.write("local ${var.value.code}=B[${literal(var.name)}]\n")
+    }
+    out.build()
+  }
+
+  fn binding(*self, n: *node): result[string, string] {
+    let pat = n.args.[0]
+    let code = ""
+    if pat.op is :name and n.args.len >= 2 and n.args.[1].op is :lambda {
+      code = self.bind(pat.text, "fn")
+    }
+    let v = if n.args.len >= 2 self.lower(n.args.[1], n.hint).try else val("H.unit", "")
+    if not compatible(n.hint, v.ty) {
+      return :err self.error(n, "mismatched types in let: expected ${n.hint}, found ${v.ty}")
+    }
+    let ty = if n.hint.non-empty() n.hint else v.ty
+    if pat.op is :name and pat.text != "None" {
+      if code.non-empty() return :ok "local $code\n$code=${v.code}"
+      let name = self.bind(pat.text, ty)
+      return :ok "local $name=${v.code}"
+    }
+    let fallback = if n.args.len > 2 self.lower(n.args.[2], "").try.code else "H.fail(${self.site(n)},'pattern did not match')"
+    let mark = self.locals.len
+    let desc = self.pattern(pat, ty).try
+    :ok "local B=H.match(${v.code},$desc)\nif not B then H.ignore($fallback) end\n${self.init(mark)}"
+  }
+
+  fn branch(*self, n: *node, expected: string): result[expression, string] {
+    let mark = self.locals.len
+    defer { self.locals.len = mark }
+    let cond = n.args.[0]
+    let out = string-builder/new()
+    out.write("(function()\n")
+    let ty = ""
+    if (n.op is :branch) {
+      if (cond.op is :condition) {
+        let value = self.lower(cond.args.[1], "").try
+        let pat = self.pattern(cond.args.[0], value.ty).try
+        out.write("local B=H.match(${value.code},$pat)\nif B then\n${self.init(mark)}")
+      } else {
+        let test = self.lower(cond, "bool").try
+        if not compatible("bool", test.ty) return :err self.error(cond, "expected bool")
+        out.write("if H.bool(${test.code},${self.site(n)}) then\n")
+      }
+      let yes = self.lower(n.args.[1], expected).try
+      self.locals.len = mark
+      out.write("return ${yes.code} end\n")
+      let no = if n.args.len > 2 self.lower(n.args.[2], expected).try else val("H.unit", "()")
+      out.write("return ${no.code}\n")
+      ty = if yes.ty.non-empty() yes.ty else no.ty
+    } else {
+      let value = self.lower(cond, "").try
+      out.write("local subject=${value.code}\n")
+      for arm in n.args.as-span().drop(1) {
+        let last = arm.args.len - 1
+        let guarded = arm.hint == "guard"
+        let limit = if guarded last - 1 else last
+        for pattern in arm.args.as-span().take(limit) {
+          let pat = self.pattern(pattern, value.ty).try
+          out.write("do local B=H.match(subject,$pat)\nif B then\n${self.init(mark)}")
+          if guarded {
+            let guard = self.lower(arm.args.[last - 1], "bool").try
+            out.write("if H.bool(${guard.code},${self.site(arm)}) then\n")
+          }
+          let body = self.lower(arm.args.[last], expected).try
+          ty = body.ty
+          out.write("return ${body.code}\n")
+          if guarded out.write("end\n")
+          out.write("end end\n")
+          self.locals.len = mark
+        }
+      }
+      out.write("return H.fail(${self.site(n)},'no matching arm')\n")
+    }
+    out.write("end)()")
+    :ok val(out.build(), ty)
+  }
+
+  fn iterate(*self, n: *node): result[expression, string] {
+    let mark = self.locals.len
+    self.loops = self.loops + 1
+    defer { self.locals.len = mark; self.loops = self.loops - 1 }
+    let site = self.site(n)
+    let out = string-builder/new()
+    if (n.op is :iteration) {
+      let v = self.lower(n.args.[1], "").try
+      let pat = self.pattern(n.args.[0], inner(v.ty)).try
+      out.write("H.each(${v.code},$site,function(x)\nlocal B=H.match(x,$pat)\n${self.init(mark)}")
+    } else {
+      out.write("H.loop($site,function()\n")
+      if (n.op is :repeat) {
+        let cond = n.args.[0]
+        if (cond.op is :condition) {
+          let v = self.lower(cond.args.[1], "").try
+          let pat = self.pattern(cond.args.[0], v.ty).try
+          out.write("local B=H.match(${v.code},$pat)\nif not B then H.stop() end\n${self.init(mark)}")
+        } else {
+          let test = self.lower(cond, "bool").try
+          out.write("if not H.bool(${test.code},$site) then H.stop() end\n")
+        }
+      }
+    }
+    let body = self.lower(n.args.[n.args.len - 1], "").try
+    out.write("return ${body.code}\nend)")
+    :ok val(out.build(), "()")
+  }
+}
+
+fn(test-runtime) husk-lowering() {
+  let p = program.0
+  let _ = p.include("main.hk", "", "fn main() -> i32 { let n = 0; for x in 1..=4 { n += x; } n }").!
+  let code = emit(p.&).!
+  assert(code.contains-string("H.each"))
+  let bad = program.0
+  let _ = bad.include("bad.hk", "", "fn main() { std::println(123); }").!
+  assert(emit(bad.&) is :err _)
+  assert-equals(literal("a\";\n\0"), "\"a\\\";\\n\\000\"")
+}

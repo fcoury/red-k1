@@ -1,0 +1,186 @@
+ns husk
+
+ns for compiler {
+  fn binary(*self, n: *node, expected: string): result[expression, string] {
+    let op = n.text
+    let a = self.lower(n.args.[0], expected).try
+    let b = self.lower(n.args.[1], a.ty).try
+    let site = self.site(n)
+    let left = a.code
+    let right = b.code
+    if op == "&&" or op == "||" {
+      if not (compatible("bool", a.ty) and compatible("bool", b.ty)) {
+        return :err self.error(n, "expected bool")
+      }
+      let join = if (op == "&&") "and" else "or"
+      return :ok val("(H.bool($left,$site) $join H.bool($right,$site))", "bool")
+    }
+    let ty = if op is {
+      ">" or "<" or ">=" or "<=" or "==" or "!=" -> "bool",
+      _ -> {
+        if op == "+" and (a.ty == "String" or b.ty == "String") "String"
+        else if a.ty == "bool" or b.ty == "bool" or not compatible(a.ty, b.ty) {
+          return :err self.error(n, "arithmetic operators expect operands of the same numeric type")
+        } else if a.ty.non-empty() a.ty else b.ty
+      }
+    }
+    :ok val("H.binary(${literal(op)},$left,$right,${literal(ty)},$site)", ty)
+  }
+
+  fn record(*self, n: *node): result[expression, string] {
+    let name = if (n.text == "Self") self.current.receiver else n.text
+    let def = self.resolve(name)
+    if not (self.program.plugin or def.is-some()) return :err self.error(n, "unknown struct $name")
+    let fields: list[string] = []
+    let ty = name
+    for field in n.args {
+      let key = n.labels.[it-index]
+      let hint = ""
+      if def is :some record {
+        ty = record.name
+        for arg in record.item.args { if arg.text == key { hint = arg.hint; break } }
+        if hint.is-empty() and key != ".." return :err self.error(field, "unknown field $key on $name")
+      }
+      let v = self.lower(field, hint).try
+      if not compatible(hint, v.ty) return :err self.error(field, "expected field $key of type $hint")
+      fields.append("[${literal(key)}]=${v.code}")
+    }
+    let entries = string/join(fields, ",")
+    :ok val("H.new(${literal(ty)},{$entries})", ty)
+  }
+
+  fn assign(*self, n: *node): result[string, string] {
+    let lhs = n.args.[0]
+    let site = self.site(n)
+    let op = literal(n.text)
+    if (lhs.op is :name) {
+      require self.lookup(lhs.text) is :some var else { return :err self.error(lhs, "invalid assignment target") }
+      let v = self.lower(n.args.[1], var.ty).try
+      if not compatible(var.ty, v.ty) return :err self.error(n, "mismatched types in assignment")
+      if n.text == "=" return :ok "${var.code}=${v.code}"
+      let ty = literal(var.ty)
+      return :ok "${var.code}=H.binary(${literal(n.text.take(1))},${var.code},${v.code},$ty,$site)"
+    }
+    if lhs.op is :field or lhs.op is :index {
+      let obj = self.lower(lhs.args.[0], "").try
+      let key = if (lhs.op is :field) literal(lhs.text) else self.lower(lhs.args.[1], "").try.code
+      let v = self.lower(n.args.[1], "").try
+      return :ok "H.set(${obj.code},$key,${v.code},$op,$site)"
+    }
+    :err self.error(lhs, "invalid assignment target")
+  }
+
+  fn block(*self, n: *node, expected: string): result[expression, string] {
+    let mark = self.locals.len
+    defer { self.locals.len = mark }
+    let out = string-builder/new()
+    out.write("(function()\n")
+    let tail = val("H.unit", "()")
+    for child in n.args {
+      if child.op is {
+        :binding -> out.write(self.binding(child).try),
+        :assign -> out.write(self.assign(child).try),
+        :discard -> {
+          let v = self.lower(child.args.[0], "").try
+          out.write("H.ignore(${v.code})")
+        },
+        _ -> { tail = self.lower(child, expected).try }
+      }
+      out.write("\n")
+    }
+    out.write("return ${tail.code}\nend)()")
+    :ok val(out.build(), tail.ty)
+  }
+
+  fn lower(*self, n: *node, expected: string): result[expression, string] {
+    if self.depth >= 192 return :err self.error(n, "program nesting limit exceeded")
+    self.depth = self.depth + 1
+    defer { self.depth = self.depth - 1 }
+    let v = self.compile(n, expected).try
+    self.bytes = self.bytes + v.code.len()
+    if self.bytes > 33554432 return :err self.error(n, "compiled function exceeds limit")
+    :ok v
+  }
+
+  fn compile(*self, n: *node, expected: string): result[expression, string] {
+    if n.op is {
+      :number -> {
+        let ty = if (n.site.kind is :decimal) "f64" else if (expected == "i64") "i64" else "i32"
+        :ok val(n.text, ty)
+      },
+      :boolean -> :ok val(n.text, "bool"),
+      :string-literal -> :ok val(literal(n.text), "String"),
+      :unit -> :ok val("H.unit", "()"),
+      :name -> self.identifier(n),
+      :block -> self.block(n, expected),
+      :binary -> self.binary(n, expected),
+      :call -> self.call(n, expected),
+      :lambda -> self.function(n),
+      :record -> self.record(n),
+      :tuple or :array -> {
+        let parts: list[string] = []
+        let ty = inner(expected)
+        for child in n.args {
+          let v = self.lower(child, ty).try
+          if (n.op is :array) {
+            if not compatible(ty, v.ty) return :err self.error(child, "mismatched types in array")
+            if ty.is-empty() { ty = v.ty }
+          }
+          parts.append(v.code)
+        }
+        let items = string/join(parts, ",")
+        if (n.op is :tuple) return :ok val("H.new('tuple',{$items})", "")
+        :ok val("{$items}", "[$ty]")
+      },
+      :cast -> {
+        let v = self.lower(n.args.[0], "").try
+        :ok val("H.cast(${v.code},${literal(n.hint)},${self.site(n)})", n.hint)
+      },
+      :unary -> {
+        if n.text == "-" and n.args.[0].text == "9223372036854775808" and n.args.[0].op is :number {
+          return :ok val("H.minimum", "i64")
+        }
+        let v = self.lower(n.args.[0], expected).try
+        if n.text == "&" return :ok v
+        let site = self.site(n)
+        if n.text == "!" return :ok val("(not H.bool(${v.code},$site))", "bool")
+        :ok val("H.binary('-',0,${v.code},${literal(v.ty)},$site)", v.ty)
+      },
+      :field or :index -> {
+        let obj = self.lower(n.args.[0], "").try
+        let ty = ""
+        let key = literal(n.text)
+        if (n.op is :index) {
+          let index = self.lower(n.args.[1], "").try
+          if obj.ty == "String" and index.ty != "range" return :err self.error(n, "cannot index into type String")
+          key = index.code
+          ty = if (obj.ty == "String" or index.ty == "range") obj.ty else inner(obj.ty)
+        } else if self.resolve(obj.ty) is :some def {
+          for field in def.item.args { if field.text == n.text { ty = field.hint; break } }
+        }
+        :ok val("H.get(${obj.code},$key,${self.site(n)})", ty)
+      },
+      :range -> {
+        let from = self.lower(n.args.[0], "").try
+        let to = self.lower(n.args.[1], "").try
+        let inclusive = if (n.text == "..=") "true" else "false"
+        :ok val("H.range(${from.code},${to.code},$inclusive)", "range")
+      },
+      :propagate -> {
+        let v = self.lower(n.args.[0], expected).try
+        :ok val("H.try(${v.code},${self.site(n)})", inner(v.ty))
+      },
+      :exit -> {
+        let code = if n.args.is-empty() "H.unit" else self.lower(n.args.[0], self.output).try.code
+        :ok val("H.leave($code)", "")
+      },
+      :stop or :skip -> {
+        if self.loops == 0 return :err self.error(n, "loop control outside loop")
+        :ok val(if (n.op is :stop) "H.stop()" else "H.continue()", "")
+      },
+      :branch or :select -> self.branch(n, expected),
+      :repeat or :forever or :iteration -> self.iterate(n),
+      _ -> :err self.error(n, "expected expression")
+    }
+  }
+}

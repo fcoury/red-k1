@@ -5,6 +5,7 @@
 #include "lua.h"
 #include "lauxlib.h"
 #include "lualib.h"
+#include "../vendor/utf8proc/utf8proc.h"
 
 static size_t used;
 
@@ -38,6 +39,33 @@ static int source_location(lua_State *s) {
     return 2;
 }
 
+/* Lua's string case conversion is byte-oriented. Husk strings contain
+ * scalars, including when no UTF-8 locale is installed on the host. */
+static int scalar_case(lua_State *s) {
+    size_t n;
+    const char *text = luaL_checklstring(s, 1, &n);
+    int upper = lua_toboolean(s, 2);
+    luaL_Buffer out;
+    luaL_buffinit(s, &out);
+    for (size_t i = 0; i < n;) {
+        int32_t cp;
+        utf8proc_ssize_t length = utf8proc_iterate((const uint8_t *)text + i,
+                                                  (utf8proc_ssize_t)(n - i), &cp);
+        if (length < 1) return luaL_error(s, "expected UTF-8");
+        i += (size_t)length;
+        if (upper && cp == 0xdf) {
+            luaL_addstring(&out, "SS");
+            continue;
+        }
+        uint8_t encoded[4];
+        cp = upper ? utf8proc_toupper(cp) : utf8proc_tolower(cp);
+        size_t bytes = (size_t)utf8proc_encode_char(cp, encoded);
+        luaL_addlstring(&out, (const char *)encoded, bytes);
+    }
+    luaL_pushresult(&out);
+    return 1;
+}
+
 lua_State *rk_lua_worker(void) {
     lua_State *s = lua_newstate(bounded_alloc, NULL, luaL_makeseed(NULL));
     if (!s) return NULL;
@@ -50,6 +78,8 @@ lua_State *rk_lua_worker(void) {
     lua_settop(s, 0);
     lua_pushcfunction(s, source_location);
     lua_setglobal(s, "source_location");
+    lua_pushcfunction(s, scalar_case);
+    lua_setglobal(s, "scalar_case");
     return s;
 }
 void rk_lua_source(lua_State *s, const char *src, size_t n, const char *name) {

@@ -1,16 +1,32 @@
 ns husk
 
+type options = {
+  locked: bool,
+  list-only: bool,
+  include-ignored: bool,
+  filter: string,
+  argv: span[string]
+}
+
 fn usage(): i32 {
   println("Compile and run Husk scripts")
   println("Usage: red-k1 husk <COMMAND>")
   println("  new PATH [--name NAME]")
   println("  install [--package PATH] [--locked] [--offline]")
+  println("  check [--locked] PATH")
+  println("  run [--locked] PATH [-- ARGS...]")
+  println("  test [--locked] [--include-ignored] [--list] PATH [FILTER]")
   0
+}
+
+fn invalid(reason: string): result[i32, string] {
+  eprintln(reason)
+  :ok 2
 }
 
 fn dispatch(args: span[string]): result[i32, string] {
   let op = args.[0]
-  let locked = false
+  let opts = options.0
   let name = ""
   let root = "."
   let positionals: list[string] = []
@@ -18,27 +34,45 @@ fn dispatch(args: span[string]): result[i32, string] {
   while i < args.len() {
     let token = args.[i]
     i = i + 1
-    if token is {
-      "--locked" -> { locked = true },
-      "--offline" -> {},
-      "--name" or "--package" -> {
-        if i == args.len() return :err "Missing value for $token"
-        if token == "--name" { name = args.[i] } else { root = args.[i] }
-        i = i + 1
-      },
-      _ -> positionals.append(token)
+    if token == "--help" or token == "-h" return :ok usage()
+    if token == "--" {
+      if op == "run" { opts.argv = args.drop(i) }
+      else { for arg in args.drop(i) { positionals.append(arg) } }
+      break
     }
+    if token == "--locked" and op != "new" { opts.locked = true; continue }
+    if op == "install" and token == "--offline" continue
+    if op == "test" and token == "--list" { opts.list-only = true; continue }
+    if op == "test" and token == "--include-ignored" { opts.include-ignored = true; continue }
+    if (op == "new" and token.starts-with("--name=")) or
+       (op == "install" and token.starts-with("--package=")) {
+      if op == "new" { name = token.drop(7) } else { root = token.drop(10) }
+      continue
+    }
+    if (op == "new" and token == "--name") or (op == "install" and token == "--package") {
+      if i == args.len() return invalid("Missing value for $token")
+      if op == "new" { name = args.[i] } else { root = args.[i] }
+      i = i + 1
+      continue
+    }
+    if token.starts-with("-") return invalid("Unknown option $token")
+    positionals.append(token)
   }
   if op == "new" and positionals.len == 1 {
     println(create(positionals.[0], name).try)
     return :ok 0
   }
-  if op == "install" and positionals.len == 0 {
-    let pkg = open(root, locked, true).try
+  if op == "install" and positionals.is-empty() {
+    let pkg = open(root, opts.locked, true).try
     let _ = assets/ensure-dir("${pkg.root}/.husk").try
     let _ = assets/ensure-dir("${pkg.root}/.husk/extensions").try
     println("installed 0 extensions into .husk/extensions")
     return :ok 0
+  }
+  if op == "run" or op == "check" or op == "test" {
+    if op == "test" and positionals.len == 2 { opts.filter = positionals.[1] }
+    else if positionals.len != 1 return invalid("Expected one input path for husk $op")
+    return execute(op, positionals.[0], opts)
   }
   let _ = usage()
   :ok 2

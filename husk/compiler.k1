@@ -1,0 +1,267 @@
+// K1 resolves declarations and local cells before emitting Lua. Generated
+// identifiers come only from monotonically increasing slot numbers. Source
+// strings and paths always pass through literal(), including diagnostics.
+ns husk
+
+type expression = { code: string, ty: string }
+type local = { name: string, value: expression }
+type compiler = {
+  program: *program,
+  current: symbol,
+  locals: list[local],
+  slot: size,
+  depth: size,
+  loops: size,
+  bytes: size,
+  output: string
+}
+
+fn literal(text: string): string {
+  let out = string-builder/new()
+  out.write("\"")
+  for c in text {
+    if c is {
+      '\\' -> out.write("\\\\"),
+      '"' -> out.write("\\\""),
+      '\r' -> out.write("\\r"),
+      '\n' -> out.write("\\n"),
+      '\0' -> out.write("\\000"),
+      _ -> out.write-char(c)
+    }
+  }
+  out.write("\"")
+  out.build()
+}
+
+fn val(code: string, ty: string): expression { .{ code, ty } }
+
+fn concrete(ty: string): bool {
+  ty == "i32" or ty == "i64" or ty == "f64" or ty == "bool" or ty == "String" or ty == "()"
+}
+
+fn compatible(expected: string, actual: string): bool {
+  if expected == actual or expected.is-empty() or actual.is-empty() return true
+  if expected.starts-with("[") and actual.starts-with("[") {
+    return compatible(expected.drop(1).drop-right(1), actual.drop(1).drop-right(1))
+  }
+  not (concrete(expected) and concrete(actual))
+}
+
+fn inner(ty: string): string {
+  if ty.starts-with("[") and ty.ends-with("]") return ty.drop(1).drop-right(1)
+  if ty.ends-with(">") {
+    let first = ty.split-once("<")
+    return ty.drop(first.before.len() + 1).drop-right(1).split-once(",").before
+  }
+  ""
+}
+
+fn method-type(name: string, ty: string, target: string): string {
+  if name is {
+    "len" or "length" or "find_index" or "findIndex" or "index_of" or "indexOf" -> "i32",
+    "is_some" or "is_none" or "is_ok" or "is_err" or "contains" or "includes" or
+    "is_empty" or "is_ascii_digit" or "starts_with" or "ends_with" or "any" or "all" or
+    "every" or "some" -> "bool",
+    "trim" or "trim_start" or "trim_end" or "to_string" or "to_uppercase" or "to_lowercase" or
+    "replace" or "repeat" or "join" or "to_lower_case" or "to_upper_case" -> "String",
+    "split" or "split_whitespace" or "lines" or "chars" -> "[String]",
+    "first" or "last" or "pop" or "shift" or "get" or "ok" -> "Option<${inner(ty)}>",
+    "unwrap_or" or "unwrap" -> inner(ty),
+    "parse" or "try_into" -> "Result<$target,String>",
+    "into" -> target,
+    "sort" or "reverse" or "unshift" or "push" -> "()",
+    "abs" or "min" or "max" or "clamp" or "round" or "ceil" or "floor" or
+    "saturating_add" or "saturating_sub" or "saturating_mul" or "filter" -> ty,
+    _ -> ""
+  }
+}
+
+ns for compiler {
+  fn error(*self, n: *node, message: string): string {
+    "HUSK-T0001 at ${location(self.current.file.path, n.site)}: $message"
+  }
+
+  fn site(*self, n: *node): string { literal(location(self.current.file.path, n.site)) }
+
+  fn bind(*self, name: string, ty: string): string {
+    self.slot = self.slot + 1
+    let code = "v${self.slot}"
+    self.locals.append(.{ name, value = val(code, ty) })
+    code
+  }
+
+  fn lookup(*self, name: string): ?expression {
+    let i = self.locals.len
+    while i > 0 {
+      i = i - 1
+      if self.locals.[i].name == name return :some self.locals.[i].value
+    }
+    :none
+  }
+
+  fn resolve(*self, name: string): ?symbol {
+    let label = if name.starts-with("Self::") qualify(self.current.receiver, name.drop(6)) else name
+    self.program.find(self.current.file.resolve(label))
+  }
+
+  fn identifier(*self, n: *node): result[expression, string] {
+    if self.lookup(n.text) is :some var return :ok var
+    if n.text == "None" or n.text == "Option::None" return :ok val("H.none", "Option")
+    if self.resolve(n.text) is :some sym {
+      if sym.file.path != self.current.file.path and (not sym.item.public) and sym.receiver.is-empty() {
+        return :err self.error(n, "private function ${n.text}")
+      }
+      let key = literal(sym.name)
+      if (sym.item.op is :variant) return :ok val("H.new($key,{})", sym.receiver)
+      if (sym.item.op is :function) return :ok val("F[$key]", "fn")
+    }
+    :err self.error(n, "unknown identifier ${n.text}")
+  }
+
+  fn signature(*self, def: *node): result[empty, string] {
+    let count = def.args.len - 1
+    if self.current.name == "main" {
+      if count > 1 or (count == 1 and def.args.[0].hint != "[String]") {
+        return :err self.error(def, "main must accept no arguments or exactly one [String] argument")
+      }
+      if def.hint != "()" and def.hint != "i32" and not def.hint.starts-with("Result<(),") {
+        return :err self.error(def, "main can only return (), i32 or Result<(), E>")
+      }
+    }
+    if def.attribute("test") is :some _ and (count != 0 or def.hint != "()") {
+      return :err self.error(def, "test functions must accept no arguments and return ()")
+    }
+    :ok
+  }
+
+  fn function(*self, n: *node): result[expression, string] {
+    let mark = self.locals.len
+    let loops = self.loops
+    let output = self.output
+    defer { self.locals.len = mark; self.loops = loops; self.output = output }
+    self.loops = 0
+    self.output = n.hint
+    let params: list[string] = []
+    for arg in n.args.as-span().take(n.args.len - 1) {
+      let ty = if arg.hint.ends-with("Self") self.current.receiver else arg.hint
+      params.append(self.bind(arg.text, ty))
+    }
+    let body = self.lower(n.args.[n.args.len - 1], n.hint).try
+    let names = string/join(params, ",")
+    :ok val("H.wrap(function($names) return ${body.code} end)", "fn")
+  }
+
+  fn args(*self, nodes: span[*node], expected: span[*node]): result[string, string] {
+    let parts: list[string] = []
+    for arg in nodes {
+      let ty = if it-index < expected.len() expected.[it-index].hint else ""
+      let arg-val = self.lower(arg, ty).try
+      if not compatible(ty, arg-val.ty) {
+        return :err self.error(arg, "mismatched argument type: expected $ty, found ${arg-val.ty}")
+      }
+      parts.append(arg-val.code)
+    }
+    :ok string/join(parts, ",")
+  }
+
+  fn capture(*self, text: string): string {
+    let fields: list[string] = []
+    for v in self.locals {
+      if text.contains-string("{${v.name}") {
+        fields.append("[${literal(v.name)}]=${v.value.code}")
+      }
+    }
+    string/join(fields, ",")
+  }
+
+  fn call(*self, n: *node, expected: string): result[expression, string] {
+    let callee = n.args.[0]
+    let rest = n.args.as-span().drop(1)
+    let site = self.site(n)
+    let name = callee.text
+    let key = literal(name)
+    if (callee.op is :field) {
+      let recv = self.lower(callee.args.[0], "").try
+      let args = self.args(rest, []).try
+      let target = if callee.hint.non-empty() callee.hint else inner(expected)
+      let ty = method-type(name, recv.ty, target)
+      let width = literal(recv.ty)
+      let code = "H.method(${recv.code},$key,$site,$width,${literal(target)},{$args})"
+      return :ok val(code, ty)
+    }
+    if callee.op is :name and not self.lookup(name).is-some() {
+      if name == "std::println" or name == "std::print" {
+        if rest.len() != 1 return :err self.error(n, "$name expects one argument")
+        let arg = self.lower(rest.[0], "String").try
+        if not compatible("String", arg.ty) {
+          return :err self.error(rest.[0], "mismatched argument type: expected String, found ${arg.ty}")
+        }
+        let newline = if (name == "std::println") "true" else "false"
+        return :ok val("H.print(${arg.code},$newline,$site)", "()")
+      }
+      if name == "Some" or name == "Ok" or name == "Err" or name == "Option::Some" or
+         name == "Result::Ok" or name == "Result::Err" {
+        if rest.len() != 1 return :err self.error(n, "$name expects one argument")
+        let tag = tail-name(name)
+        let arg = self.lower(rest.[0], if (tag == "Err") "" else inner(expected)).try
+        let ty = if (tag == "Some") "Option<${arg.ty}>" else "Result<${arg.ty},>"
+        return :ok val("H.new(${literal(tag)},{${arg.code}})", ty)
+      }
+      if name == "format" {
+        if rest.is-empty() return :err self.error(n, "expected a format string")
+        if not (rest.[0].op is :string-literal) return :err self.error(n, "expected a string literal")
+        let args = self.args(rest.drop(1), []).try
+        let captures = self.capture(rest.[0].text)
+        let fmt = literal(rest.[0].text)
+        return :ok val("H.format($fmt,{$args},{$captures},$site)", "String")
+      }
+      if self.program.plugin and name.starts-with("red::") {
+        let args = self.args(rest, []).try
+        return :ok val("H.host(${literal(name.drop(5))},{$args},$site)", "")
+      }
+      if name.ends-with("::from") or name.ends-with("::try_from") {
+        if rest.len() != 1 return :err self.error(n, "$name expects one argument")
+        let dst = name.split-once("::").before
+        let arg = self.lower(rest.[0], "").try
+        let ty = if name.ends-with("::try_from") "Result<$dst,String>" else dst
+        let mode = if name.ends-with("::try_from") "try_into" else "into"
+        let target = literal(dst)
+        let code = "H.method(${arg.code},'${mode}',$site,${literal(arg.ty)},$target,{})"
+        return :ok val(code, ty)
+      }
+      if self.resolve(name) is :some sym {
+        let fn-def = sym.item
+        if fn-def.op is :variant or fn-def.op is :structure {
+          let args = self.args(rest, fn-def.args.as-span()).try
+          return :ok val("H.new(${literal(sym.name)},{$args})", sym.receiver)
+        }
+        if (fn-def.op is :function) {
+          let target = self.identifier(callee).try
+          let count = fn-def.args.len - 1
+          if rest.len() != count return :err self.error(n, "function expects $count argument(s), got ${rest.len()}")
+          let args = self.args(rest, fn-def.args.as-span().take(count)).try
+          return :ok val("${target.code}($args)", fn-def.hint)
+        }
+      }
+    }
+    let target = self.lower(callee, "").try
+    if concrete(target.ty) return :err self.error(callee, "cannot call non-function type ${target.ty}")
+    let args = self.args(rest, []).try
+    :ok val("(${target.code})($args)", "")
+  }
+}
+
+fn emit(p: *program): result[string, string] {
+  let out = string-builder/new()
+  out.write("return function(H)\nlocal _ENV = {}\nlocal F = H.functions\n")
+  for sym in p.symbols {
+    if not (sym.item.op is :function) continue
+    let c = compiler.{ program = p, current = sym, locals = [], slot = 0, depth = 0, loops = 0, bytes = 0, output = "" }
+    let _ = c.signature(sym.item).try
+    let func = c.function(sym.item).try
+    out.write("F[${literal(sym.name)}]=${func.code}\n")
+    if out.peek().len() > 8388608 return :err "Compiled program exceeds limit"
+  }
+  out.write("return F\nend\n")
+  :ok out.build()
+}
