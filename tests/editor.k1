@@ -1,0 +1,97 @@
+#if k1/test ns test-editor {
+  fn keys(a: *editor/app, keys: span[string]) {
+    for k in keys {
+      let mark = mem/current-arena().mark()
+      a.key(k)
+      mem/current-arena().pop-to-mark(mark)
+    }
+  }
+
+  fn(test-runtime) shared-document-independent-windows() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "aa\nbb\ncc\n", :none)
+    keys(a, ["j", "l", "<C-w>", "v"])
+    let ids = a.windows()
+    assert-equals(ids.len, 2)
+    assert-equals(a.focus, ids.[1])
+    assert-equals(a.view().cursor, 4)
+    keys(a, ["g", "g", "i", "界", "<Esc>"])
+    assert-equals(a.view().cursor, 0)
+    keys(a, ["<C-w>", "w"])
+    assert-equals(a.focus, ids.[0])
+    assert-equals(a.view().cursor, 7)
+    assert-equals(a.active().data.id, b.data.id)
+    a.key("u")
+    assert(b.data.text.matches("aa\nbb\ncc\n"))
+    assert(not b.data.dirty)
+    assert-equals(a.view().cursor, 0)
+    keys(a, ["<C-w>", "s", "<C-w>", "v", "<C-w>", "c"])
+    assert-equals(a.windows().len, 3)
+    keys(a, ["<C-w>", "o"])
+    assert-equals(a.focus, 0)
+    assert-equals(a.windows().len, 1)
+  }
+
+  fn(test-runtime) change-and-counted-dot() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "one two three four", :none)
+    a.key("c")
+    assert-equals(a.op, "c")
+    a.key("w")
+    assert(a.mode is :insert)
+    keys(a, ["X", "<Esc>", "w", "2", "."])
+    assert(b.data.text.matches("X X four"))
+    assert(a.mode is :normal)
+    assert-equals(a.view().cursor, 2)
+    a.key("u")
+    assert(b.data.text.matches("X two three four"))
+    a.key("u")
+    assert(not b.data.dirty)
+  }
+
+  fn(test-runtime) block-edit-and-history() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "a\r\n界\r\nz", :none)
+    keys(a, ["<C-v>", "2", "j", "I", "💡", "<Esc>"])
+    assert(b.data.text.matches("💡a\r\n💡界\r\n💡z"))
+    a.key("u")
+    assert(not b.data.dirty)
+    a.key("<C-r>")
+    assert(b.data.text.matches("💡a\r\n💡界\r\n💡z"))
+  }
+
+  fn(test-runtime) pairs-and-registers() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "(x(y)z)", :none)
+    keys(a, ["d", "i", "(", "u", "3", "l", "\"", "a", "c", "i", "(", "👋", "<Esc>"])
+    assert(b.data.text.matches("(x(👋)z)"))
+    assert-equals(a.vim.registers.[1].value, "y")
+    keys(a, ["\"", "a", "p"])
+    assert(b.data.text.matches("(x(👋y)z)"))
+  }
+
+  fn(test-runtime) whole-frame-matches-diffs-after-resize() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("", "👋\tx\n👨‍👩‍👧‍👦y\n3\n", :none)
+    let cache = screen/cache.0
+    defer cache.destroy()
+    keys(a, ["j", "<C-w>", "v", "l"])
+    let at = a.view().cursor
+    let sizes: span[size] = [80, 34, 10, 2, 1, 15, 121, 80]
+    for n in sizes {
+      a.cols = n
+      a.rows = (n / 3).max(1)
+      let f = editor/paint(a)
+      let _ = cache.present(f.&, false)
+      for i in 0.until(f.rows) { assert-equals(cache.lines.[i], f.encode(i)) }
+      assert-equals(a.view().cursor, at)
+      assert(f.cursor-x >= 0 and f.cursor-x < n)
+      assert(f.cursor-y >= 0 and f.cursor-y < a.rows)
+    }
+  }
+}

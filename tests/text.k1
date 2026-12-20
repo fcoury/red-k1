@@ -1,0 +1,60 @@
+#if k1/test ns test-text {
+  // Reproducible mixed insertions and deletions at arbitrary UTF-8 boundaries.
+  // Check the lazy index against a fresh flat scan, then undo and redo every step.
+  fn random(state: *size, n: size): size {
+    state.* = (state.* * 16807) % 2147483647
+    state.* % n
+  }
+
+  fn verify(t: *doc/text, flat: string) {
+    assert(t.matches(flat))
+    let row: size = 0
+    let scalar: size = 0
+    for i in 0.until(flat.len()) {
+      if flat.[i].as-u8() & 0xC0 == 0x80 continue
+      assert-equals(t.row(i), row)
+      assert-equals(t.scalar-offset(i), scalar)
+      scalar = scalar + 1
+      if flat.[i] == '\n' {
+        row = row + 1
+        let actual = t.line-offset(row)
+        assert-equals(actual.byte, i + 1)
+        assert-equals(actual.scalar, scalar)
+      }
+    }
+    assert-equals(t.scalar-offset(flat.len()), scalar)
+  }
+
+  fn(test-runtime) gap-and-index-roundtrip() {
+    let state: size = 7359
+    let initial = "é\r\nline\n"
+    let d = doc/document/new(9, initial)
+    defer d.destroy()
+    let flat = owned/copy(initial)
+    let examples: span[string] = ["", "x", "💡", "a\nb\n", "\r", "\n", "\r\n", "é", "🧑🏽‍💻"]
+    for 0.until(4000) {
+      let mark = mem/current-arena().mark()
+      let from = random(state.&, flat.len() + 1)
+      while not d.text.is-boundary(from) { from = from - 1 }
+      let stop = from + random(state.&, flat.len() - from + 1)
+      while not d.text.is-boundary(stop) { stop = stop - 1 }
+      let add = examples.[random(state.&, examples.len())]
+      let old = flat
+      flat = owned/copy("${old.take(from)}$add${old.drop(stop)}")
+      d.begin(from, :user)
+      let _ = d.replace(d.revision, from, stop, add)
+      if d.commit(from + add.len()) {
+        verify(d.text.&, flat)
+        let _ = d.replay(false).!
+        verify(d.text.&, old)
+        let _ = d.replay(true).!
+      }
+      verify(d.text.&, flat)
+      owned/free(old)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    owned/free(flat)
+    while d.current > 0 { let _ = d.replay(false).! }
+    assert(d.text.matches(initial))
+  }
+}
