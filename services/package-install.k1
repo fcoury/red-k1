@@ -116,8 +116,16 @@ fn enable(id: string, on: bool): result[empty, string] {
 fn update(id: string, trust: bool): result[entry, string] {
   let previous = read-record(id).try
   let source = value/field(previous, "source")
-  if value/prop(source, "kind") != "path" return :err "Unknown plugin source"
-  install(value/prop(source, "path"), previous, trust)
+  if value/prop(source, "kind") is {
+    "path" -> install(value/prop(source, "path"), previous, trust),
+    "catalog" -> install-catalog(id, value/prop(source, "catalog_url"), previous, trust),
+    "git_hub" -> {
+      let repo = value/prop(source, "repository")
+      let tag = value/prop(source, "requested_version")
+      github(if tag.non-empty() "$repo@$tag" else repo, previous, trust)
+    },
+    _ -> :err "Unknown plugin source"
+  }
 }
 
 // Only remove entries already detached from the public installation. A

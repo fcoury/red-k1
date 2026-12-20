@@ -1,0 +1,140 @@
+ns packages
+use std/json/json
+
+let OFFICIAL: string = "https://github.com/codersauce/red-language-packs/releases/download/catalog-v1/v1.json"
+
+fn catalog-url(): string { std/sys/env("RED_PLUGIN_CATALOG_URL") ? OFFICIAL }
+
+fn repository(name: string): bool {
+  let parts = name.split("/").to-list()
+  if parts.len != 2 return false
+  for part in parts {
+    if not assets/valid(part) return false
+    for c in part {
+      if not (c.is-ascii-letter() or (c >= '0' and c <= '9') or "._-".contains(c)) return false
+    }
+  }
+  true
+}
+
+fn release-url(link: string): bool {
+  link.starts-with("https://github.com/") or link.starts-with("https://api.github.com/")
+}
+
+fn validate-metadata(pkg: json): result[empty, string] {
+  let _ = value/validate-fields(pkg, [
+    "id", "name", "version", "red_api", "description", "repository", "source_path",
+    "resolved_commit", "license", "tier", "languages", "requirements", "artifacts"
+  ]).try
+  let id = value/prop(pkg, "id")
+  if (not valid-id(id)) or not version(value/prop(pkg, "version")) return :err "Invalid catalog package identity"
+  for label in ["name", "red_api", "description", "license"]: span[string] {
+    if value/prop(pkg, label).trim-ascii-space().is-empty() return :err "Missing $label in catalog package $id"
+  }
+  let tier = value/prop(pkg, "tier")
+  if tier != "official" and tier != "curated" return :err "Unknown catalog tier"
+  if not repository(value/prop(pkg, "repository")) return :err "Invalid repository for $id"
+  if not hex(value/prop(pkg, "resolved_commit"), 40) return :err "Invalid resolved commit"
+  let _ = safe-path(value/prop(pkg, "source_path")).try
+  let ids: list[string] = []
+  for lang in value/elements(value/field(pkg, "languages")) {
+    let name = value/str(lang, "")
+    if (not valid-id(name)) or plugins/matches(ids, name) return :err "Invalid catalog language id"
+    ids.append(name)
+  }
+  if ids.len == 0 return :err "Missing languages for $id"
+  for requirement in value/elements(value/field(pkg, "requirements")) {
+    let _ = value/validate-fields(requirement, ["command", "purpose", "optional"]).try
+    if value/prop(requirement, "purpose").trim-ascii-space().is-empty() or
+       not filetype/validate-name(value/prop(requirement, "command")) return :err "Invalid catalog requirement"
+  }
+  require value/field(pkg, "artifacts") is :object targets and targets.non-empty() else {
+    return :err "Missing catalog artifacts"
+  }
+  for item in targets {
+    let artifact = item.value
+    let _ = value/validate-fields(artifact, ["url", "sha256", "size", "grammars"]).try
+    if (not release-url(value/prop(artifact, "url"))) or value/number(value/field(artifact, "size"), 0) < 1 or
+       not hex(value/prop(artifact, "sha256"), 64) return :err "Invalid artifact for $id"
+    if value/field(artifact, "grammars") is :object grammars {
+      for g in grammars {
+        if (not plugins/matches(ids, g.key)) or not hex(value/str(g.value, ""), 64) return :err "Invalid catalog grammar digest"
+      }
+    }
+  }
+  :ok
+}
+
+fn catalog(url: string): result[span[json], string] {
+  if not (url.starts-with("https://raw.githubusercontent.com/") or url.starts-with("https://github.com/")) {
+    return :err "Plugin catalog must use a GitHub HTTPS URL"
+  }
+  let body = download(url, 1048576).try
+  require std/json/parse[json](body) is :ok catalog else { return :err "Failed to parse plugin catalog" }
+  let _ = value/validate-fields(catalog, ["schema_version", "packages"]).try
+  if value/number(value/field(catalog, "schema_version"), 0) != 1 return :err "Unsupported plugin catalog schema"
+  let found: list[string] = []
+  let packages: list[json] = []
+  for item in value/elements(value/field(catalog, "packages")) {
+    let _ = validate-metadata(item).try
+    let id = value/prop(item, "id")
+    if plugins/matches(found, id) return :err "Duplicate catalog package $id"
+    found.append(id)
+    if url == OFFICIAL and id == "python-language" continue
+    packages.append(item)
+  }
+  :ok packages.as-span()
+}
+
+fn show-catalog(url: string): result[string, string] {
+  let rows: list[row] = [["NAME", "VERSION", "TIER", "STATUS", "TARGET"]]
+  for p in catalog(url).try {
+    let ok = supports(value/prop(p, "red_api"), 0)
+    let artifact = value/nested(p, "artifacts", target())
+    rows.append([
+      value/prop(p, "id"),
+      value/prop(p, "version"),
+      value/prop(p, "tier").capitalize-ascii(),
+      if ok "compatible" else "incompatible",
+      if (artifact is :null) "unavailable" else target()
+    ])
+  }
+  :ok table(rows)
+}
+
+// Catalog language packs may describe grammars, formatters and LSP servers.
+// Executable plugins and indirect grammar downloads require a different source.
+fn compare-catalog(pkg: entry, metadata: json, artifact: json): result[empty, string] {
+  let manifest = pkg.manifest
+  for field in ["id", "name", "version", "red_api"]: span[string] {
+    if value/prop(value/field(manifest, "plugin"), field) != value/prop(metadata, field) {
+      return :err "Catalog $field does not match plugin manifest"
+    }
+  }
+  let events = value/elements(value/nested(manifest, "activation", "events"))
+  let keys = value/field(manifest, "keymaps")
+  if pkg.lua or pkg.husk or pkg.rpc or manifest.get("companion").is-some() or pkg.commands().non-empty() or
+     events.non-empty() or (keys is :object maps and maps.non-empty()) return :err "Executable catalog plugins are not allowed"
+  let declared = value/elements(value/field(metadata, "languages"))
+  require language-data(pkg).try is :object languages and languages.len() == declared.len() else {
+    return :err "Catalog language list does not match the manifest"
+  }
+  let digests = value/field(artifact, "grammars")
+  let count: size = 0
+  for lang in languages {
+    if declared.find-index(fn[lang] id. value/str(id, "") == lang.key).is-none() return :err "Unexpected package language"
+    let grammar = value/field(lang.value, "grammar")
+    if value/field(grammar, "targets") is :object entries {
+      for entry in entries {
+        if entry.value.get("url").is-some() return :err "Catalog grammar must be bundled"
+      }
+    }
+    let path = value/prop(grammar, "path")
+    if path.is-empty() continue
+    let image = grammar/inspect(path).try
+    if value/prop(digests, lang.key).to-ascii-lower() != image.digest return :err "Catalog grammar digest mismatch"
+    count = count + 1
+  }
+  if digests is :object expected and expected.len() != count return :err "Catalog grammar set mismatch"
+  :ok
+}

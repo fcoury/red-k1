@@ -1,6 +1,9 @@
 """Exercise local installs without modifying the checkout or the user's config."""
 
+import hashlib
+import io
 import json
+import tarfile
 from pathlib import Path
 import shutil
 import subprocess
@@ -50,6 +53,99 @@ class PackageTest(unittest.TestCase):
         self.addCleanup(e.close)
         e.sees("NORMAL")
         return e
+
+    def catalog(
+        self, *, bad_path=None, link=False, wrong_size=False, wrong_digest=False
+    ):
+        # Transfer fixtures are local. Use the production gzip and archive reader.
+        curl = self.root / "curl"
+        curl.write_text(
+            '#!/bin/sh\ncase "$@" in\n'
+            '*test-catalog.json) cat "$HOME/catalog.json" ;;\n'
+            '*) cat "$HOME/package.tgz" ;;\nesac\n'
+        )
+        curl.chmod(0o755)
+        self.env["PATH"] = f"{self.root}:/usr/bin:/bin"
+        name = "language-test"
+        archive = self.root / "package.tgz"
+        with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT) as stream:
+
+            def add(path, data):
+                info = tarfile.TarInfo(path)
+                info.size = len(data)
+                stream.addfile(info, io.BytesIO(data))
+
+            add(
+                "red-plugin.toml",
+                b'[plugin]\nid="language-test"\nname="Language"\nversion="1.2.3"\n'
+                b'red_api="^0.23.0"\n[languages.demo]\nextensions=["demo"]\n'
+                b'[languages.demo.grammar]\nbuiltin="json"\n',
+            )
+            add("LICENSE", b"example")
+            if bad_path:
+                add(bad_path, b"rejected")
+            if link:
+                info = tarfile.TarInfo("other")
+                info.type = tarfile.SYMTYPE
+                info.linkname = "../outside"
+                stream.addfile(info)
+        payload = archive.read_bytes()
+        artifact = dict(
+            url="https://github.com/example/demo/releases/download/test/file.tar.gz",
+            sha256="0" * 64 if wrong_digest else hashlib.sha256(payload).hexdigest(),
+            size=len(payload) + int(wrong_size),
+        )
+        package = dict(
+            id=name,
+            name="Language",
+            version="1.2.3",
+            license="MIT",
+            red_api="^0.23.0",
+            resolved_commit="1" * 40,
+            tier="curated",
+            description="demo",
+            repository="example/demo",
+            source_path="pack",
+            languages=["demo"],
+            artifacts={
+                platform: artifact
+                for platform in ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu")
+            },
+        )
+        (self.root / "catalog.json").write_text(
+            json.dumps(dict(schema_version=1, packages=[package]))
+        )
+        self.env["RED_PLUGIN_CATALOG_URL"] = (
+            "https://github.com/example/demo/test-catalog.json"
+        )
+
+    def test_catalog_update_fails_closed_on_bad_archives(self):
+        self.catalog()
+        self.assertIn("language-test", self.cli("catalog").stdout)
+        self.cli("install", "--catalog", "language-test")
+        folder = self.dir / "language-test"
+        record = folder / ".red-install.json"
+        self.assertEqual((folder / "LICENSE").read_bytes(), b"example")
+        original = record.read_bytes()
+        for scenario in (
+            dict(bad_path="../outside"),
+            dict(bad_path="LICENSE"),
+            dict(bad_path=".red-install.json"),
+            dict(link=True),
+            dict(wrong_digest=True),
+            dict(wrong_size=True),
+        ):
+            with self.subTest(scenario=scenario):
+                self.catalog(**scenario)
+                failed = self.cli("update", "language-test", check=False)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertEqual(record.read_bytes(), original)
+                self.assertFalse((self.dir / "outside").exists())
+                self.assertFalse(list(self.dir.glob(".red-stage-*")))
+        self.catalog()
+        self.cli("update", "language-test")
+        self.cli("remove", "language-test")
+        self.assertFalse(folder.exists())
 
     def test_local_lifecycle_and_activation(self):
         self.assertEqual(self.cli("list").stdout, "No external plugins installed.\n")

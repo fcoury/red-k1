@@ -44,8 +44,20 @@ fn manage(args: span[string]): result[string, string] {
     else rest.append(arg)
   }
   if operation == "list" and rest.len == 0 return listing()
-  if operation == "install" and rest.len == 2 and rest.[0] == "--path" {
-    let plugin = install(rest.[1], :null, trust).try
+  if operation == "catalog" {
+    if rest.len == 0 return show-catalog(catalog-url())
+    if rest.len == 2 and rest.[0] == "--catalog-url" return show-catalog(rest.[1])
+    return :err "Usage: red-k1 plugin catalog [--catalog-url URL]"
+  }
+  if operation == "install" {
+    let plugin = if rest.len == 2 and rest.[0] == "--path" {
+      install(rest.[1], :null, trust).try
+    } else if (rest.len == 2 or rest.len == 4) and rest.[0] == "--catalog" {
+      if rest.len == 4 and rest.[2] != "--catalog-url" return :err "Expected --catalog-url"
+      let url = if rest.len == 4 rest.[3] else catalog-url()
+      install-catalog(rest.[1], url, :null, trust).try
+    } else if rest.len == 1 github(rest.[0], :null, trust).try
+    else { return :err "Expected --path DIR, --catalog ID or owner/repository[@tag]" }
     return :ok "Installed ${plugin.id} ${plugin.version} (${plugin.root})"
   }
   if operation == "update" and rest.len == 1 {

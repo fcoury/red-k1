@@ -122,3 +122,15 @@ int rk_pid(void) { return getpid(); }
 int rk_alive(int pid) {
     return pid > 0 && (!kill((pid_t)pid, 0) || errno == EPERM);
 }
+
+int rk_package_mode(const char *path, int mode) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return -errno;
+    struct stat st;
+    int rc = 0;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1)
+        rc = -EPERM;
+    else if (fchmod(fd, (mode_t)(mode & 0777))) rc = -errno;
+    close(fd);
+    return rc;
+}

@@ -1,0 +1,139 @@
+// gzip only decompresses. Validate every tar record in K1 before creating
+// its path. An untrusted archive never controls a link or an extraction tool.
+ns packages
+use std/json/json
+
+let ARCHIVE_LIMIT: size = 128 * 1024 * 1024
+let UNPACKED_LIMIT: size = 256 * 1024 * 1024
+let FILE_LIMIT: size = 1024
+
+fn run-process(args: span[string], dir: string, limit: size): result[string, string] {
+  let env = list/from-span(plugins/environment())
+  // Honor the user's proxy and certificate store only in the transfer
+  // tools. These variables are intentionally absent from plugin workers.
+  if args.[0] == "curl" or args.[0] == "git" {
+    for key in [
+      "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
+      "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"
+    ]: span[string] {
+      if std/sys/env(key) is :some value env.append("$key=$value")
+    }
+  }
+  env.append("GIT_TERMINAL_PROMPT=0")
+  let worker = child/spawn(args, dir, :some env.as-span()).try
+  defer worker.destroy()
+  worker.close-after-write = true
+  let output: list[u8] = []
+  let start = std/time/read-cpu-counter()
+  while not worker.done() {
+    worker.pump()
+    let data = worker.incoming.view()
+    if worker.failed or output.len + data.len() > limit return :err "Package data exceeds $limit byte limit"
+    if std/time/elapsed-ms(start) > 120000 return :err "${args.[0]} timed out"
+    if data.non-empty() {
+      output.append-span(data.span-bytes())
+      worker.incoming.consume(data.len())
+    } else if not worker.done() std/thread/sleep-ms(3)
+  }
+  if worker.status != 0 return :err "${args.[0]} failed: ${worker.stderr()}"
+  :ok string/wrap-bytes(output.as-span())
+}
+
+fn download(url: string, limit: size): result[string, string] {
+  if not (url.starts-with("https://github.com/") or url.starts-with("https://raw.githubusercontent.com/") or
+          url.starts-with("https://api.github.com/")) return :err "Expected a GitHub HTTPS URL"
+  run-process([
+    "curl", "-q", "--fail", "--silent", "--show-error", "--location",
+    "--proto", "=https", "--proto-redir", "=https", "--max-time", "90",
+    "--max-filesize", "$limit", "--", url
+  ], "", limit)
+}
+
+fn checked-download(artifact: json, max: size): result[string, string] {
+  let size = value/number(value/field(artifact, "size"), max)
+  if size <= 0 or size > max return :err "Invalid artifact size"
+  let digest = value/prop(artifact, "sha256").to-ascii-lower()
+  if not hex(digest, 64) return :err "Invalid artifact digest"
+  let data = download(value/prop(artifact, "url"), size).try
+  if artifact.get("size").is-some() and data.len() != size return :err "Artifact size mismatch"
+  if grammar/sha256(data) != digest return :err "Artifact SHA-256 mismatch"
+  :ok data
+}
+
+fn safe-path(path: string): result[string, string] {
+  if path.starts-with("/") or path.contains('\\') or path.contains-string("\0") or
+     not std/utf8/is-valid(path.span-bytes()) return :err "Invalid package path"
+  let parts: list[string] = []
+  for part in path.split("/") {
+    if part == "." or part.is-empty() continue
+    if part == ".." or part == RECORD or parts.len >= 48 return :err "Unsafe package path $path"
+    parts.append(part)
+  }
+  if parts.len == 0 return :err "Empty archive path"
+  :ok string/join(parts, "/")
+}
+
+fn tar-string(field: string): string { field.split-once("\0").before.trim-ascii-space() }
+
+fn octal(field: string): result[size, string] {
+  let number: size = 0
+  for c in tar-string(field) {
+    if c < '0' or c > '7' return :err "Invalid tar octal field"
+    number = number * 8 + c.as-u8().as-size() - 48
+  }
+  :ok number
+}
+
+fn unpack(data: string, dir: string): result[empty, string] {
+  let at: size = 0
+  let total: size = 0
+  let entries: list[string] = []
+  while at + 512 <= data.len() {
+    let header = data.slice(at, at + 512)
+    at = at + 512
+    if header.[0].as-u8() == 0 break
+    let sum: size = 0
+    for c in header {
+      let byte = if it-index >= 148 and it-index < 156 32 else c.as-u8().as-size()
+      sum = sum + byte
+    }
+    if octal(header.slice(148, 156)).try != sum return :err "Invalid tar header checksum"
+    if entries.len >= FILE_LIMIT return :err "Too many archive entries"
+    let name = tar-string(header.take(100))
+    let prefix = tar-string(header.slice(345, 500))
+    if prefix.non-empty() { name = "$prefix/$name" }
+    let path = safe-path(name).try
+    if plugins/matches(entries, path) return :err "Repeated archive path $path"
+    entries.append(path)
+    let length = octal(header.slice(124, 136)).try
+    total = total + length
+    if total > UNPACKED_LIMIT or at + length > data.len() return :err "Invalid archive size"
+    let kind = header.[156].as-u8()
+    if kind == 53 and length == 0 {
+      let _ = assets/ensure-dir("$dir/$path").try
+      continue
+    }
+    if kind != 48 and kind != 0 return :err "Only regular files and directories are supported"
+    let contents = data.slice(at, at + length)
+    let dest = assets/plan-file(dir, .{ path, contents }, false).try
+    let _ = dest.publish().try
+    let mode = octal(header.slice(100, 108)).try & 511
+    if os/mode(dest.path.to-c(), mode.low[i32]) < 0 return :err "Cannot set package file mode"
+    at = at + ((length + 511) / 512) * 512
+  }
+  if disk/os/kind("$dir/red-plugin.toml".to-c()) != 0 return :err "Package archive lacks red-plugin.toml"
+  :ok
+}
+
+ns(lib("rk")) os {
+  fn(extern("rk_package_mode")) mode(path: *u8, mode: i32): i32
+}
+
+fn extract(artifact: json, dir: string): result[empty, string] {
+  let data = checked-download(artifact, ARCHIVE_LIMIT).try
+  let path = "$dir/.red-download.gz"
+  let _ = disk/write(path, .0, "", data, false).try
+  let bytes = run-process(["gzip", "-dc", "--", path], dir, UNPACKED_LIMIT + FILE_LIMIT * 1024 + 10240).try
+  if std/files/remove(path) is :err _ return :err "Cannot remove staged download"
+  unpack(bytes, dir)
+}

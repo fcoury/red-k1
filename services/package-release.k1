@@ -1,0 +1,99 @@
+ns packages
+use std/json/json
+
+fn staging(): result[string, string] {
+  if config/directory().is-empty() return :err "Missing config directory"
+  let _ = assets/ensure-dir(root()).try
+  let base = "${root()}/.red-stage-XXXXXX".to-c()
+  if author/mkdtemp(base) == ptr/null return :err "Cannot create package staging directory"
+  :ok string/from-c(base)
+}
+
+// Recheck the install record after a download. Roll back both the package
+// and the published record if validation or explicit grammar approval fails.
+fn activate(pkg: entry, source: json, previous: json, trust: bool): result[entry, string] {
+  let _ = validate(pkg).try
+  let lock = claim().try
+  defer { let _ = disk/os/close(lock) }
+  let dir = "${root()}/${pkg.id}"
+  let backup = "${root()}/.red-backup-${doc/transaction-id()}"
+  let existing = disk/os/kind(dir.to-c()) != -2
+  let prior: json = :null
+  if existing {
+    if disk/os/kind(dir.to-c()) != 1 or disk/os/kind("$dir/$RECORD".to-c()) != 0 {
+      return :err "Refusing to replace an unmanaged directory"
+    }
+    prior = read-record(pkg.id).try
+    if value/prop(value/field(prior, "source"), "kind") == "path" return :err "Remove the local installation first"
+  }
+  if (not previous is :null) and std/json/to-string(previous) != std/json/to-string(prior) {
+    return :err "Installation changed during update"
+  }
+  let _ = publish(pkg.root, make-record(pkg, prior, source, dir)).try
+  if existing and std/files/rename(dir, backup) is :err _ return :err "Cannot save previous installation"
+  let moved = false
+  let done = false
+  defer {
+    if not done {
+      if moved { let _ = std/files/rename(dir, pkg.root) }
+      if existing { let _ = std/files/rename(backup, dir) }
+    }
+  }
+  if std/files/rename(pkg.root, dir) is :err _ return :err "Cannot publish ${pkg.id}"
+  moved = true
+  let new = installed(pkg.id).try
+  if trust { let _ = approve(new).try }
+  done = true
+  if existing { let _ = clear(backup, 0) }
+  :ok new
+}
+
+fn install-catalog(id: string, url: string, old: json, trust: bool): result[entry, string] {
+  if not valid-id(id) return :err "Invalid catalog id"
+  for info in catalog(url).try {
+    if value/prop(info, "id") != id continue
+    if not supports(value/prop(info, "red_api"), 0) return :err "Incompatible catalog package"
+    let artifact = value/nested(info, "artifacts", target())
+    if artifact is :null return :err "No package artifact available for ${target()}"
+    let dir = staging().try
+    defer { if disk/os/kind(dir.to-c()) == 1 { let _ = clear(dir, 0) } }
+    let _ = extract(artifact, dir).try
+    let pkg = lookup(dir, old).try
+    let _ = compare-catalog(pkg, info, artifact).try
+    let source = std/json/to-value(.{
+      kind            = "catalog",
+      catalog_url     = url,
+      package         = id,
+      version         = pkg.version,
+      resolved_commit = value/prop(info, "resolved_commit"),
+      artifact_url    = value/prop(artifact, "url"),
+      artifact_sha256 = value/prop(artifact, "sha256")
+    })
+    return activate(pkg, source, old, trust)
+  }
+  :err "Language pack $id is not in the catalog"
+}
+
+fn github(spec: string, old: json, trust: bool): result[entry, string] {
+  let split = spec.split-once("@")
+  let name = split.before
+  if not repository(name) return :err "Expected owner/repository or owner/repository@tag"
+  let dir = staging().try
+  defer { if disk/os/kind(dir.to-c()) == 1 { let _ = clear(dir, 0) } }
+  let cmd: list[string] = ["git", "clone", "--depth", "1"]
+  if split.after is :some tag {
+    if tag.is-empty() return :err "Missing release tag"
+    cmd.append("--branch")
+    cmd.append(tag)
+  }
+  cmd.append("--")
+  cmd.append("https://github.com/$name.git")
+  cmd.append(dir)
+  let _ = run-process(cmd.as-span(), "", 1048576).try
+  if disk/os/kind("$dir/$RECORD".to-c()) != -2 return :err "Repository contains a reserved install record"
+  let pkg = lookup(dir, old).try
+  let source = std/json/to-value(.{
+    kind = "git_hub", repository = name, requested_version = split.after
+  })
+  activate(pkg, source, old, trust)
+}
