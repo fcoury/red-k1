@@ -203,6 +203,36 @@ class PluginCatalogTest(unittest.TestCase):
             result = self.cli("plugin", "try", "probe", "--fixture", path, check=False)
             self.assertNotEqual(result.returncode, 0)
 
+    def test_skill_launchers_only_manage_their_own_files(self):
+        folder = self.root / "launchers"
+
+        def statuses(op):
+            data = self.cli("plugin", "skill", op, "--dir", folder).stdout
+            rows = [json.loads(line) for line in data.splitlines()]
+            return {row["name"]: row["status"] for row in rows}
+
+        for name in ("author", "port", "use"):
+            guide = self.cli("plugin", "skill", "show", "red-plugin-" + name)
+            self.assertIn("name: red-plugin-" + name, guide.stdout)
+        self.assertEqual(set(statuses("status").values()), {"absent"})
+        self.assertFalse(folder.exists())
+        self.assertEqual(set(statuses("setup").values()), {"installed"})
+        custom = folder / "red-plugin-author/SKILL.md"
+        self.assertIn("red-k1 plugin skill show author", custom.read_text())
+        custom.write_text("private notes")
+        link = folder / "red-plugin-port/SKILL.md"
+        link.unlink()
+        link.symlink_to(custom)
+        self.assertEqual(
+            statuses("setup"),
+            {"author": "custom", "port": "custom", "use": "installed"},
+        )
+        self.assertEqual(
+            statuses("remove"), {"author": "custom", "port": "custom", "use": "removed"}
+        )
+        self.assertEqual(custom.read_text(), "private notes")
+        self.assertTrue(link.is_symlink())
+
     def test_shell_completions(self):
         for shell in ("bash", "zsh", "fish", "powershell", "elvish"):
             script = self.cli("completions", shell).stdout

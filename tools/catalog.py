@@ -52,6 +52,9 @@ def generate(red, home):
     sdk = (home / ".red-sdk/red.lua").read_text()
     yield "red.lua", sdk
     yield "sdk-version.txt", hashlib.sha256(sdk.encode()).hexdigest()[:16] + "\n"
+    for name in ("author", "port", "use"):
+        body = run("plugin", "skill", "show", name)
+        yield f"guides/{name}.md", body.replace("red plugin ", "red-k1 plugin ")
     for shell in ("bash", "zsh", "fish", "powershell", "elvish"):
         source = run("completions", shell)
         # Preserve function identifiers but make them specific to this binary.

@@ -1,0 +1,66 @@
+ns author
+use std/json/json
+
+let GUIDES: span[{ name: string, contents: string }] = [
+  .{ name = "author", contents = catalog/read("guides/author.md") },
+  .{ name = "port", contents = catalog/read("guides/port.md") },
+  .{ name = "use", contents = catalog/read("guides/use.md") }
+]
+
+// A launcher is ours only while its complete contents match. Never replace
+// or remove another editor's launcher, a modified guide or a symlink.
+fn manage(op: string, root: string, name: string, guide: string): result[json, string] {
+  let dir = "red-plugin-$name"
+  let path = "$root/$dir/SKILL.md"
+  let header = guide.split-once("\n---\n").before
+  let stub = "$header\n---\n\nRun `red-k1 plugin skill show $name` and follow the guide from the target Red binary.\n"
+  let status = "absent"
+  if disk/os/kind("$root/$dir".to-c()) == 2 or disk/os/kind(root.to-c()) == 2 { status = "custom" }
+  else if disk/os/kind(path.to-c()) != -2 {
+    status = "custom"
+    if disk/read(path, 1048576) is :ok original and original.content == stub {
+      status = "installed"
+      if op == "remove" {
+        let before = disk/stamp.0
+        if disk/os/stat(path.to-c(), before.&) < 0 or not disk/unchanged(before, original.info) return :err disk/CONFLICT
+        if std/files/remove(path) is :err _ return :err "Cannot remove $path"
+        let _ = std/files/remove-dir("$root/$dir")
+        status = "removed"
+      }
+    }
+  } else if op == "setup" {
+    let file = assets/plan-file(root, .{ path = "$dir/SKILL.md", contents = stub }, false).try
+    let _ = file.publish().try
+    status = "installed"
+  }
+  :ok std/json/to-value(.{ name, path, status })
+}
+
+fn skill(args: span[string]): result[json, string] {
+  if args.len() == 2 and args.[0] == "show" {
+    for guide in GUIDES {
+      if args.[1] == guide.name or args.[1] == "red-plugin-${guide.name}" return :ok :str guide.contents
+    }
+    return :err "choose author, port or use"
+  }
+  if args.is-empty() return :err "Expected skill show, setup, status or remove"
+  let op = args.[0]
+  if op != "setup" and op != "status" and op != "remove" return :err "Unknown skill command"
+  let roots: list[string] = []
+  if args.len() == 3 and args.[1] == "--dir" { roots.append(args.[2]) }
+  else if args.len() == 1 {
+    require std/sys/env("HOME") is :some home and home.non-empty() else {
+      return :err "cannot find skill directory, pass --dir"
+    }
+    roots.append("$home/.agents/skills")
+    let claude = std/sys/env("CLAUDE_CONFIG_DIR") ? ""
+    if claude.is-empty() { claude = "$home/.claude" }
+    if disk/os/kind(claude.to-c()) == 1 roots.append("$claude/skills")
+  } else return :err "Expected --dir PATH"
+  let results: list[json] = []
+  for root in roots {
+    if root.is-empty() return :err "Empty skill directory"
+    for guide in GUIDES { results.append(manage(op, root, guide.name, guide.contents).try) }
+  }
+  :ok :array results.as-span()
+}
