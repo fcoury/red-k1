@@ -10,8 +10,8 @@ type state = {
   top: size,
   memory: ?*arena,
   rows: list[row],
-  expanded: list[string],
-  selected: list[string],
+  expanded: lifetime/names,
+  selected: lifetime/names,
   truncated: bool
 }
 
@@ -22,38 +22,15 @@ fn before(a: row, b: row): bool {
 
 ns for state {
   fn destroy(*self) {
-    if self.memory is :some a { a.release() }
-    plugins/free-names(self.expanded)
-    plugins/free-names(self.selected)
+    if self.memory is :some a lifetime/release(a)
+    self.expanded.release()
+    self.selected.release()
     self.* = .0
   }
 
-  fn open(*self, path: string): bool {
-    for p in self.expanded { if p == path return true }
-    false
-  }
-
-  fn select(*self, path: string) {
-    for i in 0.until(self.selected.len) {
-      if self.selected.[i] != path continue
-      owned/free(self.selected.[i])
-      self.selected.[i] = self.selected.[self.selected.len - 1]
-      let _ = self.selected.pop()
-      return
-    }
-    self.selected.append-in(heap, owned/copy(path))
-  }
-
-  fn toggle(*self, path: string) {
-    for i in 0.until(self.expanded.len) {
-      if self.expanded.[i] != path continue
-      owned/free(self.expanded.[i])
-      self.expanded.[i] = self.expanded.[self.expanded.len - 1]
-      let _ = self.expanded.pop()
-      return
-    }
-    self.expanded.append-in(heap, owned/copy(path))
-  }
+  fn open(*self, path: string): bool { self.expanded.contains(path) }
+  fn select(*self, path: string) { self.selected.toggle(path) }
+  fn toggle(*self, path: string) { self.expanded.toggle(path) }
 
   fn visit(*self, dir: string, parent: size, depth: size) {
     if depth >= 24 or self.rows.len >= 5000 { self.truncated = true; return }
@@ -92,10 +69,10 @@ ns for state {
 
   fn rebuild(*self, root: string, desired: string) {
     let want = desired.copied()
-    if self.memory is :some previous { previous.release() }
+    if self.memory is :some previous lifetime/release(previous)
     self.rows = .0
     self.truncated = false
-    let a = arena/init(128 * arena/kb)
+    let a = lifetime/create(128 * arena/kb)
     self.memory = :some a
     mem/push-arena(a)
     self.visit(root, -1, 0)

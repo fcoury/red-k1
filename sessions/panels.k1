@@ -28,7 +28,7 @@ fn read-panels(a: *app, saved: json) {
   }
   for row in value/elements(value/field(stored, "selected")).take(5000) {
     require tree-path(a.root, value/str(row, "")) is :some full else { continue }
-    if not plugins/matches(tree.selected, full) tree.select(full)
+    if not tree.selected.contains(full) tree.select(full)
   }
   for panel in value/elements(value/field(controls, "panels")) {
     if value/prop(panel, "id") != "neotree" continue
@@ -44,7 +44,7 @@ fn read-panels(a: *app, saved: json) {
 
 fn panels(a: *app, base: json): json {
   let tree = a.tree.&
-  if tree.memory.is-none() and tree.expanded.len == 0 and tree.selected.len == 0 return :object []
+  if tree.memory.is-none() and tree.expanded.items.is-empty() and tree.selected.items.is-empty() return :object []
   let old = value/field(base, "panels")
   let controls: list[json] = []
   let focused = value/field(old, "focused")
@@ -68,9 +68,9 @@ fn panels(a: *app, base: json): json {
     selected_row_id = selected
   }))
   let expanded: list[string] = ["."]
-  for dir in tree.expanded { expanded.append(relative-path(a.root, dir)) }
+  for dir in tree.expanded.items { expanded.append(relative-path(a.root, dir)) }
   let marked: list[string] = []
-  for row in tree.selected { marked.append(relative-path(a.root, row)) }
+  for row in tree.selected.items { marked.append(relative-path(a.root, row)) }
   let pane = std/json/to-value(.{ expanded = expanded.as-span(), selected = marked.as-span() })
   let state = value/with-field(value/field(base, "plugin_extensions"), "neotree:pane_session", pane)
   std/json/to-value(.{

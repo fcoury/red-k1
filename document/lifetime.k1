@@ -99,8 +99,9 @@ ns for bytes {
     if n > capacity or (capacity > 65536 and n < capacity / 4) {
       let next = bytes.0
       if n > 0 {
-        let room = n.max(4096).max(if n > capacity capacity * 2 else 0)
-        let memory = next.owner.acquire(room + types/stride[arena] + 8)
+        let overhead = types/stride[arena] + 8
+        let room = n.max(4096 - overhead).max(if n > capacity capacity * 2 else 0)
+        let memory = next.owner.acquire(room + overhead)
         next.data = memory.alloc-buffer[u8](room)
         mem/copy(next.data.data, value.data-ptr(), n)
       }
@@ -147,5 +148,55 @@ ns for region {
     self.release()
     self.* = next
     items.* = copy
+  }
+}
+
+// Tree paths and pending cancellations are unordered and independently
+// removed. Compact when dead strings cost at least as much as the live set.
+// Borrowed names stay valid until the next change to the collection.
+type names = { memory: region, items: list[string], live: size, dead: size }
+
+ns for names {
+  fn release(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn add(*self, name: string) {
+    let a = self.memory.space()
+    self.items.append-in(a, name.copied-in(a))
+    self.live = self.live + name.len() + types/stride[string]
+  }
+
+  fn contains(*self, name: string): bool {
+    for item in self.items { if item == name return true }
+    false
+  }
+
+  fn remove(*self, name: string): bool {
+    for i in 0.until(self.items.len) {
+      if self.items.[i] != name continue
+      let bytes = name.len() + types/stride[string]
+      self.live = self.live - bytes
+      self.dead = self.dead + bytes
+      self.items.[i] = self.items.[self.items.len - 1]
+      let _ = self.items.pop()
+      if self.items.is-empty() {
+        self.memory.reset()
+        self.items = .0
+        self.dead = 0
+      } else if self.dead >= self.live.max(4096) {
+        let next = names.0
+        for item in self.items { next.add(item) }
+        self.release()
+        self.* = next
+      }
+      return true
+    }
+    false
+  }
+
+  fn toggle(*self, name: string) {
+    if not self.remove(name) self.add(name)
   }
 }

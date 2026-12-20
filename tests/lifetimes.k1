@@ -319,3 +319,30 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) persistent-tree-selection-compacts() {
+    let before = lifetime/census/live
+    let t = tree/state.0
+    t.toggle("parent")
+    t.select("pinned")
+    let high: size = 0
+    for i in 0.until(4000) {
+      let mark = mem/current-arena().mark()
+      let path = "temporary/directory/$i"
+      t.toggle(path)
+      t.select(path)
+      assert(t.open(path))
+      t.select(path)
+      t.toggle(path)
+      mem/current-arena().pop-to-mark(mark)
+      assert(t.open("parent"))
+      assert(t.selected.contains("pinned"))
+      assert-equals(t.expanded.items.len, 1)
+      let bytes = t.expanded.memory.reserved() + t.selected.memory.reserved()
+      if i < 1000 { high = high.max(bytes) } else assert(bytes <= high)
+    }
+    t.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+}
