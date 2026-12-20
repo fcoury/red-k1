@@ -1,4 +1,5 @@
 /* Private pipes and a separate process group. No implicit shell. */
+#define _GNU_SOURCE
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
@@ -11,7 +12,7 @@
 extern char **environ;
 
 /* Endpoints in fds[] are stdin, stdout, stderr from the editor's side. */
-int rk_spawn(char *const argv[], int fds[3]) {
+int rk_spawn(char *const argv[], int fds[3], const char *cwd, char *const env[]) {
     int pairs[3][2], opened = 0, rc;
     posix_spawn_file_actions_t actions;
     posix_spawnattr_t attr;
@@ -20,6 +21,10 @@ int rk_spawn(char *const argv[], int fds[3]) {
     rc = posix_spawnattr_init(&attr);
     if (rc) { posix_spawn_file_actions_destroy(&actions); return -rc; }
     pid_t pid = 0;
+    if (cwd) {
+        rc = posix_spawn_file_actions_addchdir_np(&actions, cwd);
+        if (rc) goto done;
+    }
     for (int i = 0; i < 3; ++i) {
         if (pipe(pairs[i])) { rc = errno; goto done; }
         ++opened;
@@ -38,7 +43,7 @@ int rk_spawn(char *const argv[], int fds[3]) {
     rc = posix_spawnattr_setsigdefault(&attr, &defaults);
     if (!rc) rc = posix_spawnattr_setpgroup(&attr, 0);
     if (!rc) rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
-    if (!rc) rc = posix_spawnp(&pid, argv[0], &actions, &attr, argv, environ);
+    if (!rc) rc = posix_spawnp(&pid, argv[0], &actions, &attr, argv, env ? env : environ);
 done:
     for (int i = 0; i < opened; ++i) {
         close(pairs[i][i == 0 ? 0 : 1]);

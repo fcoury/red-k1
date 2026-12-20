@@ -64,7 +64,8 @@ ns for app {
       "enew" -> { let _ = self.install("", "\n", :none) },
       "bd" or "bdelete" or "bwipeout" -> self.delete-buffer(force),
       "set" -> self.set-option(arg),
-      "themes" or "ThemeBrowser" -> self.begin-picker(:themes, arg),
+      "ThemeBrowser" -> self.bundled-plugin("theme_browser", cmd),
+      "themes" -> self.begin-picker(:themes, arg),
       "theme" or "colorscheme" -> {
         if arg.is-empty() self.begin-picker(:themes, "")
         else if arg == "red" or arg == "red-light" or arg == "red.json" or arg == "red-light.json" {
@@ -72,7 +73,8 @@ ns for app {
         } else self.warn("Unknown theme. Use :themes")
       },
       "find" or "files" or "FilePicker" -> self.begin-picker(:files, arg),
-      "buffers" or "ls" or "BufferPicker" -> self.begin-picker(:buffers, arg),
+      "BufferPicker" -> self.bundled-plugin("buffer_picker", cmd),
+      "buffers" or "ls" -> self.begin-picker(:buffers, arg),
       "grep" or "ProjectSearch" -> self.begin-picker(:grep, arg),
       "commands" -> self.begin-picker(:commands, arg),
       "e" or "edit" -> {
@@ -115,6 +117,13 @@ ns for app {
       "noh" or "nohlsearch" -> { self.search.hidden = true },
       "version" -> self.say("red-k1 0.1.0"),
       "help" or "h" -> self.show-info("Keys", shortcuts),
+      "plugins" or "Plugins" -> self.list-plugins(),
+      "PluginLoad" or "RpcLoad" -> self.load-plugin(arg, cmd == "RpcLoad", ""),
+      "PluginUnload" -> {
+        for w in self.workers {
+          if w.name == arg { w.failed = true; w.child.destroy(); self.say("Unloaded $arg") }
+        }
+      },
       "LspStart" -> self.attach-language(self.active(), true),
       "LspStop" -> { self.stop-languages(); self.say("Language servers stopped") },
       "LspInfo" or "languages" -> {
@@ -136,7 +145,7 @@ ns for app {
       _ -> {
         let line = terminal/number(cmd, -1)
         if line >= 0 self.moved(self.text().start((line - 1).max(0).min(self.text().rows() - 1)))
-        else self.warn("Unknown command: $cmd")
+        else if not self.run-plugin(cmd, arg) self.warn("Unknown command: $cmd")
       }
     }
   }

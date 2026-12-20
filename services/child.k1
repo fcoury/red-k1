@@ -3,7 +3,7 @@
 ns child
 
 ns(lib("rk")) os {
-  fn(extern("rk_spawn")) spawn(argv: ptr, fds: ptr): i32
+  fn(extern("rk_spawn")) spawn(argv: ptr, fds: ptr, cwd: ptr, env: ptr): i32
   fn(extern("rk_pipe_read")) read(fd: i32, dst: ptr, n: i32): i32
   fn(extern("rk_pipe_write")) write(fd: i32, src: ptr, n: i32): i32
   fn(extern("rk_wait")) wait(pid: i32, block: i32): i32
@@ -44,7 +44,9 @@ type process = {
   errors: list[u8], ended: bool, status: i32, failed: bool, close-after-write: bool
 }
 
-fn start(args: span[string]): result[process, string] {
+fn start(args: span[string]): result[process, string] { spawn(args, "", :none) }
+
+fn spawn(args: span[string], dir: string, env: ?span[string]): result[process, string] {
   if args.len() == 0 or args.[0].is-empty() return :err "Empty command"
   let argv: list[ptr] = []
   for arg in args {
@@ -53,7 +55,16 @@ fn start(args: span[string]): result[process, string] {
   }
   argv.append(ptr/null)
   let p = process.0
-  p.pid = os/spawn(argv.data-ptr(), p.fds.data-ptr())
+  let cwd = if dir.is-empty() ptr/null else dir.to-c().as[ptr]
+  let envp: list[ptr] = []
+  if env is :some vars {
+    for entry in vars {
+      if entry.contains-string("\0") return :err "Invalid environment"
+      envp.append(entry.to-c().as[ptr])
+    }
+    envp.append(ptr/null)
+  }
+  p.pid = os/spawn(argv.data-ptr(), p.fds.data-ptr(), cwd, envp.data-ptr())
   if p.pid < 0 :err "${args.[0]}: ${disk/message(p.pid)}" else :ok p
 }
 

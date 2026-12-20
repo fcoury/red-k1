@@ -1,0 +1,199 @@
+ns editor
+use std/json/json
+use plugins/worker
+
+ns for app {
+  fn load-plugin(*self, name: string, rpc: bool, launch: string) {
+    if self.workers.len >= 32 { self.warn("Plugin limit reached"); return }
+    if plugins/start(name, rpc, launch) is {
+      :ok w -> { self.workers.append-in(heap, w); self.say("Loading ${w.name}…") },
+      :err reason -> self.warn(reason)
+    }
+  }
+
+  fn plugin-event(*self, name: string, payload: string) {
+    for w in self.workers {
+      if w.ready and (not w.failed) and plugins/matches(w.events, name) {
+        w.notify("event/notify", "{\"name\":${value/quote(name)},\"payload\":$payload}")
+      }
+    }
+  }
+
+  fn run-plugin(*self, cmd: string, arg: string): bool {
+    for w in self.workers {
+      if w.ready and (not w.failed) and plugins/matches(w.commands, cmd) {
+        let params = self.plugin-input(w, cmd, arg)
+        if w.pending > 0 and w.queued.is-empty() and params.len() < plugins/FRAME_LIMIT {
+          owned/set(w.queued.&, params)
+          w.queued-id = self.active().data.id
+          w.queued-revision = self.active().data.revision
+          return true
+        }
+        if not w.request("command/execute", params) {
+          self.warn("Plugin busy or command too large")
+          return true
+        }
+        w.from-id = self.active().data.id
+        w.from-revision = self.active().data.revision
+        return true
+      }
+    }
+    false
+  }
+
+  fn bundled-plugin(*self, name: string, command: string) {
+    if not self.run-plugin(command, "") self.load-plugin("builtin:$name", false, command)
+  }
+
+  fn plugin-picker(*self, w: *worker, params: json) {
+    self.begin-picker(:plugin, "")
+    let p = self.chooser.&
+    owned/set(p.owner.&, w.path)
+    owned/set(p.title.&, value/prop(params, "title"))
+    owned/set(p.tag.&, value/prop(params, "id"))
+    let initial = value/str(value/nested(params, "options", "initial_selection"), "")
+    let selected: size = 0
+    for entry in value/elements(value/field(params, "items")).take(500) {
+      let id = value/prop(entry, "id")
+      if id == initial { selected = p.entries.len }
+      let label = value/prop(entry, "label")
+      let detail = value/prop(entry, "detail")
+      let path = value/str(value/nested(entry, "preview", "path"), "")
+      // Only offer previews for already open documents.
+      let buffer = if path.non-empty() self.existing(path) else :none
+      let number = if buffer is :some b b.data.id else 0
+      p.add(.0 | .{ title = label, detail, id = number, payload = std/json/to-string(entry) })
+    }
+    p.rank("", true)
+    p.index = selected
+  }
+
+  fn plugin-choice(*self, event: string, action: string) {
+    let p = self.chooser.&
+    let item = if p.current() is :some c c.payload else "null"
+    let params = "{\"event\":${value/quote(event)},\"id\":${value/quote(p.tag)},\"item\":$item,\"action\":${value/quote(action)}}"
+    let owner = p.owner.copied()
+    p.close()
+    self.normal()
+    for w in self.workers {
+      if w.path != owner or w.failed continue
+      if w.rpc w.notify("picker/event", params)
+      else {
+        w.from-id = self.view().buffer-id
+        w.from-revision = self.active().data.revision
+        if not w.request("picker/event", params) self.warn("Plugin busy")
+      }
+      return
+    }
+    self.warn("Plugin was unloaded")
+  }
+
+  fn plugin-effects(*self, w: *worker, effects: json) {
+    for item in value/elements(effects).take(64) {
+      if self.plugin-host(w, value/prop(item, "method"), value/field(item, "params")) is :err reason {
+        self.warn(reason)
+        return
+      }
+    }
+  }
+
+  fn plugin-message(*self, w: *worker, msg: json) {
+    if value/prop(msg, "jsonrpc") != "2.0" { w.failed = true; return }
+    let name = value/prop(msg, "method")
+    if name.non-empty() {
+      if w.rpc and msg.get("id") is :some id {
+        let result = self.plugin-host(w, name, value/field(msg, "params"))
+        w.respond(id, result)
+      } else if (not w.rpc) and name == "ui-events" {
+        for effect in value/elements(value/field(msg, "params")).take(64) {
+          if value/prop(effect, "method") == "clear-search" { self.search.hidden = true }
+        }
+      }
+      return
+    }
+    let id = value/number(value/field(msg, "id"), -1)
+    if id != w.pending or id < 1 { w.failed = true; return }
+    if msg.get("error") is :some error {
+      self.warn("${w.name}: ${value/prop(error, "message")}")
+      w.pending = 0
+      if not w.ready { w.failed = true }
+      return
+    }
+    let result = value/field(msg, "result")
+    if not w.ready {
+      w.pending = 0
+      if not w.handshake(result) { w.failed = true; return }
+      for prior in self.workers {
+        if prior.as[ptr] == w.as[ptr] continue
+        if prior.path == w.path { prior.failed = true; prior.child.destroy() }
+      }
+      self.say("Loaded ${w.name} · ${w.commands.len} commands")
+      if plugins/matches(w.events, "editor:ready") {
+        w.notify("event/notify", "{\"name\":\"editor:ready\",\"payload\":{}}")
+      }
+      if w.launch.non-empty() { let _ = self.run-plugin(w.launch, "") }
+      return
+    }
+    if w.rpc {
+      let msg = value/prop(result, "message")
+      if msg.non-empty() self.say(msg)
+    } else if self.active().data.id == w.from-id and self.active().data.revision == w.from-revision {
+      self.plugin-effects(w, value/field(result, "effects"))
+    } else self.warn("Ignored stale plugin result")
+    w.pending = 0
+  }
+
+  fn poll-plugins(*self): bool {
+    let changed = false
+    for w in self.workers {
+      if w.child.pid == 0 continue
+      w.child.pump()
+      for 0.until(32) {
+        let mark = mem/current-arena().mark()
+        require w.child.incoming.take-line("\n") is :some line else { break }
+        if line.len() > plugins/FRAME_LIMIT or not std/utf8/is-valid(line.span-bytes()) { w.failed = true; break }
+        if std/json/parse[json](line) is :ok msg self.plugin-message(w, msg)
+        else { w.failed = true }
+        mem/current-arena().pop-to-mark(mark)
+        changed = true
+        if w.failed break
+      }
+      if w.ready and (not w.failed) and w.pending == 0 and w.queued.non-empty() {
+        if self.active().data.id == w.queued-id and self.active().data.revision == w.queued-revision {
+          if not w.request("command/execute", w.queued) self.warn("Cannot enqueue plugin command")
+          w.from-id = w.queued-id
+          w.from-revision = w.queued-revision
+        } else self.warn("Document changed. Cancelled queued plugin command")
+        owned/set(w.queued.&, "")
+      }
+      let timeout = w.pending > 0 and std/time/elapsed-ms(w.started) > 5000
+      if w.failed or w.child.ended or w.child.failed or timeout or w.child.incoming.view().len() > plugins/FRAME_LIMIT {
+        let err = if timeout "Timed out" else w.child.stderr().split-once("\n").before
+        self.warn("Stopped ${w.name}. $err")
+        w.child.destroy()
+        w.failed = true
+        changed = true
+      }
+    }
+    let keep: size = 0
+    for w in self.workers {
+      if w.failed w.destroy()
+      else { self.workers.[keep] = w; keep = keep + 1 }
+    }
+    self.workers.len = keep
+    changed
+  }
+
+  fn list-plugins(*self) {
+    let out = string-builder/new()
+    out.writeln("BUILT-IN LUA")
+    out.writeln("  :BufferPicker    :ThemeBrowser")
+    out.writeln("\nLOADED")
+    for w in self.workers {
+      out.writeln("  ${w.name} · ${string/join(w.commands, ", ")}")
+    }
+    out.writeln("\n:PluginLoad file.lua opens a restricted Lua worker.")
+    out.writeln(":RpcLoad path runs a trusted package as a local process.")
+    self.show-info("Plugins", out.build())
+  }
+}

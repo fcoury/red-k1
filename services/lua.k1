@@ -1,0 +1,73 @@
+// Lua executes in a separate worker with its own heap and instruction budget.
+// The worker can return host requests. Only the editor can apply them.
+ns lua
+
+let sdk: string = std/files/read-to-string("${k1/module-dir()}/plugins/sdk.lua").!
+let json-source: string = std/files/read-to-string("${k1/module-dir()}/vendor/jsonlua/json.lua").!
+let buffers: string = std/files/read-to-string("${k1/module-dir()}/plugins/buffer_picker.lua").!
+let themes: string = std/files/read-to-string("${k1/module-dir()}/plugins/theme_browser.lua").!
+let cool: string = std/files/read-to-string("${k1/module-dir()}/plugins/cool_search.lua").!
+
+ns(lib("rk")) vm {
+  fn(extern("rk_lua_worker")) create(): ptr
+  fn(extern("rk_lua_load")) load(p: ptr, data: ptr, len: size, name: *u8): i32
+  fn(extern("rk_lua_call")) call(p: ptr, name: *u8, data: ptr, len: size): i32
+  fn(extern("rk_lua_result")) result(p: ptr, len: *size): ptr
+  fn(extern("rk_lua_close")) close(p: ptr)
+}
+
+fn result-text(p: ptr): string {
+  let length: size = 0
+  let data = vm/result(p, length.&)
+  if data == ptr/null return "Lua worker failed"
+  string/wrap-raw(data, length)
+}
+
+fn source(name: string): result[string, string] {
+  if name is {
+    "builtin:buffer_picker" -> :ok buffers,
+    "builtin:theme_browser" -> :ok themes,
+    "builtin:cool_search" -> :ok cool,
+    _ -> :ok disk/read(name, 1048576).try.content
+  }
+}
+
+fn dispatch(p: ptr, frame: string): bool {
+  let success = vm/call(p, "dispatch".to-c(), frame.data-ptr(), frame.len())
+  let payload = result-text(p)
+  if payload.len() > 8 * 1024 * 1024 return false
+  if success == 0 {
+    require std/json/parse[std/json/json](frame) is :ok request else { return false }
+    let id = value/field(request, "id")
+    payload = std/json/to-string(.{ jsonrpc = "2.0", id, error = .{ code = -32000, message = payload } })
+  }
+  if payload.is-empty() return true
+  std/fd/write-all(.{ raw = 1 }, payload.concat("\n").span-bytes()).is-ok()
+}
+
+fn run(name: string): i32 {
+  let script = if source(name) is { :ok src -> src, :err why -> { eprintln(why); return 1 } }
+  let p = vm/create()
+  if p == ptr/null return 1
+  defer vm/close(p)
+  if vm/load(p, json-source.data-ptr(), json-source.len(), "json".to-c()) == 0 or
+     vm/load(p, sdk.data-ptr(), sdk.len(), "sdk".to-c()) == 0 or
+     vm/call(p, "activate".to-c(), script.data-ptr(), script.len()) == 0 {
+    eprintln(result-text(p))
+    return 1
+  }
+  let input = child/queue.0
+  defer input.destroy()
+  let buf: array[u8, 8192] = .0
+  let mark = mem/current-arena().mark()
+  loop {
+    mem/current-arena().pop-to-mark(mark)
+    if input.take-line("\n") is :some line {
+      if not dispatch(p, line) return 1
+      continue
+    }
+    let count = std/fd/read(.{ raw = 0 }, buf.data-ptr(), 8192).raw
+    if count <= 0 return 0
+    if not input.append(string/wrap-raw(buf.data-ptr(), count)) return 1
+  }
+}

@@ -11,4 +11,5 @@ sh tools/patterns.sh
 "$CC" -O2 -std=c17 -c vendor/tomlc17/src/tomlc17.c -o libs/toml.o
 "$CC" -O2 -std=c17 -Wall -Wextra -Werror -c native/config.c -o libs/config.o
 "$CC" -O2 -std=c11 -Wall -Wextra -Werror -c native/child.c -o libs/child.o
-ar rcs libs/librk.a libs/utf8proc.o libs/posix.o libs/files.o libs/toml.o libs/config.o libs/child.o
+"$CC" -O2 -std=c11 -Ilibs -Wall -Wextra -Werror -c native/lua_vm.c -o libs/lua_vm.o
+ar rcs libs/librk.a libs/lua_vm.o libs/utf8proc.o libs/posix.o libs/files.o libs/toml.o libs/config.o libs/child.o

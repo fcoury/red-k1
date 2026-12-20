@@ -1,0 +1,176 @@
+ns editor
+use std/json/json
+use plugins/worker
+
+fn buffer-snapshot(b: *item, include-id: bool): string {
+  let path = if b.file.path.non-empty() value/quote(b.file.path) else "null"
+  let id = if include-id "\"document_id\":\"${b.data.id}\"," else ""
+  "{${id}\"path\":$path,\"revision\":\"${b.data.revision}\",\"text\":${value/quote(b.data.text.contents())}}"
+}
+
+fn scalar-offset(t: *doc/text, j: json): ?size {
+  let row = value/number(value/field(j, "line"), -1)
+  let scalar = value/number(value/field(j, "character"), -1)
+  t.byte-offset(.{ row, scalar })
+}
+
+fn plugin-patches(t: *doc/text, params: json): result[list[lsp/patch], string] {
+  let patches: list[lsp/patch] = []
+  let edits = value/elements(value/field(params, "edits"))
+  if edits.len() == 0 or edits.len() > 10000 return :err "Expected a nonempty bounded edit batch"
+  for edit in edits {
+    let range = value/field(edit, "range")
+    require scalar-offset(t, value/field(range, "start")) is :some start else { return :err "Invalid scalar start" }
+    require scalar-offset(t, value/field(range, "end")) is :some stop else { return :err "Invalid scalar end" }
+    if stop < start return :err "Reversed plugin range"
+    if edit.get("expected_text") is :some expected {
+      if not expected is :str _ return :err "Invalid expected text"
+      if value/str(expected, "") != t.slice(start, stop) return :err "Text changed since snapshot"
+    }
+    require value/field(edit, "text") is :str text else { return :err "Expected replacement text" }
+    if not std/utf8/is-valid(text.span-bytes()) return :err "Invalid plugin text"
+    patches.append(.{ start, stop, text })
+  }
+  :ok patches
+}
+
+ns for app {
+  fn plugin-input(*self, w: *worker, command: string, raw: string): string {
+    let basic = std/json/to-string(.{ name = command, raw_args = raw, args = raw.split-by-ascii-space().as-span() })
+    if w.rpc return basic
+    let buffers: list[string] = []
+    let current = self.view()
+    for b in self.buffers {
+      let id = b.data.id
+      let cursor = if current.buffer-id == id current.cursor else b.cursor
+      let path: json = if b.file.path.is-empty() :null else :str b.file.path
+      let row = b.data.text.row(cursor)
+      buffers.append(std/json/to-string(.{
+        id, name = if b.file.path.is-empty() "[No Name]" else disk/basename(b.file.path),
+        path, display_path = display-name(self.root, b.file.path), line = row,
+        column = cursor - b.data.text.start(row), active = id == current.buffer-id,
+        alternate = id == current.alternate, dirty = b.data.dirty
+      }))
+    }
+    let b = self.active()
+    let document = if b.data.text.len() <= 1048576 and not w.path.starts-with("builtin:") buffer-snapshot(b, true) else "null"
+    "${basic.drop-right(1)},\"buffers\":[${string/join(buffers, ",")}],\"document\":$document}"
+  }
+
+  fn plugin-document(*self, w: *worker, method: string, params: json): result[string, string] {
+    let b = self.active()
+    if w.from-id != b.data.id or w.pending == 0 or w.from-revision != b.data.revision {
+      return :err "Plugin command context changed"
+    }
+    let id = "${b.data.id}"
+    if params.get("document_id") is :some target and value/str(target, "") != id return :err "Wrong document"
+    let path = value/prop(params, "path")
+    if path.non-empty() and path != b.file.path and path != display-name(self.root, b.file.path) {
+      return :err "Only the active document is available"
+    }
+    if method == "red/DocumentSnapshot" {
+      if b.data.text.len() > plugins/FRAME_LIMIT return :err "Document too large"
+      return :ok buffer-snapshot(b, value/yes(value/field(params, "include_document_id"), false))
+    }
+    if b.readonly or b.data.recording or (not self.mode is :normal) return :err "Document is busy or read-only"
+    let revision = "${b.data.revision}"
+    if method == "red/DocumentUndo" {
+      if w.applied == 0 or w.target-id != b.data.id or w.applied != b.data.revision or
+         value/prop(params, "transaction_id") != revision return :err "Transaction is no longer the most recent plugin edit"
+      self.undo(false)
+      w.applied = 0
+      w.from-revision = b.data.revision
+      return :ok std/json/to-string(.{ revision = "${b.data.revision}" })
+    }
+    if value/prop(params, "expected_revision") != revision return :err "Expected current document revision"
+    let changes = plugin-patches(self.text(), params).try
+    let _ = self.apply-patches(changes.&, :plugin).try
+    if b.data.revision == w.from-revision return :err "No change"
+    w.from-revision = b.data.revision
+    w.target-id = b.data.id
+    w.applied = b.data.revision
+    :ok std/json/to-string(.{ revision = "${b.data.revision}", transaction_id = "${w.applied}" })
+  }
+
+  fn plugin-storage(*self, w: *worker, method: string, params: json): result[string, string] {
+    let key = value/prop(params, "key")
+    if not plugins/permitted(key) return :err "Invalid storage key"
+    let _ = recovery/prepare(self.state-dir).try
+    let file = "${self.state-dir}/plugin-${w.name}.$key.json"
+    if method == "red/StorageGet" {
+      if disk/os/kind(file.to-c()) == -2 return :ok "null"
+      let contents = disk/read(file, 65536).try.content
+      require std/json/parse[json](contents) is :ok v else { return :err "Invalid storage entry" }
+      return :ok std/json/to-string(v)
+    }
+    if method == "red/StorageDelete" {
+      let _ = std/files/remove(file)
+      return :ok "null"
+    }
+    let data = std/json/to-string(value/field(params, "value"))
+    if data.len() > 65536 return :err "Storage limit exceeded"
+    if disk/os/checkpoint(file.to-c(), data.data-ptr(), data.len()) < 0 return :err "Could not write plugin storage"
+    :ok "null"
+  }
+
+  fn plugin-host(*self, w: *worker, method: string, params: json): result[string, string] {
+    if not w.ready return :err "Plugin is not initialized"
+    if method is {
+      "red/DocumentSnapshot" or "red/DocumentApply" or "red/DocumentUndo" ->
+        return self.plugin-document(w, method, params),
+      "red/MessageShow" -> self.say(value/prop(params, "message")),
+      "red/ConfigGet" -> {
+        let settings = value/nested(self.config, "plugin_config", w.name)
+        return :ok(if (settings is :null) "{}" else std/json/to-string(settings))
+      },
+      "red/StorageGet" or "red/StorageSet" or "red/StorageDelete" ->
+        return self.plugin-storage(w, method, params),
+      "red/StatuslineSet" -> owned/set(w.statusline.&, value/prop(params, "text")),
+      "red/StatuslineClear" -> owned/set(w.statusline.&, ""),
+      "red/TextPanelCreate" -> {
+        owned/set(w.panel-id.&, value/prop(params, "id"))
+        owned/set(w.panel-title.&, value/str(value/nested(params, "options", "title"), w.name))
+      },
+      "red/TextPanelSetContent" -> {
+        let lines: list[string] = []
+        for item in value/elements(value/field(params, "blocks")) { lines.append(value/prop(item, "text")) }
+        owned/set(w.panel-text.&, string/join(lines, "\n"))
+      },
+      "red/TextPanelDispose" -> { owned/set(w.panel-text.&, "") },
+      "red/TextPanelFocus" -> {
+        if not self.mode is :normal return :err "Editor busy"
+        self.show-info(w.panel-title, w.panel-text)
+      },
+      "red/PickerOpen" -> {
+        if not self.mode is :normal return :err "Editor busy"
+        self.plugin-picker(w, params)
+      },
+      _ -> {
+        if w.rpc return :err "Unsupported host method"
+        if not self.mode is :normal return :err "Editor busy"
+        if method is {
+          "theme" -> self.begin-picker(:themes, ""),
+          "clear-search" -> { self.search.hidden = true },
+          "info" -> self.show-info(value/prop(params, "title"), value/prop(params, "text")),
+          "buffer" -> {
+            require self.lookup(value/number(value/field(params, "id"), -1)) is :some b else { return :err "Closed buffer" }
+            self.switch-to(b)
+          },
+          "location" -> {
+            let loc = value/field(params, "location")
+            require self.existing(value/prop(loc, "path")) is :some b else { return :err "Location must be in an open buffer" }
+            let direction = value/prop(params, "direction")
+            if direction.non-empty() and not self.split(direction == "vertical") return :err "Cannot split"
+            self.switch-to(b)
+            let t = self.text()
+            let row = value/number(value/field(loc, "line"), 0).max(0).min(t.rows() - 1)
+            let col = value/number(value/field(loc, "column"), 0).max(0).min(t.end(row) - t.start(row))
+            self.moved(t.start(row) + col)
+          },
+          _ -> { return :err "Unsupported Lua effect" }
+        }
+      }
+    }
+    :ok "null"
+  }
+}

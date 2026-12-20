@@ -1,0 +1,165 @@
+// Both restricted Lua workers and explicitly loaded native RPC plugins use
+// a line protocol. Commands are published only after a successful handshake.
+ns plugins
+use std/json/json
+
+let FRAME_LIMIT: size = 8 * 1024 * 1024
+let methods: span[string] = [
+  "red/MessageShow", "red/DocumentSnapshot", "red/DocumentApply", "red/DocumentUndo",
+  "red/PickerOpen", "red/ConfigGet", "red/StatuslineSet", "red/StatuslineClear",
+  "red/StorageGet", "red/StorageSet", "red/StorageDelete",
+  "red/TextPanelCreate", "red/TextPanelSetContent", "red/TextPanelFocus", "red/TextPanelDispose"
+]
+
+type worker = {
+  path: string, name: string, rpc: bool, child: child/process,
+  ready: bool, failed: bool, serial: size, pending: size, from-id: size,
+  from-revision: size, started: u64, commands: list[string], events: list[string],
+  declared: list[string], launch: string, applied: size, target-id: size,
+  queued: string, queued-id: size, queued-revision: size,
+  statusline: string, panel-id: string, panel-title: string, panel-text: string
+}
+
+fn permitted(name: string): bool {
+  if name.len() < 1 or name.len() > 64 return false
+  for c in name {
+    if (not c.is-ascii-lower()) and (not c.is-ascii-upper()) and (c < '0' or c > '9') and c != '-' and c != '_' return false
+  }
+  true
+}
+
+fn free-names(names: list[string]) {
+  for name in names { owned/free(name) }
+  names.inner-buffer().free-in(heap)
+}
+
+fn matches(names: list[string], target: string): bool {
+  for n in names { if n == target return true }
+  false
+}
+
+ns for worker {
+  fn destroy(*self) {
+    self.child.destroy()
+    owned/free(self.path)
+    owned/free(self.name)
+    owned/free(self.launch)
+    owned/free(self.queued)
+    owned/free(self.statusline)
+    owned/free(self.panel-id)
+    owned/free(self.panel-title)
+    owned/free(self.panel-text)
+    free-names(self.commands)
+    free-names(self.events)
+    free-names(self.declared)
+    heap.free-t(self)
+  }
+
+  fn send(*self, text: string): bool {
+    if text.len() > FRAME_LIMIT or self.child.outgoing.view().len() + text.len() > 2 * FRAME_LIMIT return false
+    self.child.send(text.concat("\n"))
+  }
+
+  fn request(*self, method: string, params: string): bool {
+    if self.pending > 0 return false
+    self.serial = self.serial + 1
+    let msg = "{\"jsonrpc\":\"2.0\",\"id\":${self.serial},\"method\":${value/quote(method)},\"params\":$params}"
+    if not self.send(msg) return false
+    self.started = std/time/read-cpu-counter()
+    self.pending = self.serial
+    true
+  }
+
+  fn notify(*self, method: string, params: string) {
+    let ok = self.send("{\"jsonrpc\":\"2.0\",\"method\":${value/quote(method)},\"params\":$params}")
+    if not ok { self.failed = true }
+  }
+
+  fn respond(*self, id: json, r: result[string, string]) {
+    let key = std/json/to-string(id)
+    let body = if r is {
+      :ok v -> "\"result\":$v",
+      :err reason -> "\"error\":{\"code\":-32003,\"message\":${value/quote(reason)}}"
+    }
+    if body.len() + key.len() > FRAME_LIMIT - 128 {
+      body = "\"error\":{\"code\":-32006,\"message\":\"Reply too large\"}"
+    }
+    if not self.send("{\"jsonrpc\":\"2.0\",\"id\":$key,$body}") { self.failed = true }
+  }
+
+  fn handshake(*self, response: json): bool {
+    if value/number(value/field(response, "protocol_version"), 0) != 1 return false
+    let commands = value/elements(value/field(response, "commands"))
+    let events = value/elements(value/field(response, "events"))
+    if commands.len() > 256 or events.len() > 256 return false
+    if self.rpc and commands.len() != self.declared.len return false
+    for c in commands {
+      let name = value/prop(c, "name")
+      if (not permitted(name)) or matches(self.commands, name) return false
+      if self.rpc and not matches(self.declared, name) return false
+      self.commands.append-in(heap, owned/copy(name))
+    }
+    for event in events {
+      let name = value/str(event, "")
+      if name.is-empty() or name.len() > 256 return false
+      self.events.append-in(heap, owned/copy(name))
+    }
+    self.ready = true
+    self.notify("initialized", "{}")
+    true
+  }
+}
+
+fn environment(): span[string] {
+  let env: list[string] = []
+  for k in ["PATH", "HOME", "USER", "TMPDIR", "LANG", "LC_ALL", "TERM", "XDG_CONFIG_HOME", "XDG_STATE_HOME"]: span[string] {
+    if std/sys/env(k) is :some s env.append("$k=$s")
+  }
+  env.as-span()
+}
+
+fn start(name: string, rpc: bool, launch: string): result[*worker, string] {
+  let bundled = name.starts-with("builtin:") and not rpc
+  let path = if bundled name else disk/canonical(name).try
+  let id = if bundled name.drop(8) else disk/basename(path).split-once(".").before
+  let dir: string = ""
+  let args: list[string] = []
+  let declared: list[string] = []
+  if rpc {
+    if disk/os/kind(path.to-c()) == 1 { path = "$path/red-plugin.toml" }
+    let manifest = config/parse(disk/read(path, 1048576).try.content).try
+    if value/number(value/field(manifest, "schema_version"), 0) != 1 return :err "Unsupported RPC manifest"
+    id = value/prop(value/field(manifest, "plugin"), "id")
+    let spec = value/field(manifest, "rpc")
+    let cmd = value/prop(spec, "command")
+    if cmd.is-empty() return :err "Missing rpc.command"
+    dir = std/files/dir-of(path)
+    if cmd.contains('/') {
+      if cmd.starts-with("/") return :err "RPC command must be relative to its package"
+      cmd = disk/canonical("$dir/$cmd").try
+      if not cmd.starts-with("$dir/") return :err "RPC command escapes its package"
+    }
+    args.append(cmd)
+    for arg in value/elements(value/field(spec, "args")) {
+      require arg is :str v else { return :err "Invalid RPC argument" }
+      args.append(v)
+    }
+    for entry in value/elements(value/nested(manifest, "activation", "commands")) {
+      let n = value/str(entry, "")
+      if (not permitted(n)) or matches(declared, n) return :err "Invalid declared RPC command"
+      declared.append(n)
+    }
+  } else {
+    if (not bundled) and not path.ends-with(".lua") return :err "Expected a Lua file"
+    args.append-span([std/sys/exe-path(), "--lua-worker", path])
+  }
+  if not permitted(id) return :err "Invalid plugin name"
+  let job = child/spawn(args.as-span(), dir, :some environment()).try
+  let w: *worker = heap.new(worker.0 | .{
+    child = job, path = owned/copy(path), name = owned/copy(id), rpc, launch = owned/copy(launch)
+  })
+  for name in declared { w.declared.append-in(heap, owned/copy(name)) }
+  let params = .{ protocol_versions = [1]: span[size], red_api_version = "0.23.0", plugin_id = id, host_methods = methods }
+  if not w.request("initialize", std/json/to-string(params)) { w.destroy(); return :err "Cannot initialize plugin" }
+  :ok w
+}

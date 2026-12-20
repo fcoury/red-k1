@@ -1,0 +1,55 @@
+/* The Lua interpreter lives in a child of the editor. The hook and
+ * allocator protect the worker, and the editor also enforces a deadline. */
+#include <stdint.h>
+#include <stdlib.h>
+#include "lua.h"
+#include "lauxlib.h"
+#include "lualib.h"
+
+static size_t used;
+
+static void *bounded_alloc(void *ud, void *p, size_t old, size_t n) {
+    (void)ud;
+    if (p == NULL) old = 0;
+    size_t base = used - old;
+    if (!n) {
+        free(p);
+        used = base;
+        return NULL;
+    }
+    if (n > 64 * 1024 * 1024 - base) return NULL;
+    void *q = realloc(p, n);
+    if (q) used = base + n;
+    return q;
+}
+static void stop_loop(lua_State *s, lua_Debug *ar) {
+    (void)ar;
+    luaL_error(s, "plugin instruction limit exceeded");
+}
+lua_State *rk_lua_worker(void) {
+    lua_State *s = lua_newstate(bounded_alloc, NULL, luaL_makeseed(NULL));
+    if (!s) return NULL;
+    luaL_requiref(s, "_G", luaopen_base, 1);
+    luaL_requiref(s, LUA_TABLIBNAME, luaopen_table, 1);
+    luaL_requiref(s, LUA_MATHLIBNAME, luaopen_math, 1);
+    luaL_requiref(s, LUA_STRLIBNAME, luaopen_string, 1);
+    luaL_requiref(s, LUA_UTF8LIBNAME, luaopen_utf8, 1);
+    lua_settop(s, 0);
+    return s;
+}
+int rk_lua_load(lua_State *s, const char *src, size_t n, const char *name) {
+    if (luaL_loadbufferx(s, src, n, name, "t") || lua_pcall(s, 0, 1, 0)) return 0;
+    lua_setglobal(s, name);
+    return 1;
+}
+int rk_lua_call(lua_State *s, const char *name, const char *data, size_t len) {
+    lua_settop(s, 0);
+    lua_getglobal(s, name);
+    lua_pushlstring(s, data, len);
+    lua_sethook(s, stop_loop, LUA_MASKCOUNT, 4000000);
+    int rc = lua_pcall(s, 1, 1, 0);
+    lua_sethook(s, NULL, 0, 0);
+    return rc == LUA_OK;
+}
+const char *rk_lua_result(lua_State *s, size_t *len) { return lua_tolstring(s, -1, len); }
+void rk_lua_close(lua_State *s) { lua_close(s); }

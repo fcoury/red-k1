@@ -1,10 +1,10 @@
 ns picker
 
-type kind = either(u8) { files, buffers, commands, themes, recovery, grep, locations, completion, actions }
+type kind = either(u8) { files, buffers, commands, themes, recovery, grep, locations, completion, actions, plugin }
 type choice = { payload: string, utf16: bool, title: string, detail: string, path: string, id: size, row: size, column: size }
 type hit = { index: size, score: size }
 type state = {
-  doc-id: size, revision: size, caret: size, insert: bool,
+  owner: string, title: string, tag: string, doc-id: size, revision: size, caret: size, insert: bool,
   kind, memory: ?*arena, entries: list[choice], hits: list[hit],
   index: size, total: size, first: size, display-rows: size,
   job: child/process, outside-git: bool, pending: bool, touched: u64,
@@ -17,7 +17,7 @@ fn title(k: kind): string {
   if k is {
     :files -> "Find files", :buffers -> "Open buffers", :commands -> "Commands",
     :themes -> "Themes", :recovery -> "Recover edits", :grep -> "Search project",
-    :locations -> "Locations", :completion -> "Completion", :actions -> "Code actions"
+    :locations -> "Locations", :completion -> "Completion", :actions -> "Code actions", :plugin -> "Plugin"
   }
 }
 
@@ -57,6 +57,9 @@ ns for state {
     if self.memory is :some a { a.release() }
     self.entries.inner-buffer().free-in(heap)
     self.hits.inner-buffer().free-in(heap)
+    owned/free(self.owner)
+    owned/free(self.title)
+    owned/free(self.tag)
     owned/free(self.preview)
     owned/free(self.preview-key)
     owned/free(self.issue)
