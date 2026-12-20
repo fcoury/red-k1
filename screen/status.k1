@@ -18,6 +18,8 @@ fn section(
       let count = if b.selected.ranges.len > 1 " ×${b.selected.ranges.len}" else ""
       return if active " $model${mode-name(a.mode)}$count " else " ${b.data.id} "
     },
+    "git_branch" -> b.indicators.branch,
+    "git_changes" -> b.indicators.changes,
     "filename" -> {
       let mark = if b.missing " [DELETED]" else if b.conflict " [CONFLICT]"
                  else if b.data.dirty " [+]" else if b.readonly " [RO]" else ""
@@ -53,8 +55,11 @@ fn section(
     },
     "selection" -> {
       if (not active) or not a.visual() return ""
-      let selected = a.selection()
-      "${t.scalar-offset(selected.to) - t.scalar-offset(selected.from)} chars"
+      let rows = (row - t.row(w.anchor)).abs() + 1
+      if rows > 1 or a.mode is :lines { "$rows lines" } else {
+        let selected = a.selection()
+        "${t.scalar-offset(selected.to) - t.scalar-offset(selected.from)} chars"
+      }
     },
     "recording" -> {
       if a.vim.recording == 0 return ""
@@ -70,10 +75,19 @@ fn section(
     "buffer_index" -> "${sdk/index-of(a, b.data.id) + 1}/${a.buffers.len}",
     "window_index" -> {
       let ids = a.windows()
-      let slot = ids.find-index(fn[a] id. a.focus == id) ? 0
+      let slot = ids.find-index(fn[a, w] id. a.panes.[id].view.&.as[ptr] == w.as[ptr]) ? 0
       "${slot + 1}/${ids.len}"
     },
-    "file_size" -> "${t.len()} B",
+    "file_size" -> format-size(t.len()),
+    "search_matches" -> a.search-position(b, w.cursor),
+    "clock" -> local-clock(a.minutes),
+    "formatter" -> b.indicators.formatter,
+    "agent_activity" -> {
+      if a.assist.stage is :waiting {
+        if value/yes(value/nested(a.config, "agent", "follow_tool_calls"), false) "agent following"
+        else "agent working"
+      } else ""
+    },
     _ -> ""
   }
   if value.is-empty() return ""

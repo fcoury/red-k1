@@ -1,0 +1,215 @@
+// Status-line IO runs from the editor tick, never from paint. Read HEAD
+// cheaply and launch Git only if the layout requests a change summary.
+ns editor
+use std/time
+use std/json/json
+
+ns(lib("rk")) system {
+  fn(extern("rk_local_minutes")) local-minutes(): i32
+}
+
+type indicators = {
+  memory: lifetime/region,
+  tally: lifetime/bytes,
+  root: string,
+  branch: string,
+  changes: string,
+  formatter: string,
+  checked: u64,
+  started: u64,
+  job: child/process
+}
+
+fn local-clock(minutes: i32): string {
+  if minutes < 0 return ""
+  let h = minutes / 60
+  let m = minutes % 60
+  let a = if h < 10 { "0$h" } else "$h"
+  let b = if m < 10 { "0$m" } else "$m"
+  "$a:$b"
+}
+
+fn format-size(n: size): string {
+  if n < 1024 return "$n B"
+  let unit = if n >= 1073741824 "GB" else if n >= 1048576 "MB" else "KB"
+  let denominator: size = if unit == "GB" 1073741824 else if unit == "MB" 1048576 else 1024
+  let scaled = n * 10
+  let rounded = scaled / denominator
+  // Rust's display formatting rounds a tie to the even tenth.
+  let half = 2 * (scaled % denominator)
+  if half > denominator or (half == denominator and rounded % 2 == 1) { rounded = rounded + 1 }
+  "${rounded / 10}.${rounded % 10} $unit"
+}
+
+fn compact-branch(name: string): string {
+  if unicode/column(name, name.len(), 1) <= 25 return name
+  let parts = name.split("/").to-list()
+  let compact = name
+  if parts.len >= 3 {
+    let out = string-builder/new()
+    for item in parts {
+      if it-index == parts.len - 1 { out.write(item); break }
+      if item.non-empty() out.write(item.take(unicode/decode(item, 0).end)) else out.write("?")
+      out.write("/")
+    }
+    compact = out.build()
+  }
+  if unicode/column(compact, compact.len(), 1) <= 25 return compact
+  compact.take(unicode/at-column(compact, 24, 1)).concat("…")
+}
+
+fn branch-name(root: string): string {
+  if root.is-empty() return ""
+  let dir = "$root/.git"
+  if disk/os/kind(dir.to-c()) == 0 {
+    require disk/read(dir, 8192) is :ok pointer else { return "" }
+    if not pointer.content.starts-with("gitdir:") return ""
+    let target = pointer.content.drop(7).trim-ascii-space()
+    if target.is-empty() or target.contains-string("\0") return ""
+    dir = if target.starts-with("/") target else "$root/$target"
+  }
+  require disk/read("$dir/HEAD", 4096) is :ok head else { return "" }
+  let text = head.content.trim-ascii-space()
+  if not std/utf8/is-valid(text.span-bytes()) return ""
+  if text.starts-with("ref: refs/heads/") return compact-branch(text.drop(16))
+  if text.starts-with("ref: ") return compact-branch(text.drop(5))
+  text.take(unicode/floor(text, text.len().min(8)))
+}
+
+fn count-changes(text: string): string {
+  let added: size = 0
+  let removed: size = 0
+  let modified: size = 0
+  for line in text.split("\n") {
+    if line.len() < 2 continue
+    let flags = line.take(2)
+    if flags == "??" or flags.contains('A') { added = added + 1 }
+    else if flags.contains('D') { removed = removed + 1 }
+    else { modified = modified + 1 }
+  }
+  if added + removed + modified == 0 return ""
+  "+$added ~$modified -$removed"
+}
+
+fn formatter-label(a: *app, b: *item): string {
+  if b.file.path.is-empty() return ""
+  let provider = value/prop(value/field(a.config, "formatting"), "provider")
+  if provider != "lsp" {
+    let spec = value/field(value/nested(a.config, "languages", b.syntax.lang), "formatter")
+    let command = value/prop(spec, "command")
+    if command.non-empty() {
+      let root = formatter/root(b.file.path, value/field(spec, "root_markers"))
+      if formatter/program(command, root).is-some() {
+        let name = value/prop(spec, "name")
+        return if name.trim-ascii-space().is-empty() command else name
+      }
+      if provider == "external" return "no fmt"
+    }
+  }
+  if b.language.server is :some s and s.ready and not s.failed {
+    return if s.formatting "fmt" else "no fmt"
+  }
+  ""
+}
+
+ns for indicators {
+  fn release(*self) {
+    self.job.destroy()
+    self.memory.release()
+    self.tally.release()
+    self.* = .0
+  }
+
+  fn poll(*self): bool {
+    self.job.pump()
+    if self.job.failed or time/elapsed-ms(self.started) > 5000 {
+      self.job.destroy()
+      self.changes = ""
+      return true
+    }
+    if not self.job.done() return false
+    defer self.job.destroy()
+    let result = if self.job.status == 0 { count-changes(self.job.incoming.view()) } else ""
+    if self.changes == result return false
+    self.changes = self.tally.store(result)
+    true
+  }
+
+  fn refresh(*self, root: string, name: string, formatter: string, summary: bool): bool {
+    let changed = self.branch != name or self.formatter != formatter or self.root != root
+    if self.root != root {
+      self.job.destroy()
+      self.changes = ""
+      self.started = 0
+    }
+    if changed {
+      self.memory.reset()
+      let memory = self.memory.space()
+      self.root = root.copied-in(memory)
+      self.branch = name.copied-in(memory)
+      self.formatter = formatter.copied-in(memory)
+    }
+    if summary and root.non-empty() and self.job.pid == 0 and
+       (self.started == 0 or time/elapsed-ms(self.started) >= 2000) {
+      self.started = time/read-cpu-counter()
+      let args: span[string] = [
+        "git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", root,
+        "status", "--porcelain=v1", "--untracked-files=normal"
+      ]
+      if child/start(args) is :ok proc {
+        self.job = proc
+        self.job.close-after-write = true
+      }
+    }
+    changed
+  }
+}
+
+ns for app {
+  fn shows-section(*self, name: string): bool {
+    if self.status.open {
+      require config/SECTIONS.find-index(fn[name] item. item == name) is :some i else { return false }
+      return self.status.left.contains(i) or self.status.right.contains(i)
+    }
+    let status = value/field(self.config, "statusline")
+    for key in ["left", "right"]: span[string] {
+      for segment in value/elements(value/field(status, key)) {
+        if value/str(segment, "") == name return true
+      }
+    }
+    false
+  }
+
+  fn refresh-indicators(*self): bool {
+    let changed = false
+    if self.shows-section("clock") {
+      let minute = system/local-minutes()
+      if minute != self.minutes { self.minutes = minute; changed = true }
+    }
+    let branch = self.shows-section("git_branch")
+    let summary = self.shows-section("git_changes")
+    let tool = self.shows-section("formatter")
+    if not (branch or summary or tool) return changed
+    let now = time/read-cpu-counter()
+    for i in self.windows() {
+      require self.lookup(self.panes.[i].view.buffer-id) is :some b else { continue }
+      if b.indicators.checked == now continue
+      b.indicators.checked = now
+      let dir = if b.file.path.is-empty() self.root else std/files/dir-of(b.file.path)
+      let root = if branch or summary { git-root(dir) ? "" } else ""
+      let label = if branch branch-name(root) else ""
+      let external = if tool formatter-label(self, b) else ""
+      if b.indicators.refresh(root, label, external, summary) { changed = true }
+    }
+    changed
+  }
+}
+
+fn(test-runtime) git-and-clock-sections() {
+  assert-equals(local-clock(65), "01:05")
+  assert-equals(compact-branch("feature/engineering/team/fix-readme"), "f/e/t/fix-readme")
+  assert-equals(count-changes("?? a\nAM b\n M c\n D d\n"), "+2 ~1 -1")
+  assert-equals(format-size(1536), "1.5 KB")
+  assert-equals(format-size(1280), "1.2 KB")
+  assert-equals(format-size(1073741824), "1.0 GB")
+}

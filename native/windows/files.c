@@ -1,5 +1,11 @@
 #include "win.h"
 
+int rk_local_minutes(void) {
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    return now.wHour * 60 + now.wMinute;
+}
+
 static HANDLE file_handle(const char *name, DWORD access, DWORD create, DWORD flags,
                           SECURITY_ATTRIBUTES *sa) {
     wchar_t *path = rk_path(name);

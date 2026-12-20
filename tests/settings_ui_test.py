@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 import unittest
 
@@ -117,3 +118,48 @@ class SettingsEditorTest(unittest.TestCase):
         e.quit()
         self.assertIn("[statusline]", other.read_text())
         self.assertFalse(self.settings.exists())
+
+    def test_status_indicators_refresh_without_a_keystroke(self):
+        repo = self.root / "project"
+        repo.mkdir()
+        path = repo / "main.rs"
+        path.write_text("one two one\n")
+        self.settings.write_text(
+            "[lsp]\nenabled=false\n"
+            '[languages.rust.formatter]\nname="Test tool"\ncommand="/bin/cat"\n'
+            '[statusline]\nleft=["git_branch","git_changes","formatter","file_size"]\n'
+            'right=["clock","search_matches"]\n[statusline.icons]\nstyle="none"\n'
+        )
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", *args],
+                cwd=repo,
+                env={"HOME": str(self.root), "PATH": "/usr/bin:/bin"},
+            )
+
+        git("init", "-q")
+        git("symbolic-ref", "HEAD", "refs/heads/branch-a")
+        e = self.start(path)
+        e.sees("branch-a")
+        e.sees("+1 ~0 -0")
+        e.sees("Test tool")
+        e.sees("12 B")
+        self.assertRegex(e.lines[e.rows - 1], r"\d\d:\d\d")
+        git("symbolic-ref", "HEAD", "refs/heads/branch-b")
+        git("add", "main.rs")
+        (repo / "another").write_text("new")
+        e.sees("branch-b")
+        e.wait(lambda: "+2 ~0 -0" in e.screen, timeout=8)
+        e.send("/one")
+        e.sees("2/2")
+        e.send("\x07")
+        e.sees("1/2")
+        e.send("\x14")
+        e.sees("2/2")
+        e.send("\r")
+        e.send("x")
+        e.sees("1/1")
+        e.sees("11 B")
+        e.quit()
+        self.assertEqual(path.read_text(), "one two one\n")

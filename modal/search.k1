@@ -1,6 +1,20 @@
 ns editor
 
+// The compiled pattern belongs to the prompt. Match offsets belong to the
+// buffer, so split windows share one scan and edits invalidate only that file.
+type search-results = {
+  memory: lifetime/region,
+  serial: size,
+  revision: size,
+  offsets: span[size],
+  error: string
+}
+
 type search-state = {
+  serial: size,
+  top: size,
+  skip: size,
+  left: size,
   memory: lifetime/region,
   regex: pattern/matcher,
   term: string,
@@ -27,6 +41,7 @@ ns for app {
     let term = if self.mode is :search and self.prompt.non-empty() self.prompt else self.pattern
     let nocase = self.options.ignorecase and ((not self.options.smartcase) or not has-uppercase(term))
     if s.term != term or s.nocase != nocase {
+      s.serial = s.serial + 1
       s.memory.reset()
       s.term = term.copied-in(s.memory.space())
       s.error = ""
@@ -42,42 +57,91 @@ ns for app {
     s.regex.&
   }
 
-  fn find-match(*self, backwards: bool, count: size) {
-    self.search.hidden = false
-    let preview = self.mode is :search
+  fn search-setting(*self, key: string): bool {
+    value/yes(value/nested(self.config, "search", key), true)
+  }
+
+  fn restore-search(*self) {
+    self.moved(self.search.before)
+    let w = self.view()
+    w.top = self.search.top
+    w.skip = self.search.skip
+    w.left = self.search.left
+  }
+
+  fn search-hits(*self, b: *item): span[size] {
     let regex = self.regex()
-    if self.search.error.non-empty() {
-      if not preview self.warn(self.search.error)
-      return
-    }
-    if self.search.term.is-empty() {
-      if not preview self.say("No search pattern")
-      return
-    }
-    let source = self.text().contents()
-    let at = if preview self.search.before else self.view().cursor
+    if regex.code == ptr/null return []
+    let cache = b.matches.&
+    if cache.serial == self.search.serial and cache.revision == b.data.revision return cache.offsets
+    cache.memory.reset()
+    cache.serial = self.search.serial
+    cache.revision = b.data.revision
+    cache.offsets = []
+    cache.error = ""
+    let source = b.data.text.contents()
     let hits: list[size] = []
     let pos: size = 0
-    let before: size = 0
     while pos <= source.len() {
       require regex.find(source, pos) is :some h else { break }
       if hits.len >= 250000 {
-        self.warn("Too many matches. Narrow the search")
-        return
+        cache.error = "Too many matches. Narrow the search"
+        return []
       }
-      hits.append(h.from)
-      if h.from < at or ((not backwards) and h.from == at) { before = before + 1 }
+      hits.append-in(cache.memory.space(), h.from)
       pos = pattern/advance(source, h)
     }
-    if regex.error != 0 { self.warn(pattern/message(regex.error)); return }
-    if hits.len == 0 {
-      if preview self.moved(at) else self.warn("Pattern not found: ${self.search.term}")
+    if regex.error != 0 {
+      cache.error = pattern/message(regex.error).copied-in(cache.memory.space())
+      return []
+    }
+    cache.offsets = hits.as-span()
+    cache.offsets
+  }
+
+  fn search-position(*self, b: *item, caret: size): string {
+    let hits = self.search-hits(b)
+    if hits.is-empty() return ""
+    let index = match-index(hits, caret).min(hits.len() - 1)
+    "${index + 1}/${hits.len()}"
+  }
+
+  fn find-match(*self, backwards: bool, count: size) {
+    self.seek-pattern(backwards, count, false)
+  }
+
+  fn seek-pattern(*self, backwards: bool, count: size, preview: bool) {
+    let b = self.active()
+    let hits = self.search-hits(b)
+    let s = self.search.&
+    if s.term.is-empty() {
+      if not preview self.warn("no previous search")
       return
     }
-    let delta = if backwards hits.len - count % hits.len else count - 1
-    let index = (before + delta) % hits.len
-    if preview self.moved(hits.[index]) else self.jump(hits.[index])
-    if not preview self.say("${index + 1}/${hits.len}  ${self.pattern}")
+    let error = if s.error.non-empty() s.error else b.matches.error
+    if error.non-empty() {
+      if not preview self.warn(error)
+      return
+    }
+    let editing = self.mode is :search
+    if not editing { s.hidden = false }
+    let w = self.view()
+    let at = w.cursor
+    let before = match-index(hits, if backwards at else at + 1)
+    let wrapped = if backwards count > before else count > hits.len() - before
+    if hits.is-empty() or (wrapped and not self.search-setting("wrapscan")) {
+      if not preview self.warn("Pattern not found: ${s.term}")
+      return
+    }
+    let delta = if backwards hits.len() - count % hits.len() else count - 1
+    let target = hits.[(before + delta) % hits.len()]
+    if editing self.moved(target) else self.jump(target)
+    w.top = b.data.text.start((b.data.text.row(w.cursor) - (w.area.height - 1).max(1) / 2).max(0))
+    w.skip = 0
+    if wrapped and not preview {
+      if backwards self.warn("search hit TOP, continuing at BOTTOM")
+      else self.warn("search hit BOTTOM, continuing at TOP")
+    }
   }
 
   fn search-word(*self, back: bool) {
@@ -90,4 +154,15 @@ ns for app {
     self.backward = back
     self.find-match(back, 1)
   }
+}
+
+// Return the first match at or after the given byte offset.
+fn match-index(hits: span[size], byte: size): size {
+  let lo: size = 0
+  let hi = hits.len()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if hits.[mid] < byte { lo = mid + 1 } else { hi = mid }
+  }
+  lo
 }

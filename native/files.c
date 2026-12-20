@@ -13,7 +13,15 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
+
+int rk_local_minutes(void) {
+    const time_t now = time(NULL);
+    struct tm local;
+    if (!localtime_r(&now, &local)) return -1;
+    return local.tm_hour * 60 + local.tm_min;
+}
 
 struct rk_stamp {
     uint64_t device, inode;

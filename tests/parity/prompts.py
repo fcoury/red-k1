@@ -17,6 +17,7 @@ BACKTAB = ESC + "[Z"
 CASES = [
     (":set x", LEFT, UP, UP, DOWN, DOWN, "λ"),
     ("?t", UP, UP, DOWN, DOWN),
+    ("/t", "\x10", "\x10", "\x0e", "\x0e"),
     (":set ", "\t", "\t", "\t", "\t", "\t"),
     (":set no", "\t", "\t", BACKTAB),
     (":set ", BACKTAB, BACKTAB, "\t"),

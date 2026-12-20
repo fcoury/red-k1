@@ -14,6 +14,7 @@ ns for app {
         if self.poll-file(b) { changed = true }
         mem/current-arena().pop-to-mark(mark)
       }
+      if self.refresh-indicators() { changed = true }
       clock.checked = time/read-cpu-counter()
     }
     // Prefer idle gaps, but still checkpoint during uninterrupted typing.
@@ -24,6 +25,9 @@ ns for app {
       if workspace/persist(self, false) is :err reason self.warn("Session checkpoint: $reason")
       if self.error and not had-error { changed = true }
       clock.checkpoint = time/read-cpu-counter()
+    }
+    for b in self.buffers {
+      if b.indicators.job.pid > 0 and b.indicators.poll() { changed = true }
     }
     if self.poll-formatter() { changed = true }
     if self.poll-shell() { changed = true }

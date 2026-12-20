@@ -436,3 +436,70 @@
     assert(target.text.matches("abc!"))
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) search-previews-restore-view-and-reuse-live-match-offsets() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "a\n字a\na\n", :none)
+    let w = a.view()
+    w.cursor = 2
+    w.top = 2
+    w.left = 1
+    keys(a, ["/", "a"])
+    assert-equals(w.cursor, 5)
+    assert-equals(a.search-position(b, w.cursor), "2/3")
+    let live = lifetime/census/live
+    let memory = b.matches.memory.memory.!.used-bytes()
+    for i in 0.until(25) {
+      keys(a, ["<C-g>"])
+      assert-equals(w.cursor, 7)
+      assert-equals(a.search-position(b, w.cursor), "3/3")
+      keys(a, ["<C-t>"])
+      assert-equals(w.cursor, 5)
+      assert-equals(b.matches.memory.memory.!.used-bytes(), memory)
+      assert-equals(lifetime/census/live, live)
+    }
+    keys(a, ["<C-g>", "<Esc>"])
+    assert-equals(w.cursor, 2)
+    assert-equals(w.top, 2)
+    assert-equals(w.left, 1)
+    assert(a.pattern.is-empty())
+    keys(a, ["/", "a", "<C-g>", "<Enter>"])
+    assert-equals(w.cursor, 5)
+    keys(a, ["x"])
+    assert-equals(a.search-position(b, w.cursor), "2/2")
+    keys(a, ["u"])
+    assert-equals(a.search-position(b, w.cursor), "2/3")
+    keys(a, ["/", "a", "[", "<Esc>"])
+    assert-equals(a.search-position(b, w.cursor), "2/3")
+    keys(a, ["/", "<Enter>"])
+    assert-equals(w.cursor, 5)
+  }
+
+  fn(test-runtime) search-options-and-wrap-boundaries() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "aa bb aa", :none)
+    a.config = std/json/to-value(.{ search = .{ incsearch = false, wrapscan = false } })
+    keys(a, ["/", "a", "a"])
+    assert-equals(a.view().cursor, 0)
+    assert-equals(a.search-position(b, 0), "1/2")
+    keys(a, ["<Enter>"])
+    assert-equals(a.view().cursor, 6)
+    keys(a, ["n"])
+    assert-equals(a.view().cursor, 6)
+    assert-equals(a.msg, "Pattern not found: aa")
+    a.config = config/BUILTIN
+    keys(a, ["n"])
+    assert-equals(a.view().cursor, 0)
+    assert-equals(a.msg, "search hit BOTTOM, continuing at TOP")
+    keys(a, ["N"])
+    assert-equals(a.view().cursor, 6)
+    assert-equals(a.msg, "search hit TOP, continuing at BOTTOM")
+    keys(a, ["?", "<C-p>", "<C-n>", "<BS>"])
+    assert(a.mode is :normal)
+    assert(not a.backward)
+    assert-equals(a.view().cursor, 6)
+  }
+}

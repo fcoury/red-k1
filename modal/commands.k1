@@ -272,6 +272,13 @@ ns for app {
     let at = self.prompt-at
     if self.mode is :command or self.mode is :search {
       if self.prompts.skip { self.prompts.skip = false; return }
+      if self.mode is :search {
+        if key == "<C-p>" or key == "<C-n>" { self.recall-prompt(key == "<C-p>"); return }
+        if key == "<C-g>" or key == "<C-t>" {
+          if self.prompt.non-empty() self.seek-pattern(key == "<C-t>", 1, false)
+          return
+        }
+      }
       if key == "<Up>" or key == "<Down>" { self.recall-prompt(key == "<Up>"); return }
       if self.mode is :command and (key == "<Tab>" or key == "<S-Tab>") {
         self.complete-command(key == "<S-Tab>")
@@ -283,7 +290,7 @@ ns for app {
     if key is {
       "<Esc>" or "<C-c>" or "<C-[>" -> {
         if self.mode is :search {
-          self.moved(self.search.before)
+          self.restore-search()
           self.backward = self.search.old-direction
         }
         self.normal()
@@ -295,13 +302,14 @@ ns for app {
         self.normal()
         if (mode is :command) self.command(command)
         else {
-          if command.non-empty() { self.pattern = self.pattern-storage.store(command) }
-          self.moved(self.search.before)
+          self.restore-search()
+          if command.is-empty() { self.backward = self.search.old-direction; return }
+          self.pattern = self.pattern-storage.store(command)
           self.find-match(self.backward, 1)
         }
       },
       "<BS>" or "<C-h>" -> {
-        if text.is-empty() self.normal()
+        if text.is-empty() self.prompt-key("<Esc>")
         else self.prompt-edit(unicode/previous(text, at), at, "")
       },
       "<Delete>" -> {
