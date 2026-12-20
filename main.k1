@@ -6,6 +6,7 @@ fn usage() {
   println("       red-k1 --session NAME | --import-red SNAPSHOT")
   println("       red-k1 --list-recovery | --recover NAME")
   println("       red-k1 keys [--protocol auto|legacy|kitty|xterm] [--count N]")
+  println("       red-k1 --agent-check [--strict] | clipboard [--test-copy]")
   println("       red-k1 --runtime-files | --eject ASSET | --eject-force ASSET")
   println("       red-k1 language detect [--json] [--name NAME] <FILES>...")
   println("       red-k1 --self-check | --bench | --version | --help")
@@ -31,6 +32,14 @@ fn main(argc: u32, argv: ptr): i32 {
   let config-file: string = ""
   let overrides: list[string] = []
   let config-check = false
+  let agent-check = false
+  let strict = false
+  let replace = false
+  let self-test = false
+  let clipboard = false
+  let copy = false
+  let attach: ?string = :none
+  let stop = false
   let config-print = false
   let restore: string = ""
   let detach: string = ""
@@ -48,6 +57,22 @@ fn main(argc: u32, argv: ptr): i32 {
     let arg = args.[i]
     i = i + 1
     if paths { names.append(arg); continue }
+    if arg == "clipboard" and names.len == 0 {
+      clipboard = true
+      if i < args.len() and args.[i] == "--test-copy" { copy = true; i = i + 1 }
+      if i != args.len() { eprintln("Usage: red-k1 clipboard [--test-copy]"); return 2 }
+      break
+    }
+    if arg.starts-with("--config=") or arg.starts-with("--config-override=") {
+      overrides.append(arg.split-once("=").after.!)
+      continue
+    }
+    if arg.starts-with("-c") and arg.len() > 2 {
+      let pair = arg.drop(2)
+      overrides.append(if pair.starts-with("=") pair.drop(1) else pair)
+      continue
+    }
+    if arg.starts-with("--root=") { root = arg.drop(7); continue }
     if arg == "language" and names.len == 0 and i < args.len() and args.[i] == "detect" {
       detect = i + 1
       break
@@ -73,7 +98,10 @@ fn main(argc: u32, argv: ptr): i32 {
         overwrite = arg == "--eject-force"
         i = i + 1
       },
-      "--self-check" -> { return self-check/run() },
+      "--self-check" -> { self-test = true },
+      "--agent-check" -> { agent-check = true },
+      "--strict" -> { strict = true },
+      "--process-editor-replace" -> { replace = true },
       "--bench" -> { return benchmark/run() },
       "--version" or "-V" -> { println("red-k1 0.1.0"); return 0 },
       "--help" or "-h" -> { usage(); return 0 },
@@ -96,11 +124,17 @@ fn main(argc: u32, argv: ptr): i32 {
         i = i + 1
       },
       "--detach" -> { detach = "default" },
-      "--serve" or "--attach" or "--stop" -> {
+      "--serve" or "--core-session" or "--attach" or "--stop" -> {
         if i >= args.len() { eprintln("Session name required"); return 2 }
-        if arg != "--serve" return session/attach(args.[i], arg == "--stop")
-        serve = true
-        detach = args.[i]
+        if attach.is-some() or serve { eprintln("Choose one session mode"); return 2 }
+        if arg == "--serve" or arg == "--core-session" {
+          if detach.non-empty() { eprintln("Choose one session mode"); return 2 }
+          serve = true
+          detach = args.[i]
+        } else {
+          attach = :some args.[i]
+          stop = arg == "--stop"
+        }
         i = i + 1
       },
       "--list-recovery" -> {
@@ -113,6 +147,25 @@ fn main(argc: u32, argv: ptr): i32 {
       }
     }
   }
+  if strict and not agent-check { eprintln("--strict requires --agent-check"); return 2 }
+  if replace {
+    if names.len != 1 { eprintln("Error: process editor requires exactly one target file"); return 1 }
+    require std/sys/env("RED_PROCESS_EDITOR_CONTENT") is :some text else {
+      eprintln("Error: RED_PROCESS_EDITOR_CONTENT is not set")
+      return 1
+    }
+    if std/files/write-entire-file(names.[0], text) is :err err { eprintln("Error: $err"); return 1 }
+    return 0
+  }
+  if names.len > 0 and (config-print or config-check or agent-check or self-test) {
+    eprintln("Error: runtime utility flags cannot be used with files to edit")
+    return 1
+  }
+  if attach is :some name {
+    if names.len > 0 or root.non-empty() or detach.non-empty() { eprintln("Conflicting session arguments"); return 2 }
+    return session/attach(name, stop)
+  }
+  if self-test return self-check/run()
   if inventory or eject.is-some() {
     if names.len > 0 or root.non-empty() or (inventory and eject.is-some()) {
       eprintln("Runtime utilities cannot be combined with files or a root")
@@ -140,6 +193,12 @@ fn main(argc: u32, argv: ptr): i32 {
     :ok data -> data,
     :err reason -> { eprintln("Invalid red-k1 configuration: $reason"); return 2 }
   }
+  if config-print and (detect >= 0 or clipboard) {
+    eprintln("Error: --print-config cannot be combined with a subcommand")
+    return 1
+  }
+  if clipboard return diagnostics/clipboard-check(cfg, copy)
+  if agent-check return diagnostics/agent-check(cfg, strict)
   if detect >= 0 return language/detect(args.drop(detect), cfg)
   if config-print { println(std/json/to-string-pretty(cfg, 2)); return 0 }
   if config-check { println("Configuration OK"); return 0 }

@@ -1,0 +1,166 @@
+// Offline checks only. Authentication belongs to an explicit provider session.
+ns diagnostics
+use std/json/json
+
+fn executable(command: string): ?string {
+  if command.is-empty() or command.contains-string("\0") return :none
+  if command.contains('/') {
+    if std/files/is-executable(command) return :some command
+    return :none
+  }
+  let path = std/sys/env("PATH") ? ""
+  for dir in path.split(":") {
+    if dir.is-empty() continue
+    let full = "$dir/$command"
+    if std/files/is-executable(full) and disk/os/kind(full.to-c()) != 1 return :some full
+  }
+  :none
+}
+
+fn version(path: string): ?string {
+  let child = if child/start([path, "--version"]) is { :ok proc -> proc, :err _ -> { return :none } }
+  defer child.destroy()
+  child.close-after-write = true
+  let started = std/time/read-cpu-counter()
+  while not child.done() {
+    child.pump()
+    if child.failed or child.incoming.view().len() > 16384 or std/time/elapsed-ms(started) > 5000 return :none
+    if not child.done() std/thread/sleep-ms(2)
+  }
+  if child.status != 0 return :none
+  let text = child.incoming.view()
+  if not std/utf8/is-valid(text.span-bytes()) return :none
+  :some text.trim-ascii-space().copied()
+}
+
+fn supported(token: string, minimum: string): bool {
+  let base = token.split-once("+").before
+  let release = base.split-once("-").before
+  let parts = release.split(".").to-list()
+  if parts.len != 3 return false
+  let cmp: size = 0
+  for part in minimum.split(".") {
+    let field = parts.[it-index]
+    let n = terminal/number(field, -1)
+    if n < 0 or (field.len() > 1 and field.starts-with("0")) return false
+    if cmp == 0 { cmp = n - terminal/number(part, 0) }
+  }
+  cmp > 0 or (cmp == 0 and base == release)
+}
+
+fn missing-host(exe: string, args: span[json]): bool {
+  for arg in args {
+    let s = value/str(arg, "")
+    if s == "--code-mode-host" or s.starts-with("--code-mode-host=") return false
+  }
+  require disk/resolve(exe) is :ok path else { return false }
+  let fd = disk/os/open(path.to-c(), 0)
+  if fd < 0 return false
+  defer { let _ = disk/os/close(fd) }
+  let bytes: array[u8, 4] = .0
+  if disk/os/read(fd, bytes.data-ptr(), 4) < 0 return false
+  // Launchers such as package manager scripts locate the companion themselves.
+  let magic = bytes.[0].as-size() * 16777216 + bytes.[1].as-size() * 65536 +
+              bytes.[2].as-size() * 256 + bytes.[3].as-size()
+  if magic != 0x7F454C46 and magic != 0xCFFAEDFE and magic != 0xFEEDFACF and magic != 0xCAFEBABE and
+     not (bytes.[0] == 77 and bytes.[1] == 90) return false
+  let root = std/files/dir-of(path)
+  for dir in [root, "$root/codex-resources", "$root/../codex-resources"]: span[string] {
+    if disk/os/kind("$dir/codex-code-mode-host".to-c()) == 0 return false
+  }
+  true
+}
+
+fn agent-check(cfg: json, strict: bool): i32 {
+  let agent = value/field(cfg, "agent")
+  let enabled = not value/yes(value/field(cfg, "disable_ai"), false)
+  let claude = value/prop(agent, "backend") == "claude"
+  let codex = value/str(value/field(agent, "command"), "codex")
+  let command = if claude value/str(value/field(agent, "claude_command"), "claude") else codex
+  let name = if claude "Claude Code" else "Codex"
+  let minimum = if claude "2.1.322" else "0.144.1"
+  let auth = if claude "installed Claude Code (`claude auth login` or API credentials)"
+             else "installed Codex CLI (`codex login`)"
+  let found: ?string = if enabled executable(command) else :none
+  let description: ?string = :none
+  let ready = false
+  let missing = false
+  if found is :some path {
+    description = version(path)
+    if description is :some text {
+      let parts = text.split-by-ascii-space()
+      if parts.len > 0 {
+        let token = parts.[if claude 0 else parts.len - 1]
+        if (not claude) and supported(token, "0.175.0") {
+          missing = missing-host(path, value/elements(value/field(agent, "args")))
+        }
+        ready = supported(token, minimum) and not missing
+      }
+    }
+  }
+  println("agent support: ${if enabled "enabled" else "disabled"}")
+  println("backend: ${if claude "Claude Code" else "Codex app-server"}")
+  println("command: $command")
+  println("minimum $name version: $minimum")
+  println("authentication: ${if enabled auth else "not checked while `disable_ai = true`"}")
+  println("agent-edit readiness: ${if ready "ready" else "not ready"}")
+  if found is :some path println("executable: $path")
+  if description is :some text println("installed version: $text")
+  if not enabled println("- Red will not launch $name.")
+  else if found.is-none() println("- $name was not found. Check the executable path and sign in with the CLI.")
+  else if missing println("- Missing codex-code-mode-host. Install the complete matching Codex CLI package and retry. No files were written.")
+  else if not ready println("- $name $minimum or newer is required for the Red tool contract.")
+  else println("- The check is offline; authentication is verified when the first session starts.")
+  if claude and enabled {
+    if executable(codex).is-some() println("- Inline assist and commit messages use a separate Codex CLI. Check it with -c agent.backend=codex.")
+    else println("- Inline assist and commit messages require Codex. Install it and run `codex login` to enable them.")
+  }
+  if strict and not ready { eprintln("Error: $name agent-edit readiness check failed"); return 1 }
+  0
+}
+
+fn clipboard-check(cfg: json, copy: bool): i32 {
+  let settings = value/field(cfg, "clipboard")
+  let backend = clipboard/backend(cfg)
+  let limit = value/number(value/field(settings, "max_bytes"), 65536)
+  let tty = std/posix/isatty(1) != 0
+  let ssh = std/sys/env("SSH_TTY").is-some() or std/sys/env("SSH_CONNECTION").is-some()
+  let herdr = std/sys/env("HERDR_SESSION").is-some()
+  let tmux = std/sys/env("TMUX").is-some()
+  let explicit = value/str(value/field(settings, "backend"), "auto")
+  let reason = "explicit configuration"
+  let active = backend
+  if not value/yes(value/field(settings, "enabled"), true) { reason = "clipboard.enabled = false" }
+  else if explicit == "auto" {
+    reason = "auto: tty=$tty, ssh=$ssh, herdr=$herdr, tmux=$tmux"
+    if not tty { active = "none" }
+  } else if backend == "osc52" and not tty {
+    reason = "OSC 52 requires an attached terminal; stdout is not a tty"
+    active = "none"
+  }
+  if active == "native" and executable(clipboard/args(false).[0]).is-none() {
+    reason = "native clipboard unavailable"
+    active = "none"
+  }
+  let label = if active is { "native" -> "Native", "osc52" -> "OSC 52", _ -> "None" }
+  println("Clipboard backend: $label")
+  println("Selection: $reason")
+  if active == "native" println("Read support: native clipboard")
+  else println("Read support: internal register; use the terminal paste shortcut for external text")
+  println("OSC 52 copy limit: $limit UTF-8 bytes")
+  println("OSC 52 delivery is unconfirmed until pasted on the client.")
+  if not copy return 0
+  if active == "none" { eprintln("Clipboard disabled or unavailable"); return 1 }
+  let state = clipboard/state.0
+  defer state.free()
+  if state.deliver(cfg, "Red clipboard test") is :err msg { eprintln(msg); return 1 }
+  let started = std/time/read-cpu-counter()
+  while state.proc.pid > 0 and not state.proc.done() {
+    state.proc.pump()
+    if state.proc.failed or std/time/elapsed-ms(started) > 5000 return 1
+    std/thread/sleep-ms(2)
+  }
+  if state.proc.status != 0 return 1
+  println("Sent test text; paste in a client-side application to verify")
+  0
+}
