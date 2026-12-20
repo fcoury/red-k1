@@ -1,0 +1,284 @@
+ns husk
+
+// A condition stops before the opening brace of its body. Parentheses
+// restore ordinary expression syntax, including struct literals.
+fn binding-power(op: string): size {
+  if op is {
+    ".." or "..=" -> 1,
+    "||" -> 2,
+    "&&" -> 3,
+    "==" or "!=" -> 4,
+    "<" or "<=" or ">" or ">=" -> 5,
+    "+" or "-" -> 6,
+    "*" or "/" or "%" -> 7,
+    "as" -> 8,
+    _ -> 0
+  }
+}
+
+ns for parser {
+  fn series(*self, item: *node, end: string): result[empty, string] {
+    while not self.eat(end) {
+      item.add(self.expr(1, true).try)
+      if self.eat(end) break
+      let _ = self.need(",").try
+    }
+    :ok
+  }
+
+  fn record(*self, item: *node): result[empty, string] {
+    while not self.eat("}") {
+      let t = self.peek()
+      if self.eat("..") {
+        item.labels.append("..")
+        if self.spelling() == "}" { item.add(make(:unit, t, "")) }
+        else { item.add(self.expr(1, true).try) }
+      } else {
+        let label = self.ident().try
+        item.labels.append(label)
+        item.add(if self.eat(":") self.expr(1, true).try else make(:name, t, label))
+      }
+      if self.eat("}") break
+      let _ = self.need(",").try
+    }
+    :ok
+  }
+
+  fn predicate(*self): result[*node, string] {
+    let t = self.peek()
+    if not self.eat("let") return self.expr(1, false)
+    let cond = make(:condition, t, "")
+    cond.add(self.expr(1, true).try)
+    let _ = self.need("=").try
+    cond.add(self.expr(1, false).try)
+    :ok cond
+  }
+
+  fn choose(*self, t: token): result[*node, string] {
+    let item = make(:select, t, "")
+    item.add(self.expr(1, false).try)
+    let _ = self.need("{").try
+    while not self.eat("}") {
+      let arm = make(:arm, self.peek(), "")
+      arm.add(self.expr(1, true).try)
+      while self.eat("|") { arm.add(self.expr(1, true).try) }
+      if self.eat("if") { arm.hint = "guard"; arm.add(self.expr(1, true).try) }
+      let _ = self.need("=>").try
+      let body = self.expr(1, true).try
+      arm.add(body)
+      item.add(arm)
+      if self.eat("}") break
+      if (body.op is :block) { let _ = self.eat(",") }
+      else { let _ = self.need(",").try }
+    }
+    :ok item
+  }
+
+  fn prefix(*self, records: bool): result[*node, string] {
+    let t = self.peek()
+    if self.spelling() == "{" return self.block()
+    if (t.kind is :end) return :err self.error("expected expression")
+    let _ = self.take()
+    if (t.kind is :text) return :ok make(:string-literal, t, t.text)
+    if t.kind is :integer or t.kind is :decimal return :ok make(:number, t, t.text)
+    if t.text is {
+      "true" or "false" -> :ok make(:boolean, t, t.text),
+      "!" or "-" or "&" -> {
+        let item = make(:unary, t, t.text)
+        if t.text == "&" { let _ = self.eat("mut") }
+        item.add(self.expr(9, records).try)
+        :ok item
+      },
+      "(" -> {
+        if self.eat(")") return :ok make(:unit, t, "")
+        let first = self.expr(1, true).try
+        if self.eat(")") return :ok first
+        let _ = self.need(",").try
+        let item = make(:tuple, t, "")
+        item.add(first)
+        let _ = self.series(item, ")").try
+        :ok item
+      },
+      "[" -> {
+        let item = make(:array, t, "")
+        let _ = self.series(item, "]").try
+        :ok item
+      },
+      "|" or "||" -> {
+        let item = make(:lambda, t, "")
+        if t.text == "|" { let _ = self.params(item, "|").try }
+        if self.eat("->") { item.hint = self.type-name().try }
+        item.add(self.expr(1, records).try)
+        :ok item
+      },
+      "if" -> {
+        let item = make(:branch, t, "")
+        item.add(self.predicate().try)
+        item.add(self.block().try)
+        if self.eat("else") {
+          if self.spelling() == "if" { item.add(self.expr(1, records).try) }
+          else { item.add(self.block().try) }
+        }
+        :ok item
+      },
+      "match" -> self.choose(t),
+      "for" -> {
+        let item = make(:iteration, t, "")
+        item.add(self.expr(1, true).try)
+        let _ = self.need("in").try
+        item.add(self.expr(1, false).try)
+        item.add(self.block().try)
+        :ok item
+      },
+      "while" -> {
+        let item = make(:repeat, t, "")
+        item.add(self.predicate().try)
+        item.add(self.block().try)
+        :ok item
+      },
+      "loop" -> {
+        let item = make(:forever, t, "")
+        item.add(self.block().try)
+        :ok item
+      },
+      "break" -> :ok make(:stop, t, ""),
+      "continue" -> :ok make(:skip, t, ""),
+      "return" -> {
+        let item = make(:exit, t, "")
+        if self.spelling() != "}" and self.spelling() != ";" and self.spelling() != "," {
+          item.add(self.expr(1, records).try)
+        }
+        :ok item
+      },
+      ".." or "..=" -> {
+        self.at = self.at - 1
+        :ok make(:unit, t, "")
+      },
+      _ -> {
+        self.at = self.at - 1
+        let item = make(:name, t, self.path-name().try)
+        if records and self.eat("{") {
+          item.op = :record
+          let _ = self.record(item).try
+        }
+        :ok item
+      }
+    }
+  }
+
+  fn expr(*self, power: size, records: bool): result[*node, string] {
+    let _ = self.enter().try
+    defer { self.depth = self.depth - 1 }
+    let left = self.prefix(records).try
+    let count: size = 0
+    loop {
+      count = count + 1
+      if count > 192 return :err self.error("expression exceeds limit")
+      let op = self.spelling()
+      let t = self.peek()
+      if self.eat(".") {
+        let name = if (self.peek().kind is :integer) self.take().text else self.ident().try
+        let field = make(:field, t, name)
+        field.add(left)
+        left = field
+      } else if self.eat("::") {
+        let _ = self.need("<").try
+        left.hint = self.types(">").try
+      } else if self.eat("(") {
+        let call = make(:call, t, "")
+        call.add(left)
+        let _ = self.series(call, ")").try
+        left = call
+      } else if self.eat("[") {
+        let index = make(:index, t, "")
+        index.add(left)
+        index.add(self.expr(1, true).try)
+        let _ = self.need("]").try
+        left = index
+      } else if self.eat("?") {
+        let prop = make(:propagate, t, "")
+        prop.add(left)
+        left = prop
+      } else {
+        let priority = binding-power(op)
+        if priority < power break
+        let _ = self.take()
+        let pair = make(:binary, t, op)
+        pair.add(left)
+        if op == "as" {
+          pair.op = :cast
+          pair.hint = self.type-name().try
+        } else {
+          if priority == 1 { pair.op = :range }
+          if priority == 1 and self.spelling() == "]" { pair.add(make(:unit, t, "")) }
+          else { pair.add(self.expr(priority + 1, records).try) }
+        }
+        left = pair
+      }
+      left.end = self.tokens.[self.at - 1].to
+    }
+    :ok left
+  }
+
+  fn statement(*self): result[*node, string] {
+    let start = self.peek()
+    if self.eat("let") {
+      let item = make(:binding, start, "")
+      let _ = self.eat("mut")
+      item.add(self.expr(1, true).try)
+      if self.eat(":") { item.hint = self.type-name().try }
+      if self.eat("=") { item.add(self.expr(1, true).try) }
+      if self.eat("else") { item.add(self.block().try) }
+      let _ = self.need(";").try
+      return :ok item
+    }
+    let value = self.expr(1, true).try
+    let op = self.spelling()
+    if op == "=" or op == "+=" or op == "-=" or op == "%=" {
+      let item = make(:assign, self.take(), op)
+      item.add(value)
+      item.add(self.expr(1, true).try)
+      let _ = self.need(";").try
+      return :ok item
+    }
+    if not self.eat(";") {
+      if self.spelling() == "}" return :ok value
+      if value.op is {
+        :branch or :select or :iteration or :repeat or :forever or :block -> {},
+        _ -> return :err self.error("expected ; or }")
+      }
+    }
+    let item = make(:discard, start, "")
+    item.add(value)
+    :ok item
+  }
+
+  fn block(*self): result[*node, string] {
+    let block = make(:block, self.peek(), "")
+    let _ = self.need("{").try
+    while not self.eat("}") {
+      if self.eat(";") continue
+      block.add(self.statement().try)
+    }
+    block.end = self.tokens.[self.at - 1].to
+    :ok block
+  }
+}
+
+fn parse(path: string, source: string): result[list[*node], string] {
+  let p = parser.0 | .{ path, tokens = lex(path, source).try }
+  let items: list[*node] = []
+  while not (p.peek().kind is :end) { items.append(p.item(false).try) }
+  :ok items
+}
+
+fn(test-runtime) husk-parsing() {
+  let program = parse("main.hk", HELLO).!
+  let call = program.[0].args.[0].args.[0].args.[0]
+  assert(call.op is :call)
+  assert-equals(call.args.[0].text, "std::println")
+  let func = parse("demo", "#[test] fn check() { for i in 0..3 { f(|x| x + i * 2); } }").!
+  assert(func.[0].attribute("test") is :some _)
+  assert(parse("bad", "fn main( {") is :err _)
+  assert(parse("bad", "fn test() { 1 2 }") is :err _)
+}

@@ -1,0 +1,287 @@
+// A parse owns its nodes in the scratch arena. Child pointers stay stable
+// when the argument lists grow. Source locations survive name resolution.
+ns husk
+
+type operation = either(u8) {
+  unit, name, string-literal, number, boolean, tuple, array, record, field, index, call,
+  binary, unary, cast, range, propagate, lambda, block, discard, binding, assign, condition,
+  branch, select, arm, iteration, repeat, forever, exit, stop, skip, parameter, function,
+  structure, enumeration, variant, alias, import, module, trait, implementation, attribute
+}
+
+type node = {
+  op: operation,
+  site: token,
+  text: string,
+  hint: string,
+  labels: list[string],
+  args: list[*node],
+  attrs: list[*node],
+  public: bool,
+  end: size
+}
+
+type parser = { path: string, tokens: span[token], at: size, depth: size }
+
+fn make(op: operation, site: token, text: string): *node {
+  mem/new(node.0 | .{ op, site, text, end = site.to })
+}
+
+ns for node {
+  fn add(*self, child: *node) {
+    self.args.append(child)
+    self.end = child.end
+  }
+
+  fn attribute(*self, key: string): ?*node {
+    for attr in self.attrs { if attr.text == key return :some attr }
+    :none
+  }
+
+  fn named(*self, key: string): string {
+    for name in self.labels { if name == key return self.args.[it-index].text }
+    ""
+  }
+}
+
+ns for parser {
+  fn peek(*self): token { self.tokens.[self.at] }
+
+  // A string containing punctuation must never be taken for a delimiter.
+  fn spelling(*self): string {
+    let t = self.peek()
+    if (t.kind is :text) "\"\"" else t.text
+  }
+
+  fn take(*self): token {
+    let t = self.peek()
+    if not (t.kind is :end) { self.at = self.at + 1 }
+    t
+  }
+
+  fn eat(*self, key: string): bool {
+    if self.spelling() != key return false
+    let _ = self.take()
+    true
+  }
+
+  fn error(*self, message: string): string {
+    "HUSK-P0001 at ${location(self.path, self.peek())}: $message"
+  }
+
+  fn enter(*self): result[empty, string] {
+    if self.depth >= 96 return :err self.error("nesting limit exceeded")
+    self.depth = self.depth + 1
+    :ok
+  }
+
+  fn need(*self, key: string): result[empty, string] {
+    if not self.eat(key) return :err self.error("expected $key")
+    :ok
+  }
+
+  fn ident(*self): result[string, string] {
+    if not (self.peek().kind is :word) return :err self.error("expected an identifier")
+    :ok self.take().text
+  }
+
+  fn path-name(*self): result[string, string] {
+    let start = self.ident().try
+    if self.spelling() != "::" return :ok start
+    let out = string-builder/new()
+    out.write(start)
+    while self.spelling() == "::" and self.tokens.[self.at + 1].kind is :word {
+      self.at = self.at + 1
+      out.write("::")
+      out.write(self.ident().try)
+    }
+    :ok out.build()
+  }
+
+  fn types(*self, close: string): result[string, string] {
+    let names: list[string] = []
+    while not self.eat(close) {
+      names.append(self.type-name().try)
+      if self.eat(close) break
+      let _ = self.need(",").try
+    }
+    :ok string/join(names, ",")
+  }
+
+  fn type-name(*self): result[string, string] {
+    let _ = self.enter().try
+    defer { self.depth = self.depth - 1 }
+    if self.eat("&") {
+      let prefix = if self.eat("mut") "&mut " else "&"
+      return :ok prefix.concat(self.type-name().try)
+    }
+    if self.eat("[") {
+      let name = self.type-name().try
+      let _ = self.need("]").try
+      return :ok "[$name]"
+    }
+    let callable = self.eat("fn")
+    if callable or self.spelling() == "(" {
+      let _ = self.need("(").try
+      let parts = self.types(")").try
+      if not callable return :ok "($parts)"
+      let out = if self.eat("->") self.type-name().try else "()"
+      return :ok "fn($parts)->$out"
+    }
+    let name = self.path-name().try
+    if self.eat("<") {
+      let params = self.types(">").try
+      return :ok "$name<$params>"
+    }
+    :ok name
+  }
+
+  fn generics(*self, item: *node): result[empty, string] {
+    if not self.eat("<") return :ok
+    while not self.eat(">") {
+      item.labels.append(self.ident().try)
+      if self.eat(":") {
+        let _ = self.type-name().try
+        while self.eat("+") { let _ = self.type-name().try }
+      }
+      if self.eat(">") break
+      let _ = self.need(",").try
+    }
+    :ok
+  }
+
+  fn params(*self, item: *node, close: string): result[empty, string] {
+    while not self.eat(close) {
+      let t = self.peek()
+      let ref = self.eat("&")
+      let mutable = self.eat("mut")
+      let arg = make(:parameter, t, self.ident().try)
+      if self.eat(":") { arg.hint = self.type-name().try }
+      else if arg.text == "self" {
+        arg.hint = if ref and mutable "&mut Self" else if ref "&Self" else "Self"
+      } else if close == ")" { return :err self.error("expected parameter type") }
+      item.add(arg)
+      if self.eat(close) break
+      let _ = self.need(",").try
+    }
+    :ok
+  }
+
+  fn attrs(*self): result[list[*node], string] {
+    let found: list[*node] = []
+    while self.eat("#") {
+      let _ = self.need("[").try
+      let t = self.peek()
+      let attr = make(:attribute, t, self.path-name().try)
+      if self.eat("(") {
+        while not self.eat(")") {
+          let start = self.peek()
+          let key = self.ident().try
+          attr.labels.append(key)
+          if self.eat("=") {
+            if self.peek().kind is :end return :err self.error("expected attribute value")
+            let v = self.take()
+            attr.add(make(:string-literal, v, v.text))
+          } else {
+            attr.add(make(:name, start, key))
+          }
+          if self.eat(")") break
+          let _ = self.need(",").try
+        }
+      }
+      let _ = self.need("]").try
+      found.append(attr)
+    }
+    :ok found
+  }
+
+  fn fields(*self, item: *node, close: string): result[empty, string] {
+    while not self.eat(close) {
+      let field = make(:parameter, self.peek(), "")
+      field.public = self.eat("pub")
+      if close == "}" {
+        field.text = self.ident().try
+        let _ = self.need(":").try
+      }
+      field.hint = self.type-name().try
+      item.add(field)
+      if self.eat(close) break
+      let _ = self.need(",").try
+    }
+    :ok
+  }
+
+  fn item(*self, abstract: bool): result[*node, string] {
+    let _ = self.enter().try
+    defer { self.depth = self.depth - 1 }
+    let attrs = self.attrs().try
+    let public = self.eat("pub")
+    let start = self.peek()
+    let op: operation = if self.spelling() is {
+      "fn" -> :function, "type" -> :alias, "struct" -> :structure, "enum" -> :enumeration,
+      "use" -> :import, "mod" -> :module, "trait" -> :trait, "impl" -> :implementation,
+      _ -> return :err self.error("expected a declaration")
+    }
+    let _ = self.take()
+    let def = make(op, start, "")
+    def.attrs = attrs
+    def.public = public
+    if op is :implementation or op is :import {
+      if (op is :implementation) { let _ = self.generics(def).try }
+      def.text = self.type-name().try
+    } else {
+      def.text = self.ident().try
+      let _ = self.generics(def).try
+    }
+    if op is {
+      :function -> {
+        let _ = self.need("(").try
+        let _ = self.params(def, ")").try
+        def.hint = if self.eat("->") self.type-name().try else "()"
+        if not (abstract and self.eat(";")) { def.add(self.block().try) }
+      },
+      :module or :import -> {
+        if self.eat("as") { def.hint = self.ident().try }
+        let _ = self.need(";").try
+      },
+      :alias -> {
+        let _ = self.need("=").try
+        def.hint = self.type-name().try
+        let _ = self.need(";").try
+      },
+      :structure -> {
+        if self.eat("(") {
+          let _ = self.fields(def, ")").try
+          let _ = self.need(";").try
+        } else {
+          let _ = self.need("{").try
+          let _ = self.fields(def, "}").try
+        }
+      },
+      :enumeration -> {
+        let _ = self.need("{").try
+        while not self.eat("}") {
+          let t = self.peek()
+          let choice = make(:variant, t, self.ident().try)
+          if self.eat("(") { let _ = self.fields(choice, ")").try }
+          else if self.eat("{") { let _ = self.fields(choice, "}").try }
+          def.add(choice)
+          if self.eat("}") break
+          let _ = self.need(",").try
+        }
+      },
+      :implementation or :trait -> {
+        if self.eat("for") { def.hint = def.text; def.text = self.type-name().try }
+        let _ = self.need("{").try
+        while not self.eat("}") {
+          let method = self.item(op is :trait).try
+          if not (method.op is :function) return :err self.error("expected a method")
+          def.add(method)
+        }
+      },
+      _ -> return :err self.error("unexpected declaration")
+    }
+    def.end = self.tokens.[self.at - 1].to
+    :ok def
+  }
+}

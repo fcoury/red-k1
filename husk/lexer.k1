@@ -1,0 +1,133 @@
+// Tokens borrow the source except for decoded strings. Keep their byte
+// offsets too so diagnostics and the language server can share this lexer.
+ns husk
+
+type token-kind = either(u8) { end, word, integer, decimal, text, punct }
+type token = { kind: token-kind, text: string, from: size, to: size, line: size, column: size }
+type lexer = { path: string, text: string, at: size, line: size, column: size }
+
+fn location(path: string, t: token): string {
+  "$path:${t.line}:${t.column}"
+}
+
+fn digit(c: char): bool { c >= '0' and c <= '9' }
+fn letter(c: char): bool { c == '_' or c.is-ascii-letter() }
+
+ns for lexer {
+  fn peek(*self): char {
+    if self.at >= self.text.len() '\0' else self.text.[self.at]
+  }
+
+  fn step(*self) {
+    let c = self.peek()
+    self.at = self.at + 1
+    if c == '\n' { self.line = self.line + 1; self.column = 1 }
+    else if c.as-u8() < 128 or c.as-u8() >= 192 { self.column = self.column + 1 }
+  }
+
+  fn read-string(*self, start: token): result[string, string] {
+    let out = string-builder/new()
+    while self.at < self.text.len() {
+      let c = self.peek()
+      self.step()
+      if c == '"' return :ok out.build()
+      if c == '\\' {
+        let esc = self.peek()
+        if "ntr0\\\"".contains(esc) {
+          self.step()
+          out.write-char(if esc is {
+            'n' -> '\n', 't' -> '\t', 'r' -> '\r', '0' -> '\0', _ -> esc
+          })
+          continue
+        }
+      }
+      out.write-char(c)
+    }
+    :err "HUSK-P0001 at ${location(self.path, start)}: unterminated string"
+  }
+
+  fn word(*self) {
+    while self.at < self.text.len() {
+      let c = self.peek()
+      if letter(c) or digit(c) { self.step(); continue }
+      if c.as-u8() < 128 break
+      let cp = unicode/decode(self.text, self.at)
+      let cat = unicode/proc/category(cp.value)
+      if not ((cat >= 1 and cat <= 5) or (cat >= 9 and cat <= 11)) break
+      self.at = cp.end
+      self.column = self.column + 1
+    }
+  }
+
+  fn read(*self): result[token, string] {
+    while self.at < self.text.len() {
+      let rest = self.text.drop(self.at)
+      if " \t\r\n".contains(self.peek()) { self.step(); continue }
+      if rest.starts-with("//") or (self.at == 0 and rest.starts-with("#!")) {
+        while self.at < self.text.len() and self.peek() != '\n' { self.step() }
+        continue
+      }
+      break
+    }
+    let t = token.0 | .{ from = self.at, to = self.at, line = self.line, column = self.column }
+    if self.at >= self.text.len() return :ok t
+    let c = self.peek()
+    self.step()
+    if letter(c) {
+      t.kind = :word
+      self.word()
+    } else if digit(c) {
+      t.kind = :integer
+      while digit(self.peek()) { self.step() }
+      if self.peek() == '.' and self.at + 1 < self.text.len() and digit(self.text.[self.at + 1]) {
+        t.kind = :decimal
+        self.step()
+        while digit(self.peek()) { self.step() }
+      }
+    } else if c == '"' {
+      t.kind = :text
+      t.text = self.read-string(t).try
+    } else if "()[]{};,#:.=!<>|&%+-*/?".contains(c) {
+      t.kind = :punct
+      if self.at < self.text.len() {
+        let pair = self.text.slice(t.from, self.at + 1)
+        if pair is {
+          "::" or "->" or "=>" or "==" or "!=" or "<=" or ">=" or
+          "&&" or "||" or "+=" or "-=" or "%=" -> self.step(),
+          ".." -> { self.step(); if self.peek() == '=' self.step() },
+          _ -> {}
+        }
+      }
+    } else {
+      return :err "HUSK-P0001 at ${location(self.path, t)}: unexpected character"
+    }
+    t.to = self.at
+    if not (t.kind is :text) { t.text = self.text.slice(t.from, t.to) }
+    :ok t
+  }
+}
+
+fn lex(path: string, source: string): result[span[token], string] {
+  if source.len() > SOURCE_LIMIT or not std/utf8/is-valid(source.span-bytes()) {
+    return :err "Expected UTF-8 Husk source up to 1 MiB: $path"
+  }
+  let tokens: list[token] = []
+  let l = lexer.0 | .{ path, text = source, line = 1, column = 1 }
+  while tokens.len < 131072 {
+    let t = l.read().try
+    tokens.append(t)
+    if (t.kind is :end) return :ok tokens.as-span()
+  }
+  :err "Source token limit exceeded: $path"
+}
+
+fn(test-runtime) husk-lexing() {
+  let ts = lex("demo", "#!husk\n// comment\nabcé(0..=3, 2.5, \"\\n💡\\q\");").!
+  assert-equals(ts.[0].line, 3)
+  assert-equals(ts.[0].text, "abcé")
+  assert-equals(ts.[1].column, 5)
+  assert-equals(ts.[3].text, "..=")
+  assert(ts.[6].kind is :decimal)
+  assert-equals(ts.[8].text, "\n💡\\q")
+  assert(lex("bad", "\"") is :err _)
+}

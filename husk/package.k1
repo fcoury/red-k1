@@ -98,14 +98,18 @@ fn open(input: string, locked: bool, install: bool): result[package, string] {
     if locked or install return :err "`--locked` requires a package directory or Husk.toml input"
     return :ok .{ entry = path, name = "", root = "", version = "", extensions = :null }
   }
-  let pkg = manifest(if dir "$path/Husk.toml" else path).try
+  let file = if dir "$path/Husk.toml" else path
+  if disk/os/kind(file.to-c()) != 0 return :err "Missing or invalid manifest $file"
+  let pkg = manifest(file).try
   let lock = "${pkg.root}/Husk.lock"
+  if disk/os/kind(lock.to-c()) == 2 return :err "Husk.lock must not be a symlink"
   if locked or install {
+    if disk/os/kind(lock.to-c()) != 0 return :err "Missing Husk.lock"
     let data = config/parse(disk/read(lock, SOURCE_LIMIT).try.content).try
     if value/number(value/field(data, "schema_version"), 0) != 1 or
        value/str(value/nested(data, "package", "name"), "") != pkg.name or
        value/str(value/nested(data, "package", "version"), "") != pkg.version {
-      return :err "verify Husk.toml against Husk.lock: package identity changed"
+      return :err "verify Husk.toml against Husk.lock: regenerate the lock file"
     }
     if value/field(data, "extensions") is :object fields and fields.non-empty() {
       return :err "Husk.lock requires installed extension bundles"

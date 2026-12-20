@@ -1,0 +1,126 @@
+// Resolve a package once for check, run, test and editor navigation. No
+// module may redirect the loader through a symlink or appear twice.
+ns husk
+
+type source = { path: string, prefix: string, body: string, items: list[*node] }
+type symbol = { name: string, file: *source, item: *node, receiver: string }
+type program = {
+  files: list[*source],
+  symbols: list[symbol],
+  bytes: size,
+  testing: bool,
+  plugin: bool
+}
+
+fn qualify(prefix: string, name: string): string {
+  if prefix.is-empty() name else "${prefix}::$name"
+}
+
+fn tail-name(key: string): string {
+  let last = key
+  for part in key.split("::") { last = part }
+  last
+}
+
+fn module-path(dir: string, name: string): result[string, string] {
+  let simple = "$dir/$name.hk"
+  let nested = "$dir/$name/mod.hk"
+  let a = disk/os/kind(simple.to-c())
+  let d = disk/os/kind("$dir/$name".to-c())
+  let b = if d == 1 disk/os/kind(nested.to-c()) else -2
+  if a == 2 or d == 2 or b == 2 return :err "Symbolic link in module path $name"
+  if a == 0 and b == 0 return :err "Ambiguous module $name in $dir"
+  if a == 0 return :ok simple
+  if b == 0 return :ok nested
+  :err "Missing module $name in $dir"
+}
+
+ns for source {
+  fn resolve(*self, name: string): string {
+    if name.starts-with("crate::") return name.drop(7)
+    if name.starts-with("self::") return qualify(self.prefix, name.drop(6))
+    let head = name.split-once("::").before
+    for item in self.items {
+      if not (item.op is :import) continue
+      let key = if item.hint.non-empty() item.hint else tail-name(item.text)
+      if head != key continue
+      let base = if item.text.starts-with("crate::") item.text.drop(7) else qualify(self.prefix, item.text)
+      return base.concat(name.drop(head.len()))
+    }
+    qualify(self.prefix, name)
+  }
+}
+
+ns for program {
+  fn find(*self, name: string): ?symbol {
+    for sym in self.symbols { if sym.name == name return :some sym }
+    :none
+  }
+
+  fn declare(*self, file: *source, receiver: string, item: *node): result[empty, string] {
+    if self.symbols.len >= 4096 return :err "Too many declarations in Husk package"
+    let name = qualify(file.prefix, qualify(receiver, item.text))
+    if self.find(name) is :some _ {
+      return :err "HUSK-T0001 at ${location(file.path, item.site)}: duplicate definition of $name"
+    }
+    self.symbols.append(.{ file, name, item, receiver })
+    :ok
+  }
+
+  fn include(*self, path: string, prefix: string, body: string): result[*source, string] {
+    self.bytes = self.bytes + body.len()
+    if self.files.len >= 256 or self.bytes > 8388608 return :err "Husk package exceeds limit"
+    for file in self.files { if file.path == path return :err "Duplicate module: $path" }
+    let file = mem/new(source.{ path, prefix, body, items = parse(path, body).try })
+    self.files.append(file)
+    for item in file.items {
+      if not self.testing {
+        if item.attribute("test") is :some _ continue
+        if item.attribute("cfg") is :some attr and attr.named("test") == "test" continue
+      }
+      if item.op is {
+        :import -> {},
+        :implementation -> {
+          let owner = item.text.split-once("<").before
+          for method in item.args { let _ = self.declare(file, owner, method).try }
+        },
+        :enumeration -> {
+          let _ = self.declare(file, "", item).try
+          for choice in item.args { let _ = self.declare(file, item.text, choice).try }
+        },
+        _ -> { let _ = self.declare(file, "", item).try }
+      }
+    }
+    :ok file
+  }
+
+  fn load(*self, path: string, prefix: string, dir: string, depth: size): result[empty, string] {
+    if depth > 32 return :err "Module nesting limit exceeded"
+    let file = self.include(path, prefix, disk/read(path, SOURCE_LIMIT).try.content).try
+    for item in file.items {
+      if not (item.op is :module) continue
+      if dir.is-empty() return :err "External modules require a Husk.toml package"
+      let name = item.text
+      let child = module-path(dir, name).try
+      let _ = self.load(child, qualify(prefix, name), "$dir/$name", depth + 1).try
+    }
+    :ok
+  }
+}
+
+fn resolve(pkg: package, testing: bool): result[program, string] {
+  let loaded = program.0 | .{ testing }
+  let dir = if pkg.root.is-empty() "" else std/files/dir-of(pkg.entry)
+  let _ = loaded.load(pkg.entry, "", dir, 0).try
+  :ok loaded
+}
+
+fn(test-runtime) husk-modules() {
+  let p = program.0
+  let main = p.include("main.hk", "", "use crate::math::answer as n; fn main() -> i32 { n() }").!
+  let math = p.include("math.hk", "math", "pub fn answer() -> i32 { nested::value() }").!
+  assert-equals(main.resolve("n"), "math::answer")
+  assert-equals(math.resolve("nested::value"), "math::nested::value")
+  assert(p.find("math::answer") is :some _)
+  assert(p.include("math.hk", "more", "") is :err _)
+}
