@@ -18,6 +18,9 @@ type mode = either(u8) {
 }
 
 type item = {
+  owner: lifetime/region,
+  metadata: lifetime/region,
+  filename: lifetime/bytes,
   hx-unit: string,
   generated-indent: ?size,
   last-area: ?visual-area,
@@ -81,6 +84,9 @@ type settings = {
 }
 
 type app = {
+  owner: lifetime/region,
+  registry: lifetime/region,
+  project-root: lifetime/bytes,
   buffers: list[*item],
   global-marks: array[?place, 26],
   next-id: size,
@@ -150,29 +156,32 @@ fn defaults(): settings {
 }
 
 fn new(): *app {
-  let a: *app = heap.new(app.0)
+  let owner = lifetime/region.0
+  let a = owner.pin(app.0)
+  a.owner = owner
+  let registry = a.registry.acquire(64 * arena/kb)
   a.cols = 80
   a.rows = 24
   a.options = defaults()
-  a.state-dir = owned/copy(recovery/directory())
-  a.root = owned/copy(if disk/resolve(".") is :ok dir dir else ".")
+  a.state-dir = recovery/directory().copied-in(registry)
+  a.root = a.project-root.store(if disk/resolve(".") is :ok dir dir else ".")
   // A full binary tree of 32 windows needs 31 extra nodes for splits.
-  a.panes.reserve-in(heap, 63)
-  a.panes.append-in(heap, pane.0 | .{ used = true, parent = -1 })
+  a.panes.reserve-in(registry, 63)
+  a.panes.append-in(registry, pane.0 | .{ used = true, parent = -1 })
   a
 }
 
 fn destroy-item(b: *item) {
-  owned/free(b.hx-unit)
   b.selected.destroy()
   b.language.close()
   b.indentation.destroy()
   b.syntax.destroy()
   b.data.destroy()
-  owned/free(b.file.path)
-  owned/free(b.record.location)
-  owned/free(b.restored)
-  heap.free-t(b)
+  // The recovery file must survive an unclean shutdown.
+  b.record.memory.release()
+  b.filename.release()
+  b.metadata.release()
+  b.owner.release()
 }
 
 fn destroy(a: *app) {
@@ -189,13 +198,10 @@ fn destroy(a: *app) {
   stop-git(a.git-job.&)
   a.tree.destroy()
   for w in a.workers { w.destroy() }
-  a.workers.inner-buffer().free-in(heap)
   a.stop-languages()
   owned/free(a.info.title)
   owned/free(a.info.body)
   for b in a.buffers { destroy-item(b) }
-  a.buffers.inner-buffer().free-in(heap)
-  a.panes.inner-buffer().free-in(heap)
   clear-confirm(a.confirm.&)
   destroy-search(a.search.&)
   a.chooser.close()
@@ -204,9 +210,9 @@ fn destroy(a: *app) {
   owned/free(a.prompt)
   owned/free(a.pattern)
   a.session.destroy()
-  owned/free(a.state-dir)
-  owned/free(a.root)
-  heap.free-t(a)
+  a.project-root.release()
+  a.registry.release()
+  a.owner.release()
 }
 
 ns for app {
@@ -380,13 +386,15 @@ ns for app {
 
   fn install(*self, path: string, contents: string, metadata: ?disk/stamp): *item {
     self.next-id = self.next-id + 1
-    let b: *item = heap.new(item.0)
+    let owner = lifetime/region.0
+    let b = owner.pin(item.0)
+    b.owner = owner
     b.data = doc/document/new(self.next-id, contents)
     b.syntax = self.syntax-for(language/syntax-for(path, contents, self.config))
     b.indentation = indentation-for(self.config, self.options, b.syntax.lang)
-    b.file.path = owned/copy(path)
+    b.file.path = b.filename.store(path)
     if metadata is :some info { b.file.present = true; b.file.info = info }
-    self.buffers.append-in(heap, b)
+    self.buffers.append-in(self.registry.space(), b)
     self.switch-to(b)
     self.attach-language(b, false)
     b

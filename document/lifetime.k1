@@ -74,3 +74,62 @@ ns for region {
   assert-equals(region.reserved(), 0)
   assert-equals(census/live, before)
 }
+
+ns for region {
+  // Pin the object separately from lists it can grow. The caller moves
+  // this owner into the new object and releases it last.
+  fn pin[t](*self, value: t): *t {
+    assert(self.memory.is-none())
+    let bytes = types/stride[arena] + types/stride[t] + types/align[t] + 8
+    let memory = arena/init-fixed(bytes)
+    #if k1/test { census/live = census/live + 1 }
+    self.memory = :some memory
+    memory.new(value)
+  }
+}
+
+// A replaceable value may borrow part of its predecessor. Reuse the page
+// for ordinary updates and retire an unusually large allocation on shrink.
+type bytes = { owner: region, data: buffer[u8] }
+
+ns for bytes {
+  fn store(*self, value: string): string {
+    let n = value.len()
+    let capacity = self.data.len
+    if n > capacity or (capacity > 65536 and n < capacity / 4) {
+      let next = bytes.0
+      if n > 0 {
+        let room = n.max(4096).max(if n > capacity capacity * 2 else 0)
+        let memory = next.owner.acquire(room + types/stride[arena] + 8)
+        next.data = memory.alloc-buffer[u8](room)
+        mem/copy(next.data.data, value.data-ptr(), n)
+      }
+      self.release()
+      self.* = next
+    } else if n > 0 {
+      mem/move(self.data.data, value.data-ptr(), n)
+    }
+    if n == 0 "" else string/wrap-raw(self.data.data, n)
+  }
+
+  fn release(*self) {
+    self.owner.release()
+    self.* = .0
+  }
+}
+
+#if k1/test fn(test-runtime) overlapping-replacements() {
+  let before = census/live
+  let slot = bytes.0
+  let first = slot.store("abcélève")
+  let next = slot.store(first.drop(3))
+  assert-equals(next, "élève")
+  let big = string-builder/new()
+  for 0.until(8192) { big.write("0123456789") }
+  let wide = slot.store(big.build())
+  assert(slot.data.len >= 81920)
+  assert-equals(slot.store(wide.slice(10, 18)), "01234567")
+  assert(slot.data.len <= 65536)
+  slot.release()
+  assert-equals(census/live, before)
+}

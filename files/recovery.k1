@@ -3,7 +3,7 @@
 ns recovery
 
 type snapshot = { path: string, saved: string, contents: string, cursor: size, existed: bool }
-type record = { location: string, revision: size }
+type record = { location: string, revision: size, memory: lifetime/region }
 
 fn directory(): string {
   let xdg = std/sys/env("XDG_STATE_HOME") ? ""
@@ -63,7 +63,8 @@ fn write(r: *record, root: string, snap: snapshot, revision: size): result[empty
   if r.location.non-empty() and r.revision == revision return :ok
   let _ = prepare(root).try
   if r.location.is-empty() {
-    owned/set(r.location.&, "${root}/${disk/os/pid()}-${std/sys/random(2147483647)}.rk")
+    let name = "${root}/${disk/os/pid()}-${std/sys/random(2147483647)}.rk"
+    r.location = name.copied-in(r.memory.space())
     r.revision = -1
   }
   let bytes = encode(snap)
@@ -76,7 +77,7 @@ fn write(r: *record, root: string, snap: snapshot, revision: size): result[empty
 fn clear(r: *record) {
   if r.location.non-empty() {
     let _ = std/files/remove(r.location)
-    owned/free(r.location)
+    r.memory.release()
     r.* = .0
   }
 }

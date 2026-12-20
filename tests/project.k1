@@ -42,10 +42,12 @@
   }
 
   fn(test-runtime) open-close-100-buffers() {
+    let baseline = lifetime/census/live
     let a = editor/new()
-    defer editor/destroy(a)
     let first = a.install("", "base", :none)
-    for 0.until(100) {
+    let live: size = 0
+    let room: size = 0
+    for i in 0.until(100) {
       let mark = mem/current-arena().mark()
       let _ = a.install("f.rs", "fn foo() {}", :none)
       let _ = editor/paint(a)
@@ -53,7 +55,16 @@
       assert-equals(a.active().data.id, first.data.id)
       assert-equals(a.buffers.len, 1)
       mem/current-arena().pop-to-mark(mark)
+      if i == 0 {
+        live = lifetime/census/live
+        room = a.registry.reserved()
+      }
+      assert-equals(lifetime/census/live, live)
+      assert-equals(a.registry.reserved(), room)
+      assert-equals(a.active().data.text.contents(), "base")
     }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
   }
 }
 
