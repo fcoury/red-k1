@@ -79,6 +79,14 @@ bin/red-k1 plugin test demo-picker
 bin/red-k1 plugin try demo-picker DemoPicker --fixture demo-picker/tests/two-buffers.json --json
 ```
 
+## Husk scripts and extensions
+
+`bin/red-k1 husk new hello` creates a package. Use `husk check hello`, `husk run --locked hello`, `husk test hello` or `husk repl` with the same binary. Opening a `.hk` file starts the embedded language server under the default settings.
+
+Use `:PluginLoad path/to/plugin.hk` or `:PluginLoad path/to/Husk.toml` for a trusted legacy extension. The editor also loads configured local scripts from `[plugins]` at startup. Husk commands share the Lua plugin worker’s limits and host permissions. The `plugin check`, `test` and `try` author tools accept Lua entries.
+
+## Themes and overrides
+
 Put VS Code JSON themes under `~/.config/red-k1/themes/` or select a file with `:theme /path/to/theme.json`. The editor uses the theme's editor and terminal color roles.
 
 Start with [examples/config.toml](examples/config.toml). Options load in order from built-in defaults, the user file and repeated `-c key=value` arguments. `--config-file PATH` selects another TOML file for that launch.

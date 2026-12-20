@@ -15,6 +15,7 @@ Run `make verify` to build the optimized terminal binary and run both K1 test co
 | [Randomized edits](../tests/text.k1) and [input](../tests/invariants.k1) | 4,000 replacements against flat text and two deterministic runs of mixed keys, Unicode, splits and resizes |
 | [Process tests](../tests/) | Crash recovery, storage permissions, stale edits, LSP, providers, plugins, project navigation, Git and live sessions |
 | [Filetype detection](../tests/filetypes.k1) | 2,751 cases and 601 supplemental probes from Red. The CLI and interactive editor share one detector. |
+| [Husk](../tests/parity/husk.py) | 31 complete language-server messages and Rust Red’s unmodified HuskBuffers example with live buffer selection |
 | [Lua scenarios](../tests/parity/plugins.json) | 39 tests in the 13 shipped plugins and 13 scripted 80×24 editor sessions, including every returned row |
 | [Two-way session check](../tests/parity/wire.py) | Each version 5 client attaches, edits, pastes, resizes, detaches, reconnects and stops the other editor’s owner |
 | [Desktop test](../desktop/bridge.k1) | Native keyboard handling, undo, project tree and an image of the AppKit view |
@@ -49,6 +50,19 @@ python3 tests/parity/wire.py .cache/reference/target/release/red .cache/referenc
 ## Check snapshot compatibility
 
 `python3 tests/parity/roundtrip.py .cache/reference/target/release/red` creates a Rust owner in a temporary project, types a Unicode draft, then imports the dirty snapshot into K1. K1 undoes and redoes the draft, adds another edit and saves a new named workspace. The test copies the new file into the isolated Red home, runs the Rust terminal with `--resume`, traverses the history and checks the written file bytes.
+
+## Compare Husk programs and editor integration
+
+Use the pinned Rust Red source and release binary in an isolated directory. The script creates separate test homes and compares the complete JSON-RPC replies. It also loads the reference plugin from its original source path into the K1 terminal UI.
+
+```fish
+set red .cache/reference/target/release/red
+env RED_K1_BINARY="$red" PYTHONPATH=tests python3 -m unittest husk_test
+env PYTHONPATH=tests python3 -m unittest husk_test husk_lsp_test husk_plugin_test
+python3 tests/parity/husk.py "$red" --source .cache/reference
+```
+
+The CLI tests cover exit status, arguments, UTF-8, modules, lockfiles, test attributes, REPL state and recovery from failed input. They exercise a subset of the language and do not require a provider account or a Rust adapter build.
 
 ## Compare plugin runs
 
