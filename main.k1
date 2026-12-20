@@ -10,7 +10,7 @@ fn usage() {
   println("       red-k1 --runtime-files | --eject ASSET | --eject-force ASSET")
   println("       red-k1 plugin api | example | sdk | new | check | test | try | skill")
   println("       red-k1 completions <bash|zsh|fish|powershell|elvish>")
-  println("       red-k1 language check-indent FIXTURES")
+  println("       red-k1 language check-indent FIXTURES | trust NAME-OR-PATH | untrust NAME-OR-PATH")
   println("       red-k1 language detect [--json] [--name NAME] <FILES>...")
   println("       red-k1 --self-check | --bench | --version | --help")
   println("")
@@ -55,6 +55,8 @@ fn main(argc: u32, argv: ptr): i32 {
   let paths = false
   let detect: size = -1
   let indent-test = ""
+  let trust-command = ""
+  let grammar-path = ""
   let eject: ?string = :none
   let overwrite = false
   let inventory = false
@@ -82,6 +84,12 @@ fn main(argc: u32, argv: ptr): i32 {
       continue
     }
     if arg.starts-with("--root=") { root = arg.drop(7); continue }
+    if arg == "language" and names.len == 0 and i < args.len() and (args.[i] == "trust" or args.[i] == "untrust") {
+      if i + 2 != args.len() { eprintln("Usage: red-k1 language trust|untrust NAME-OR-PATH"); return 2 }
+      trust-command = args.[i]
+      grammar-path = args.[i + 1]
+      break
+    }
     if arg == "language" and names.len == 0 and i < args.len() and args.[i] == "check-indent" {
       if i + 2 != args.len() { eprintln("Usage: red-k1 language check-indent FIXTURES"); return 2 }
       indent-test = args.[i + 1]
@@ -220,7 +228,19 @@ fn main(argc: u32, argv: ptr): i32 {
   }
   if clipboard return diagnostics/clipboard-check(cfg, copy)
   if agent-check return diagnostics/agent-check(cfg, strict)
-  if indent-test.non-empty() return indent/run(indent-test)
+  if trust-command.non-empty() {
+    if grammar/command(grammar-path, trust-command == "trust", cfg) is {
+      :ok message -> { println(message); return 0 },
+      :err error -> { eprintln("Error: $error"); return 1 }
+    }
+  }
+  if config-check or detect >= 0 or indent-test.non-empty() {
+    if grammar/validate(cfg) is :err reason {
+      eprintln("Error: $reason")
+      return 1
+    }
+  }
+  if indent-test.non-empty() return indent/run(indent-test, cfg)
   if detect >= 0 return language/detect(args.drop(detect), cfg)
   if config-print {
     if config/render(cfg, overrides.as-span()) is {

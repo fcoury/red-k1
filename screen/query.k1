@@ -1,0 +1,64 @@
+ns highlight
+use syntax/ts
+use screen/role
+
+type run = { first: size, last: size, color: role }
+
+fn capture-color(name: string): role {
+  if name.split-once(".").before is {
+    "comment" or "conceal" -> :dim,
+    "keyword" or "operator" or "conditional" or "repeat" or "exception" -> :violet,
+    "string" or "character" or "escape" -> :green,
+    "function" or "method" or "constructor" or "tag" -> :blue,
+    "integer" or "number" or "float" or "boolean" or "type" or "constant" -> :amber,
+    "variable" or "attribute" or "property" or "field" or "parameter" -> :cyan,
+    "error" or "warning" -> :accent,
+    _ -> :text
+  }
+}
+
+// Query a visible byte range once. Keep unclipped lengths so the most
+// specific capture still wins when two ranges cross the viewport edge.
+fn runs(s: *syntax/state, t: *doc/text, start: size, end: size): span[run] {
+  if s.tree == ptr/null or s.highlights == ptr/null or end <= start return []
+  let found: list[run] = []
+  let cursor = ts/cursor()
+  defer ts/free-cursor(cursor)
+  ts/limit(cursor, 15000)
+  ts/bound(cursor, 8192)
+  let _ = ts/byte-range(cursor, start.low[u32], end.low[u32])
+  ts/exec(cursor, s.highlights, ts/root(s.tree))
+  let hit = syntax/query-match.0
+  while ts/next-match(cursor, hit.&) {
+    if not syntax/accepts(s.highlights, t, hit) continue
+    for i in 0.until(hit.count.as-size()) {
+      let part = hit.captures.ref-at[syntax/capture](i).*
+      let first = syntax/start(part.node)
+      let last = syntax/end(part.node)
+      if last <= start or first >= end or last <= first continue
+      let size: u32 = 0
+      let data = ts/name(s.highlights, part.index, size.&)
+      let color = capture-color(string/wrap-raw(data, size.as-size()))
+      found.append(.{ first, last, color })
+      if found.len > 100000 return []
+    }
+  }
+  found.sort-by(fn r. r.first)
+  found.as-span()
+}
+
+fn override(ranges: span[run], base: size, at: size, fallback: token): token {
+  if ranges.is-empty() return fallback
+  let width = disk/LIMIT
+  let result = fallback
+  for r in ranges {
+    if r.last <= base + at continue
+    if r.first > base + at { result.end = result.end.min(r.first - base); break }
+    if r.last - r.first <= width {
+      result.color = r.color
+      result.end = result.end.min(r.last - base)
+      width = r.last - r.first
+    }
+  }
+  result
+}

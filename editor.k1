@@ -366,11 +366,18 @@ ns for app {
     }
   }
 
+  fn syntax-for(*self, lang: string): syntax/state {
+    if grammar/load(lang, self.config) is {
+      :ok state -> state,
+      :err reason -> { self.warn(reason); syntax/state/create(lang) }
+    }
+  }
+
   fn install(*self, path: string, contents: string, metadata: ?disk/stamp): *item {
     self.next-id = self.next-id + 1
     let b: *item = heap.new(item.0)
     b.data = doc/document/new(self.next-id, contents)
-    b.syntax = syntax/state/create(language/syntax-for(path, contents, self.config))
+    b.syntax = self.syntax-for(language/syntax-for(path, contents, self.config))
     b.indentation = indentation-for(self.config, self.options, b.syntax.lang)
     b.file.path = owned/copy(path)
     if metadata is :some info { b.file.present = true; b.file.info = info }

@@ -1,0 +1,131 @@
+// Native grammar consent covers one canonical path and one exact digest.
+// The loader only receives a verified copy in the editor's private cache.
+ns grammar
+use std/json/json
+
+ns(lib("rk")) os {
+  fn(extern("rk_grammar_stage")) stage(path: *u8, bytes: ptr, len: size): i32
+  fn(extern("rk_grammar_open")) open(path: *u8, symbol: *u8, owner: *ptr): ptr
+  fn(extern("rk_grammar_close")) close(library: ptr)
+}
+
+type image = { path: string, content: string, digest: string }
+
+fn sha256(bytes: string): string {
+  let sum = std/crypto/sha256/hash(bytes.span-bytes())
+  string/wrap-bytes(sum.as-span()).to-hex().to-ascii-lower()
+}
+
+fn resolve(path: string): result[string, string] {
+  if path.is-empty() or path.contains-string("\0") return :err "Invalid native grammar path"
+  require disk/resolve(path) is :ok file else { return :err "failed to resolve native grammar $path" }
+  :ok file
+}
+
+fn inspect(path: string): result[image, string] {
+  let full = resolve(path).try
+  let data = disk/read(full, disk/LIMIT).try.content
+  :ok .{ path = full, content = data, digest = sha256(data) }
+}
+
+fn store(): result[json, string] {
+  let path = "${config/directory()}/trusted-grammars.json"
+  if disk/os/kind(path.to-c()) == -2 return :ok :object []
+  let raw = disk/read(path, 4194304).try.content
+  require std/json/parse[json](raw) is :ok data and data is :object fields else {
+    return :err "Invalid native grammar trust store"
+  }
+  if fields.is-empty() return :ok :object []
+  require fields.len() == 1 and fields.[0].key == "grammars" and fields.[0].value is :object entries else {
+    return :err "Invalid native grammar trust store"
+  }
+  for entry in entries {
+    if not entry.value is :str _ return :err "Invalid native grammar digest"
+  }
+  :ok :object entries
+}
+
+fn lock(root: string): result[i32, string] {
+  let start = std/time/read-cpu-counter()
+  let file = "$root/.trusted-grammars.lock".to-c()
+  loop {
+    let fd = session/os/lock(file)
+    if fd >= 0 return :ok fd
+    if std/time/elapsed-ms(start) > 2500 return :err "Cannot lock native grammar approvals"
+    std/thread/sleep-ms(5)
+  }
+}
+
+type approval = { path: string, digest: string }
+
+fn change(values: span[approval], replace: bool): result[empty, string] {
+  let dir = config/directory()
+  if dir.is-empty() return :err "Missing config directory"
+  let _ = assets/ensure-dir(dir).try
+  let fd = lock(dir).try
+  defer { let _ = disk/os/close(fd) }
+  let data = store().try
+  let entries: list[{ key: string, value: json }] = []
+  if data is :object items {
+    for item in items {
+      if values.find-index(fn[item] record. record.path == item.key).is-none() entries.append(item)
+    }
+  }
+  for item in values {
+    if item.digest.is-empty() continue
+    if (not replace) and data.get(item.path) is :some prior and value/str(prior, "") != item.digest {
+      return :err "native grammar ${item.path} changed since its approval"
+    }
+    entries.append(.{ key = item.path, value = :str item.digest })
+  }
+  entries.sort-by(fn field. field.key)
+  let contents = std/json/to-string-pretty(.{ grammars = json:object entries.as-span() }, 2)
+  let rc = disk/os/checkpoint("$dir/trusted-grammars.json".to-c(), contents.data-ptr(), contents.len())
+  if rc < 0 :err disk/message(rc) else :ok
+}
+
+fn configured-path(path: string): string {
+  if path.starts-with("~/") return "${std/sys/env("HOME") ? "."}/${path.drop(2)}"
+  if path.starts-with("/") path else "${config/directory()}/$path"
+}
+
+fn command(arg: string, trust: bool, cfg: json): result[string, string] {
+  let spec = value/nested(cfg, "languages", arg)
+  let selected = value/prop(value/field(spec, "grammar"), "path")
+  let path = if selected.non-empty() configured-path(selected)
+             else if arg.starts-with("~/") configured-path(arg) else arg
+  if trust {
+    let src = inspect(path).try
+    let _ = change([.{ path = src.path, digest = src.digest }], true).try
+    return :ok "Trusted native grammar $path (${src.digest})"
+  }
+  let _ = change([.{ path = resolve(path).try, digest = "" }], true).try
+  :ok "Revoked native grammar trust for $path"
+}
+
+fn stage(path: string, consent: bool): result[string, string] {
+  let source = inspect(path).try
+  let data = store().try
+  if data.get(source.path) is :some approved {
+    if value/str(approved, "") != source.digest {
+      return :err "native grammar $path changed since its approval. Run red-k1 language trust $path to approve its current contents"
+    }
+  } else {
+    if not consent return :err "native grammar $path is not approved. Run red-k1 language trust $path"
+    let _ = change([.{ path = source.path, digest = source.digest }], false).try
+  }
+  let dir = "${config/directory()}/grammar-cache"
+  if disk/os/private-dir(dir.to-c()) < 0 return :err "Cannot secure native grammar cache"
+  let suffix = "grammar"
+  for part in disk/basename(source.path).split(".") {
+    if it-index > 0 and plugins/permitted(part) { suffix = part }
+  }
+  let cached = "$dir/${source.digest}.$suffix"
+  if disk/os/kind(cached.to-c()) == -2 {
+    let rc = os/stage(cached.to-c(), source.content.data-ptr(), source.content.len())
+    if rc < 0 return :err disk/message(rc)
+  }
+  let staged = disk/read(cached, disk/LIMIT).try
+  if sha256(staged.content) != source.digest return :err "Cached native grammar does not match its approved digest"
+  :ok cached
+}

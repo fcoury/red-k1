@@ -224,8 +224,14 @@ ns for detector {
   fn configured(*self, selector: string, value: string): bool {
     require self.options.languages is :object entries else { return false }
     for e in entries {
-      for key in value/elements(value/field(e.value, selector)) {
-        if key is :str pattern and value == pattern {
+      let legacy = if selector is {
+        "extensions" -> "file_extensions", "shebangs" -> "interpreters", _ -> selector
+      }
+      let keys = e.value.get(selector) ? value/field(e.value, legacy)
+      for key in value/elements(keys) {
+        require key is :str raw else { continue }
+        let pattern = if selector == "extensions" raw.drop-while(fn c. c == '.').to-ascii-lower() else raw
+        if value == pattern {
           self.found = .0 | .{ name = e.key, origin = "configured" }
           return true
         }
@@ -246,7 +252,7 @@ ns for detector {
     let base = stem(self.tail)
     if base.len() < self.tail.len() {
       let ext = self.tail.drop(base.len() + 1)
-      if self.configured("file_extensions", ext.to-ascii-lower()) return
+      if self.configured("extensions", ext.to-ascii-lower()) return
       if lookup(TABLES.extensions, ext) is :some a {
         if self.run(a, "extension") return
       } else if self.options.bundled {

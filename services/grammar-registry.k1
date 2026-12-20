@@ -1,0 +1,107 @@
+ns grammar
+use std/json/json
+use syntax/ts
+
+fn queries(spec: json, key: string): result[string, string] {
+  let names: list[string] = []
+  if spec.get(key) is :some value {
+    if key == "injections" and value is :str name names.append(name)
+    else if value is :array files {
+      for file in files {
+        require file is :str path else { return :err "Expected a $key query path" }
+        names.append(path)
+      }
+    } else if not value is :null return :err "Invalid $key query paths"
+  }
+  let text = string-builder/new()
+  for name in names {
+    let path = resolve(configured-path(name)).try
+    let raw = disk/read(path, 4194304).try.content
+    if (not std/utf8/is-valid(raw.span-bytes())) or text.peek().len() + raw.len() > 4194304 {
+      return :err "Invalid or oversized $key query"
+    }
+    text.writeln(raw)
+  }
+  :ok text.build()
+}
+
+fn compile(lang: ptr, text: string, key: string): result[ptr, string] {
+  if text.is-empty() return :ok ptr/null
+  if lang == ptr/null return :err "$key declared without a grammar"
+  let offset: u32 = 0
+  let error: u32 = 0
+  let query = ts/query(lang, text.data-ptr(), text.len().low[u32], offset.&, error.&)
+  if query == ptr/null return :err "Invalid $key query at byte $offset"
+  :ok query
+}
+
+fn expand(id: string, cfg: json): string {
+  require value/field(cfg, "languages") is :object languages else { return id }
+  for language in languages { if language.key == id return id }
+  for language in languages {
+    for alias in value/elements(value/field(language.value, "aliases")) {
+      if value/str(alias, "") == id return language.key
+    }
+  }
+  id
+}
+
+fn spec(id: string, cfg: json): json {
+  value/field(value/nested(cfg, "languages", id), "grammar")
+}
+
+fn available(id: string, cfg: json): bool {
+  let definition = spec(id, cfg)
+  value/prop(definition, "builtin").non-empty() or value/prop(definition, "path").non-empty()
+}
+
+fn load(id: string, cfg: json): result[syntax/state, string] {
+  let g = spec(id, cfg)
+  if g is :null return :ok syntax/state/create(id)
+  let path = value/prop(g, "path")
+  let key = value/prop(g, "builtin")
+  let alias = if key.is-empty() id else key
+  let lang = syntax/grammar(alias)
+  if key.non-empty() and lang == ptr/null return :err "Unknown bundled grammar $key"
+  let library = ptr/null
+  if path.non-empty() {
+    let file = stage(configured-path(path), value/yes(value/field(g, "trusted"), false)).try
+    let fallback = id.map(fn c. if (c == '-') '_' else c)
+    let symbol = value/str(value/field(g, "symbol"), "tree_sitter_$fallback")
+    if symbol.is-empty() or symbol.contains-string("\0") return :err "Invalid grammar symbol"
+    lang = os/open(file.to-c(), symbol.to-c(), library.&)
+    if lang == ptr/null return :err "Failed to load grammar $file with symbol $symbol"
+  }
+  let state = syntax/state/create-for(id, lang)
+  state.library = library
+  let keep = false
+  defer { if not keep state.destroy() }
+  if lang != ptr/null and state.parser == ptr/null return :err "Incompatible Tree-sitter grammar for $id"
+  let code = queries(g, "indents").try
+  if code.non-empty() {
+    state.indent-query = indent/compile(lang, code)
+    if state.indent-query == ptr/null return :err "Invalid indentation query for $id"
+  } else if key.non-empty() and lang != ptr/null {
+    state.indent-query = indent/compile(lang, indent/query-for(key))
+  }
+  state.highlights = compile(lang, queries(g, "highlights").try, "highlight").try
+  state.injections = compile(lang, queries(g, "injections").try, "injection").try
+  state.query = compile(lang, queries(g, "textobjects").try, "text object").try
+  if state.query == ptr/null and key.non-empty() and path.is-empty() {
+    state.query = syntax/compile-query(key)
+  }
+  keep = true
+  :ok state
+}
+
+fn validate(cfg: json): result[empty, string] {
+  if value/field(cfg, "languages") is :object languages {
+    for entry in languages {
+      if not filetype/validate-name(entry.key) return :err "Invalid language ${entry.key}"
+      if entry.value.get("grammar").is-none() continue
+      let state = load(entry.key, cfg).try
+      state.destroy()
+    }
+  }
+  :ok
+}

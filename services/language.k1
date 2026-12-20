@@ -74,6 +74,8 @@ fn resolve(path: string, text: string, cfg: json, local: bool): filetype/detecti
 fn syntax-for(path: string, text: string, cfg: json): string {
   let found = resolve(path, text, cfg, true)
   let id = if found.syntax.non-empty() found.syntax else found.name
+  let custom = grammar/expand(id, cfg)
+  if grammar/available(custom, cfg) return custom
   let lang = highlighter(id)
   if lang.non-empty() return lang
   if id.non-empty() return id
@@ -100,7 +102,8 @@ fn dialect(result: filetype/detection): string {
 fn describe(name: string, text: string, cfg: json, local: bool, structured: bool) {
   let result = resolve(name, text, cfg, local)
   let ft = result.name
-  let lang = highlighter(if result.syntax.non-empty() result.syntax else ft)
+  let key = grammar/expand(if result.syntax.non-empty() result.syntax else ft, cfg)
+  let lang = if grammar/available(key, cfg) key else highlighter(key)
   if structured {
     let line = string-builder/new()
     line.write("{\"dialect\":${dialect(result)},\"fallback\":${result.origin == "fallback"}")

@@ -110,6 +110,7 @@ fn accepts(query: ptr, t: *doc/text, hit: query-match): bool {
     let op = steps.ref-at[predicate-step](i).*
     let field = steps.ref-at[predicate-step](i + 1).*
     let val = steps.ref-at[predicate-step](i + 2).*
+    if op.kind == 2 and constant(query, op.id) == "set!" { i = i + 4; continue }
     if op.kind != 2 or field.kind != 1 or val.kind != 2 return false
     let name = constant(query, op.id)
     let expected = constant(query, val.id)
@@ -118,6 +119,8 @@ fn accepts(query: ptr, t: *doc/text, hit: query-match): bool {
       if c.index != field.id continue
       let text = node-text(t, c.node)
       if name == "eq?" and text != expected return false
+      if name == "not-eq?" and text == expected return false
+      if name == "not-match?" and filetype/matches(text, expected) return false
       if name == "match?" and not filetype/matches(text, expected) return false
     }
     i = i + 4
@@ -128,7 +131,7 @@ fn accepts(query: ptr, t: *doc/text, hit: query-match): bool {
 ns for state {
   fn captures(*self, t: *doc/text, name: string, motion: bool, around: bool): span[directed] {
     if self.tree == ptr/null return []
-    if self.query == ptr/null { self.query = compile-query(self.lang) }
+    if self.query == ptr/null and self.library == ptr/null { self.query = compile-query(self.lang) }
     if self.query == ptr/null return []
     require capture-index(self.query, name, motion, around) is :some index else { return [] }
     let cursor = ts/cursor()

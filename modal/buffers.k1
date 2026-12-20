@@ -69,7 +69,7 @@ ns for app {
     b.language.close()
     owned/set(b.file.path.&, path)
     b.syntax.destroy()
-    b.syntax = syntax/state/create(language/syntax-for(path, b.data.text.contents(), self.config))
+    b.syntax = self.syntax-for(language/syntax-for(path, b.data.text.contents(), self.config))
     b.indentation.destroy()
     b.indentation = indentation-for(self.config, self.options, b.syntax.lang)
     self.attach-language(b, false)
@@ -143,9 +143,16 @@ ns for app {
     }
     for id in syntax/LANGUAGES { if key == id { lang = id } }
     if key == "k1" { lang = "k1" }
+    let custom = grammar/expand(key, self.config)
+    if grammar/available(custom, self.config) { lang = custom }
     if lang.is-empty() { self.warn("Unknown syntax: $name"); return }
+    let next = if grammar/load(lang, self.config) is {
+      :ok state -> state, :err message -> { self.warn(message); return }
+    }
     b.syntax.destroy()
-    b.syntax = syntax/state/create(lang)
+    b.syntax = next
+    b.indentation.destroy()
+    b.indentation = indentation-for(self.config, self.options, lang)
     self.say(lang)
   }
 }

@@ -61,6 +61,10 @@ fn location(t: *doc/text, byte: size): point {
 type state = {
   lang: string,
   parser: ptr,
+  language: ptr,
+  library: ptr,
+  highlights: ptr,
+  injections: ptr,
   tree: ptr,
   query: ptr,
   indent-query: ptr,
@@ -69,13 +73,15 @@ type state = {
 }
 
 ns for state {
-  fn create(lang: string): state {
+  fn create(lang: string): state { create-for(lang, grammar(lang)) }
+
+  fn create-for(lang: string, language: ptr): state {
     // A modeline or user rule can supply a name borrowed from the input.
     let s = state.0 | .{ lang = owned/copy(lang), revision = -1, tracked = -1 }
-    let grammar = grammar(lang)
-    if grammar != ptr/null {
+    s.language = language
+    if language != ptr/null {
       let parser = ts/parser()
-      if ts/select(parser, grammar) {
+      if ts/select(parser, language) {
         s.parser = parser
         ts/timeout(parser, 10000)
       } else ts/destroy-parser(parser)
@@ -94,7 +100,12 @@ ns for state {
     self.invalidate()
     if self.query != ptr/null ts/free-query(self.query)
     if self.indent-query != ptr/null ts/free-query(self.indent-query)
+    if self.highlights != ptr/null ts/free-query(self.highlights)
+    if self.injections != ptr/null ts/free-query(self.injections)
     if self.parser != ptr/null ts/destroy-parser(self.parser)
+    // The language tables are static storage inside the shared library.
+    // They must outlive the last parser, tree and compiled query.
+    if self.library != ptr/null grammar/os/close(self.library)
     owned/free(self.lang)
     self.* = .0
   }

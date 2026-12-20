@@ -83,6 +83,7 @@ fn draw-source(
   let text = t.slice(part.start, part.end)
   let at: size = 0
   let token = highlight/token.0
+  let spans = highlight/runs(b.syntax.&, t, part.start, part.end)
   let regex = a.search.regex.&
   let match: ?pattern/hit = if (not a.search.hidden) and regex.code != ptr/null regex.find(text, 0) else :none
   while at < text.len() and col < left + l.width {
@@ -94,7 +95,10 @@ fn draw-source(
       match = regex.find(text, pattern/advance(text, h))
     }
     if end > left {
-      if at >= token.end { token = highlight/classify(b.syntax.&, text, part.start, at) }
+      if at >= token.end {
+        let fallback = highlight/classify(b.syntax.&, text, part.start, at)
+        token = highlight/override(spans, part.start, at, fallback)
+      }
       let sel = focus and selected(a, t, part.start + at, part.row, col)
       let bg: role = if sel :selection else if matched :match else paper
       let x = area.x + l.gutter + (col - left).max(0)
