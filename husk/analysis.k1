@@ -168,35 +168,15 @@ ns for document {
         edit        = .{ changes = edits }
       }))
     }
-    let start: size = -1
-    let end: size = 0
-    let imports: list[string] = []
-    for def in self.definitions {
-      if not (def.op is :import) continue
-      if start < 0 { start = def.site.from }
-      else if self.text.slice(end, def.site.from).trim-ascii-space().non-empty() {
-        // One replacement must never span an unrelated declaration or comment.
-        return :array results.as-span()
-      }
-      end = def.end
-      imports.append(self.text.slice(def.site.from, end).trim-ascii-space())
-    }
-    if imports.len > 1 {
-      let before = string/join(imports, "\n")
-      imports.sort()
-      let unique: list[string] = []
-      for line in imports { if it-index == 0 or line != imports.[it-index - 1] unique.append(line) }
-      let after = string/join(unique, "\n")
-      if before != after {
-        let change = to-value(.{ range = self.extent(start, end), newText = after.concat("\n") })
-        let edits: json = :object [.{ key = self.uri, value = :array [change] }]
-        results.append(to-value(.{
-          title       = "Organize Husk imports",
-          kind        = "source.organizeImports",
-          isPreferred = true,
-          edit        = .{ changes = edits }
-        }))
-      }
+    let groups = self.organize()
+    if groups.non-empty() {
+      let edits: json = :object [.{ key = self.uri, value = :array groups }]
+      results.append(to-value(.{
+        title       = "Organize Husk imports",
+        kind        = "source.organizeImports",
+        isPreferred = true,
+        edit        = .{ changes = edits }
+      }))
     }
     :array results.as-span()
   }

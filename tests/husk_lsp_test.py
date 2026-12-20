@@ -144,9 +144,7 @@ class ServerTest(unittest.TestCase):
         )
         self.assertEqual(data["signatureHelp"]["activeParameter"], 1)
         self.assertEqual(len(data["references"]), 2)
-        self.assertEqual(
-            data["completion"]["items"][0]["insertText"], "add(${1})"
-        )
+        self.assertEqual(data["completion"]["items"][0]["insertText"], "add(${1})")
         self.assertEqual(len(data["rename"]["changes"][self.doc["uri"]]), 2)
         self.assertEqual(data["incomingCalls"][0]["from"]["name"], "main")
         self.assertEqual(data["outgoingCalls"][0]["to"]["name"], "add")
@@ -225,3 +223,83 @@ class ServerTest(unittest.TestCase):
         editor.send("\x12")
         editor.quit(":wq\r")
         self.assertEqual(self.path.read_text(), source.replace("\nstd", "\n    std"))
+
+    def organize(self, source):
+        rows = conversation(self.root, source)
+        request = {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": self.doc,
+                "range": extent(0, 0, 0),
+                "context": {"diagnostics": [], "only": ["source.organizeImports"]},
+            },
+        }
+        result = dict(exchange(self.root, rows[:3] + [request] + rows[-2:]))
+        actions = result["textDocument/codeAction"]["result"]
+        if not actions:
+            return source, 0
+        self.assertEqual(len(actions), 1)
+        self.assertEqual(actions[0]["kind"], "source.organizeImports")
+        changes = actions[0]["edit"]["changes"]
+        self.assertEqual(list(changes), [self.doc["uri"]])
+        edits = changes[self.doc["uri"]]
+
+        def offset(pos):
+            lines = source.splitlines(keepends=True)
+            row, units = pos["line"], pos["character"]
+            prefix = "".join(lines[:row])
+            line = lines[row] if row < len(lines) else ""
+            part = line.encode("utf-16-le")[: units * 2].decode("utf-16-le")
+            return len(prefix) + len(part)
+
+        # LSP ranges all refer to the original text, including when an earlier
+        # group shrinks. Applying in reverse order keeps those offsets valid.
+        spans = [
+            (offset(e["range"]["start"]), offset(e["range"]["end"]), e["newText"])
+            for e in edits
+        ]
+        updated = source
+        boundary = len(source)
+        for start, end, replacement in sorted(spans, reverse=True):
+            self.assertLessEqual(start, end)
+            self.assertLessEqual(end, boundary)
+            updated = updated[:start] + replacement + updated[end:]
+            boundary = start
+        return updated, len(edits)
+
+    def test_imports_never_span_unrelated_content(self):
+        for separator in (
+            "fn must_survive() {}\n",
+            "// unrelated 💡\n",
+            "\n",
+            "use crate::w; // keep the note\n",
+            "struct Keep { id: i32 }\n",
+        ):
+            with self.subTest(separator=separator):
+                source = f"use crate::z;\n{separator}use crate::a;\n"
+                self.assertEqual(self.organize(source), (source, 0))
+
+    def test_sort_each_group_preserving_line_endings_and_final_newline(self):
+        for newline in ("\n", "\r\n"):
+            for final in ("", newline):
+                for between in ("\n", "fn keep() {}\n", "// group two 💡\n"):
+                    barrier = between.replace("\n", newline)
+                    source = (
+                        "use crate::z;\nuse crate::a;\nuse crate::z;\n".replace(
+                            "\n", newline
+                        )
+                        + barrier
+                        + "\tuse crate::c;\n\tuse crate::b;".replace("\n", newline)
+                        + final
+                    )
+                    expected = (
+                        "use crate::a;\nuse crate::z;\n".replace("\n", newline)
+                        + barrier
+                        + "\tuse crate::b;\n\tuse crate::c;".replace("\n", newline)
+                        + final
+                    )
+                    with self.subTest(newline=newline, final=final, between=between):
+                        self.assertEqual(self.organize(source), (expected, 2))
+                        self.assertEqual(self.organize(expected), (expected, 0))

@@ -1,0 +1,66 @@
+// Import edits refer to one document revision. A replacement may span
+// adjacent, complete use statements only. Keep comments, blank lines and
+// unrelated declarations out of the edit ranges altogether.
+ns husk-lsp
+use std/json/json
+
+type import-line = { text: string, start: size, end: size, row: size, indent: string }
+
+ns for document {
+  fn import-line(*self, item: *husk/node): ?import-line {
+    if (not (item.op is :import)) or item.attrs.non-empty() return :none
+    let row = item.site.line - 1
+    let from = self.lines.[row]
+    let end = self.line-end(row)
+    if item.end > end return :none
+    let after = self.text.slice(item.end, end)
+    if after.trim-ascii-space().non-empty() return :none
+    let prefix = self.text.slice(from, item.site.from)
+    let visibility = if item.public "pub" else ""
+    if prefix.trim-ascii-space() != visibility return :none
+    let indent = prefix.take-while(fn c. c == ' ' or c == '\t')
+    let start = from + indent.len()
+    :some .{ text = self.text.slice(start, item.end), start, end = item.end, row, indent }
+  }
+
+  fn sort-group(*self, lines: span[import-line], edits: *list[json]) {
+    if lines.len() < 2 return
+    let names: list[string] = []
+    for item in lines { names.append(item.text) }
+    names.sort()
+    let result = string-builder/new()
+    let count: size = 0
+    for name in names {
+      if it-index > 0 and name == names.[it-index - 1] continue
+      // Reuse the gap from this position, including CRLF and indentation.
+      // The last line's terminator, if any, stays outside the replacement.
+      if count > 0 result.write(self.text.slice(lines.[count - 1].end, lines.[count].start))
+      result.write(name)
+      count = count + 1
+    }
+    let first = lines.[0].start
+    let last = lines.[lines.len() - 1].end
+    let newText = result.build()
+    if newText != self.text.slice(first, last) {
+      edits.append(std/json/to-value(.{ range = self.extent(first, last), newText }))
+    }
+  }
+
+  fn organize(*self): span[json] {
+    let group: list[import-line] = []
+    let edits: list[json] = []
+    for def in self.definitions {
+      require self.import-line(def) is :some item else { continue }
+      if group.non-empty() {
+        let prev = group.[group.len - 1]
+        if item.row != prev.row + 1 or item.indent != prev.indent {
+          self.sort-group(group.as-span(), edits.&)
+          group.clear()
+        }
+      }
+      group.append(item)
+    }
+    self.sort-group(group.as-span(), edits.&)
+    edits.as-span()
+  }
+}

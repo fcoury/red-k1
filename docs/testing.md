@@ -62,6 +62,8 @@ env PYTHONPATH=tests python3 -m unittest husk_test husk_lsp_test husk_plugin_tes
 python3 tests/parity/husk.py "$red" --source .cache/reference
 ```
 
+The import regression tests apply the server’s actual edits across function and comment boundaries, blank lines, duplicates, CRLF and files with no final newline. Rust Red `705bf1bd` proposed deleting the intervening function. K1 sorts each contiguous group independently, as requested.
+
 The CLI tests cover exit status, arguments, UTF-8, modules, lockfiles, test attributes, REPL state and recovery from failed input. They exercise a subset of the language and do not require a provider account or a Rust adapter build.
 
 ## Compare plugin runs
