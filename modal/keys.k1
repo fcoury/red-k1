@@ -127,6 +127,7 @@ ns for app {
       "<C-d>" -> self.vertical((w.area.height / 2).max(1) * count),
       "<C-u>" -> self.vertical(0 - (w.area.height / 2).max(1) * count),
       "u" or "U" or "<C-r>" -> { for 0.until(count.min(10000)) { self.undo(key != "u") } },
+      "<C-e>" -> self.toggle-tree(),
       "<C-p>" -> self.begin-picker(:files, ""),
       " " -> { self.pending = "Space"; return },
       "<C-w>" -> { self.pending = "window"; return },
@@ -160,6 +161,7 @@ ns for app {
   }
 
   fn apply-key(*self, key: string) {
+    if self.tree.focus { self.tree-key(key); return }
     self.splash = false
     self.say("")
     if self.mode is {
@@ -173,6 +175,7 @@ ns for app {
   }
 
   fn apply-paste(*self, text: string) {
+    if self.tree.focus return
     self.splash = false
     if self.mode is {
       :command or :search or :picker -> {
@@ -195,6 +198,7 @@ ns for app {
   fn event(*self, e: terminal/event) {
     if e is {
       :key value -> self.key(value),
+      :mouse m -> self.click(m),
       :paste value -> self.paste(value),
       :problem msg -> self.warn(msg),
       :focus focused -> { self.refresh = focused },

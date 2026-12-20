@@ -1,0 +1,70 @@
+ns editor
+
+fn contains(r: rect, x: size, y: size): bool {
+  x >= r.x and y >= r.y and x < r.x + r.width and y < r.y + r.height
+}
+
+ns for app {
+  fn click(*self, m: terminal/mouse) {
+    if m.x >= self.cols or m.y >= self.rows return
+    if m.release { self.drag = false; return }
+    let scroll = m.button & 64 != 0
+    let drag = m.button & 32 != 0
+    let up = m.button & 1 == 0
+    let steps: size = if up -3 else 3
+    if (not scroll) and (m.button & 3 != 0 or (drag and not self.drag)) return
+    if self.mode is :picker {
+      let p = self.chooser.&
+      if scroll { p.move(steps); return }
+      let h = (self.rows * 3 / 4).min(36).max(6)
+      let offset = m.y - (self.rows - h) / 2 - 3
+      if offset >= 0 and offset < h - 4 and p.first + offset < p.hits.len { p.index = p.first + offset }
+      return
+    }
+    if self.mode is :help {
+      if scroll self.info-key(if up "k" else "j")
+      return
+    }
+    if self.mode is :command or self.mode is :search or self.mode is :confirm return
+    if m.x < self.tree.span(self.cols) {
+      if self.mode is :insert { self.finish-insert() }
+      self.tree.focus = true
+      self.normal()
+      if scroll { self.tree.index = (self.tree.index + steps).max(0).min((self.tree.rows.len - 1).max(0)) }
+      else if m.y > 0 and self.tree.top + m.y - 1 < self.tree.rows.len {
+        self.tree.index = self.tree.top + m.y - 1
+        self.tree-key("<Enter>")
+      }
+      return
+    }
+    for id in self.windows() {
+      let window = self.panes.[id].view.&
+      if not contains(window.area, m.x, m.y) continue
+      if drag and self.focus != id return
+      self.tree.focus = false
+      self.splash = false
+      if (self.mode is :insert) and (id != self.focus or drag) self.finish-insert()
+      self.select-window(id)
+      if scroll { self.vertical(steps); return }
+      let layout = measure(self, id)
+      let row = m.y - layout.y
+      if row < 0 or row >= layout.lines.len() return
+      let part = layout.lines.[row]
+      let col = (m.x - window.area.x - layout.gutter).max(0) +
+                (if part.clipped window.left else part.column)
+      let t = self.text()
+      let line = t.line(part.row)
+      let at = t.start(part.row) + unicode/at-column(line, col, self.options.tabstop)
+      if drag {
+        self.mode = :visual
+        window.anchor = self.drag-at
+      } else if self.visual() self.normal()
+      let insert = self.mode is :insert
+      if insert { let _ = self.active().data.commit(window.cursor) }
+      self.moved(at)
+      if insert self.begin(:user)
+      if not drag { self.drag = true; self.drag-at = window.cursor }
+      return
+    }
+  }
+}

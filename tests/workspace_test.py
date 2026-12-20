@@ -1,0 +1,123 @@
+"""Live workspace, picker and source-rendering behaviors."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from terminal_test import Editor, BINARY
+
+
+class WorkspaceTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="red-k1-workspace-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        (self.root / "src").mkdir()
+        (self.root / "src/main.rs").write_text("fn main() {\n    let value = 42;\n}\n")
+        (self.root / "a.txt").write_text("hello\n")
+
+    def start(self, *args):
+        env = {"PATH": os.environ["PATH"]} if shutil.which("rg") else {}
+        e = Editor(self.root, list(args), env)
+        self.addCleanup(e.close)
+        e.wait(lambda: e.frames > 0)
+        return e
+
+    def test_picker_preview_split_and_source_highlight(self):
+        e = self.start("a.txt")
+        e.send("\x10mr")
+        e.sees("Find files")
+        e.sees("fn main()")
+        e.send("\x16")
+        e.sees("NORMAL")
+        e.sees("src/main.rs")
+        self.assertIn("a.txt", e.screen)
+        self.assertIn(b"204;155;194", e.raw)
+        self.assertIn(b"143;178;218", e.raw)
+        e.quit()
+
+    def test_tree_focus_and_mouse(self):
+        e = self.start("a.txt")
+        e.send("\x05")
+        e.sees("▸ src")
+        e.send("glj\r")
+        e.sees("fn main()")
+        self.assertIn("Ctrl-E", e.screen)
+        e.send("\x05q")
+        self.assertNotIn("Ctrl-E", e.screen)
+        e.send("\x1b[<0;11;3M")
+        e.sees("2:6")
+        e.send("\x1b[<32;14;3M\x1b[<0;14;3m")
+        e.sees("VISUAL")
+        e.send("\x1b")
+        e.quit()
+
+    def test_config_and_palette(self):
+        cfg = self.root / "config/red-k1/config.toml"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('theme = "red-light.json"\nwrap = false\ntabstop = 3\n')
+        e = self.start("-c", "tabstop=8")
+        self.assertIn(b"250;248;247", e.raw)
+        cmd = subprocess.run([BINARY, "--print-config", "-c", "tabstop=8"], env=e.env, capture_output=True, check=True)
+        self.assertEqual(json.loads(cmd.stdout)["tabstop"], 8)
+        e.send(" ?wrap\r")
+        e.send(":set wrap?\r")
+        e.sees("wrap=true")
+        e.quit()
+        cfg.write_text("tabstop = 0")
+        cmd = subprocess.run([BINARY, "--check-config"], env=e.env, capture_output=True)
+        self.assertEqual(cmd.returncode, 2)
+        self.assertIn(b"tabstop", cmd.stderr)
+
+    @unittest.skipUnless(shutil.which("rg"), "ripgrep is not available")
+    def test_project_search(self):
+        e = self.start()
+        e.send(" gvalue")
+        e.sees("src/main.rs:2")
+        e.send("\r")
+        e.sees("2:9")
+        e.quit()
+
+    def test_git_inspect_stage_and_unstage(self):
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root, env={
+                "HOME": str(self.root), "PATH": "/usr/bin:/bin",
+            })
+
+        git("init", "-q")
+        git("add", "a.txt", "src/main.rs")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "initial")
+        (self.root / "a.txt").write_text("new text\n")
+        e = self.start("a.txt")
+        e.send(" G")
+        e.sees("Git changes")
+        e.send("a.txt\x04")
+        e.sees("+new text")
+        e.send("\x1b")
+        e.send(":GitStage\r")
+        e.sees("Staged a.txt")
+        self.assertEqual(git("diff", "--cached", "--name-only").strip(), b"a.txt")
+        e.send(":GitUnstage\r")
+        e.sees("Unstaged")
+        self.assertFalse(git("diff", "--cached", "--name-only"))
+        e.quit()
+
+    def test_search_and_confirmed_substitute(self):
+        e = self.start("src/main.rs")
+        e.send("/val.e\r")
+        e.sees("2:9")
+        e.send(":%s/([0-9]+)/n$1/gc\r")
+        e.sees("y / n / a / q / l")
+        e.send("y")
+        e.sees("value = n42")
+        e.send("u")
+        e.sees("value = 42")
+        e.quit()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
