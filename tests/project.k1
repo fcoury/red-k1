@@ -28,6 +28,8 @@
     assert(a.active().data.id == b.data.id)
     let c = a.install("", "other", :none)
     a.command("buffers")
+    assert(a.msg.contains-string("[+]"))
+    a.begin-picker(:buffers, "")
     assert(a.mode is :picker)
     a.key("<Enter>")
     assert(a.active().data.id == b.data.id)
@@ -52,5 +54,56 @@
       assert-equals(a.buffers.len, 1)
       mem/current-arena().pop-to-mark(mark)
     }
+  }
+}
+
+#if k1/test ns test-project {
+  fn(test-runtime) buffer-commands-and-ambiguous-names() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let first = a.install("src/main.rs", "one\n", :none)
+    let second = a.install("tests/main.rs", "two\n", :none)
+    a.command("b main.rs")
+    assert(a.error)
+    assert-equals(a.active().data.id, second.data.id)
+    a.command("b src/")
+    assert-equals(a.active().data.id, first.data.id)
+    a.command("b#")
+    assert-equals(a.active().data.id, second.data.id)
+    a.command("b missing")
+    assert(a.error)
+    assert-equals(a.buffers.len, 2)
+    a.command("nowrap")
+    assert(not a.options.wrap)
+    a.command("wrap")
+    assert(a.options.wrap)
+    a.command("ft python")
+    assert-equals(a.active().syntax.lang, "python")
+    a.command("syntax auto")
+    assert-equals(a.active().syntax.lang, "rust")
+  }
+
+  fn(test-runtime) ranged-commands() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("a", "one\ntwo\nthree\n", :none)
+    let c = a.install("b", "one\ntwo\n", :none)
+    a.command("1bufdo %s/one/1/g")
+    assert(b.data.text.matches("1\ntwo\nthree\n"))
+    assert(c.data.text.matches("one\ntwo\n"))
+    a.command("2,3j")
+    assert(b.data.text.matches("1\ntwo three\n"))
+    a.command("bufdo %s/two/o/gc")
+    assert(a.error)
+    assert(a.mode is :normal)
+    a.command("bufdo q!")
+    assert(a.error)
+    assert(not a.quit)
+    a.command("bufdo !echo nope")
+    assert(a.error)
+    assert-equals(a.shell.proc.pid, 0)
+    a.command("bufdo bd!")
+    assert-equals(a.buffers.len, 1)
+    assert(a.active().file.path.is-empty())
   }
 }

@@ -60,13 +60,7 @@ ns for app {
     let contents = b.data.text.contents()
     let stamp = disk/write(path, b.file, b.data.saved, contents, force).try
     if path != b.file.path {
-      b.generation = b.generation + 1
-      b.language.close()
-      owned/set(b.file.path.&, path)
-      b.syntax.destroy()
-      b.syntax = syntax/state/create(filetype/detect(path))
-      b.indentation = indentation-for(self.config, self.options, b.syntax.lang)
-      self.attach-language(b, false)
+      self.rebind(b, path)
     }
     b.file.info = stamp
     b.file.present = true
@@ -152,7 +146,7 @@ ns for app {
   }
 
   fn poll-file(*self, b: *item): bool {
-    if b.file.path.is-empty() or b.readonly return false
+    if b.file.path.is-empty() or b.readonly or (b.conflict and not b.file.present) return false
     let info = disk/stamp.0
     let rc = disk/os/stat(b.file.path.to-c(), info.&)
     if rc < 0 {

@@ -1,0 +1,141 @@
+// The order matters when several command names share the same initials.
+// Keep the minimum accepted prefix in sync with Red's command_palette.rs.
+ns ex
+
+type command = { name: string, minimum: size }
+let COMMANDS: span[command] = [
+  .{ name = "\$", minimum = 1 },
+  .{ name = "quit", minimum = 1 },
+  .{ name = "write", minimum = 1 },
+  .{ name = "wall", minimum = 2 },
+  .{ name = "qall", minimum = 2 },
+  .{ name = "quitall", minimum = 5 },
+  .{ name = "wqall", minimum = 3 },
+  .{ name = "xit", minimum = 1 },
+  .{ name = "xall", minimum = 2 },
+  .{ name = "diffdisk", minimum = 8 },
+  .{ name = "buffer-next", minimum = 11 },
+  .{ name = "bnext", minimum = 2 },
+  .{ name = "buffer-prev", minimum = 11 },
+  .{ name = "bprevious", minimum = 2 },
+  .{ name = "buffer", minimum = 1 },
+  .{ name = "b", minimum = 1 },
+  .{ name = "b#", minimum = 2 },
+  .{ name = "bd", minimum = 2 },
+  .{ name = "bdelete", minimum = 2 },
+  .{ name = "bufdo", minimum = 4 },
+  .{ name = "buffer-delete", minimum = 13 },
+  .{ name = "edit", minimum = 1 },
+  .{ name = "exit", minimum = 3 },
+  .{ name = "enew", minimum = 3 },
+  .{ name = "new", minimum = 3 },
+  .{ name = "vnew", minimum = 3 },
+  .{ name = "saveas", minimum = 3 },
+  .{ name = "file", minimum = 1 },
+  .{ name = "ls", minimum = 2 },
+  .{ name = "buffers", minimum = 7 },
+  .{ name = "files", minimum = 5 },
+  .{ name = "split", minimum = 2 },
+  .{ name = "sp", minimum = 2 },
+  .{ name = "vsplit", minimum = 2 },
+  .{ name = "vs", minimum = 2 },
+  .{ name = "close", minimum = 3 },
+  .{ name = "only", minimum = 2 },
+  .{ name = "panel-layout-reset", minimum = 18 },
+  .{ name = "noh", minimum = 3 },
+  .{ name = "nohlsearch", minimum = 3 },
+  .{ name = "set", minimum = 2 },
+  .{ name = "wrap", minimum = 4 },
+  .{ name = "nowrap", minimum = 6 },
+  .{ name = "markdown-tables", minimum = 15 },
+  .{ name = "markdown-conceal", minimum = 16 },
+  .{ name = "markdown-extended-marks", minimum = 23 },
+  .{ name = "MarkdownOutline", minimum = 15 },
+  .{ name = "yank-code-block", minimum = 15 },
+  .{ name = "markdown-mermaid", minimum = 16 },
+  .{ name = "markdown-frontmatter", minimum = 20 },
+  .{ name = "markdown-math", minimum = 13 },
+  .{ name = "syntax", minimum = 2 },
+  .{ name = "syn", minimum = 3 },
+  .{ name = "ft", minimum = 2 },
+  .{ name = "languages", minimum = 9 },
+  .{ name = "explore", minimum = 7 },
+  .{ name = "plugins", minimum = 7 },
+  .{ name = "statusline", minimum = 10 },
+  .{ name = "config-diagnostics", minimum = 18 },
+  .{ name = "plugin-status", minimum = 13 },
+  .{ name = "messages", minimum = 3 },
+  .{ name = "jobs", minimum = 2 }
+]
+
+fn initials(name: string, input: string): bool {
+  let n: size = 0
+  for part in name.split("-") {
+    if n >= input.len() or part.[0] != input.[n] return false
+    n = n + 1
+  }
+  n == input.len()
+}
+
+// An unknown name can still be a plugin command. Never execute a partial
+// chain from a typo such as "wquit" because the first half could save a file.
+fn resolve(input: string): ?string {
+  for spec in COMMANDS {
+    if input == spec.name return :some spec.name
+  }
+  for spec in COMMANDS {
+    if initials(spec.name, input) return :some spec.name
+  }
+  if input == "wq" return :some "wq"
+  let found: ?string = :none
+  for spec in COMMANDS {
+    if input.len() < spec.minimum or not spec.name.starts-with(input) continue
+    if found.is-some() return :none
+    found = :some spec.name
+  }
+  found
+}
+
+fn(test-runtime) reference-command-prefixes() {
+  // Red's parse_commands over every prefix, initialism and invalid suffix.
+  let source = std/files/read-to-string("${k1/module-dir()}/tests/colon.json").!
+  let fixture = std/json/parse[std/json/json](source).!
+  require fixture is :object entries else { crash("Expected command cases") }
+  assert-equals(entries.len(), 390)
+  for entry in entries {
+    let actual = resolve(entry.key) ? ""
+    assert-equals(actual, value/str(entry.value, ""))
+  }
+}
+
+fn address-prefix(input: string): string {
+  input.take-while(fn c. (c >= '0' and c <= '9') or c == '.' or c.as-u8() == 36 or
+                     c == ',' or c == '%' or c == '\'' or c == '<' or c == '>')
+}
+
+type invocation = { range: string, name: string, force: bool, args: string }
+
+fn parse(input: string): invocation {
+  let range = address-prefix(input)
+  let body = input.drop(range.len()).trim-ascii-space()
+  if body.is-empty() { body = range; range = "" }
+  let token = body.take-while(fn c. not c.is-ascii-space())
+  let force = token.ends-with("!")
+  let name = if force token.drop-right(1) else token
+  // :j is the join shortcut. It precedes the generic initialism for :jobs.
+  if name != "j" { name = resolve(name) ? name }
+  .{ range, name, force, args = body.drop(token.len()).trim-ascii-space() }
+}
+
+fn safe-in-bufdo(call: invocation): bool {
+  if call.name is {
+    "write" or "edit" -> call.args.is-empty(),
+    "nohlsearch" or "noh" or "join" or "j" or "wrap" or "nowrap" or
+    "syntax" or "syn" or "ft" or "bdelete" or "buffer-delete" or "bd" or "\$" -> true,
+    "set" -> if call.args is {
+      "relativenumber" or "rnu" or "norelativenumber" or "nornu" -> true,
+      _ -> false
+    },
+    _ -> terminal/number(call.name, -1) >= 0
+  }
+}

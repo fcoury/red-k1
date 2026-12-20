@@ -1,0 +1,147 @@
+ns editor
+
+ns for app {
+  fn list-buffers(*self) {
+    let out = string-builder/new()
+    for b in self.buffers {
+      if it-index > 0 out.write("  |  ")
+      let id = b.data.id
+      let mark = if id == self.view().buffer-id "%a" else if id == self.view().alternate " #" else "  "
+      let name = display-name(self.root, b.file.path)
+      out.write("$id $mark ${value/quote(name)}")
+      if b.data.dirty out.write(" [+]")
+    }
+    self.say(out.build())
+  }
+
+  fn show-buffer(*self, name: string) {
+    if name.is-empty() { self.list-buffers(); return }
+    if name == "#" { self.alternate(); return }
+    let number = terminal/number(name, -1)
+    if number >= 0 {
+      if self.lookup(number) is :some b { self.switch-to(b); return }
+    } else {
+      // A basename beats a substring match, even if the substring came first.
+      for exact in [true, false]: span[bool] {
+        let candidate: ?*item = :none
+        for b in self.buffers {
+          let label = display-name(self.root, b.file.path)
+          let matches = if exact label == name or disk/basename(b.file.path) == name
+                        else label.contains-string(name)
+          if not matches continue
+          if candidate.is-some() {
+            self.warn("Multiple buffers match ${value/quote(name)}; use the buffer number")
+            return
+          }
+          candidate = :some b
+        }
+        if candidate is :some b { self.switch-to(b); return }
+      }
+    }
+    self.warn("No buffer matching ${value/quote(name)}")
+  }
+
+  fn name-buffer(*self, name: string) {
+    let b = self.active()
+    if name.is-empty() { self.say(display-name(self.root, b.file.path)); return }
+    let path = if disk/canonical(name) is {
+      :ok p -> p,
+      :err reason -> { self.warn(reason); return }
+    }
+    if path == b.file.path return
+    if self.existing(path) is :some other and other.data.id != b.data.id {
+      self.warn("A buffer already exists for ${value/quote(path)}")
+      return
+    }
+    // :file changes logical identity without loading or writing the destination.
+    // A subsequent save must still protect an unrelated existing file.
+    b.file.present = false
+    b.conflict = disk/os/kind(path.to-c()) != -2
+    b.missing = false
+    self.rebind(b, path)
+    self.say(display-name(self.root, path))
+  }
+
+  fn rebind(*self, b: *item, path: string) {
+    // A checkpoint for the previous name is stale even when no text changed.
+    b.record.revision = -1
+    b.generation = b.generation + 1
+    b.language.close()
+    owned/set(b.file.path.&, path)
+    b.syntax.destroy()
+    b.syntax = syntax/state/create(filetype/detect(path))
+    b.indentation = indentation-for(self.config, self.options, b.syntax.lang)
+    self.attach-language(b, false)
+  }
+}
+
+ns for app {
+  fn buffer-do(*self, range: string, args: string) {
+    if args.is-empty() { self.warn("usage: bufdo {command}"); return }
+    let start: size = 1
+    let stop = self.next-id
+    if range.non-empty() and range != "%" {
+      let pair = range.split-once(",")
+      start = terminal/number(pair.before, -1)
+      stop = terminal/number(pair.after ? pair.before, -1)
+      if start < 1 or stop < start { self.warn("Invalid buffer range"); return }
+    }
+    // Capture identities first. :bd can remove an entry or create a new empty buffer.
+    let targets: list[size] = []
+    for b in self.buffers {
+      if b.data.id >= start and b.data.id <= stop targets.append(b.data.id)
+    }
+    if targets.len == 0 { self.warn("No buffers in range"); return }
+    for id in targets {
+      require self.lookup(id) is :some b else {
+        self.warn("bufdo stopped because the buffer list changed")
+        return
+      }
+      self.switch-to(b)
+      self.say("")
+      self.execute-command(args, true)
+      if self.error return
+    }
+  }
+
+  fn join-lines(*self, call: ex/invocation) {
+    if call.range.is-empty() {
+      let count = if call.args.is-empty() 2 else terminal/number(call.args, -1)
+      if count < 0 or count > 65535 {
+        self.warn("join count must be a positive integer")
+        return
+      }
+      self.join(count.max(2), call.force)
+      return
+    }
+    if call.args.non-empty() { self.warn("join count cannot be combined with a range"); return }
+    let t = self.text()
+    let first: size = 0
+    let last = t.rows() - 1
+    if call.range != "%" {
+      let pair = call.range.split-once(",")
+      first = self.address(pair.before)
+      last = self.address(pair.after ? pair.before)
+    }
+    if first < 0 or last < first or last >= t.rows() {
+      self.warn("Invalid join range")
+      return
+    }
+    self.moved(t.start(first))
+    if last > first self.join(last - first + 1, call.force)
+  }
+
+  fn set-syntax(*self, name: string) {
+    let b = self.active()
+    if name.is-empty() { self.say(b.syntax.lang); return }
+    let key = name.to-ascii-lower()
+    let lang = if (key == "off") "text" else if (key == "auto") filetype/detect(b.file.path) else ""
+    // Hold a static language ID, never a slice of the command prompt.
+    for id in syntax/LANGUAGES { if key == id { lang = id } }
+    if key == "k1" { lang = "k1" }
+    if lang.is-empty() { self.warn("Unknown syntax: $name"); return }
+    b.syntax.destroy()
+    b.syntax = syntax/state/create(lang)
+    self.say(lang)
+  }
+}

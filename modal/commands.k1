@@ -24,16 +24,22 @@ ns for app {
   fn write-command(*self, cmd: string, path: string, force: bool) {
     if cmd == "wqa" or cmd == "wqall" or cmd == "wa" or cmd == "wall" or cmd == "xa" {
       if path.non-empty() { self.warn("Write all does not take a path"); return }
+      let failure: ?string = :none
+      let written: size = 0
       for b in self.buffers {
-        if b.data.dirty {
-          if self.save(b, "", force) is :err reason { self.warn(reason); return }
+        if not b.data.dirty continue
+        if self.save(b, "", force) is {
+          :ok -> { written = written + 1 },
+          :err reason -> { if failure.is-none() { failure = :some reason.copied() } }
         }
       }
+      if failure is :some reason { self.warn("Wrote $written. $reason"); return }
+      self.say("Wrote $written buffers")
       if cmd != "wa" and cmd != "wall" self.quit-all(false)
       return
     }
     let b = self.active()
-    if cmd != "x" or b.data.dirty or path.non-empty() {
+    if cmd != "x" or b.data.dirty {
       if path.is-empty() and self.schedule-save(cmd == "wq" or cmd == "x", force) return
       if self.save(b, path, force) is :err reason { self.warn(reason); return }
     }
@@ -41,16 +47,33 @@ ns for app {
   }
 
   fn command(*self, raw: string) {
-    let input = raw.trim-ascii-space()
-    if self.substitute(input) return
-    if self.shell-command(input) return
-    let token = input.take-while(fn c. not c.is-ascii-space())
-    let force = token.ends-with("!")
-    let cmd = if force token.drop-right(1) else token
-    let arg = input.drop(token.len()).trim-ascii-space()
+    self.execute-command(raw.trim-ascii-space(), false)
+  }
+
+  fn execute-command(*self, input: string, batch: bool) {
+    if self.substitute(input, batch) return
+    if (not batch) and self.shell-command(input) return
+    let call = ex/parse(input)
+    let cmd = call.name
+    let arg = call.args
+    let force = call.force
+    if batch and not ex/safe-in-bufdo(call) {
+      self.warn("bufdo does not support this command")
+      return
+    }
+    if cmd == "bufdo" { self.buffer-do(call.range, arg); return }
+    if cmd == "j" or cmd == "join" { self.join-lines(call); return }
+    if call.range.non-empty() { self.warn("Command does not support a line range"); return }
     if cmd is {
       "" -> {},
-      "w" or "write" or "saveas" or "wq" or "wqa" or "wqall" or "wa" or "wall" or "x" or "xa" ->
+      "\$" -> self.moved(self.text().start(self.text().rows() - 1)),
+      "xit" or "exit" -> self.write-command("x", arg, force),
+      "xall" -> self.write-command("xa", arg, force),
+      "saveas" -> {
+        if arg.is-empty() self.warn("usage: saveas <file>")
+        else self.write-command("saveas", arg, force)
+      },
+      "w" or "write" or "wq" or "wqa" or "wqall" or "wa" or "wall" or "x" or "xa" ->
         self.write-command(cmd, arg, force),
       "q" or "quit" or "close" -> self.close-view(force),
       "qa" or "qall" or "quitall" -> self.quit-all(force),
@@ -63,8 +86,13 @@ ns for app {
           if arg.non-empty() self.open-path(arg) else { let _ = self.install("", "\n", :none) }
         }
       },
-      "enew" -> { let _ = self.install("", "\n", :none) },
-      "bd" or "bdelete" or "bwipeout" -> self.delete-buffer(force),
+      "enew" -> {
+        if arg.non-empty() self.warn("usage: enew")
+        else if self.active().file.path.non-empty() or self.active().data.dirty or self.text().len() > 0 {
+          let _ = self.install("", "", :none)
+        }
+      },
+      "bd" or "bdelete" or "buffer-delete" or "bwipeout" -> self.delete-buffer(force),
       "NeoTree" or "tree" -> self.toggle-tree(),
       "set" -> self.set-option(arg),
       "ThemeBrowser" -> self.bundled-plugin("theme_browser", cmd),
@@ -73,11 +101,17 @@ ns for app {
         if arg.is-empty() self.begin-picker(:themes, "")
         else self.set-theme(arg)
       },
-      "find" or "files" or "FilePicker" -> self.begin-picker(:files, arg),
+      "find" or "FilePicker" -> self.begin-picker(:files, arg),
       "BufferPicker" -> self.bundled-plugin("buffer_picker", cmd),
-      "buffers" or "ls" -> self.begin-picker(:buffers, arg),
+      "buffers" or "ls" or "files" -> {
+        if arg.non-empty() self.warn("usage: $cmd") else self.list-buffers()
+      },
+      "file" -> self.name-buffer(arg),
+      "wrap" or "nowrap" -> { self.options.wrap = cmd == "wrap" },
+      "syntax" or "syn" or "ft" -> self.set-syntax(arg),
+      "keys" or "keyboard-shortcuts" -> self.show-info("Keys", SHORTCUTS),
       "grep" or "ProjectSearch" -> self.begin-picker(:grep, arg),
-      "commands" -> self.begin-picker(:commands, arg),
+      "commands" or "command-palette" -> self.begin-picker(:commands, arg),
       "e" or "edit" -> {
         if arg.non-empty() self.open-path(arg)
         else if self.active().file.path.non-empty() {
@@ -104,13 +138,10 @@ ns for app {
           }
         }
       },
-      "bn" or "bnext" -> self.switch-relative(1),
-      "bp" or "bprev" or "bprevious" -> self.switch-relative(-1),
-      "b" or "buffer" -> {
-        if arg == "#" self.alternate()
-        else if self.lookup(terminal/number(arg, -1)) is :some b self.switch-to(b)
-        else if arg.non-empty() self.open-path(arg)
-      },
+      "buffer-next" or "bn" or "bnext" -> self.switch-relative(1),
+      "buffer-prev" or "bp" or "bprev" or "bprevious" -> self.switch-relative(-1),
+      "b" or "buffer" -> self.show-buffer(arg),
+      "b#" -> self.alternate(),
       "u" or "undo" -> self.undo(false),
       "redo" -> self.undo(true),
       "undoprev" or "undonext" -> {
@@ -129,6 +160,7 @@ ns for app {
       "noh" or "nohlsearch" -> { self.search.hidden = true },
       "version" -> self.say("red-k1 0.1.0"),
       "help" or "h" -> self.show-info("Keys", SHORTCUTS),
+      "jobs" -> self.show-info("Jobs", if self.shell.proc.pid > 0 self.shell.command else self.shell.result),
       "messages" -> self.show-info("Command output", self.shell.result),
       "Copilot" -> self.copilot-command(arg),
       "copy" -> {

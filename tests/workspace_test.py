@@ -25,6 +25,45 @@ class WorkspaceTest(unittest.TestCase):
         e.wait(lambda: e.frames > 0)
         return e
 
+    def test_file_rename_does_not_replace_disk(self):
+        target = self.root / "existing.txt"
+        target.write_text("other\n")
+        e = self.start("a.txt")
+        e.send(":file existing.txt\r")
+        e.send(":w\r")
+        e.sees("changed")
+        self.assertEqual(target.read_text(), "other\n")
+        e.send(":file new name.txt\r")
+        e.send(":w\r")
+        self.assertEqual((self.root / "new name.txt").read_text(), "hello\n")
+        self.assertEqual((self.root / "a.txt").read_text(), "hello\n")
+        e.quit()
+
+    def test_write_all_keeps_going_after_an_unnamed_buffer(self):
+        e = self.start("a.txt")
+        e.send(":enew\riunsaved")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        e.send(":edit src/main.rs\riX")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        e.send(":wa\r")
+        e.sees("No file name")
+        self.assertTrue((self.root / "src/main.rs").read_text().startswith("Xfn"))
+        e.quit()
+
+    def test_ex_aliases_and_buffer_do(self):
+        e = self.start("a.txt", "src/main.rs")
+        e.send(":bufdo %s/^/test /g\r")
+        e.send(":wa\r")
+        self.assertEqual((self.root / "a.txt").read_text(), "test hello\n")
+        self.assertTrue((self.root / "src/main.rs").read_text().startswith("test fn"))
+        e.send(":b a.txt\r")
+        e.sees("test hello")
+        e.send(":b#\r")
+        e.sees("test fn")
+        e.quit(":exi\r")
+
     def test_picker_preview_split_and_source_highlight(self):
         e = self.start("a.txt")
         e.send("\x10mr")
