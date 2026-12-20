@@ -1,0 +1,114 @@
+// A macro register's ordinary text is also its portable key notation.
+// Validate the entire assignment before replacing the previous value.
+ns editor
+
+fn macro-token(token: string): result[string, string] {
+  if token is {
+    "lt" -> :ok "<",
+    "CR" or "Enter" -> :ok "<Enter>",
+    "Esc" or "BS" or "Delete" or "Tab" or "S-Tab" or "Up" or "Down" or
+    "Left" or "Right" or "Home" or "End" or "PageUp" or "PageDown" -> :ok "<$token>",
+    _ -> {
+      if token.starts-with("A-") or token.starts-with("C-") {
+        let name = token.drop(2)
+        if name.is-empty() return :err "macro modifier is missing a key"
+        if std/utf8/count-code-points(name) != 1 return :err "macro modifier must contain exactly one key"
+        return :ok "<$token>"
+      }
+      :err "unsupported macro key notation <$token>"
+    }
+  }
+}
+
+fn parse-macro(text: string): result[span[stroke], string] {
+  let keys: list[stroke] = []
+  let i: size = 0
+  while i < text.len() {
+    if keys.len >= 65536 return :err "Macro recording limit reached"
+    let key = ""
+    if text.[i] == '<' {
+      require text.drop(i).index-of-string(">") is :some n else {
+        return :err "macro notation has an unterminated key"
+      }
+      key = macro-token(text.slice(i + 1, i + n)).try
+      i = i + n + 1
+    } else {
+      let next = unicode/decode(text, i).end
+      key = text.slice(i, next)
+      i = next
+    }
+    keys.append(.{ value = key, paste = false })
+  }
+  :ok keys.as-span()
+}
+
+ns for app {
+  fn assign-register(*self, arg: string) {
+    let input = arg.split-once(" ")
+    require input.after is :some keys else { self.warn("usage: register <name> <key-notation>"); return }
+    let id = register-id(input.before)
+    if id < 1 or id > 36 { self.warn("macro register must be a letter or digit"); return }
+    if parse-macro(keys) is :err problem { self.warn(problem); return }
+    self.set-register(id, keys, false, false)
+  }
+
+  fn list-registers(*self) {
+    let out = string-builder/new()
+    let names = "\"+-0123456789abcdefghijklmnopqrstuvwxyz"
+    for i in 0.until(names.len()) {
+      let key = names.slice(i, i + 1)
+      let r = self.vim.registers.[register-id(key)]
+      if r.value.is-empty() continue
+      if out.peek().non-empty() out.write("  ")
+      out.write("$key: ")
+      for ch in r.value {
+        out.write-char(if ch == '\n' or ch == '\r' or ch == '\t' { ' ' } else ch)
+        if out.peek().len() >= 65536 break
+      }
+      if out.peek().len() >= 65536 break
+    }
+    if out.peek().is-empty() self.say("no registers") else self.say(out.build())
+  }
+
+  fn undo-tree(*self) {
+    let doc = self.active().data.&
+    self.begin-picker(:inspect, "")
+    let p = self.chooser.&
+    p.title = "Undo tree"
+    p.history-key = "picker:Undo tree"
+    // K1's sentinel is the unedited document. Red numbers only the
+    // transactions and indents all non-root branches by one level.
+    for i in 1.until(doc.nodes.len) {
+      let node = doc.nodes.[i].&
+      let prefix = if node.parent == 0 { "" } else { "  " }
+      let marker = if i == doc.current { "*" } else { " " }
+      let origin = if node.origin is {
+        :user or :disk or :restore -> "User",
+        :plugin -> "Plugin", :lsp -> "Lsp", :copilot or :agent -> "Agent",
+        :formatter -> "Formatter"
+      }
+      p.add(.0 | .{ title = "$prefix$marker ${node.label} $origin" })
+    }
+    p.rank("", true)
+  }
+}
+
+fn(test-runtime) assigned-register-keys() {
+  let a = new()
+  defer destroy(a)
+  let b = a.install("", "seed\n", :none)
+  a.command("register A iλ<lt>ok<CR>雪<Esc>")
+  a.command("register a <C-too-long>")
+  assert(a.error)
+  assert-equals(a.vim.registers.[1].value, "iλ<lt>ok<CR>雪<Esc>")
+  for k in ["@", "a"]: span[string] { a.key(k) }
+  assert(b.data.text.matches("λ<ok\n雪seed\n"))
+  a.command("undotree")
+  assert-equals(a.chooser.current().!.title, "* vim edit User")
+  a.key("<Esc>")
+  a.key("u")
+  assert(b.data.text.matches("seed\n"))
+  assert(parse-macro("i<broken") is :err _)
+  assert(parse-macro("<C->") is :err _)
+  assert(parse-macro("<NotAKey>") is :err _)
+}
