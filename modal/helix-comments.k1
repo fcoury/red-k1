@@ -1,0 +1,126 @@
+ns editor
+use doc/directed
+
+type comment-block = { range: directed, start: size, end: size, left: size, right: size }
+
+fn inspect-comment(t: *doc/text, r: directed, pair: delimiters): comment-block {
+  let start = r.lo()
+  let stop = r.hi()
+  while start < stop and hx-space(code-at(t, start)) { start = next-scalar(t, start) }
+  while start < stop and hx-space(code-at(t, scalar-before(t, stop))) { stop = scalar-before(t, stop) }
+  let body = t.slice(start, stop)
+  let left: size = 0
+  let right: size = 0
+  if body.starts-with(pair.open) and body.ends-with(pair.close) and body.len() >= pair.open.len() + pair.close.len() {
+    left = pair.open.len()
+    right = pair.close.len()
+    if pair.open == "/*" and (body.starts-with("/**") or body.starts-with("/*!")) and body.len() >= 5 {
+      left = 3
+    }
+  }
+  .{ range = r, start, end = stop, left, right }
+}
+
+fn all-commented(items: span[comment-block]): bool {
+  let found = false
+  for b in items {
+    if b.start == b.end continue
+    if b.left == 0 return false
+    found = true
+  }
+  found
+}
+
+ns for app {
+  fn hx-comment-lines(*self, rows: span[size], marker: string) {
+    let t = self.text()
+    let plan = hx-plan.0 | .{ primary = self.hx-set().primary }
+    let column = t.len()
+    let remove = true
+    let margin: size = 1
+    for row in rows {
+      let pos = first-text(t, row)
+      if pos == t.end(row) continue
+      column = column.min(pos - t.start(row))
+      let text = t.slice(pos, t.end(row))
+      if not text.starts-with(marker) { remove = false }
+      if text.len() <= marker.len() or text.[marker.len()] != ' ' { margin = 0 }
+    }
+    for row in rows {
+      let pos = first-text(t, row)
+      if pos == t.end(row) continue
+      if remove plan.add(pos, pos + marker.len() + margin, "")
+      else {
+        let start = t.start(row) + column
+        plan.add(start, start, marker.concat(" "))
+      }
+    }
+    self.hx-apply(plan.&, :normal)
+  }
+
+  fn hx-blocks(*self, blocks: span[comment-block], pair: delimiters, select: bool) {
+    let t = self.text()
+    let remove = all-commented(blocks)
+    let plan = hx-plan.0 | .{ primary = self.hx-set().primary }
+    let shift: size = 0
+    for b in blocks {
+      let r = b.range
+      let range = hx-bounds(r, r.lo() + shift, r.hi() + shift)
+      if b.start < b.end {
+        if remove and b.left > 0 {
+          let after = b.start + b.left
+          let before = b.end - b.right
+          if after < before and t.byte-at(after) == 32 { after = after + 1 }
+          if before > after and t.byte-at(before - 1) == 32 { before = before - 1 }
+          plan.add(b.start, after, "")
+          plan.add(before, b.end, "")
+        } else if (not remove) and b.left == 0 {
+          plan.add(b.start, b.start, pair.open.concat(" "))
+          plan.add(b.end, b.end, " ".concat(pair.close))
+          shift = shift + pair.open.len() + pair.close.len() + 2
+          range = hx-bounds(r, range.lo(), b.end + shift)
+        }
+      }
+      if select and not remove plan.ranges.append(range)
+    }
+    if plan.ranges.len > 0 { plan.primary = plan.primary.min(plan.ranges.len - 1) }
+    self.hx-apply(plan.&, :normal)
+  }
+
+  fn hx-comments(*self, mode: string) {
+    let t = self.text()
+    let s = self.hx-set()
+    let lang = self.active().syntax.lang
+    let token = filetype/comment(lang)
+    let rows = hx-selected-lines(t, s)
+    let html = lang == "html" or lang == "markdown" or lang == "xml"
+    let supports-block = token == "//" or html or lang == "css"
+    if (token.non-empty() and not supports-block) or (mode == "line" and not html) {
+      self.hx-comment-lines(rows, if token.is-empty() "#" else token)
+      return
+    }
+    let pair: delimiters = if html .{ open = "<!--", close = "-->" } else .{ open = "/*", close = "*/" }
+    let selected: list[comment-block] = []
+    for r in s.ranges { selected.append(inspect-comment(t, r, pair)) }
+    if mode == "block" {
+      self.hx-blocks(selected.as-span(), pair, true)
+      return
+    }
+    let lines: list[comment-block] = []
+    for row in rows {
+      let start = t.start(row)
+      let stop = t.after(row)
+      lines.append(inspect-comment(t, .{ anchor = start, head = stop }, pair))
+    }
+    if mode == "line" and html {
+      let at = t.after(rows.[rows.len() - 1])
+      if at > 0 and t.byte-at(at - 1) == 10 {
+        lines.append(inspect-comment(t, point(t, at), pair))
+      }
+      self.hx-blocks(lines.as-span(), pair, true)
+    } else if all-commented(lines.as-span()) self.hx-blocks(lines.as-span(), pair, false)
+    else if all-commented(selected.as-span()) self.hx-blocks(selected.as-span(), pair, false)
+    else if html self.hx-blocks(lines.as-span(), pair, false)
+    else self.hx-comment-lines(rows, if token.is-empty() "#" else token)
+  }
+}

@@ -1,0 +1,90 @@
+ns editor
+use doc/directed
+
+fn hx-word-char(t: *doc/text, pos: size): bool {
+  hx-category(code-at(t, pos), false) == 2
+}
+
+fn hx-label-word(t: *doc/text, pos: *size, boundary: size, forward: bool): ?directed {
+  while (forward and pos.* < boundary) or ((not forward) and pos.* > boundary) {
+    let index = if forward pos.* else prev-byte(t, pos.*)
+    if not hx-word-char(t, index) {
+      pos.* = if forward next-byte(t, index) else index
+      continue
+    }
+    let r = hx-word-object(t, point(t, index), false, false)
+    pos.* = if forward r.hi() else r.lo()
+    if next-byte(t, r.lo()) < r.hi() return :some(if forward r else r.flip())
+  }
+  :none
+}
+
+ns for app {
+  fn hx-labels(*self) {
+    let h = self.hx.&
+    h.labels.clear()
+    h.group = -1
+    let t = self.text()
+    let cursor = self.view().cursor
+    let start = t.start(t.row(self.hx-viewport()))
+    let end = t.after(t.row(self.hx-row-start(self.hx-viewport(), self.hx-height())))
+    let forward = cursor
+    let back = cursor
+    if hx-word-char(t, cursor) {
+      let current = hx-word-object(t, point(t, cursor), false, false)
+      forward = current.hi()
+      back = current.lo()
+    }
+    // Interleave the visible words on either side of the cursor.
+    while h.labels.len < 676 {
+      let before = h.labels.len
+      if hx-label-word(t, forward.&, end, true) is :some r h.labels.append-in(heap, r)
+      if h.labels.len < 676 and hx-label-word(t, back.&, start, false) is :some r h.labels.append-in(heap, r)
+      if h.labels.len == before break
+    }
+    h.selection-id = self.active().data.id
+    h.selection-revision = self.active().data.revision
+  }
+
+  fn hx-label-input(*self, key: string) {
+    let h = self.hx.&
+    if key.len() != 1 or key.[0] < 'a' or key.[0] > 'z' or
+       h.selection-id != self.active().data.id or h.selection-revision != self.active().data.revision {
+      h.labels.clear()
+      return
+    }
+    let digit = key.[0].as-u8().as-size() - 97
+    if h.group < 0 {
+      if digit * 26 < h.labels.len { h.group = digit } else h.labels.clear()
+      return
+    }
+    let i = 26 * h.group + digit
+    defer h.labels.clear()
+    if i >= h.labels.len return
+    let r = h.labels.[i]
+    let s = self.hx-set()
+    self.hx-save-jump(s)
+    let anchor = if r.reversed() s.active().hi().max(r.anchor) else s.active().lo().min(r.anchor)
+    let next: directed = if (self.mode is :visual) .{ anchor, head = r.head }
+                         else .{ anchor = r.lo(), head = r.hi() }
+    s.set([next], 0)
+    self.hx-cursor()
+  }
+}
+
+fn draw-labels(a: *app, f: *screen/frame, part: segment, x: size, y: size, left: size, width: size) {
+  let h = a.hx.&
+  if h.labels.len == 0 return
+  let t = a.text()
+  let alphabet = "abcdefghijklmnopqrstuvwxyz"
+  for r in h.labels {
+    if r.lo() < part.start or r.lo() >= part.end continue
+    let group = it-index / 26
+    if h.group >= 0 and h.group != group continue
+    let col = hx-column(t, r.lo(), a.indent-options().tabstop) - left
+    if col < 0 or col + 2 > width continue
+    let tail = it-index % 26
+    f.put(x + col, y, alphabet.slice(group, group + 1), 1, :ink, :amber, true)
+    f.put(x + col + 1, y, alphabet.slice(tail, tail + 1), 1, :ink, :amber, true)
+  }
+}

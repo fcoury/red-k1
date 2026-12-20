@@ -1,0 +1,124 @@
+ns editor
+
+type slot = { name: string, values: list[string] }
+
+fn free-values(values: *list[string]) {
+  for value in values.* { owned/free(value) }
+  values.inner-buffer().free-in(heap)
+  values.* = .0
+}
+
+ns for helix {
+  fn release-registers(*self) {
+    for i in 0.until(self.slots.len) {
+      owned/free(self.slots.[i].name)
+      free-values(self.slots.[i].values.&)
+    }
+    self.slots.inner-buffer().free-in(heap)
+    owned/free(self.slot)
+    owned/free(self.last-search)
+    owned/free(self.history-name)
+    owned/free(self.filter)
+    free-values(self.history-copy.&)
+    free-values(self.reg.&)
+  }
+
+  fn current-slot(*self, fallback: string): string {
+    if self.slot.non-empty() self.slot else fallback
+  }
+
+  fn storage(*self, name: string, create: bool): ?*list[string] {
+    if name == "\"" return :some self.reg.&
+    for i in 0.until(self.slots.len) {
+      if self.slots.[i].name == name return :some self.slots.[i].values.&
+    }
+    if not create return :none
+    self.slots.append-in(heap, .{ name = owned/copy(name), values = .0 })
+    :some self.slots.[self.slots.len - 1].values.&
+  }
+
+  fn stored(*self, name: string): span[string] {
+    if self.storage(name, false) is :some slot slot.as-span() else []
+  }
+
+  fn store(*self, name: string, values: span[string]) {
+    if name == "_" return
+    // Copy first. A named register may be copied to itself or another slot
+    // while replacing the list that originally backed these fragments.
+    let next: list[string] = []
+    for value in values { next.append-in(heap, owned/copy(value)) }
+    let slot = self.storage(name, true).!
+    free-values(slot)
+    slot.* = next
+  }
+
+  fn add-history(*self, name: string, value: string) {
+    if name == "_" or name == "." or name == "#" or name == "%" return
+    let slot = self.storage(name, true).!
+    let entry = owned/copy(value)
+    slot.append-in(heap, "")
+    let i = slot.len - 1
+    while i > 0 { slot.[i] = slot.[i - 1]; i = i - 1 }
+    slot.[0] = entry
+  }
+
+  fn history(*self): span[string] {
+    self.history-copy.as-span()
+  }
+}
+
+ns for app {
+  fn hx-values(*self, name: string): span[string] {
+    if name == "%" return [self.active().file.path]
+    if name == "_" return []
+    if name == "." or name == "#" {
+      let result: list[string] = []
+      let t = self.text()
+      for r in self.hx-set().ranges {
+        result.append(if (name == "#") "${it-index + 1}" else t.slice(r.lo(), r.hi()))
+      }
+      return result.as-span()
+    }
+    self.hx.stored(name)
+  }
+}
+
+ns for app {
+  fn hx-register-key(*self, key: string) {
+    let h = self.hx.&
+    let name = hx-argument(key)
+    let request = h.register-prompt
+    h.register-prompt = ""
+    if name.is-empty() return
+    if request is {
+      "Select register" -> owned/set(h.slot.&, name),
+      "Copy from register" -> {
+        if name != "_" and name != "#" and name != "." and name != "%" and
+           h.storage(name, false).is-none() { self.warn("Register $name is empty"); return }
+        owned/set(h.copy-source.&, name)
+        h.register-prompt = "Copy into register"
+      },
+      "Copy into register" -> {
+        if name == "#" or name == "." or name == "%" {
+          self.warn("Register $name does not support writing")
+          return
+        }
+        h.store(name, self.hx-values(h.copy-source))
+        owned/set(h.copy-source.&, "")
+      },
+      "Insert register" -> self.hx-paste(self.hx-values(name), 1),
+      _ -> {}
+    }
+  }
+
+  fn hx-paste(*self, values: span[string], count: size) {
+    let inserting = self.mode is :insert
+    if values.is-empty() return
+    if inserting self.hx-commit()
+    self.hx-put(values, if (self.mode is :normal) "P" else "cursor", count)
+    if inserting { self.hx-commit(); self.hx-begin() }
+    self.reset-keys()
+    owned/set(self.hx.waiting.&, "")
+    self.hx.register-prompt = ""
+  }
+}

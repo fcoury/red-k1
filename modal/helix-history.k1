@@ -1,0 +1,114 @@
+ns editor
+use doc/selections
+
+type visit = { id: size, ranges: selections }
+type trail = { entries: list[visit], cursor: size }
+
+ns for visit {
+  fn same(*self, id: size, other: *selections): bool {
+    let saved = self.ranges.&
+    if id != self.id or saved.primary != other.primary or saved.ranges.len != other.ranges.len return false
+    for r in saved.ranges {
+      let next = other.ranges.[it-index]
+      if next.anchor != r.anchor or next.head != r.head return false
+    }
+    true
+  }
+}
+
+ns for trail {
+  fn destroy(*self) {
+    for i in 0.until(self.entries.len) { self.entries.[i].ranges.destroy() }
+    self.entries.inner-buffer().free-in(heap)
+    self.* = .0
+  }
+
+  fn save(*self, id: size, ranges: *selections) {
+    let entries = self.entries.&
+    while entries.len > self.cursor {
+      entries.[entries.len - 1].ranges.destroy()
+      let _ = entries.pop()
+    }
+    if entries.len > 0 and entries.[entries.len - 1].same(id, ranges) return
+    if entries.len == 30 {
+      entries.[0].ranges.destroy()
+      entries.remove(0)
+    }
+    entries.append-in(heap, .{ id, ranges = ranges.duplicate() })
+    self.cursor = entries.len
+  }
+
+  fn navigate(*self, id: size, current: *selections, forward: bool, count: size): ?visit {
+    let dest = self.cursor + (if forward count else 0 - count)
+    if dest < 0 return :none
+    if not forward {
+      if self.cursor == self.entries.len {
+        let full = self.entries.len == 30
+        let duplicate = self.entries.[self.entries.len - 1].same(id, current)
+        self.save(id, current)
+        if full and not duplicate { dest = (dest - 1).max(0) }
+      }
+      if self.entries.[dest].same(id, current) { dest = dest - 1 }
+    }
+    if dest < 0 or dest >= self.entries.len return :none
+    self.cursor = dest
+    :some self.entries.[dest]
+  }
+
+  fn rebase(*self, id: size, d: doc/delta) {
+    for entry in self.entries {
+      if id != entry.id continue
+      for i in 0.until(entry.ranges.ranges.len) {
+        let r = entry.ranges.ranges.[i].&
+        let old = r.*
+        r.anchor = mapped-endpoint(old.anchor, old.anchor <= old.head, d)
+        r.head = mapped-endpoint(old.head, old.head <= old.anchor, d)
+      }
+    }
+  }
+}
+
+fn mapped-endpoint(pos: size, after: bool, d: doc/delta): size {
+  if pos < d.at return pos
+  if pos >= d.at + d.removed and (pos != d.at or after) return pos + d.inserted - d.removed
+  if pos == d.at or not after return d.at
+  if d.inserted == d.removed pos else d.at + d.inserted
+}
+
+ns for app {
+  fn hx-save-jump(*self, s: *selections) {
+    self.hx.trails.[self.focus].save(self.view().buffer-id, s)
+  }
+
+  fn hx-jump(*self, forward: bool, count: size) {
+    let path = self.hx.trails.[self.focus].&
+    require path.navigate(self.view().buffer-id, self.hx-set(), forward, count) is :some dest else { return }
+    require self.lookup(dest.id) is :some b else { self.warn("Jump buffer was closed"); return }
+    self.switch-to(b)
+    let ranges: list[doc/directed] = []
+    for r in dest.ranges.ranges { ranges.append(hx-aligned(self.text(), r)) }
+    self.hx-set().set(ranges.as-span(), dest.ranges.primary)
+    self.hx-cursor()
+  }
+
+  // History node IDs are chronological. Walk up to the common ancestor
+  // before replaying the selected branch to the requested point in time.
+  fn hx-time(*self, later: bool, count: size) {
+    let d = self.active().data.&
+    if self.active().readonly return
+    let target = (d.current + (if later count else 0 - count)).max(0).min(d.nodes.len - 1)
+    let next = target
+    let path: list[size] = []
+    while next != d.current {
+      if next < d.current self.hx-undo(false)
+      else {
+        path.append(next)
+        next = d.nodes.[next].parent
+      }
+    }
+    while path.pop() is :some node {
+      d.nodes.[d.current].selected = node
+      self.hx-undo(true)
+    }
+  }
+}

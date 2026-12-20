@@ -1,0 +1,210 @@
+ns editor
+use doc/directed
+
+// A plan contains ordered disjoint replacements in the old document. All
+// selection endpoints and offsets in the plan are UTF-8 byte offsets.
+type hx-plan = { edits: list[lsp/patch], ranges: list[directed], primary: size }
+
+ns for hx-plan {
+  fn add(*self, start: size, stop: size, text: string) {
+    self.edits.append(.{ start, stop, text })
+  }
+
+  fn map(*self, input: span[directed]) {
+    let offsets: list[size] = []
+    let added: size = 0
+    for e in self.edits {
+      offsets.append(e.start + added)
+      added = added + e.text.len() - (e.stop - e.start)
+    }
+    for r in input {
+      self.ranges.append(.{
+        anchor = self.endpoint(r.anchor, r.anchor <= r.head, offsets.as-span()),
+        head   = self.endpoint(r.head, r.head <= r.anchor, offsets.as-span())
+      })
+    }
+  }
+
+  fn endpoint(*self, at: size, after: bool, starts: span[size]): size {
+    let lo: size = 0
+    let hi = self.edits.len
+    while lo < hi {
+      let mid = lo + (hi - lo) / 2
+      let e = self.edits.[mid]
+      if e.stop < at or (e.stop == at and e.start != e.stop) { lo = mid + 1 }
+      else { hi = mid }
+    }
+    if lo < self.edits.len {
+      let e = self.edits.[lo]
+      if at >= e.start {
+        if e.start != e.stop and e.stop - e.start == e.text.len() return starts.[lo] + at - e.start
+        return if after starts.[lo] + e.text.len() else starts.[lo]
+      }
+    }
+    if lo == 0 return at
+    let prev = self.edits.[lo - 1]
+    starts.[lo - 1] + prev.text.len() + at - prev.stop
+  }
+}
+
+fn hx-newline(t: *doc/text): string { t.newline(0) }
+
+fn hx-normalize(value: string, newline: string): string {
+  if not (value.contains('\r') or value.contains('\n')) return value
+  let out = string-builder/new()
+  let cr = false
+  for c in value {
+    if c == '\r' or c == '\n' {
+      if c != '\n' or not cr out.write(newline)
+    } else out.write-char(c)
+    cr = c == '\r'
+  }
+  out.build()
+}
+
+fn hx-fragment(t: *doc/text, r: directed): string {
+  t.slice(r.lo(), r.hi())
+}
+
+ns for app {
+  fn hx-apply(*self, plan: *hx-plan, mode) {
+    if self.active().readonly { self.warn("Read-only buffer"); return }
+    let s = self.hx-set()
+    let t = self.text()
+    if lsp/validate(t, plan.edits.&) is :err reason { self.warn(reason); return }
+    if plan.ranges.len == 0 plan.map(s.ranges.as-span())
+    // A later edit can invalidate a slice obtained for an earlier replacement.
+    for i in 0.until(plan.edits.len) {
+      let e = plan.edits.[i].&
+      e.text = e.text.copied()
+    }
+    self.hx-begin()
+    self.hx.applying = true
+    for i in 0.until(plan.edits.len) {
+      let e = plan.edits.[plan.edits.len - 1 - i]
+      let _ = self.edit(e.start, e.stop, e.text)
+    }
+    self.hx.applying = false
+    for i in 0.until(plan.ranges.len) {
+      plan.ranges.[i] = hx-aligned(t, plan.ranges.[i])
+    }
+    s.set(plan.ranges.as-span(), plan.primary)
+    self.mode = mode
+    self.hx-cursor()
+    if not (mode is :insert) self.hx-commit()
+  }
+
+  fn hx-yank(*self): bool {
+    let name = self.hx.current-slot("\"")
+    if name == "#" or name == "." or name == "%" {
+      self.warn("Register $name does not support writing")
+      return false
+    }
+    let values = self.hx-values(".")
+    self.hx.store(name, values)
+    true
+  }
+
+  fn hx-replace(*self, values: span[string], count: size, normalize: bool) {
+    let t = self.text()
+    let s = self.hx-set()
+    self.mode = :normal
+    if values.is-empty() return
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    let shift: size = 0
+    let index: size = 0
+    let total: size = 0
+    for r in s.ranges {
+      let value = values.[index.min(values.len() - 1)]
+      if normalize { value = hx-normalize(value, hx-newline(t)) }
+      if normalize and r.lo() == r.hi() { value = "" } else { index = index + 1 }
+      if value.len() > (disk/LIMIT - total) / count.max(1) { self.warn("Register text is too large"); return }
+      let text = if value.is-empty() "" else repeated(value, count)
+      total = total + text.len()
+      plan.add(r.lo(), r.hi(), text)
+      let start = r.lo() + shift
+      plan.ranges.append(hx-bounds(r, start, start + text.len()))
+      shift = shift + text.len() - (r.hi() - r.lo())
+    }
+    self.hx-apply(plan.&, :normal)
+  }
+
+  fn hx-put(*self, values: span[string], placement: string, count: size) {
+    let t = self.text()
+    let s = self.hx-set()
+    let selecting = self.mode is :visual
+    let inserting = self.mode is :insert
+    if values.is-empty() { if selecting { self.mode = :normal }; return }
+    let newline = hx-newline(t)
+    let linewise = values.find-index(fn v. v.ends-with("\n")).is-some()
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    let shift: size = 0
+    for r in s.ranges {
+      let value = hx-normalize(values.[it-index.min(values.len() - 1)], newline)
+      if value.len() > (disk/LIMIT - shift) / count.max(1) { self.warn("Register text is too large"); return }
+      let text = if value.is-empty() "" else repeated(value, count)
+      let pos = if placement is {
+        "P" -> if linewise t.start(t.row(r.lo())) else r.lo(),
+        "p" -> if linewise t.after(t.row((r.hi() - 1).max(r.lo()))) else r.hi(),
+        _ -> caret(t, r)
+      }
+      let prefix: size = 0
+      if linewise and placement == "p" and pos == t.len() and pos > 0 and
+         t.byte-at(pos - 1) != 10 and t.byte-at(pos - 1) != 13 {
+        prefix = newline.len()
+        text = newline.concat(text)
+      }
+      plan.add(pos, pos, text)
+      if (not inserting) and not selecting {
+        plan.ranges.append(hx-bounds(r, pos + shift + prefix, pos + shift + text.len()))
+      } else {
+        let anchor = r.anchor + shift
+        let head = r.head + shift
+        if r.anchor > pos or (r.anchor == pos and r.anchor <= r.head) { anchor = anchor + text.len() }
+        if r.head > pos or (r.head == pos and r.head <= r.anchor) { head = head + text.len() }
+        plan.ranges.append(.{ anchor, head })
+      }
+      shift = shift + text.len()
+    }
+    self.hx-apply(plan.&, if inserting :insert else :normal)
+  }
+
+  fn hx-cut(*self, change: bool, yank: bool) {
+    if yank and not self.hx-yank() return
+    let t = self.text()
+    let s = self.hx-set()
+    let whole = change
+    for r in s.ranges {
+      if t.start(t.row(r.lo())) != r.lo() or r.hi() <= r.lo() or t.byte-at(r.hi() - 1) != 10 {
+        whole = false
+        break
+      }
+    }
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    let shift: size = 0
+    for r in s.ranges {
+      let indent = ""
+      if whole {
+        let row = t.row(r.hi())
+        let leading = t.slice(t.start(row), first-text(t, row))
+        indent = self.hx-indent(leading)
+      }
+      let text = if whole indent.concat(hx-newline(t)) else ""
+      let pos = r.lo() + shift + indent.len()
+      plan.add(r.lo(), r.hi(), text)
+      plan.ranges.append(.{ anchor = pos, head = pos })
+      shift = shift + text.len() - (r.hi() - r.lo())
+    }
+    self.hx.append = false
+    self.hx-apply(plan.&, if change :insert else :normal)
+  }
+
+  fn hx-change-case(*self, key: string) {
+    let changes: list[string] = []
+    let style = if key is { "~" -> "~", "<A-`>" -> "gU", _ -> "gu" }
+    for r in self.hx-set().ranges {
+      changes.append(transformed(hx-fragment(self.text(), r), style))
+    }
+    self.hx-replace(changes.as-span(), 1, false)
+  }
+}

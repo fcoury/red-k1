@@ -1,0 +1,102 @@
+ns editor
+use doc/directed
+
+fn hx-positions(t: *doc/text, s: *doc/selections, ch: string, count: size): result[span[pair], string] {
+  let out: list[pair] = []
+  let marks: list[size] = []
+  let delimiters = brackets(ch)
+  for r in s.ranges {
+    if ch != "m" {
+      if next-scalar(t, 0) == t.len() return :err "Surround pair not found around all cursors"
+      if r.hi() == t.len() return :err "Cursor range exceeds text length"
+      let at = caret(t, r)
+      if delimiters.open == delimiters.close and t.slice(at, next-scalar(t, at)) == ch {
+        return :err "Cursor on ambiguous surround pair"
+      }
+    }
+    let found = if (ch == "m") hx-closest(t, r, count) else hx-explicit(t, r, ch, count)
+    require found is :some p else { return :err "Surround pair not found around all cursors" }
+    out.append(p)
+    marks.append(p.open)
+    marks.append(p.close)
+  }
+  // Two selections can refer to the same surrounding pair. Reject the whole
+  // operation before deleting either marker.
+  marks.sort()
+  for i in 1.until(marks.len) {
+    if marks.[i - 1] == marks.[i] return :err "Cursors overlap for a single surround pair range"
+  }
+  :ok out.as-span()
+}
+
+ns for app {
+  fn hx-add-pair(*self, handles: delimiters) {
+    let s = self.hx-set()
+    let width = handles.open.len() + handles.close.len()
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    for r in s.ranges {
+      plan.add(r.lo(), r.lo(), handles.open)
+      plan.add(r.hi(), r.hi(), handles.close)
+      plan.ranges.append(hx-bounds(r, r.lo() + it-index * width, r.hi() + (it-index + 1) * width))
+    }
+    self.hx-apply(plan.&, :normal)
+  }
+
+  fn hx-edit-pairs(*self, pairs: span[pair], handles: delimiters) {
+    let s = self.hx-set()
+    let t = self.text()
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    for p in pairs {
+      plan.add(p.open, next-scalar(t, p.open), handles.open)
+      plan.add(p.close, next-scalar(t, p.close), handles.close)
+    }
+    plan.edits.sort-by(fn e. e.start)
+    self.hx-apply(plan.&, :normal)
+  }
+
+  fn hx-surround(*self, op: string, key: string) {
+    let state = self.hx.&
+    let s = self.hx-set()
+    let t = self.text()
+    let ch = hx-argument(key)
+    if op == "replace-pair" {
+      defer state.previous.destroy()
+      defer state.pairs.clear()
+      if state.selection-id != self.active().data.id or state.selection-revision != self.active().data.revision {
+        self.warn("Document changed. Surround cancelled.")
+        return
+      }
+      s.set(state.previous.ranges.as-span(), state.previous.primary)
+      self.hx-scroll(state.query-top)
+      self.hx-cursor()
+      if ch.non-empty() self.hx-edit-pairs(state.pairs.as-span(), brackets(ch))
+      return
+    }
+    if op == "ms" and key == "<Enter>" { ch = hx-newline(t) }
+    if ch.is-empty() return
+    if op == "ms" { self.hx-add-pair(brackets(ch)); return }
+    let pairs = if hx-positions(t, s, ch, state.argument-count) is {
+      :ok result -> result,
+      :err reason -> { self.warn(reason); return }
+    }
+    if op == "md" {
+      self.hx-edit-pairs(pairs, .0)
+      return
+    }
+    let out: list[directed] = []
+    state.pairs.clear()
+    for p in pairs {
+      state.pairs.append-in(heap, p)
+      out.append(point(t, p.open))
+      out.append(point(t, p.close))
+    }
+    state.previous.destroy()
+    state.previous = s.duplicate()
+    state.selection-id = self.active().data.id
+    state.selection-revision = self.active().data.revision
+    state.query-top = self.hx-viewport()
+    s.set(out.as-span(), s.primary * 2)
+    self.hx-cursor()
+    self.hx-await("replace-pair", 1)
+  }
+}

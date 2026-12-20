@@ -107,14 +107,14 @@ fn settings(j: json): editor/settings {
 // The tree is allocated once, in a dedicated arena. Overrides follow TOML
 // dotted keys. Bare strings on the command line are accepted as in Red.
 fn load(file: string, overrides: span[string]): result[json, string] {
-  let cfg = parse(DEFAULTS).!
+  let cfg = json:null
   let dir = directory()
   let path = if file.non-empty() file else "$dir/config.toml"
   if file.non-empty() or (dir.non-empty() and disk/os/kind(path.to-c()) != -2) {
     let resolved = disk/canonical(path).try
     let data = disk/read(resolved, 1024 * 1024).try
     let patch = parse(data.content).try
-    cfg = cfg.merge(patch)
+    cfg = patch
   }
   for opt in overrides {
     let pair = opt.split-once("=")
@@ -125,6 +125,11 @@ fn load(file: string, overrides: span[string]): result[json, string] {
     }
     cfg = cfg.merge(patch)
   }
+  let base = parse(DEFAULTS).!
+  if value/prop(cfg, "editing_model") == "helix" {
+    base = base.merge(parse("scrolloff=5\nwrap=false").!)
+  }
+  cfg = if (cfg is :null) base else base.merge(cfg)
   let _ = validate(cfg).try
   :ok cfg
 }

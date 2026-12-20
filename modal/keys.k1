@@ -237,6 +237,10 @@ ns for app {
   fn apply-paste(*self, text: string) {
     if self.tree.focus return
     if self.snippet-input(text, true) return
+    if self.hx.enabled and (self.mode is :normal or self.mode is :visual or self.mode is :insert) {
+      self.hx-paste([text], self.count.max(1))
+      return
+    }
     self.splash = false
     if self.mode is {
       :command or :search or :picker -> {
@@ -247,10 +251,10 @@ ns for app {
           if (self.mode is :picker) self.filter-picker()
         }
       },
-      :insert -> { if self.hx.enabled or self.multi.id != 0 self.hx-edit("type", text) else self.type-text(text) },
+      :insert -> { if self.hx.enabled or self.multi.id != 0 self.hx-put([text], "cursor", 1) else self.type-text(text) },
       :select-query -> {
         self.prompt-edit(self.prompt-at, self.prompt-at, text)
-        self.hx-query("")
+        self.hx-refilter()
       },
       :agent -> {
         if self.assist.stage is :compose { self.prompt-edit(self.prompt-at, self.prompt-at, text) }

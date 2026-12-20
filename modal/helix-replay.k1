@@ -1,0 +1,58 @@
+ns editor
+
+// A counted repeat shares an undo transaction. Explicit insert checkpoints
+// still commit, and pasted text is never recorded as keyboard input.
+ns for app {
+  fn hx-repeat(*self, count: size) {
+    let h = self.hx.&
+    if h.repeating or h.last.strokes.len == 0 or h.last.truncated return
+    let keys = h.last.snapshot()
+    if count > 100000 / keys.len() { self.warn("Repeat limit reached"); return }
+    let saved = h.slot.copied()
+    owned/set(h.slot.&, "")
+    h.repeating = true
+    defer {
+      h.repeating = false
+      h.more = false
+      if h.register-prompt == "Insert register" {
+        h.register-prompt = ""
+        h.insert-callback = true
+      }
+      owned/set(h.slot.&, saved)
+    }
+    self.reset-keys()
+    for i in 0.until(count) {
+      h.more = i + 1 < count
+      for k in keys {
+        let _ = self.hx-key(k.value)
+      }
+    }
+  }
+
+  fn hx-key(*self, key: string): bool {
+    let h = self.hx.&
+    if h.recording.non-empty() and self.vim.depth == 0 and not h.repeating {
+      h.tape.push(.{ value = key, paste = false })
+    }
+    if h.insert-callback and not h.repeating {
+      h.register-prompt = "Insert register"
+      h.insert-callback = false
+    }
+    if h.register-prompt.non-empty() and not h.repeating {
+      self.hx-register-key(key)
+      return true
+    }
+    let before = self.mode is :insert
+    let prefixed = self.pending.non-empty()
+    let handled = self.hx-dispatch(key)
+    if (not handled) or h.repeating return handled
+    if before or self.mode is :insert {
+      if not before h.last.clear()
+      h.last.push(.{ value = key, paste = false })
+    }
+    if prefixed or (key != "q" and self.count == 0 and key != "g" and key != "m" and key != ".") {
+      owned/set(h.slot.&, "")
+    }
+    true
+  }
+}

@@ -1,0 +1,231 @@
+ns editor
+use doc/directed
+
+type argument = { op: string, ch: string, count: size, extend: bool }
+type delimiters = { open: string, close: string }
+type pair = { open: size, close: size }
+
+let BRACKETS: span[delimiters] = [
+  .{ open = "(", close = ")" },
+  .{ open = "[", close = "]" },
+  .{ open = "{", close = "}" },
+  .{ open = "<", close = ">" },
+  .{ open = "‘", close = "’" },
+  .{ open = "“", close = "”" },
+  .{ open = "«", close = "»" },
+  .{ open = "「", close = "」" },
+  .{ open = "（", close = "）" }
+]
+
+fn brackets(ch: string): delimiters {
+  for p in BRACKETS { if p.open == ch or p.close == ch return p }
+  .{ open = ch, close = ch }
+}
+
+fn scan-side(t: *doc/text, at: size, wanted: string, other: string, count: size, backwards: bool): ?size {
+  let pos = at
+  let depth: size = 0
+  let left = count
+  let needle = unicode/decode(wanted, 0).value
+  let opposite = unicode/decode(other, 0).value
+  while (backwards and pos > 0) or ((not backwards) and pos < t.len()) {
+    if backwards { pos = scalar-before(t, pos) }
+    let code = code-at(t, pos)
+    if code == needle {
+      if depth == 0 {
+        left = left - 1
+        if left == 0 return :some pos
+      } else { depth = depth - 1 }
+    } else if code == opposite { depth = depth + 1 }
+    if not backwards { pos = next-scalar(t, pos) }
+  }
+  :none
+}
+
+fn hx-matching(t: *doc/text, at: size): ?size {
+  if at >= t.len() return :none
+  let c = t.slice(at, next-scalar(t, at))
+  let p = brackets(c)
+  if p.open == p.close return :none
+  if c == p.open scan-side(t, next-scalar(t, at), p.close, p.open, 1, false)
+  else scan-side(t, at, p.open, p.close, 1, true)
+}
+
+fn hx-explicit(t: *doc/text, r: directed, ch: string, count: size): ?pair {
+  if r.hi() >= t.len() or count == 0 return :none
+  let p = brackets(ch)
+  let at = caret(t, r)
+  let under = t.slice(at, next-scalar(t, at))
+  if p.open == p.close and under == p.open return :none
+  let open = if under == p.open at else scan-side(t, at, p.open, p.close, count, true).try
+  let close = if under == p.close at else scan-side(t, next-scalar(t, at), p.close, p.open, count, false).try
+  :some .{ open, close }
+}
+
+fn hx-closest(t: *doc/text, r: directed, count: size): ?pair {
+  let stack: list[string] = []
+  let remaining = count
+  let pos = r.lo()
+  while pos < t.len() {
+    let next = next-scalar(t, pos)
+    let ch = t.slice(pos, next)
+    let p = brackets(ch)
+    if p.open != p.close {
+      if ch == p.open stack.append(ch)
+      else if stack.len > 0 and stack.[stack.len - 1] == p.open {
+        let _ = stack.pop()
+      } else if next >= r.hi() and hx-matching(t, pos) is :some start and start <= r.lo() {
+        remaining = remaining - 1
+        if remaining == 0 return :some .{ open = start, close = pos }
+      }
+    }
+    pos = next
+  }
+  :none
+}
+
+fn hx-find(t: *doc/text, r: directed, a: argument): directed {
+  let at = caret(t, r)
+  let backward = a.op == "F" or a.op == "T"
+  let till = a.op == "t" or a.op == "T"
+  let ending = a.ch == "\n"
+  let pos = if r.head > r.anchor scalar-before(t, r.head) else r.head
+  let cp = unicode/decode(a.ch, 0).value
+  let left = a.count
+  if ending {
+    pos = if backward (if till scalar-before(t, at) else at) else next-byte(t, at)
+  } else {
+    if not backward { pos = next-scalar(t, pos) }
+    let adjacent = if backward and pos > 0 scalar-before(t, pos) else pos
+    if till and code-at(t, adjacent) == cp { left = left + 1 }
+  }
+  while (backward and pos > 0) or ((not backward) and pos < t.len()) {
+    if backward { pos = scalar-before(t, pos) }
+    if code-at(t, pos) == cp {
+      left = left - 1
+      if left == 0 {
+        let target = if ending prev-byte(t, pos + 1) else pos
+        if till { target = if backward next-scalar(t, pos) else scalar-before(t, target) }
+        let base: directed = if a.extend r else .{ anchor = at, head = at }
+        return hx-aligned(t, extension(t, base, target))
+      }
+    }
+    if not backward { pos = next-scalar(t, pos) }
+  }
+  r
+}
+
+fn blank-line(t: *doc/text, row: size): bool {
+  row >= t.starts.len or t.end(row) == t.start(row)
+}
+
+fn prior-paragraph(t: *doc/text, row: size): size {
+  let n = row
+  while n > 0 and blank-line(t, n - 1) { n = n - 1 }
+  while n > 0 and not blank-line(t, n - 1) { n = n - 1 }
+  n
+}
+
+fn hx-paragraph(t: *doc/text, r: directed, count: size, around: bool): directed {
+  let caret = caret(t, r)
+  let row = t.row(caret)
+  let blank = blank-line(t, row)
+  let prior = blank-line(t, (row - 1).max(0))
+  let separator = blank and (not prior) and caret == prev-byte(t, t.after(row))
+  let start = row + (if blank != prior 1 else 0)
+  let stop = row + (if separator 1 else 0)
+  if not separator { start = prior-paragraph(t, start) }
+  let found: size = 0
+  for 0.until(count) {
+    let first = stop
+    while stop < t.starts.len and not blank-line(t, stop) { stop = stop + 1 }
+    if first != stop { found = found + 1 }
+    while stop < t.starts.len and blank-line(t, stop) { stop = stop + 1 }
+    if stop == t.starts.len break
+  }
+  if found < count and stop == t.starts.len { start = prior-paragraph(t, start) }
+  if not around {
+    while stop > 0 and blank-line(t, stop - 1) { stop = stop - 1 }
+  }
+  .{
+    anchor = if start >= t.starts.len t.len() else t.start(start),
+    head   = if stop >= t.starts.len t.len() else t.start(stop)
+  }
+}
+
+fn hx-apply-motion(t: *doc/text, r: directed, motion: argument): directed {
+  let around = motion.op == "a"
+  if motion.op != "i" and not around return hx-find(t, r, motion)
+  let ch = motion.ch
+  let count = motion.count
+  if ch == "w" or ch == "W" return hx-aligned(t, hx-word-object(t, r, ch == "W", around))
+  if ch == "p" return hx-aligned(t, hx-paragraph(t, r, count, around))
+  if ch != "m" and ch.len() == 1 and ch.[0].is-ascii-letter() return r
+  let choice = if (ch == "m") hx-closest(t, r, count) else hx-explicit(t, r, ch, count)
+  require choice is :some p else { return r }
+  let start = if around p.open else next-byte(t, p.open)
+  let end = if around next-byte(t, p.close) else p.close
+  hx-aligned(t, hx-bounds(r, start, end))
+}
+
+ns for app {
+  fn hx-argument-motion(*self, motion: argument, count: size) {
+    let s = self.hx-set()
+    let t = self.text()
+    for 0.until(count) {
+      let changed = false
+      let out: list[directed] = []
+      for r in s.ranges {
+        let next = hx-apply-motion(t, r, motion)
+        if r.head != next.head or r.anchor != next.anchor { changed = true }
+        out.append(next)
+      }
+      if not changed break
+      s.set(out.as-span(), s.primary)
+    }
+    self.hx-cursor()
+  }
+
+  fn hx-await(*self, op: string, count: size) {
+    self.reset-keys()
+    self.hx.argument-count = count
+    owned/set(self.hx.waiting.&, op)
+  }
+
+  fn hx-receive(*self, key: string) {
+    let state = self.hx.&
+    let op = state.waiting.copied()
+    owned/set(state.waiting.&, "")
+    if op == "ms" or op == "md" or op == "mr" or op == "replace-pair" {
+      self.hx-surround(op, key)
+      return
+    }
+    let ch = hx-argument(key)
+    if op != "i" and op != "a" {
+      if key == "<Enter>" { ch = "\n" }
+      if key == "<Tab>" { ch = "\t" }
+    }
+    if ch.is-empty() return
+    if op == "r" {
+      let t = self.text()
+      let out: list[string] = []
+      let value = if (ch == "\n") hx-newline(t) else ch
+      for r in self.hx-set().ranges {
+        let at = r.lo()
+        let n: size = 0
+        while at < r.hi() { n = n + 1; at = next-byte(t, at) }
+        out.append(if n == 0 "" else repeated(value, n))
+      }
+      self.hx-replace(out.as-span(), 1, false)
+      return
+    }
+    let motion: argument = .{ op, ch, count = state.argument-count, extend = self.mode is :visual }
+    if ch != "\n" {
+      owned/set(state.motion.ch.&, ch)
+      owned/set(state.motion.op.&, op)
+      state.motion.count = motion.count
+      state.motion.extend = motion.extend
+    }
+    self.hx-argument-motion(motion, 1)
+  }
+}

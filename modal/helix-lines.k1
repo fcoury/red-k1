@@ -1,0 +1,187 @@
+ns editor
+use doc/directed
+
+fn hx-selected-lines(t: *doc/text, s: *doc/selections): span[size] {
+  let rows: list[size] = []
+  let from: size = 0
+  for r in s.ranges {
+    let last = t.row((r.hi() - 1).max(r.lo()))
+    for i in t.row(r.lo()).max(from).until(last + 1) { rows.append(i) }
+    from = last + 1
+  }
+  rows.as-span()
+}
+
+ns for app {
+  fn hx-indent-lines(*self, right: bool, count: size) {
+    let s = self.hx-set()
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    let t = self.text()
+    let rows = hx-selected-lines(t, s)
+    let unit = self.hx-unit()
+    let tabs = self.indent-options().tabstop
+    if right and count > disk/LIMIT / rows.len().max(1) / unit.len().max(1) {
+      self.warn("Indentation too large")
+      return
+    }
+    let prefix = if right repeated(unit, count) else ""
+    let limit = count * (if (unit == "\t") tabs else unit.len())
+    for row in rows {
+      let start = t.start(row)
+      if right {
+        if t.line(row).trim-ascii-space().non-empty() plan.add(start, start, prefix)
+      } else {
+        let pos = start
+        let column: size = 0
+        while pos < t.end(row) and column < limit {
+          let b = t.byte-at(pos)
+          if b != 9 and b != 32 break
+          column = column + (if b == 9 tabs - column % tabs else 1)
+          pos = pos + 1
+        }
+        plan.add(start, pos, "")
+      }
+    }
+    if plan.edits.len > 0 self.hx-apply(plan.&, :normal)
+  }
+
+  fn hx-join(*self, select-spaces: bool) {
+    let t = self.text()
+    let s = self.hx-set()
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    let token = filetype/comment(self.active().syntax.lang)
+    let shift: size = 0
+    let last: size = -1
+    for r in s.ranges {
+      let first = t.row(r.lo())
+      let stop = t.row((r.hi() - 1).max(r.lo())).max(first + 1)
+      let comment = token.non-empty() and t.line(first).trim-ascii-space().starts-with(token)
+      for row in first.max(last + 1).until(stop.min(t.starts.len - 1)) {
+        last = row
+        let from = t.end(row)
+        let to = first-text(t, row + 1)
+        if token.non-empty() and t.line(row + 1).trim-ascii-space().starts-with(token) {
+          if comment {
+            to = to + token.len()
+            while to < t.end(row + 1) and (t.byte-at(to) == 32 or t.byte-at(to) == 9) { to = to + 1 }
+          }
+          comment = true
+        }
+        let space = if to == t.end(row + 1) "" else " "
+        if select-spaces and space.non-empty() plan.ranges.append(.{ anchor = from + shift, head = from + shift })
+        plan.add(from, to, space)
+        shift = shift + space.len() - (to - from)
+      }
+    }
+    if plan.ranges.len > 0 { plan.primary = 0 }
+    if plan.edits.len > 0 self.hx-apply(plan.&, self.mode)
+  }
+
+  fn hx-open-lines(*self, below: bool, count: size) {
+    let t = self.text()
+    let s = self.hx-set()
+    let plan = hx-plan.0
+    let newline = hx-newline(t)
+    let shift: size = 0
+    let token = filetype/comment(self.active().syntax.lang)
+    if count > 10000 / s.ranges.len { self.warn("Too many selections"); return }
+    for r in s.ranges {
+      let row = t.row(if below (r.hi() - 1).max(r.lo()) else r.lo())
+      let top = (not below) and row == 0
+      let pos = if below t.end(row) else prev-byte(t, t.start(row))
+      let lead = t.slice(t.start(row), first-text(t, row))
+      let indent = if token.non-empty() and t.line(row).drop(lead.len()).starts-with(token) {
+        "$lead$token "
+      } else self.hx-indent(lead)
+      let value = if top indent.concat(newline) else newline.concat(indent)
+      if value.len() > (disk/LIMIT - shift) / count { self.warn("Too many lines"); return }
+      if it-index == s.primary { plan.primary = plan.ranges.len }
+      for n in 0.until(count) {
+        let at = pos + shift + n * value.len() + (if top indent.len() else value.len())
+        plan.ranges.append(.{ anchor = at, head = at })
+      }
+      plan.add(pos, pos, repeated(value, count))
+      shift = shift + value.len() * count
+    }
+    self.hx-apply(plan.&, :insert)
+  }
+
+  fn hx-blank-lines(*self, below: bool, count: size) {
+    let t = self.text()
+    let s = self.hx-set()
+    let newline = hx-newline(t)
+    if count > 8388608 / s.ranges.len / newline.len() { self.warn("Too many newlines"); return }
+    let value = repeated(newline, count)
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    for r in s.ranges {
+      let pos = if below t.after(t.row((r.hi() - 1).max(r.lo()))) else t.start(t.row(r.lo()))
+      plan.add(pos, pos, value)
+    }
+    self.hx-apply(plan.&, self.mode)
+  }
+
+  fn hx-rotate(*self, forward: bool) {
+    let s = self.hx-set()
+    let t = self.text()
+    let group = if self.count == 0 s.ranges.len else self.count.min(s.ranges.len)
+    let fragments: list[string] = []
+    for i in 0.until(s.ranges.len) {
+      let start = i / group * group
+      let width = (s.ranges.len - start).min(group)
+      let from = start + (i - start + (if forward width - 1 else 1)) % width
+      fragments.append(hx-fragment(t, s.ranges.[from]))
+    }
+    let mode = self.mode
+    self.hx-replace(fragments.as-span(), 1, false)
+    self.mode = mode
+  }
+
+  fn hx-align(*self) {
+    let t = self.text()
+    let s = self.hx-set()
+    let tabs = self.indent-options().tabstop
+    let columns: list[size] = []
+    let positions: list[{ index: size, column: size }] = []
+    let previous: size = -1
+    let index: size = 0
+    for r in s.ranges {
+      let row = t.row(r.head)
+      if row != t.row(r.anchor) { self.warn("Cannot align multiline selections"); return }
+      index = if row == previous index + 1 else 0
+      let column = hx-column(t, r.lo(), tabs)
+      if index == columns.len columns.append(column)
+      else { columns.[index] = column.max(columns.[index]) }
+      positions.append(.{ index, column })
+      previous = row
+    }
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    let total: size = 0
+    for r in s.ranges {
+      let pos = positions.[it-index]
+      let padding = columns.[pos.index] - pos.column
+      total = total + padding
+      if total > disk/LIMIT { self.warn("Alignment exceeds size limit"); return }
+      if padding > 0 plan.add(r.lo(), r.lo(), spaces(padding))
+    }
+    self.hx-apply(plan.&, :normal)
+  }
+}
+
+ns for app {
+  fn hx-increment(*self, amount: size) {
+    let step: size = if (self.hx.slot == "#") (if amount > 0 1 else -1) else 0
+    let s = self.hx-set()
+    let t = self.text()
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    let shift: size = 0
+    for r in s.ranges {
+      let anchor = r.lo() + shift
+      if increment/change(hx-fragment(t, r), amount + step * it-index) is :some value {
+        plan.add(r.lo(), r.hi(), value)
+        shift = shift + value.len() - (r.hi() - r.lo())
+      }
+      plan.ranges.append(.{ anchor, head = r.hi() + shift })
+    }
+    if plan.edits.len > 0 self.hx-apply(plan.&, :normal)
+  }
+}

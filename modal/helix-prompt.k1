@@ -1,0 +1,95 @@
+ns editor
+
+fn prompt-separator(c: char): bool { c == '/' or c.is-ascii-space() }
+
+fn prompt-word(line: string, cursor: size, forward: bool): size {
+  let pos = cursor
+  if forward {
+    while pos < line.len() and not prompt-separator(line.[pos]) { pos = pos + 1 }
+    while pos < line.len() and prompt-separator(line.[pos]) { pos = pos + 1 }
+    return pos
+  }
+  if pos == line.len() { pos = unicode/previous(line, pos) }
+  pos = unicode/previous(line, pos)
+  while pos > 0 and not prompt-separator(line.[pos - 1]) { pos = pos - 1 }
+  pos
+}
+
+ns for app {
+  fn hx-refilter(*self) {
+    owned/set(self.hx.filter.&, self.prompt)
+    self.hx.candidate = -1
+  }
+
+  fn hx-candidates(*self): span[string] {
+    let state = self.hx.&
+    if not hx-directional(state.op) return []
+    let out: list[string] = []
+    for item in state.history().take(200) {
+      if item.starts-with(state.filter) and out.find-index(fn[item] x. x == item).is-none() {
+        out.append(item)
+      }
+    }
+    out.sort()
+    out.as-span()
+  }
+
+  fn hx-prompt-key(*self, key: string): bool {
+    let state = self.hx.&
+    let at = self.prompt-at
+    let line = self.prompt
+    if key == "<Tab>" or key == "<S-Tab>" {
+      let items = self.hx-candidates()
+      if items.is-empty() return false
+      let n = if (key == "<Tab>") state.candidate + 1 else state.candidate.max(0) - 1 + items.len()
+      state.candidate = n % items.len()
+      self.prompt-edit(0, line.len(), items.[state.candidate])
+      if key == "<Tab>" and items.len() == 1 and self.prompt.ends-with("/") self.hx-refilter()
+      return true
+    }
+    if key == "<Up>" or key == "<C-p>" or key == "<Down>" or key == "<C-n>" {
+      let h = state.history()
+      if h.is-empty() return false
+      let i = state.history-index
+      if key == "<Up>" or key == "<C-p>" { i = (i + 1).min(h.len() - 1) }
+      else { i = if i < 0 h.len() - 1 else (i - 1).max(0) }
+      state.history-index = i
+      self.prompt-edit(0, line.len(), h.[i])
+      self.hx-refilter()
+      self.hx-set().set(state.previous.ranges.as-span(), state.previous.primary)
+      self.hx-scroll(state.query-top)
+      return true
+    }
+    let target = if key is {
+      "<Left>" or "<C-b>" or "<BS>" or "<C-h>" -> unicode/previous(line, at),
+      "<Right>" or "<C-f>" or "<Delete>" or "<C-d>" -> unicode/next(line, at, 0, 1).end,
+      "<A-b>" or "<C-Left>" or "<C-w>" or "<A-BS>" or "<C-BS>" -> prompt-word(line, at, false),
+      "<A-f>" or "<C-Right>" or "<A-d>" or "<A-Delete>" or "<C-Delete>" -> prompt-word(line, at, true),
+      "<Home>" or "<C-a>" or "<C-u>" -> 0,
+      "<End>" or "<C-e>" or "<C-k>" -> line.len(),
+      "<C-q>" -> { state.candidate = -1; return false },
+      "<C-s>" -> {
+        let range = hx-word-object(self.text(), self.hx-set().active(), false, false)
+        if range.lo() == range.hi() return false
+        self.prompt-edit(at, at, self.text().slice(range.lo(), range.hi()))
+        self.hx-refilter()
+        return true
+      },
+      _ -> {
+        if key.non-empty() and not literal(key) return false
+        if key.non-empty() self.prompt-edit(at, at, key)
+        self.hx-refilter()
+        return true
+      }
+    }
+    if key is {
+      "<BS>" or "<C-h>" or "<Delete>" or "<C-d>" or "<C-w>" or "<A-BS>" or "<C-BS>" or
+      "<A-d>" or "<A-Delete>" or "<C-Delete>" or "<C-u>" or "<C-k>" -> {
+        self.prompt-edit(at.min(target), at.max(target), "")
+        self.hx-refilter()
+        true
+      },
+      _ -> { self.prompt-at = target; false }
+    }
+  }
+}

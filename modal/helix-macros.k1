@@ -1,0 +1,142 @@
+ns editor
+
+// Each register stores one notation string so a user can inspect a recording,
+// edit it as text, then yank it back into a register for replay.
+fn hx-notation(key: string): string {
+  if key is {
+    " " -> "<space>", "-" -> "<minus>", "<" -> "<lt>", ">" -> "<gt>",
+    "<Enter>" -> "<ret>", "<BS>" -> "<backspace>", "<Delete>" -> "<del>",
+    "<S-Tab>" -> "<S-tab>",
+    _ -> {
+      if key.len() == 1 and key.[0].is-ascii-upper() return "<S-$key>"
+      if key.len() > 1 and key.starts-with("<") and not key.starts-with("<F") {
+        let part = key.drop(1).drop-right(1)
+        if part.len() > 2 and part.[1] == '-' return key
+        return key.to-ascii-lower()
+      }
+      key
+    }
+  }
+}
+
+fn hx-parse-key(token: string): result[string, string] {
+  let name = token
+  let shift = false
+  let control = false
+  let alt = false
+  while name.len() > 2 and name.[1] == '-' {
+    if name.take(1) is {
+      "S" -> { shift = true },
+      "A" -> { alt = true },
+      "C" -> { control = true },
+      _ -> { return :err "Invalid modifier in '$token'" }
+    }
+    name = name.drop(2)
+  }
+  let code = if name is {
+    "space" -> " ", "minus" -> "-", "lt" -> "<", "gt" -> ">",
+    "ret" -> "Enter", "tab" -> "Tab", "esc" -> "Esc", "backspace" -> "BS",
+    "del" -> "Delete", "ins" -> "Insert", "left" -> "Left", "right" -> "Right",
+    "up" -> "Up", "down" -> "Down", "home" -> "Home", "end" -> "End",
+    "pageup" -> "PageUp", "pagedown" -> "PageDown",
+    _ -> {
+      if name.starts-with("F") and name.len() > 1 {
+        let n = terminal/number(name.drop(1), 0)
+        if n < 1 or n > 24 return :err "Invalid function key '$n'"
+      } else if hx-argument(name).is-empty() return :err "Invalid key code '$name'"
+      name
+    }
+  }
+  if hx-argument(code).non-empty() and not (alt or control) {
+    return :ok(if shift code.to-ascii-upper() else code)
+  }
+  let prefix = string-builder/new()
+  if control prefix.write("C-")
+  if alt prefix.write("A-")
+  if shift prefix.write("S-")
+  :ok "<${prefix.build()}$code>"
+}
+
+fn hx-parse-macro(source: string): result[span[string], string] {
+  let keys: list[string] = []
+  let pos: size = 0
+  while pos < source.len() {
+    if keys.len >= 10000 return :err "Macro too large"
+    if source.[pos] == '<' {
+      let part = source.drop(pos + 1).split-once(">")
+      if part.after.is-none() return :err "Missing closing '>'"
+      keys.append(hx-parse-key(part.before).try)
+      pos = pos + part.before.len() + 2
+    } else {
+      let next = unicode/decode(source, pos).end
+      keys.append(source.slice(pos, next))
+      pos = next
+    }
+  }
+  :ok keys.as-span()
+}
+
+ns for app {
+  fn hx-toggle-macro(*self) {
+    let h = self.hx.&
+    if h.recording.is-empty() {
+      let target = h.current-slot("@")
+      owned/set(h.recording.&, target)
+      h.tape.clear()
+      self.say("Recording to register [$target]")
+      return
+    }
+    let target = h.recording.copied()
+    owned/set(h.recording.&, "")
+    if target == "#" or target == "." or target == "%" {
+      self.warn("Register $target does not support writing")
+      return
+    }
+    if h.tape.truncated { self.warn("Macro too large"); return }
+    let out = string-builder/new()
+    // The final physical Q ended the recording.
+    for i in 0.until(h.tape.strokes.len - 1) {
+      out.write(hx-notation(h.tape.strokes.[i].value))
+    }
+    h.store(target, [out.build()])
+    h.tape.clear()
+    self.say("Recorded to register [$target]")
+  }
+
+  fn hx-play(*self, count: size) {
+    let h = self.hx.&
+    let name = h.current-slot("@").copied()
+    owned/set(h.slot.&, "")
+    self.reset-keys()
+    if self.vim.depth == 0 { self.vim.budget = 10000 }
+    if self.vim.depth >= 32 { self.warn("Macro nesting limit reached"); return }
+    for i in 0.until(self.vim.depth) {
+      if h.playing.[i] == name {
+        self.warn("Cannot replay from register [$name] because already replaying from same register")
+        return
+      }
+    }
+    let values = h.stored(name)
+    if values.len() != 1 { self.warn("Register [$name] empty"); return }
+    let keys = if hx-parse-macro(values.[0].copied()) is {
+      :ok keys -> keys,
+      :err reason -> { self.warn("Invalid macro: $reason"); return }
+    }
+    if keys.is-empty() return
+    // Reuse the replay depth gate so recorded keys cannot invoke shell or
+    // provider actions that require a physical, explicit user input.
+    h.playing.[self.vim.depth] = name
+    self.vim.depth = self.vim.depth + 1
+    defer {
+      self.vim.depth = self.vim.depth - 1
+      h.playing.[self.vim.depth] = ""
+    }
+    for 0.until(count) {
+      for key in keys {
+        if self.vim.budget == 0 { self.warn("Macro instruction limit reached"); return }
+        self.vim.budget = self.vim.budget - 1
+        let _ = self.hx-key(key)
+      }
+    }
+  }
+}

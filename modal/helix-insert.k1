@@ -1,0 +1,298 @@
+ns editor
+use doc/directed
+
+// Choose a unit from increases in indentation, ignoring blank lines and
+// mixtures where two widths are equally plausible. Zero denotes a tab.
+fn hx-indent-width(t: *doc/text, fallback: size): size {
+  let frequency: array[size, 17] = .0
+  let previous: size = 0
+  let prior = ' '
+  for i in 0.until(t.starts.len.min(1000)) {
+    let line = t.line(i)
+    if line.is-empty() continue
+    let c = line.[0]
+    if c != ' ' and c != '\t' { previous = 0; continue }
+    let width = line.take(257).take-while(fn[c] b. b == c).len()
+    if width > 256 or (width == line.len() and i + 1 < t.starts.len) continue
+    if (c == prior or previous == 0) and width > previous {
+      let n = if (c == '\t') 0 else width - previous
+      if n <= 16 { frequency.[n] = frequency.[n] + (if n == 0 2 else 1) }
+    }
+    previous = width
+    prior = c
+  }
+  let best: size = 0
+  let second: size = 0
+  for i in 1.until(17) {
+    if frequency.[i] >= frequency.[best] {
+      second = frequency.[best]
+      best = i
+    } else { second = second.max(frequency.[i]) }
+  }
+  if second * 100 < frequency.[best] * 66 best else fallback
+}
+
+fn hx-argument(key: string): string {
+  let s = key
+  if (key.starts-with("<A-") or key.starts-with("<C-")) and key.ends-with(">") {
+    s = key.drop(3).drop-right(1)
+  }
+  if s.non-empty() and unicode/decode(s, 0).end == s.len() s else ""
+}
+
+fn hx-close(c: string): string {
+  if c is { "(" -> ")", "[" -> "]", "{" -> "}", _ -> c }
+}
+
+fn hx-paired(t: *doc/text, at: size): bool {
+  if at == 0 or at == t.len() return false
+  let left = t.byte-at(at - 1)
+  let right = t.byte-at(at)
+  (left == 40 and right == 41) or (left == 91 and right == 93) or (left == 123 and right == 125) or
+    (left == right and (left == 34 or left == 39 or left == 96))
+}
+
+fn hx-alnum(cp: i32): bool {
+  if cp < 0 return false
+  let kind = unicode/proc/category(cp)
+  (kind >= 1 and kind <= 5) or (kind >= 9 and kind <= 11)
+}
+
+ns for app {
+  fn hx-unit(*self): string {
+    let b = self.active()
+    if b.hx-unit.is-empty() {
+      let fallback = if b.syntax.lang == "text" or not b.indentation.expandtab 0 else b.indentation.shiftwidth
+      let width = hx-indent-width(self.text(), fallback)
+      b.hx-unit = owned/copy(if width == 0 "\t" else spaces(width))
+    }
+    b.hx-unit
+  }
+
+  fn hx-indent(*self, source: string): string {
+    let tabs = self.indent-options().tabstop
+    let unit = self.hx-unit()
+    let width = if (unit == "\t") tabs else unit.len()
+    let columns = unicode/column(source, source.len(), tabs)
+    let count = columns / width.max(1)
+    if count > 0 repeated(unit, count) else ""
+  }
+
+  fn hx-insert(*self, key: string) {
+    if self.active().readonly { self.warn("Read-only buffer"); return }
+    let s = self.hx-set()
+    let t = self.text()
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    self.hx.append = key == "a"
+    let _ = self.hx-unit()
+    for r in s.ranges {
+      let row = t.row(caret(t, r))
+      if key == "i" { plan.ranges.append(.{ anchor = r.hi(), head = r.lo() }) }
+      else if key == "a" {
+        let head = next-byte(t, r.hi())
+        if r.hi() == t.len() and r.lo() != r.hi() {
+          let newline = hx-newline(t)
+          plan.add(t.len(), t.len(), newline)
+          head = t.len() + newline.len()
+        }
+        plan.ranges.append(.{ anchor = r.lo(), head })
+      } else {
+        let pos = if (key == "A") t.end(row) else first-text(t, row)
+        if key == "I" and pos == t.end(row) { pos = t.start(row) }
+        plan.ranges.append(point(t, pos))
+      }
+    }
+    if plan.edits.len > 0 self.hx-apply(plan.&, :insert)
+    else {
+      s.set(plan.ranges.as-span(), s.primary)
+      self.mode = :insert
+      self.hx-cursor()
+      self.hx-begin()
+    }
+  }
+
+  fn hx-finish-insert(*self) {
+    let s = self.hx-set()
+    let t = self.text()
+    if self.hx.append {
+      let ranges: list[directed] = []
+      for r in s.ranges {
+        let head = if r.head > r.anchor prev-byte(t, r.hi()) else r.hi()
+        ranges.append(hx-aligned(t, .{ anchor = r.lo(), head }))
+      }
+      s.set(ranges.as-span(), s.primary)
+    }
+    self.hx.append = false
+    self.mode = :normal
+    self.hx-cursor()
+    if not self.hx.more self.hx-commit()
+    self.reset-keys()
+  }
+
+  fn hx-type(*self, value: string) {
+    let t = self.text()
+    let s = self.hx-set()
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    for r in s.ranges {
+      let at = caret(t, r)
+      plan.add(at, at, value)
+    }
+    self.hx-apply(plan.&, :insert)
+  }
+
+  fn hx-pair(*self, c: string) {
+    let s = self.hx-set()
+    let t = self.text()
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    let close = hx-close(c)
+    let symmetric = c == "\"" or c == "'" or c.[0].as-u8() == 96
+    let shift: size = 0
+    for r in s.ranges {
+      let pos = caret(t, r)
+      let skip = c == close and code-at(t, pos) == c.[0].as-u8().as[i32]
+      let prev = pos > 0 and hx-alnum(code-at(t, scalar-before(t, pos)))
+      let both = (not skip) and (symmetric or close != c) and not (hx-alnum(code-at(t, pos)) or (symmetric and prev))
+      let single = next-byte(t, r.lo()) == r.hi() and r.hi() != r.lo()
+      let value = if skip "" else if both c.concat(close) else c
+      if not skip plan.add(pos, pos, value)
+      let next: directed = if pos == t.len() and r.anchor == r.head {
+        .{ anchor = pos + 1, head = pos + 1 }
+      } else if skip {
+        .{ anchor = if single next-byte(t, r.anchor) else r.anchor, head = next-byte(t, r.head) }
+      } else if not both {
+        .{ anchor = r.anchor + (if single or r.reversed() 1 else 0), head = r.head + 1 }
+      } else if r.reversed() {
+        .{ anchor = if single pos + 2 else r.anchor + 2, head = pos + 1 }
+      } else .{ anchor = if single pos + 1 else r.anchor, head = pos + 2 }
+      plan.ranges.append(.{ anchor = next.anchor + shift, head = next.head + shift })
+      shift = shift + value.len()
+    }
+    self.hx-apply(plan.&, :insert)
+  }
+
+  fn hx-new-line(*self) {
+    let t = self.text()
+    let s = self.hx-set()
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    let shift: size = 0
+    let prior: size = 0
+    let newline = hx-newline(t)
+    for r in s.ranges {
+      let pos = caret(t, r)
+      let row = t.row(pos)
+      let start = t.start(row)
+      let prefix = t.slice(start, pos)
+      let trimmed = prefix.drop-right-while(fn c. c.is-ascii-space())
+      let from = (start + trimmed.len()).max(prior)
+      let stop = pos
+      let insert = newline
+      if trimmed.is-empty() {
+        from = start
+        stop = start
+      } else {
+        let leading = t.slice(start, first-text(t, row))
+        let token = filetype/comment(self.active().syntax.lang)
+        if token.non-empty() and prefix.drop(leading.len()).starts-with(token) {
+          insert = "$newline$leading$token "
+        } else { insert = newline.concat(self.hx-indent(leading)) }
+      }
+      let inner = insert.len()
+      if hx-paired(t, pos) {
+        let middle = insert.concat(self.hx-unit())
+        inner = middle.len()
+        insert = middle.concat(insert)
+      }
+      let advance = inner - (stop - from)
+      plan.ranges.append(.{
+        anchor = (r.anchor + shift + (if pos > r.anchor 0 else advance)).max(0),
+        head   = (r.head + shift + advance).max(0)
+      })
+      plan.add(from, stop, insert)
+      shift = shift + insert.len() - (stop - from)
+      prior = pos
+    }
+    self.hx-apply(plan.&, :insert)
+  }
+}
+
+ns for app {
+  fn hx-delete-input(*self, key: string) {
+    let s = self.hx-set()
+    let t = self.text()
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    let source = s.ranges.copied()
+    let append = false
+    for r in s.ranges {
+      let pos = caret(t, r)
+      let row = t.row(pos)
+      let start = t.start(row)
+      let end = t.end(row)
+      let back = key == "<BS>" or key == "<C-h>" or key == "<S-BS>"
+      let other = if key is {
+        "<C-u>" -> {
+          let first = first-text(t, row)
+          if pos == start prev-byte(t, start) else if first < pos first else start
+        },
+        "<C-k>" -> if pos == end next-byte(t, end) else end,
+        "<C-w>" or "<A-BS>" -> hx-word(t, r, "b", 1, false).lo(),
+        "<A-d>" or "<A-Delete>" -> hx-word(t, r, "e", 1, false).hi(),
+        _ -> if back prev-byte(t, pos) else next-byte(t, pos)
+      }
+      let lo = pos.min(other)
+      let hi = pos.max(other)
+      if back and pos > start and pos <= first-text(t, row) and t.byte-at(pos - 1) == 32 {
+        let unit = self.hx-unit()
+        let width = if (unit == "\t") self.indent-options().tabstop else unit.len()
+        let drop = (hx-column(t, pos, self.indent-options().tabstop) - 1) % width.max(1) + 1
+        while lo > start and pos - lo < drop and t.byte-at(lo - 1) == 32 { lo = lo - 1 }
+      }
+      if back and lo < pos and next-byte(t, r.lo()) == r.hi() and hx-paired(t, pos) {
+        hi = next-byte(t, pos)
+      }
+      if (key == "<Delete>" or key == "<C-d>" or key == "<A-d>" or key == "<A-Delete>" or key == "<C-k>") and
+         r.head > r.anchor {
+        source.[it-index].head = next-scalar(t, r.head)
+        if other == t.len() { append = true }
+      }
+      if lo < hi {
+        if plan.edits.len > 0 and plan.edits.[plan.edits.len - 1].stop >= lo {
+          let e = plan.edits.[plan.edits.len - 1].&
+          e.stop = e.stop.max(hi)
+        } else plan.add(lo, hi, "")
+      }
+    }
+    plan.map(source.as-span())
+    if append plan.add(t.len(), t.len(), hx-newline(t))
+    self.hx-apply(plan.&, :insert)
+  }
+
+  fn hx-insert-key(*self, key: string) {
+    if key != "<Up>" and key != "<Down>" { self.hx.goals.clear() }
+    if key is {
+      "<Esc>" or "<C-c>" -> self.hx-finish-insert(),
+      "<BS>" or "<C-h>" or "<S-BS>" or "<Delete>" or "<C-d>" or "<C-w>" or "<C-u>" or
+      "<A-d>" or "<A-Delete>" or "<A-BS>" or "<C-k>" -> self.hx-delete-input(key),
+      "<C-Space>" -> self.request-language(:completion, ""),
+      "<C-s>" -> { self.hx-commit(); self.hx-begin() },
+      "<C-r>" -> { self.hx.register-prompt = "Insert register" },
+      "<Tab>" or "<S-Tab>" -> self.hx-type(self.hx-unit()),
+      "<Enter>" or "<C-j>" -> self.hx-new-line(),
+      "<PageUp>" or "<PageDown>" -> self.hx-page(key),
+      "<End>" -> {
+        let s = self.hx-set()
+        let t = self.text()
+        let out: list[directed] = []
+        for r in s.ranges { out.append(point(t, t.end(t.row(caret(t, r))))) }
+        s.set(out.as-span(), s.primary)
+        self.hx-cursor()
+      },
+      "<Left>" or "<Right>" or "<Up>" or "<Down>" or "<Home>" -> self.hx-move(key, 1),
+      _ -> {
+        let c = hx-argument(key)
+        if c.is-empty() return
+        if c.len() == 1 and ("()[]{}\"'".contains(c.[0]) or c.[0].as-u8() == 96) self.hx-pair(c)
+        else self.hx-type(c)
+      }
+    }
+  }
+}

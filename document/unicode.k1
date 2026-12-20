@@ -3,6 +3,7 @@ ns unicode
 
 ns(lib("rk")) proc {
   fn(extern("utf8proc_iterate")) decode(data: ptr, length: i64, value: *i32): i64
+  fn(extern("utf8proc_category")) category(value: i32): i32
   fn(extern("utf8proc_charwidth")) width(value: i32): i32
   fn(extern("utf8proc_grapheme_break_stateful")) boundary(left: i32, right: i32, state: *i32): bool
 }
@@ -140,4 +141,44 @@ fn(test-runtime) mixed-units() {
   assert-equals(column("界\tX", 4, 8), 8)
   assert-equals(at-column("界\tX", 6, 8), 3)
   assert-equals(column("🇧🇷", 8, 8), 2)
+}
+
+// The Helix source layout measures the component scalars of joined emoji.
+// Navigation, wrapping and hit testing must agree even if the terminal draws
+// their combined glyph in fewer cells.
+fn source-width(text: string, at: size, g: cluster, helix: bool): size {
+  if (not helix) or text.[at].as-u8() < 128 return g.cells
+  let i = at
+  let width: size = 0
+  while i < g.end {
+    let cp = decode(text, i)
+    width = width + proc/width(cp.value).max(0).as-size()
+    i = cp.end
+  }
+  width.max(1)
+}
+
+fn source-column(line: string, pos: size, tabs: size, helix: bool): size {
+  let col: size = 0
+  let i: size = 0
+  while i < pos.min(line.len()) {
+    let g = next(line, i, col, tabs)
+    if g.end > pos break
+    col = col + source-width(line, i, g, helix)
+    i = g.end
+  }
+  col
+}
+
+fn source-offset(line: string, wanted: size, tabs: size, helix: bool): size {
+  let col: size = 0
+  let i: size = 0
+  while i < line.len() {
+    let g = next(line, i, col, tabs)
+    let cells = source-width(line, i, g, helix)
+    if col + cells > wanted break
+    col = col + cells
+    i = g.end
+  }
+  i
 }

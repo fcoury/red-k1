@@ -1,0 +1,165 @@
+// Match the fixed-width date and time formats supported by Red. Arithmetic
+// is on a civil calendar, independent of the machine's locale or time zone.
+ns calendar
+
+type date = { year: size, month: size, day: size }
+type clock = { hour: size, minute: size, second: size, seconds: bool, suffix: string }
+let MONTHS: span[string] = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+]
+let DAYS: span[string] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+let LENGTHS: span[size] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+fn month-number(name: string): size {
+  for m in MONTHS { if m == name return it-index + 1 }
+  0
+}
+
+fn days-in(year: size, month: size): size {
+  if month == 2 and year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) return 29
+  LENGTHS.[month - 1]
+}
+
+fn start-of-year(y: size): size {
+  365 * y + (y + 3) / 4 - (y + 99) / 100 + (y + 399) / 400
+}
+
+fn two(n: size): string { increment/padded("$n", 2) }
+fn number(text: string): size { terminal/number(text, -1) }
+
+ns for date {
+  fn valid(self): bool {
+    self.year >= 0 and self.month >= 1 and self.month <= 12 and
+      self.day > 0 and self.day <= days-in(self.year, self.month)
+  }
+
+  fn serial(self): size {
+    let days = start-of-year(self.year) + self.day - 1
+    for month in 1.until(self.month) { days = days + days-in(self.year, month) }
+    days
+  }
+
+  fn from-day(day: size): ?date {
+    if day < 0 or day >= start-of-year(10000) return :none
+    let year: size = 0
+    let hi: size = 10000
+    while year + 1 < hi {
+      let mid = (year + hi) / 2
+      if start-of-year(mid) <= day { year = mid } else { hi = mid }
+    }
+    let remain = day - start-of-year(year)
+    let month: size = 1
+    while remain >= days-in(year, month) {
+      remain = remain - days-in(year, month)
+      month = month + 1
+    }
+    :some .{ year, month, day = remain + 1 }
+  }
+
+  fn render(self, style: string): string {
+    let yyyy = increment/padded("${self.year}", 4)
+    let month = MONTHS.[self.month - 1]
+    let dd = two(self.day)
+    if style is {
+      "weekday" -> "${DAYS.[(self.serial() + 6) % 7]} $month $dd $yyyy",
+      "dmy" -> "$dd-$month-$yyyy",
+      "ymd" -> "$yyyy $month $dd",
+      "mdy" -> "$month $dd, $yyyy",
+      _ -> "$yyyy$style${two(self.month)}$style$dd"
+    }
+  }
+}
+
+fn parse-date(text: string): ?{ date, style: string } {
+  let d = date.0
+  let style = ""
+  if text.len() == 10 {
+    style = text.slice(4, 5)
+    if style != "-" and style != "/" return :none
+    d.year = number(text.take(4))
+    d.month = number(text.slice(5, 7))
+    d.day = number(text.drop(8))
+  } else if text.len() == 15 {
+    style = "weekday"
+    d.month = month-number(text.slice(4, 7))
+    d.day = number(text.slice(8, 10))
+    d.year = number(text.drop(11))
+  } else if text.len() == 11 and text.[2] == '-' {
+    style = "dmy"
+    d.day = number(text.take(2))
+    d.month = month-number(text.slice(3, 6))
+    d.year = number(text.drop(7))
+  } else if text.len() == 11 and text.[4] == ' ' {
+    style = "ymd"
+    d.year = number(text.take(4))
+    d.month = month-number(text.slice(5, 8))
+    d.day = number(text.drop(9))
+  } else if text.len() == 12 {
+    style = "mdy"
+    d.month = month-number(text.take(3))
+    d.day = number(text.slice(4, 6))
+    d.year = number(text.drop(8))
+  } else return :none
+  if (not d.valid()) or d.render(style) != text return :none
+  :some .{ date = d, style }
+}
+
+fn parse-clock(text: string): ?clock {
+  let part = text.split-once(" ")
+  let fields = part.before.split(":").to-list()
+  if fields.len < 2 or fields.len > 3 return :none
+  let hour = number(fields.[0])
+  let minute = number(fields.[1])
+  let second = if fields.len == 3 number(fields.[2]) else 0
+  let suffix = part.after ? ""
+  if hour < 0 or hour > 23 or minute < 0 or minute > 59 or second < 0 or second > 59 return :none
+  if suffix.non-empty() {
+    if hour < 1 or hour > 12 or not (suffix == "AM" or suffix == "PM" or suffix == "am" or suffix == "pm") return :none
+    hour = hour % 12 + (if (suffix.to-ascii-lower() == "pm") 12 else 0)
+  }
+  let time: clock = .{ hour, minute, second, seconds = fields.len == 3, suffix }
+  if time.render() != text return :none
+  :some time
+}
+
+ns for clock {
+  fn render(self): string {
+    let hour = two(self.hour)
+    let end = ""
+    if self.suffix.non-empty() {
+      hour = "${(self.hour + 11) % 12 + 1}"
+      let suffix = if self.hour < 12 "am" else "pm"
+      end = " ${if self.suffix.[0].is-ascii-upper() suffix.to-ascii-upper() else suffix}"
+    }
+    let seconds = if self.seconds ":${two(self.second)}" else ""
+    "$hour:${two(self.minute)}$seconds$end"
+  }
+
+  fn advance(*self, delta: size): size {
+    let minutes = self.hour * 60 + self.minute + delta
+    let in-day = (minutes % 1440 + 1440) % 1440
+    self.hour = in-day / 60
+    self.minute = in-day % 60
+    (minutes - in-day) / 1440
+  }
+}
+
+fn adjust(text: string, amount: size): ?string {
+  if text.len() < 5 or text.len() > 19 return :none
+  for c in text { if c.as-u8() >= 128 return :none }
+  if text.contains(':') {
+    if text.len() == 16 or text.len() == 19 {
+      if text.[10] != ' ' return :none
+      let day = parse-date(text.take(10)).try
+      let time = parse-clock(text.drop(11)).try
+      let offset = time.advance(amount)
+      let next = date/from-day(day.date.serial() + offset).try
+      return :some "${next.render(day.style)} ${time.render()}"
+    }
+    let time = parse-clock(text).try
+    let _ = time.advance(amount)
+    return :some time.render()
+  }
+  let day = parse-date(text).try
+  :some date/from-day(day.date.serial() + amount).try.render(day.style)
+}

@@ -1,0 +1,182 @@
+// The fixtures are Red's public Helix traces. Send real inputs through the
+// editor and compare the first divergence before later keys can hide it.
+#if k1/test ns test-felix {
+  use std/json/json
+
+  fn key-label(name: string): string {
+    if name is {
+      "esc" -> "Esc", "enter" -> "Enter", "backspace" -> "BS", "delete" -> "Delete",
+      "left" -> "Left", "right" -> "Right", "up" -> "Up", "down" -> "Down",
+      "pageup" -> "PageUp", "pagedown" -> "PageDown", "home" -> "Home", "end" -> "End",
+      "backtab" -> "S-Tab", "tab" -> "Tab", "s-down" -> "S-Down", "f12" -> "F12",
+      _ -> name
+    }
+  }
+
+  fn key(name: string): string {
+    if name.len() <= 1 or not name.starts-with("<") return name
+    let token = name.drop(1).drop-right(1)
+    if token.starts-with("c-") return "<C-${key-label(token.drop(2))}>"
+    if token.starts-with("a-") return "<A-${key-label(token.drop(2))}>"
+    if token.starts-with("s-") return "<S-${key-label(token.drop(2))}>"
+    "<${key-label(token)}>"
+  }
+
+  fn strings(data: span[string]): json {
+    if data.is-empty() return :null
+    let values: list[json] = []
+    for v in data { values.append(:str v) }
+    :array values.as-span()
+  }
+
+  fn notation(k: string): string {
+    if k.len() <= 1 or not k.starts-with("<") return k
+    if k == "<BS>" return "<backspace>"
+    if k == "<S-Tab>" return "<backtab>"
+    k.to-ascii-lower()
+  }
+
+  fn state(a: *editor/app, field: string, expected: json): json {
+    let s = a.hx-set()
+    let t = a.text()
+    if field is {
+      "document" -> :str "~/${disk/basename(a.active().file.path)}",
+      "text" -> :str t.contents(),
+      "mode" -> {
+        if a.mode is :insert return :str "Insert"
+        if a.mode is :visual or ((a.mode is :select-query) and a.hx.query-select) return :str "Select"
+        :str "Normal"
+      },
+      "ranges" -> {
+        let pairs: list[json] = []
+        for r in s.ranges {
+          pairs.append(:array [:int t.scalar-offset(r.anchor), :int t.scalar-offset(r.head)])
+        }
+        :array pairs.as-span()
+      },
+      "viewport" -> :object [
+        .{ key = "anchor", value = :int t.scalar-offset(a.hx-viewport()) },
+        .{ key = "height", value = :int a.hx-height() }
+      ],
+      "primary" -> :int s.primary,
+      "count" -> if a.count > 0 :int a.count else :null,
+      "pending" -> {
+        let p = if a.pending is {
+          "hx-object" -> "m", "Space" -> "space",
+          "hx-around" or "hx-inner" -> "",
+          _ -> a.pending
+        }
+        if p.is-empty() :array [] else :array [:str p]
+      },
+      "unnamed" -> {
+        if a.hx.reg.len == 0 return :null
+        let values: list[json] = []
+        for entry in a.hx.reg { values.append(:str entry) }
+        :array values.as-span()
+      },
+      "macro_recording" -> if a.hx.recording.non-empty() :str a.hx.recording else :null,
+      "macro_status" or "surround_error" -> if a.msg.non-empty() :str a.msg else :null,
+      "last_insert" -> {
+        let keys: list[json] = []
+        for k in a.hx.last.strokes { keys.append(:str notation(k.value)) }
+        :array keys.as-span()
+      },
+      "registers" -> {
+        let out: list[{ key: string, value: json }] = []
+        if expected is :object slots {
+          for slot in slots {
+            let data = a.hx.stored(slot.key)
+            let present = a.hx.storage(slot.key, false).is-some()
+            let contents: json = if data.is-empty() and present :array [] else strings(data)
+            out.append(.{ key = slot.key, value = contents })
+          }
+        }
+        :object out.as-span()
+      },
+      "selected_register" -> if a.hx.slot.non-empty() :str a.hx.slot else :null,
+      "register_prompt" -> if a.hx.register-prompt.non-empty() :str a.hx.register-prompt else :null,
+      "search" -> if a.hx.storage("/", false).is-some() and a.hx.stored("/").is-empty() :array [] else strings(a.hx.stored("/")),
+      "last_search_register" -> :str(if a.hx.last-search.is-empty() "/" else a.hx.last-search),
+      "shell_prompt" or "prompt" -> {
+        if not a.mode is :select-query return :null
+        let base: json = :object [
+          .{ key = "line", value = :str a.prompt },
+          .{ key = "cursor", value = :int a.prompt-at }
+        ]
+        if field == "shell_prompt" return base
+        let candidates: list[json] = []
+        for c in a.hx-candidates() { candidates.append(:str c) }
+        :object [
+          .{ key = "candidates", value = :array candidates.as-span() },
+          .{ key = "cursor", value = :int a.prompt-at },
+          .{ key = "line", value = :str a.prompt },
+          .{ key = "selected", value = if a.hx.candidate < 0 :null else :int a.hx.candidate }
+        ]
+      },
+      _ -> :null
+    }
+  }
+
+  fn replay(test: json): bool {
+    let name = value/prop(test, "name")
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let source = value/elements(value/field(test, "events"))
+    let path = value/prop(source.[0], "document")
+    let file = if (name == "register-document-path") path else disk/basename(path)
+    let first = a.install(file, value/prop(test, "text"), :none)
+    let _ = a.install("other.txt", "other buffer\n", :none)
+    a.switch-to(first)
+    let width = value/number(value/field(test, "wrap_width"), 0)
+    a.options.wrap = width > 0
+    a.options.scrolloff = 5
+    a.cols = if width > 0 width + "${a.text().rows()}".len().max(2) + 3 else 80
+    a.rows = 24
+    a.layout()
+    for step in source {
+      let mark = mem/current-arena().mark()
+      defer { mem/current-arena().pop-to-mark(mark) }
+      let n = it-index + 1
+      let k = value/prop(step, "key")
+      if step.get("paste") is :some paste { a.paste(value/str(paste, "")) }
+      else a.key(key(k))
+      a.hx-reveal(a.hx-viewport(), false)
+      require step is :object fields else { return false }
+      for f in fields {
+        if f.key == "key" or f.key == "paste" or f.key == "shift" continue
+        let got = std/json/to-string(state(a, f.key, f.value))
+        let want = std/json/to-string(f.value)
+        if got != want {
+          println("DIFF $name $n $k ${f.key} $want != $got")
+          return false
+        }
+      }
+    }
+    true
+  }
+
+  fn conformance(suite: string, count: size, keys: size) {
+    let inputs = std/files/read-to-string("${k1/module-dir()}/tests/felix/$suite.json").!
+    let cases = value/elements(value/field(std/json/parse[json](inputs).!, "cases"))
+    let passed: size = 0
+    let steps: size = 0
+    for test in cases {
+      let mark = mem/current-arena().mark()
+      if replay(test) {
+        passed = passed + 1
+        steps = steps + value/elements(value/field(test, "events")).len()
+      }
+      mem/current-arena().pop-to-mark(mark)
+    }
+    println("Felix $suite $passed/$count ($steps keys in passing cases)")
+    assert-equals(cases.len(), count)
+    assert-equals(passed, count)
+    assert-equals(steps, keys)
+  }
+
+  fn(test-runtime) conformance-comments() { conformance("comments", 8, 62) }
+  fn(test-runtime) conformance-increments() { conformance("increments", 10, 85) }
+  fn(test-runtime) conformance-registers() { conformance("registers", 16, 366) }
+  fn(test-runtime) conformance-macros() { conformance("macros", 17, 230) }
+}

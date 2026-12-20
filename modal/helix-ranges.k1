@@ -1,0 +1,100 @@
+ns editor
+use doc/directed
+
+fn hx-column(t: *doc/text, at: size, tabs: size): size {
+  let row = t.row(at)
+  let line = t.line(row)
+  let lo = (at - t.start(row)).min(line.len())
+  unicode/source-column(line, lo, tabs, true)
+}
+
+fn hx-offset(t: *doc/text, row: size, goal: size, tabs: size): size {
+  t.start(row) + unicode/source-offset(t.line(row), goal, tabs, true)
+}
+
+fn hx-bounds(r: directed, start: size, stop: size): directed {
+  if r.reversed() .{ anchor = stop, head = start } else .{ anchor = start, head = stop }
+}
+
+fn hx-merged(a: directed, b: directed): directed {
+  let range: directed = .{ anchor = a.lo().min(b.lo()), head = a.hi().max(b.hi()) }
+  if a.reversed() and b.reversed() range.flip() else range
+}
+
+ns for app {
+  fn hx-copies(*self, below: bool, count: size) {
+    let t = self.text()
+    let s = self.hx-set()
+    let tabs = self.indent-options().tabstop
+    let ranges = s.ranges.copied()
+    let primary = s.primary
+    for r in s.ranges {
+      let anchor = if r.reversed() prev-byte(t, r.anchor) else r.anchor
+      let head = caret(t, r)
+      let first = t.row(anchor)
+      let last = t.row(head)
+      let height = 1 + first.max(last) - first.min(last)
+      let x = hx-column(t, anchor, tabs)
+      let y = hx-column(t, head, tabs)
+      let selected = it-index == s.primary
+      let added: size = 0
+      while added < count {
+        if below {
+          first = first + height
+          last = last + height
+          if first >= t.starts.len or last >= t.starts.len break
+        } else {
+          first = (first - height).max(0)
+          last = (last - height).max(0)
+        }
+        let a = hx-offset(t, first, x, tabs)
+        let b = hx-offset(t, last, y, tabs)
+        // Skip short lines rather than silently moving either edge to the left.
+        if hx-column(t, a, tabs) == x and hx-column(t, b, tabs) == y {
+          if selected { primary = ranges.len }
+          ranges.append(extension(t, .{ anchor = a, head = a }, b))
+          added = added + 1
+        }
+        if (not below) and first == 0 and last == 0 break
+        if ranges.len >= 10000 { self.warn("Too many selections"); return }
+      }
+    }
+    s.set(ranges.as-span(), primary)
+  }
+
+  fn hx-transform(*self, op: string) {
+    let s = self.hx-set()
+    let t = self.text()
+    if op == "<A-->" {
+      s.set([hx-merged(s.ranges.[0], s.ranges.[s.ranges.len - 1])], 0)
+      return
+    }
+    let out: list[directed] = []
+    let primary: size = -1
+    for r in s.ranges {
+      if op == "_" {
+        let start = r.lo()
+        let stop = r.hi()
+        while start < stop and hx-space(code-at(t, start)) { start = next-scalar(t, start) }
+        while start < stop and hx-space(code-at(t, scalar-before(t, stop))) { stop = scalar-before(t, stop) }
+        if start == stop continue
+        out.append(hx-aligned(t, hx-bounds(r, start, stop)))
+      } else if op == "<A-s>" {
+        let start = r.lo()
+        while start < r.hi() {
+          let row = t.row(start)
+          let stop = t.end(row).min(r.hi())
+          out.append(hx-aligned(t, .{ anchor = start, head = stop }))
+          start = t.after(row)
+          if out.len >= 10000 { self.warn("Too many selections"); return }
+        }
+      } else if out.len > 0 and out.[out.len - 1].hi() == r.lo() {
+        out.[out.len - 1] = hx-merged(out.[out.len - 1], r)
+      } else out.append(r)
+      if it-index == s.primary { primary = out.len - 1 }
+    }
+    if out.len == 0 out.append(point(t, caret(t, s.active())))
+    if primary < 0 { primary = out.len - 1 }
+    s.set(out.as-span(), if (op == "<A-s>") 0 else primary)
+  }
+}

@@ -20,22 +20,31 @@ ns for selections {
 
   fn active(*self): directed { self.ranges.[self.primary] }
 
-  // Callers pass ranges in document order. A merge can shift the primary index.
+  // Movement can cross another selection. Preserve the original primary
+  // through sorting and through any subsequent merges.
   fn set(*self, ranges: span[directed], primary: size) {
+    let order: list[{ range: directed, primary: bool }] = []
+    let sorted = true
+    for r in ranges {
+      if it-index > 0 and r.lo() < ranges.[it-index - 1].lo() { sorted = false }
+      order.append(.{ range = r, primary = it-index == primary })
+    }
+    if not sorted order.sort-by(fn e. e.range.lo())
     self.ranges.clear()
     self.primary = 0
-    for r in ranges {
+    for entry in order {
+      let r = entry.range
       let idx = self.ranges.len - 1
       if idx >= 0 {
         let prev = self.ranges.[idx]
         if prev.hi() > r.lo() or prev.lo() == r.lo() {
           let merged: directed = .{ anchor = prev.lo().min(r.lo()), head = prev.hi().max(r.hi()) }
-          self.ranges.[idx] = if r.reversed() merged.flip() else merged
-          if primary == it-index { self.primary = idx }
+          self.ranges.[idx] = if (prev.reversed() and r.reversed()) merged.flip() else merged
+          if entry.primary { self.primary = idx }
           continue
         }
       }
-      if primary == it-index { self.primary = self.ranges.len }
+      if entry.primary { self.primary = self.ranges.len }
       self.ranges.append-in(heap, r)
     }
   }

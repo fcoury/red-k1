@@ -1,0 +1,106 @@
+// Helix applies arithmetic to the selected fragment as a whole. Decimal
+// literals are signed, while binary, octal and hexadecimal saturate at zero.
+ns increment
+use std/u128
+
+let MAX_POSITIVE: u128 = .{ hi = 0x7FFF_FFFF_FFFF_FFFF, lo = u64/max-value }
+let MAX_NEGATIVE: u128 = .{ hi = 0x8000_0000_0000_0000, lo = 0 }
+
+fn exceeds(a: u128, b: u128): bool { a.hi > b.hi or (a.hi == b.hi and a.lo > b.lo) }
+
+fn padded(text: string, width: size): string {
+  if text.len() >= width return text
+  editor/repeated("0", width - text.len()).concat(text)
+}
+
+fn digits(value: u128, base: u64, upper: bool): string {
+  if base == 10 return "$value"
+  let symbols = if upper "0123456789ABCDEF" else "0123456789abcdef"
+  let buf: array[char, 128] = .0
+  let i: size = 128
+  let v = value
+  loop {
+    let part = v.div-rem-u64(base)
+    i = i - 1
+    buf.[i] = symbols.[part.remainder.i()]
+    v = part.quotient
+    if v.hi == 0 and v.lo == 0 break
+  }
+  string/wrap-raw(buf.data-ptr().add-bytes(i), 128 - i).copied()
+}
+
+fn grouped(original: string, adjusted: string, prefix: size): string {
+  require original.split-once("_").after is :some rest else { return adjusted }
+  let input = rest.split("_").to-list()
+  let parts: list[string] = []
+  let tail = adjusted
+  let width: size = 0
+  for i in 0.until(input.len) {
+    width = input.[input.len - 1 - i].len()
+    if tail.len() <= width break
+    parts.append(tail.take-right(width))
+    tail = tail.drop-right(width)
+  }
+  if adjusted.len() + parts.len > original.len() and width > 0 {
+    while tail.len() - prefix > width {
+      parts.append(tail.take-right(width))
+      tail = tail.drop-right(width)
+    }
+  }
+  let out = string-builder/new()
+  out.write(tail)
+  for i in 0.until(parts.len) {
+    out.write("_")
+    out.write(parts.[parts.len - 1 - i])
+  }
+  out.build()
+}
+
+fn integer(source: string, amount: size): ?string {
+  if source.is-empty() or source.ends-with("_") or source.starts-with("_") return :none
+  let base: u64 = if source.take(2) is { "0b" -> 2, "0o" -> 8, "0x" -> 16, _ -> 10 }
+  let negative = source.starts-with("-")
+  let signed = negative or source.starts-with("+")
+  let prefix = if base == 10 "" else source.take(2)
+  let start = if signed 1 else prefix.len()
+  let n: u128 = .0
+  let width: size = 0
+  let casing: size = 0
+  for c in source.drop(start) {
+    if c == '_' continue
+    let d = screen/hex-digit(c.as-u8())
+    if d < 0 or d >= base.i() return :none
+    let v = n.mul-overflow(u128/from-u64(base))
+    let step = v.value.add-overflow(u128/from-u64(d.u()))
+    if v.overflowed or step.overflowed return :none
+    n = step.value
+    width = width + 1
+    if c.is-ascii-letter() { casing = casing + (if c.is-ascii-upper() 1 else -1) }
+  }
+  if width == 0 return :none
+  let limit = if base != 10 u128/max-value else if negative MAX_NEGATIVE else MAX_POSITIVE
+  if exceeds(n, limit) return :none
+  let magnitude = u128/from-u64(amount.abs().u())
+  let minus = negative
+  if (amount < 0) == negative {
+    let sum = n.add-overflow(magnitude)
+    n = if sum.overflowed or exceeds(sum.value, limit) limit else sum.value
+  } else if exceeds(magnitude, n) {
+    n = if base == 10 magnitude - n else .0
+    minus = not minus
+  } else { n = n - magnitude }
+  if base == 10 {
+    if source.starts-with("0") or source.starts-with("-0") {
+      let separators = source.len() - width - start
+      width = (width - separators).max(0)
+    } else { width = 0 }
+  }
+  let sign = if base == 10 and minus and (n.hi > 0 or n.lo > 0) "-" else prefix
+  let result = sign.concat(padded(digits(n, base, casing > 0), width))
+  :some grouped(source, result, prefix.len())
+}
+
+fn change(text: string, step: size): ?string {
+  if integer(text, step) is :some v return :some v
+  calendar/adjust(text, step)
+}

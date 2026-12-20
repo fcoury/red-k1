@@ -1,0 +1,202 @@
+ns editor
+use doc/directed
+use doc/selections
+
+fn hx-directional(op: string): bool { op == "/" or op == "?" }
+
+fn last-match(m: *pattern/matcher, text: string, from: size, stop: size): ?pattern/hit {
+  let pos = from
+  let result: ?pattern/hit = :none
+  while pos <= stop {
+    require m.find(text, pos) is :some hit else { break }
+    if hit.to > stop break
+    result = :some hit
+    pos = pattern/advance(text, hit)
+  }
+  result
+}
+
+fn hx-match(t: *doc/text, r: directed, m: *pattern/matcher, forward: bool): ?directed {
+  let text = t.contents()
+  let hit = if forward m.find(text, r.hi()) else last-match(m, text, 0, r.lo())
+  if hit.is-none() {
+    hit = if forward m.find(text, 0) else last-match(m, text, r.lo(), t.len())
+  }
+  let h = hit.try
+  if h.to == 0 return :none
+  :some hx-aligned(t, hx-bounds(r, h.from, h.to))
+}
+
+fn hx-preview(t: *doc/text, original: *selections, m: *pattern/matcher, op: string, extend: bool): ?selections {
+  let out: list[directed] = []
+  let primary: size = 0
+  if hx-directional(op) {
+    let next = hx-match(t, original.active(), m, op == "/").try
+    out = original.ranges.copied()
+    primary = if extend out.len else original.primary
+    if extend out.append(next) else { out.[primary] = next }
+  } else {
+    for s in original.ranges {
+      let base = s.lo()
+      let text = t.slice(base, s.hi())
+      if op == "K" or op == "<A-K>" {
+        if m.find(text, 0).is-some() == (op == "K") out.append(s)
+        continue
+      }
+      let pos: size = 0
+      let edge: size = 0
+      let last-end: size = -1
+      while pos <= text.len() {
+        require m.find(text, pos) is :some h else { break }
+        // Rust’s iterator suppresses an empty match touching the previous hit.
+        if h.from == h.to and h.from == last-end {
+          pos = pattern/advance(text, h)
+          continue
+        }
+        last-end = h.to
+        if out.len >= 10000 return :none
+        if op == "S" {
+          out.append(hx-aligned(t, .{ anchor = base + edge, head = base + h.from }))
+          edge = h.to
+        } else if h.from != text.len() or h.to != h.from {
+          out.append(hx-aligned(t, .{ anchor = base + h.from, head = base + h.to }))
+        }
+        pos = pattern/advance(text, h)
+      }
+      if op == "S" and (edge < text.len() or text.is-empty()) {
+        out.append(hx-aligned(t, .{ anchor = base + edge, head = s.hi() }))
+      }
+    }
+  }
+  if out.len == 0 return :none
+  let result = selections.0
+  result.set(out.as-span(), primary)
+  :some result
+}
+
+fn hx-regex(query: string): ?pattern/matcher {
+  if query.is-empty() return :none
+  if pattern/compile("(?m)$query", not has-uppercase(query)) is {
+    :ok m -> :some m,
+    :err _ -> :none
+  }
+}
+
+ns for app {
+  fn hx-begin-query(*self, op: string) {
+    let state = self.hx.&
+    state.previous.destroy()
+    state.selection-id = self.active().data.id
+    state.selection-revision = self.active().data.revision
+    state.previous = self.hx-set().duplicate()
+    state.query-select = self.mode is :visual
+    state.query-top = self.hx-viewport()
+    state.history-index = -1
+    state.candidate = -1
+    owned/set(state.filter.&, "")
+    owned/set(state.history-name.&, state.current-slot("/"))
+    free-values(state.history-copy.&)
+    for value in self.hx-values(state.history-name) {
+      state.history-copy.append-in(heap, owned/copy(value))
+    }
+    owned/set(state.op.&, op)
+    self.start-prompt(:select-query, "")
+  }
+
+  fn hx-query(*self, key: string) {
+    let state = self.hx.&
+    let selected = self.hx-set()
+    if self.active().data.id != state.selection-id or self.active().data.revision != state.selection-revision {
+      state.previous.destroy()
+      self.normal()
+      selected.set([point(self.text(), self.view().cursor)], 0)
+      self.warn("Document changed. Selection search cancelled")
+      return
+    }
+    let cancel = key == "<Esc>" or key == "<C-c>"
+    let submit = key == "<Enter>"
+    if submit and state.candidate >= 0 and self.prompt.ends-with("/") {
+      self.hx-refilter()
+      return
+    }
+    if (not cancel) and (not submit) and not self.hx-prompt-key(key) return
+    let query = self.prompt
+    let history = state.history()
+    if submit and query.is-empty() and history.non-empty() { query = history.[0] }
+    if submit and query.non-empty() and (history.is-empty() or history.[0] != query) {
+      state.add-history(state.history-name, query)
+    }
+    if cancel {
+      selected.set(state.previous.ranges.as-span(), state.previous.primary)
+      self.hx-scroll(state.query-top)
+    } else if query.non-empty() {
+      selected.set(state.previous.ranges.as-span(), state.previous.primary)
+      if hx-regex(query) is :some compiled {
+        let m = compiled
+        defer m.destroy()
+        if submit self.hx-save-jump(state.previous.&)
+        let found = hx-preview(self.text(), state.previous.&, m.&, state.op, state.query-select)
+        if found is :some ranges {
+          selected.destroy()
+          selected.* = ranges
+          self.hx-cursor()
+          if hx-directional(state.op) self.hx-reveal(self.hx-viewport(), true)
+        }
+        if submit and hx-directional(state.op) owned/set(state.last-search.&, state.history-name)
+      } else {
+        self.hx-scroll(state.query-top)
+        if submit self.warn("Invalid regex: $query")
+      }
+    }
+    if cancel or submit {
+      state.previous.destroy()
+      self.mode = if state.query-select :visual else :normal
+    }
+    self.hx-cursor()
+  }
+
+  fn hx-next-match(*self, forward: bool, count: size) {
+    let state = self.hx.&
+    let slot = state.current-slot(if state.last-search.is-empty() "/" else state.last-search)
+    let history = self.hx-values(slot)
+    if history.is-empty() return
+    require hx-regex(history.[0]) is :some compiled else { return }
+    let m = compiled
+    defer m.destroy()
+    let s = self.hx-set()
+    for 0.until(count.min(10000)) {
+      let op = if forward "/" else "?"
+      require hx-preview(self.text(), s, m.&, op, self.mode is :visual) is :some ranges else { break }
+      s.destroy()
+      s.* = ranges
+    }
+    self.hx-cursor()
+    self.hx-reveal(self.hx-viewport(), true)
+  }
+
+  fn hx-search-selection(*self, boundary: bool) {
+    let t = self.text()
+    let alternatives: list[string] = []
+    for r in self.hx-set().ranges {
+      let from = r.lo()
+      let to = r.hi()
+      let escaped = string-builder/new()
+      if boundary and hx-category(code-at(t, from), false) == 2 and
+         (from == 0 or hx-category(code-at(t, scalar-before(t, from)), false) != 2) {
+        escaped.write("\\b")
+      }
+      for c in t.slice(from, to) {
+        if "\\.+*?()|[]{}^\$#&-~".contains(c) escaped.write-char('\\')
+        escaped.write-char(c)
+      }
+      if boundary and to > 0 and to < t.len() and hx-category(code-at(t, scalar-before(t, to)), false) == 2 and
+         hx-category(code-at(t, to), false) != 2 { escaped.write("\\b") }
+      let result = escaped.build()
+      if alternatives.find-index(fn[result] x. x == result).is-none() alternatives.append(result)
+    }
+    let name = self.hx.current-slot("/")
+    if name == "#" or name == "." or name == "%" return
+    self.hx.add-history(name, string/join(alternatives, "|"))
+    owned/set(self.hx.last-search.&, name)
+  }
+}

@@ -1,0 +1,119 @@
+ns editor
+use doc/directed
+
+// Word motions inspect Unicode scalars, then snap the resulting span back to
+// grapheme boundaries. A combining mark can change the category within a cell.
+fn scalar-before(t: *doc/text, pos: size): size {
+  let i = (pos - 1).max(0)
+  while i > 0 and t.byte-at(i) & 192 == 128 { i = i - 1 }
+  i
+}
+
+fn code-at(t: *doc/text, pos: size): i32 {
+  if pos < 0 or pos >= t.len() return -1
+  let b = t.byte-at(pos)
+  if b < 128 return b.as[i32]
+  unicode/decode(t.slice(pos, (pos + 4).min(t.len())), 0).value
+}
+
+fn next-scalar(t: *doc/text, pos: size): size {
+  let i = (pos + 1).min(t.len())
+  while i < t.len() and t.byte-at(i) & 192 == 128 { i = i + 1 }
+  i
+}
+
+fn hx-space(cp: i32): bool {
+  if cp < 128 return cp == 32 or (cp >= 9 and cp <= 13)
+  let kind = unicode/proc/category(cp)
+  cp == 133 or (kind >= 23 and kind <= 25)
+}
+
+fn hx-category(cp: i32, big: bool): size {
+  if cp == 10 return 0
+  if hx-space(cp) return 1
+  let kind = unicode/proc/category(cp)
+  if cp == 95 or (kind >= 1 and kind <= 5) or (kind >= 9 and kind <= 11) return 2
+  if kind >= 12 and kind <= 21 return if big 2 else 3
+  4
+}
+
+fn hx-aligned(t: *doc/text, r: directed): directed {
+  let start = r.lo().min(t.len())
+  let stop = r.hi().min(t.len())
+  let row = t.row(start)
+  let lo = if start == t.len() start else
+    t.start(row) + unicode/floor(t.line(row), (start - t.start(row)).min(t.line(row).len()))
+  let hi = if start == stop next-byte(t, lo) else next-byte(t, prev-byte(t, stop))
+  if r.reversed() .{ anchor = hi, head = lo } else .{ anchor = lo, head = hi }
+}
+
+fn hx-word(t: *doc/text, r: directed, key: string, count: size, extend: bool): directed {
+  let backward = key == "b" or key == "B"
+  let big = key == "B" or key == "W" or key == "E"
+  let to-start = key == "w" or key == "W"
+  if (backward and r.head == 0) or ((not backward) and r.head == t.len()) return r
+  let span = point(t, caret(t, r))
+  if backward { span = span.flip() }
+  for 0.until(count) {
+    let origin = span
+    let previous = if backward code-at(t, span.head)
+                   else if span.head == 0 -1 else code-at(t, scalar-before(t, span.head))
+    if previous == 10 { span.anchor = span.head }
+    let initial = true
+    while (backward and span.head > 0) or ((not backward) and span.head < t.len()) {
+      let at = if backward scalar-before(t, span.head) else span.head
+      let ch = code-at(t, at)
+      let stop = if backward at else next-scalar(t, at)
+      if initial and ch == 10 {
+        span = .{ anchor = stop, head = stop }
+        previous = ch
+        continue
+      }
+      let hit = previous < 0 or (hx-category(ch, big) != hx-category(previous, big) and
+                (ch == 10 or not hx-space(if to-start ch else previous)))
+      if hit {
+        if not initial break
+        span.anchor = span.head
+      }
+      previous = ch
+      span.head = stop
+      initial = false
+    }
+    if origin.anchor == span.anchor and origin.head == span.head break
+  }
+  let aligned = hx-aligned(t, span)
+  if extend extension(t, r, caret(t, aligned)) else aligned
+}
+
+fn object-space(cp: i32): bool {
+  cp == 32 or cp == 9 or cp == 0xA0 or cp == 0x180E or (cp >= 0x2000 and cp <= 0x200B) or
+    cp == 0x202F or cp == 0x205F or cp == 0x3000 or cp == 0xFEFF
+}
+
+fn hx-word-object(t: *doc/text, r: directed, big: bool, around: bool): directed {
+  let pos = caret(t, r)
+  let kind = hx-category(code-at(t, pos), false)
+  let start = pos
+  while start > 0 {
+    let prev = scalar-before(t, start)
+    let ch = code-at(t, prev)
+    if hx-space(ch) or ((not big) and pos < t.len() and hx-category(ch, false) != kind) break
+    start = prev
+  }
+  let stop = pos
+  while stop < t.len() {
+    let ch = code-at(t, stop)
+    if hx-space(ch) or ((not big) and hx-category(ch, false) != kind) break
+    stop = next-scalar(t, stop)
+  }
+  if around and start != stop {
+    let edge = stop
+    while stop < t.len() and object-space(code-at(t, stop)) { stop = next-scalar(t, stop) }
+    if edge == stop {
+      while start > 0 and object-space(code-at(t, scalar-before(t, start))) {
+        start = scalar-before(t, start)
+      }
+    }
+  }
+  .{ anchor = start, head = stop }
+}
