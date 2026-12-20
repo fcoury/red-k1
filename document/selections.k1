@@ -1,0 +1,39 @@
+ns doc
+
+// Directed half-open ranges. A reverse range has its head before its anchor.
+type directed = { anchor: size, head: size }
+type selections = { ranges: list[directed], primary: size }
+
+ns for directed {
+  fn lo(self): size { self.anchor.min(self.head) }
+  fn hi(self): size { self.anchor.max(self.head) }
+  fn reversed(self): bool { self.head < self.anchor }
+  fn flip(self): directed { .{ anchor = self.head, head = self.anchor } }
+}
+
+ns for selections {
+  fn destroy(*self) { self.ranges.inner-buffer().free-in(heap); self.* = .0 }
+
+  fn duplicate(*self): selections { .{ ranges = self.ranges.copied-in(heap), primary = self.primary } }
+
+  fn active(*self): directed { self.ranges.[self.primary] }
+
+  fn set(*self, ranges: span[directed], primary: size) {
+    self.ranges.clear()
+    self.primary = 0
+    for r in ranges {
+      let idx = self.ranges.len - 1
+      if idx >= 0 {
+        let prev = self.ranges.[idx]
+        if prev.hi() > r.lo() or prev.lo() == r.lo() {
+          let merged: directed = .{ anchor = prev.lo().min(r.lo()), head = prev.hi().max(r.hi()) }
+          self.ranges.[idx] = if r.reversed() merged.flip() else merged
+          if primary == it-index { self.primary = idx }
+          continue
+        }
+      }
+      if primary == it-index { self.primary = self.ranges.len }
+      self.ranges.append-in(heap, r)
+    }
+  }
+}

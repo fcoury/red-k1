@@ -1,0 +1,48 @@
+#if k1/test ns test-helix {
+  use std/json/json
+
+  fn(test-runtime) change-two-matches-reference() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let first = a.install("example.txt", "foo foo\n", :none)
+    let _ = a.install("second.txt", "other buffer\n", :none)
+    a.switch-to(first)
+    let source = std/files/read-to-string("${k1/module-dir()}/tests/select-change.json").!
+    let trace = value/elements(std/json/parse[json](source).!)
+    assert-equals(trace.len(), 17)
+    for step in trace {
+      let k = value/prop(step, "key")
+      a.key(if k is { "<esc>" -> "<Esc>", "<enter>" -> "<Enter>", _ -> k })
+      let s = a.hx-set()
+      let t = a.text()
+      let expected = value/elements(value/field(step, "ranges"))
+      assert-equals(t.contents(), value/prop(step, "text"))
+      assert-equals(s.ranges.len, expected.len())
+      assert-equals(s.primary, value/number(value/field(step, "primary"), -1))
+      assert-equals(a.mode is :insert, value/prop(step, "mode") == "Insert")
+      for r in s.ranges {
+        let range = value/elements(expected.[it-index])
+        assert-equals(t.scalar-offset(r.anchor), value/number(range.[0], -1))
+        assert-equals(t.scalar-offset(r.head), value/number(range.[1], -1))
+      }
+      let values = value/elements(value/field(step, "unnamed"))
+      assert-equals(a.hx.reg.len, values.len())
+      for v in values { assert-equals(value/str(v, ""), a.hx.reg.[it-index]) }
+    }
+  }
+
+  fn(test-runtime) select-delete-undo-unicode() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let b = a.install("", "a👋b\r\n👋c\n", :none)
+    test-editor/keys(a, ["%", "s", "👋", "<Enter>", "d"])
+    assert(b.data.text.matches("ab\r\nc\n"))
+    assert-equals(a.hx-set().ranges.len, 2)
+    a.key("u")
+    assert(not b.data.dirty)
+    let s = a.hx-set()
+    assert-equals(s.ranges.[1].lo(), 8)
+  }
+}

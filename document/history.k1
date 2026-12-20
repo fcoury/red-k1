@@ -4,6 +4,7 @@ type origin = either(u8) { user, disk, restore, lsp, plugin, agent, formatter }
 type change = { at: size, scalar: size, old: string, replacement: string }
 type delta = { at: size, removed: size, inserted: size }
 type transaction = {
+  selections-before: selections, selections-after: selections,
   origin, before: size, after: size, changes: list[change],
   parent: size, last-child: size, selected: size, prev: size, next: size
 }
@@ -24,6 +25,8 @@ fn map-anchor(pos: size, d: delta): size {
 }
 
 fn destroy-step(t: transaction) {
+  t.selections-before.ranges.inner-buffer().free-in(heap)
+  t.selections-after.ranges.inner-buffer().free-in(heap)
   for edit in t.changes {
     owned/free(edit.old)
     owned/free(edit.replacement)
@@ -102,8 +105,8 @@ ns for document {
   fn commit(*self, cursor: size): bool {
     if not self.recording return false
     self.recording = false
-    if self.pending.changes.len == 0 return false
-    let cost: size = 0
+    if self.pending.changes.len == 0 { destroy-step(self.pending); self.pending = .0; return false }
+    let cost = (self.pending.selections-before.ranges.len + self.pending.selections-after.ranges.len) * types/size[directed]
     for change in self.pending.changes {
       cost = cost + change.old.len() + change.replacement.len() + types/size[change]
     }

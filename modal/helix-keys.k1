@@ -1,0 +1,180 @@
+ns editor
+use doc/directed
+
+fn hx-motion(t: *doc/text, r: directed, key: string, n: size, select: bool, tabs: size): directed {
+  let at = caret(t, r)
+  let row = t.row(at)
+  let p = at
+  if key is {
+    "h" or "<Left>" -> { for 0.until(n) { p = prev-byte(t, p); if p == 0 break } },
+    "l" or "<Right>" -> { for 0.until(n) { p = next-byte(t, p); if p == t.len() break } },
+    "j" or "<Down>" or "k" or "<Up>" -> {
+      let delta = if key == "j" or key == "<Down>" n else 0 - n
+      let dest = (row + delta).max(0).min(t.starts.len - 1)
+      let col = unicode/column(t.line(row), at - t.start(row), tabs)
+      p = t.start(dest) + unicode/at-column(t.line(dest), col, tabs)
+    },
+    "gg" -> { p = t.start((n - 1).min(t.rows() - 1)) },
+    "ge" or "G" -> { p = t.start(t.rows() - 1) },
+    "gh" or "<Home>" -> { p = t.start(row) },
+    "gs" -> { p = first-text(t, row) },
+    "gl" or "<End>" -> { p = prev-byte(t, t.end(row)).max(t.start(row)) },
+    "x" or "X" -> {
+      let base = t.row(r.lo())
+      let top = t.row((r.hi() - 1).max(r.lo()))
+      let extra = if key == "x" and (r.hi() == t.after(top) and r.lo() == t.start(base)) n else n - 1
+      let range: directed = .{ anchor = t.start(base), head = t.after((top + extra).min(t.starts.len - 1)) }
+      return if r.reversed() range.flip() else range
+    },
+    "w" or "W" or "b" or "B" or "e" or "E" -> {
+      let big = key == "W" or key == "E" or key == "B"
+      let backward = key == "b" or key == "B"
+      let end = key == "e" or key == "E"
+      let start = p
+      if (not backward) and (not r.reversed()) and r.hi() > next-byte(t, r.lo()) { p = r.head }
+      if backward and (not r.reversed()) and r.hi() > next-byte(t, r.lo()) { p = r.anchor }
+      for 0.until(n) {
+        start = p
+        if backward { p = backward-word(t, p, big) }
+        else if end {
+          if class(t, p, big) == 0 { p = word-stop(t, p, big) }
+          p = word-stop(t, p, big)
+        } else { p = forward-word(t, p, big) }
+        if p == start break
+      }
+      if select return extension(t, r, if backward p else prev-byte(t, p))
+      if start == p return r
+      return .{ anchor = start, head = p }
+    },
+    "<A-;>" -> { return r.flip() },
+    _ -> {}
+  }
+  if select extension(t, r, p) else point(t, p)
+}
+
+ns for app {
+  fn hx-move(*self, key: string, count: size) {
+    let s = self.hx-set()
+    let out: list[directed] = []
+    let select = self.mode is :visual
+    for r in s.ranges {
+      out.append(hx-motion(self.text(), r, key, count, select, self.options.tabstop))
+    }
+    s.set(out.as-span(), s.primary)
+    self.hx-cursor()
+  }
+
+  fn hx-insert-key(*self, key: string) {
+    if key is {
+      "<Esc>" or "<C-c>" -> { self.mode = :normal; self.hx-commit(); self.reset-keys() },
+      "<BS>" or "<C-h>" -> self.hx-edit("bs", ""),
+      "<Delete>" -> self.hx-edit("del", ""),
+      "<C-w>" -> self.hx-edit("word-bs", ""),
+      "<C-u>" -> self.hx-edit("line-bs", ""),
+      "<C-Space>" -> self.request-language(:completion, ""),
+      "<Tab>" -> self.hx-edit("type", if self.options.expandtab spaces(self.options.shiftwidth) else "\t"),
+      "<Enter>" or "<C-j>" -> self.hx-edit("type", self.text().newline(self.text().row(self.view().cursor))),
+      "<Left>" or "<Right>" or "<Up>" or "<Down>" or "<Home>" or "<End>" -> {
+        self.hx-commit()
+        self.hx-move(key, 1)
+        self.hx-begin()
+      },
+      _ -> { if literal(key) self.hx-edit("type", key) }
+    }
+  }
+
+  fn hx-key(*self, key: string): bool {
+    if (self.mode is :select-query) { self.hx-query(key); return true }
+    if (self.mode is :insert) { self.hx-insert-key(key); return true }
+    if not (self.mode is :normal or self.mode is :visual) return false
+    let s = self.hx-set()
+    let t = self.text()
+    if caret(t, s.active()) != self.view().cursor { s.set([point(t, self.view().cursor)], 0) }
+    let count = self.count.max(1)
+    if self.pending == "g" {
+      self.reset-keys()
+      if key == "n" or key == "p" {
+        self.switch-relative(if key == "n" 1 else -1)
+        self.hx-cursor()
+      } else if key == "d" self.request-language(:definition, "")
+      else self.hx-move("g$key", count)
+      return true
+    }
+    if self.pending == "hx-object" {
+      if key == "i" or key == "a" { self.pending = if (key == "i") "hx-inner" else "hx-around"; return true }
+      self.reset-keys()
+      if key == "m" and matching(t, self.view().cursor) is :some p {
+        s.set([point(t, p)], 0)
+        self.hx-cursor()
+      }
+      return true
+    }
+    if self.pending == "hx-around" or self.pending == "hx-inner" {
+      let ranges: list[directed] = []
+      for r in s.ranges {
+        if object(t, caret(t, r), key, self.pending == "hx-around", count) is :some found {
+          ranges.append(.{ anchor = found.from, head = found.to })
+        } else ranges.append(r)
+      }
+      s.set(ranges.as-span(), s.primary)
+      self.hx-cursor()
+      self.reset-keys()
+      return true
+    }
+    if self.pending.non-empty() return false
+    if key.len() == 1 and key.[0] >= '0' and key.[0] <= '9' {
+      self.count = (self.count * 10 + key.[0].as-u8().as-size() - 48).min(100000)
+      return true
+    }
+    if key is {
+      "%" -> s.set([.{ anchor = 0, head = t.len() }], 0),
+      "s" or "S" -> {
+        self.hx.previous.destroy()
+        self.hx.previous = s.duplicate()
+        self.hx.op = if (key == "s") "s" else "S"
+        self.start-prompt(:select-query, "")
+      },
+      ";" -> {
+        let out: list[directed] = []
+        for r in s.ranges { out.append(point(t, caret(t, r))) }
+        s.set(out.as-span(), s.primary)
+      },
+      "," -> s.set([s.active()], 0),
+      "<A-,>" -> {
+        if s.ranges.len > 1 {
+          let out: list[directed] = []
+          for r in s.ranges { if it-index != s.primary out.append(r) }
+          s.set(out.as-span(), s.primary.min(out.len - 1))
+        }
+      },
+      "(" or ")" -> { s.primary = (s.primary + (if key == ")" 1 else s.ranges.len - 1)) % s.ranges.len },
+      "h" or "j" or "k" or "l" or "w" or "b" or "e" or "W" or "B" or "E" or "x" or "X" or "G" or
+      "<A-;>" or "<Up>" or "<Down>" or "<Left>" or "<Right>" or "<Home>" or "<End>" -> self.hx-move(key, count),
+      "v" -> { self.mode = if (self.mode is :visual) :normal else :visual },
+      "<Esc>" or "<C-c>" -> { self.mode = :normal },
+      "g" -> { self.pending = "g"; return true },
+      "m" -> { self.pending = "hx-object"; return true },
+      "i" or "a" or "I" or "A" -> self.hx-insert(key),
+      "d" or "c" or "p" or "P" or "R" or "~" -> self.hx-edit(key, ""),
+      "y" -> { self.hx-yank(); self.mode = :normal },
+      "u" or "U" or "<C-r>" -> { for 0.until(count.min(1000)) { self.hx-undo(key != "u") } },
+      "C" or "<A-C>" -> {
+        let select = s.active()
+        let below = key == "C"
+        let out: list[directed] = []
+        let next = hx-motion(t, select, if below "j" else "k", count, false, self.options.tabstop)
+        let idx: size = 0
+        for i in 0.until(s.ranges.len) {
+          if i == s.primary and not below { idx = out.len; out.append(next) }
+          out.append(s.ranges.[i])
+          if i == s.primary and below { idx = out.len; out.append(next) }
+        }
+        s.set(out.as-span(), idx)
+      },
+      _ -> { return false }
+    }
+    self.hx-cursor()
+    self.reset-keys()
+    true
+  }
+}

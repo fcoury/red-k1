@@ -5,7 +5,7 @@ use screen/role
 fn mode-name(m: mode): string {
   if m is {
     :normal -> "NORMAL", :insert -> "INSERT", :visual -> "VISUAL", :lines -> "V-LINE",
-    :block -> "V-BLOCK", :command -> "COMMAND", :search -> "SEARCH", :picker -> "PICKER", :help -> "HELP", :confirm -> "CONFIRM", :agent -> "AGENT"
+    :block -> "V-BLOCK", :command -> "COMMAND", :search -> "SEARCH", :picker -> "PICKER", :help -> "HELP", :confirm -> "CONFIRM", :agent -> "AGENT", :select-query -> "SELECT"
   }
 }
 
@@ -25,7 +25,9 @@ fn draw-status(a: *app, f: *frame, w: *window, b: *item, active: bool) {
   let mark = if b.conflict " [!]" else if b.data.dirty " [+]" else if b.readonly " [RO]" else ""
   let path = display-name(a.root, b.file.path)
   let tone: role = if active mode-color(a.mode) else :edge
-  let badge = if active " ${mode-name(a.mode)} " else " ${b.data.id} "
+  let model = if a.hx.enabled "HX " else ""
+  let count = if b.selected.ranges.len > 1 " ×${b.selected.ranges.len}" else ""
+  let badge = if active " $model${mode-name(a.mode)}$count " else " ${b.data.id} "
   let pos = " ${row + 1}:${col + 1} "
   let right = if area.width >= 26 pos.len() else 0
   f.fill(area.x, y, area.width, :panel)
@@ -157,9 +159,9 @@ fn draw-pane(a: *app, f: *frame, id: size) {
 
 fn footer(a: *app, f: *frame) {
   let y = f.rows - 1
-  if a.mode is :command or a.mode is :search {
+  if a.mode is :command or a.mode is :search or a.mode is :select-query {
     f.fill(0, y, f.cols, :paper)
-    let prefix = if (a.mode is :command) ":" else if a.backward "?" else "/"
+    let prefix = if (a.mode is :select-query) a.hx.op else if (a.mode is :command) ":" else if a.backward "?" else "/"
     let col = unicode/column(a.prompt, a.prompt-at, 1)
     let start = unicode/at-column(a.prompt, (col + 3 - f.cols).max(0), 1)
     let _ = f.label(0, y, f.cols, prefix, :accent, :paper, true)

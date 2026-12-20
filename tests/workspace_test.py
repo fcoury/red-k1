@@ -106,6 +106,20 @@ class WorkspaceTest(unittest.TestCase):
         self.assertFalse(git("diff", "--cached", "--name-only"))
         e.quit()
 
+    def test_helix_multiple_cursors_through_real_keys(self):
+        source = self.root / "a.txt"
+        source.write_bytes("foo 👋 foo\r\n".encode())
+        e = self.start("-c", "editing_model=helix", "a.txt")
+        e.send("%sfoo\rcbar")
+        e.send("\x1b")
+        e.sees("bar 👋 bar")
+        e.sees("×2")
+        e.send("u")
+        e.sees("foo 👋 foo")
+        e.send("U")
+        e.quit(":wq\r")
+        self.assertEqual(source.read_bytes(), "bar 👋 bar\r\n".encode())
+
     def test_search_and_confirmed_substitute(self):
         e = self.start("src/main.rs")
         e.send("/val.e\r")

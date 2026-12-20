@@ -1,0 +1,209 @@
+// Selection-first editing. Directed UTF-8 ranges include a complete grapheme
+// at the caret, except at EOF where a point can have zero width.
+ns editor
+use doc/directed
+use doc/selections
+
+type helix = {
+  enabled: bool, applying: bool, op: string, previous: selections, reg: list[string],
+  append: bool, insert-before: bool
+}
+
+ns for helix {
+  fn clear-register(*self) {
+    for text in self.reg { owned/free(text) }
+    self.reg.clear()
+  }
+  fn destroy(*self) {
+    self.previous.destroy()
+    self.clear-register()
+    self.reg.inner-buffer().free-in(heap)
+  }
+}
+
+fn point(t: *doc/text, at: size): directed {
+  let at = at.max(0).min(t.len())
+  .{ anchor = at, head = next-byte(t, at) }
+}
+
+fn caret(t: *doc/text, s: directed): size {
+  if s.head > s.anchor prev-byte(t, s.head) else s.head
+}
+
+fn extension(t: *doc/text, s: directed, at: size): directed {
+  let anchor = if s.reversed() prev-byte(t, s.anchor) else s.anchor
+  if at < anchor .{ anchor = next-byte(t, anchor), head = at }
+  else .{ anchor, head = next-byte(t, at) }
+}
+
+ns for app {
+  fn hx-set(*self): *selections {
+    let b = self.active()
+    if b.selected.ranges.len == 0 {
+      b.selected.set([point(self.text(), self.view().cursor)], 0)
+    }
+    b.selected.&
+  }
+
+  fn hx-cursor(*self) {
+    let s = self.hx-set().active()
+    self.view().cursor = caret(self.text(), s)
+    self.view().anchor = s.lo()
+  }
+
+  fn hx-begin(*self) {
+    let d = self.active().data.&
+    if d.recording return
+    self.begin(:user)
+    d.pending.selections-before = self.hx-set().duplicate()
+  }
+
+  fn hx-commit(*self) {
+    let d = self.active().data.&
+    if not d.recording return
+    d.pending.selections-after = self.hx-set().duplicate()
+    if d.commit(self.view().cursor) self.keep-change()
+  }
+
+  fn hx-undo(*self, redo: bool) {
+    let d = self.active().data.&
+    if self.active().readonly return
+    let index = if redo d.nodes.[d.current].selected else d.current
+    if index == 0 return
+    let snapshot = if redo d.nodes.[index].selections-after else d.nodes.[index].selections-before
+    self.undo(redo)
+    let s = self.hx-set()
+    if snapshot.ranges.len > 0 s.set(snapshot.ranges.as-span(), snapshot.primary)
+    else s.set([point(self.text(), self.view().cursor)], 0)
+    self.hx-cursor()
+  }
+
+  fn hx-query(*self, key: string) {
+    let state = self.hx.&
+    let selected = self.hx-set()
+    if key == "<Esc>" or key == "<C-c>" {
+      selected.set(state.previous.ranges.as-span(), state.previous.primary)
+      state.previous.destroy()
+      self.mode = :normal
+      self.hx-cursor()
+      return
+    }
+    if key == "<Enter>" {
+      if self.prompt.non-empty() owned/set(self.pattern.&, self.prompt)
+      state.previous.destroy()
+      self.mode = :normal
+      self.hx-cursor()
+      return
+    }
+    if key != "" self.prompt-key(key)
+    if self.mode is :normal { self.hx-query("<Esc>"); return }
+    selected.set(state.previous.ranges.as-span(), state.previous.primary)
+    require pattern/compile(self.prompt, false) is :ok m else { self.hx-cursor(); return }
+    let m = m
+    defer m.destroy()
+    let t = self.text()
+    let ranges: list[directed] = []
+    for s in state.previous.ranges {
+      let base = s.lo()
+      let text = t.slice(base, s.hi())
+      let pos: size = 0
+      let edge: size = 0
+      while pos <= text.len() {
+        require m.find(text, pos) is :some h else { break }
+        if ranges.len >= 10000 { self.warn("Too many selections"); return }
+        if state.op == "S" {
+          if h.from > edge ranges.append(.{ anchor = base + edge, head = base + h.from })
+          edge = h.to
+        } else if h.to > h.from { ranges.append(.{ anchor = base + h.from, head = base + h.to }) }
+        pos = pattern/advance(text, h)
+      }
+      if state.op == "S" and edge < text.len() { ranges.append(.{ anchor = base + edge, head = s.hi() }) }
+    }
+    if ranges.len > 0 selected.set(ranges.as-span(), 0)
+    self.hx-cursor()
+  }
+
+  fn hx-yank(*self) {
+    self.hx.clear-register()
+    for r in self.hx-set().ranges { self.hx.reg.append-in(heap, owned/copy(self.text().slice(r.lo(), r.hi()))) }
+  }
+
+  // Edits are prepared against one revision. New selection positions are
+  // computed left to right, then the replacements are applied right to left.
+  fn hx-edit(*self, op: string, input: string) {
+    let s = self.hx-set()
+    let t = self.text()
+    if self.active().readonly { self.warn("Read-only buffer"); return }
+    if (op == "p" or op == "P" or op == "R") and self.hx.reg.len == 0 return
+    if op == "d" or op == "c" self.hx-yank()
+    self.hx-begin()
+    let ranges: list[directed] = []
+    let edits: list[lsp/patch] = []
+    let shift: size = 0
+    for i in 0.until(s.ranges.len) {
+      let r = s.ranges.[i]
+      let pos = caret(t, r)
+      let start = r.lo()
+      let stop = r.hi()
+      let replacement = input
+      if op is {
+        "p" or "P" or "R" -> {
+          if op == "p" { start = stop } else if op == "P" { stop = start }
+          replacement = self.hx.reg.[i.min(self.hx.reg.len - 1)]
+        },
+        "type" -> { start = pos; stop = pos },
+        "bs" -> { start = prev-byte(t, pos); stop = pos },
+        "del" -> { start = pos; stop = next-byte(t, pos) },
+        "word-bs" -> { start = backward-word(t, pos, false); stop = pos },
+        "line-bs" -> { start = t.start(t.row(pos)); stop = pos },
+        "~" or "gu" or "gU" -> { replacement = transformed(t.slice(start, stop), op) },
+        _ -> {}
+      }
+      let end = start + shift + replacement.len()
+      let next: directed = if op == "type" and r.reversed() {
+        .{ anchor = r.anchor + shift + replacement.len(), head = end }
+      } else if op == "type" and self.hx.append {
+        .{ anchor = r.anchor + shift, head = r.head + shift + replacement.len() }
+      } else if op == "p" or op == "P" or op == "R" or op == "~" or op == "gu" or op == "gU" {
+        .{ anchor = start + shift, head = end }
+      } else .{ anchor = end, head = end }
+      ranges.append(next)
+      edits.append(.{ start, stop, text = replacement })
+      shift = shift + replacement.len() - (stop - start)
+    }
+    if lsp/validate(t, edits.&) is :err err { self.warn(err); return }
+    self.hx.applying = true
+    for i in 0.until(edits.len) {
+      let edit = edits.[edits.len - i - 1]
+      let _ = self.edit(edit.start, edit.stop, edit.text)
+    }
+    self.hx.applying = false
+    for i in 0.until(ranges.len) {
+      if ranges.[i].anchor == ranges.[i].head { ranges.[i] = point(t, ranges.[i].head) }
+    }
+    s.set(ranges.as-span(), s.primary)
+    self.hx-cursor()
+    if op == "c" { self.mode = :insert; self.hx.append = false }
+    else if not self.mode is :insert { self.mode = :normal; self.hx-commit() }
+  }
+
+  fn hx-insert(*self, key: string) {
+    if self.active().readonly { self.warn("Read-only buffer"); return }
+    let s = self.hx-set()
+    let t = self.text()
+    let ranges: list[directed] = []
+    for range in s.ranges {
+      let r = range
+      if key == "i" { r = .{ anchor = range.hi(), head = range.lo() } }
+      else if key == "a" { r = point(t, range.hi()) }
+      else if key == "I" { r = point(t, first-text(t, t.row(range.lo()))).flip() }
+      else if key == "A" { r = point(t, t.end(t.row(caret(t, range)))) }
+      ranges.append(r)
+    }
+    s.set(ranges.as-span(), s.primary)
+    self.mode = :insert
+    self.hx.append = false
+    self.hx-cursor()
+    self.hx-begin()
+  }
+}
