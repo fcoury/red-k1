@@ -1,0 +1,130 @@
+// The first item on each side hugs its edge. Skip missing fields before
+// inserting separators, so a missing server or Git branch leaves no gap.
+ns editor
+use screen/frame
+use screen/role
+use std/json/json
+
+fn section(
+  a: *app, w: *window, b: *item, name: string, style: string, active: bool
+): string {
+  let path = display-name(a.root, b.file.path)
+  let t = b.data.text.&
+  let row = t.row(w.cursor)
+  let icon = screen/status-icon(name, style)
+  let value = if name is {
+    "mode" -> {
+      let model = if a.hx.enabled "HX " else ""
+      let count = if b.selected.ranges.len > 1 " ×${b.selected.ranges.len}" else ""
+      return if active " $model${mode-name(a.mode)}$count " else " ${b.data.id} "
+    },
+    "filename" -> {
+      let mark = if b.missing " [DELETED]" else if b.conflict " [CONFLICT]"
+                 else if b.data.dirty " [+]" else if b.readonly " [RO]" else ""
+      return " $path$mark "
+    },
+    "position" -> {
+      let col = unicode/column(t.line(row), w.cursor - t.start(row), b.indentation.tabstop)
+      return " ${row + 1}:${col + 1} "
+    },
+    "syntax" -> {
+      if b.file.path.is-empty() return ""
+      icon = screen/file-icon(b.file.path, style)
+      b.syntax.lang
+    },
+    "diagnostics" -> {
+      if b.language.diagnostics-revision != b.data.revision return ""
+      let errors: size = 0
+      let warnings: size = 0
+      for d in b.language.diagnostics {
+        if d.severity == 1 { errors = errors + 1 }
+        if d.severity == 2 { warnings = warnings + 1 }
+      }
+      if errors + warnings == 0 return ""
+      "$errors errors $warnings warnings"
+    },
+    "lsp_status" -> {
+      require b.language.server is :some server else { return "" }
+      disk/basename(server.command)
+    },
+    "current_symbol" -> {
+      require syntax/enclosing(b.syntax.&, w.cursor, "f") is :some symbol else { return "" }
+      syntax/name-of(t, symbol)
+    },
+    "selection" -> {
+      if (not active) or not a.visual() return ""
+      let selected = a.selection()
+      "${t.scalar-offset(selected.to) - t.scalar-offset(selected.from)} chars"
+    },
+    "recording" -> {
+      if a.vim.recording == 0 return ""
+      "recording @${"abcdefghijklmnopqrstuvwxyz".[a.vim.recording - 1]}"
+    },
+    "encoding" -> "UTF-8",
+    "line_endings" -> if (t.newline(0) == "\r\n") "CRLF" else "LF",
+    "indentation" -> if b.indentation.expandtab "Spaces: ${b.indentation.shiftwidth}" else "Tab: ${b.indentation.tabstop}",
+    "read_only" -> if b.readonly "RO" else "",
+    "modified" -> if b.conflict "conflict" else if b.data.dirty "modified" else "",
+    "relative_path" -> if b.file.path.non-empty() path else "",
+    "workspace" -> disk/basename(a.root),
+    "buffer_index" -> "${sdk/index-of(a, b.data.id) + 1}/${a.buffers.len}",
+    "window_index" -> {
+      let ids = a.windows()
+      let slot = ids.find-index(fn[a] id. a.focus == id) ? 0
+      "${slot + 1}/${ids.len}"
+    },
+    "file_size" -> "${t.len()} B",
+    _ -> ""
+  }
+  if value.is-empty() return ""
+  if icon.is-empty() " $value " else " $icon $value "
+}
+
+fn segments-for(
+  a: *app, w: *window, b: *item, key: string, active: bool
+): list[string] {
+  let status = value/field(a.config, "statusline")
+  let style = value/str(value/nested(status, "icons", "style"), "nerd_font")
+  let fields = value/field(status, key)
+  if not fields is :array _ { fields = value/nested(config/BUILTIN, "statusline", key) }
+  let result: list[string] = []
+  for item in value/elements(fields).take(25) {
+    let label = section(a, w, b, value/str(item, ""), style, active)
+    if label.non-empty() result.append(label)
+  }
+  result
+}
+
+fn draw-status(a: *app, f: *frame, w: *window, b: *item, active: bool) {
+  let area = w.area
+  let y = area.y + area.height - 1
+  let tone: role = if active mode-color(a.mode) else :edge
+  let right = area.x + area.width
+  f.fill(area.x, y, area.width, :panel)
+  for text in segments-for(a, w, b, "right", active) {
+    let width = unicode/column(text, text.len(), 1)
+    if right - area.x < width + 12 break
+    right = right - width - 1
+    let bg: role = if it-index == 0 tone else :active
+    f.put(right, y, "", 1, bg, :panel, false)
+    let _ = f.label(right + 1, y, width, text, if it-index == 0 :ink else :text, bg, it-index == 0)
+  }
+  let x = area.x
+  for text in segments-for(a, w, b, "left", active) {
+    if x >= right break
+    let bg: role = if it-index == 0 tone else :panel
+    if it-index > 0 {
+      f.put(x, y, "", 1, if it-index == 1 tone else :edge, bg, false)
+      x = x + 1
+    }
+    x = x + f.label(x, y, right - x, text, if it-index == 0 :ink else :text, bg, it-index == 0)
+  }
+  if not active return
+  for worker in a.workers {
+    if worker.statusline.is-empty() continue
+    let width = unicode/column(worker.statusline, worker.statusline.len(), 1).min(right - x - 2)
+    if width <= 0 break
+    right = right - width - 1
+    let _ = f.label(right, y, width, worker.statusline, :dim, :panel, false)
+  }
+}

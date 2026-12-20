@@ -16,68 +16,13 @@ fn mode-color(m: mode): role {
   }
 }
 
-fn draw-status(a: *app, f: *frame, w: *window, b: *item, active: bool) {
-  let area = w.area
-  let y = area.y + area.height - 1
-  let t = b.data.text.&
-  let row = t.row(w.cursor)
-  let col = unicode/column(t.line(row), w.cursor - t.start(row), b.indentation.tabstop)
-  let mark = if b.conflict " [!]" else if b.data.dirty " [+]" else if b.readonly " [RO]" else ""
-  let path = display-name(a.root, b.file.path)
-  let tone: role = if active mode-color(a.mode) else :edge
-  let model = if a.hx.enabled "HX " else ""
-  let count = if b.selected.ranges.len > 1 " ×${b.selected.ranges.len}" else ""
-  let badge = if active " $model${mode-name(a.mode)}$count " else " ${b.data.id} "
-  let pos = " ${row + 1}:${col + 1} "
-  let right = if area.width >= 26 pos.len() else 0
-  f.fill(area.x, y, area.width, :panel)
-  let n = f.label(area.x, y, area.width, badge, :ink, tone, true)
-  let space = area.width - n - right - 2
-  if space > 0 {
-    let label = if path.len() + mark.len() <= space path
-                else if b.file.path.is-empty() path else disk/basename(b.file.path)
-    let used = f.label(
-      area.x + n + 1,
-      y,
-      (space - mark.len()).max(0),
-      label,
-      :text,
-      :panel,
-      false
-    )
-    let _ = f.label(area.x + n + 1 + used, y, space - used, mark, :amber, :panel, true)
-  }
-  if active and space > path.len() + mark.len() + 12 {
-    for worker in a.workers {
-      if worker.statusline.non-empty() {
-        let text = worker.statusline
-        let width = unicode/column(text, text.len(), 1).min(space - path.len() - mark.len() - 3)
-        let _ = f.label(
-          area.x + area.width - right - width - 1,
-          y,
-          width,
-          text,
-          :dim,
-          :panel,
-          false
-        )
-        break
-      }
-    }
-  }
-  if right > 0 { let _ = f.label(area.x + area.width - right, y, right, pos, :ink, tone, true) }
-}
-
-fn draw-header(a: *app, f: *frame, w: *window, b: *item, active: bool) {
+fn draw-header(a: *app, f: *frame, w: *window, b: *item, active: bool, id: size) {
   let area = w.area
   f.fill(area.x, area.y, area.width, :active)
-  if active {
-    for worker in a.workers {
-      if worker.window-bar.non-empty() {
-        let _ = f.label(area.x + 1, area.y, area.width - 1, worker.window-bar, :bright, :active, true)
-        return
-      }
-    }
+  if a.plugin-bar(id) is :some layer {
+    let segments = sdk/lines(layer.content.data, "")
+    let _ = f.label(area.x, area.y, area.width, segments, :bright, :active, true)
+    return
   }
   let tone: role = if b.data.dirty :amber else if active :accent else :edge
   let _ = f.label(area.x, area.y, area.width, " ● ", tone, :active, true)
@@ -130,7 +75,7 @@ fn draw-source(
     }
     let num = if a.options.relative and part.row != cursor-row (part.row - cursor-row).abs() else part.row + 1
     let label = if part.column > 0 "·" else "$num"
-    let x = area.x + l.gutter - 2 - (if part.column > 0 1 else label.len())
+    let x = area.x + l.gutter - 1 - (if part.column > 0 1 else label.len())
     let _ = f.label(x, y, l.gutter - 2, label, if active :dim else :edge, paper, active)
   }
   let left = if part.clipped w.left else part.column
@@ -189,9 +134,21 @@ fn draw-pane(a: *app, f: *frame, id: size) {
   b.syntax.sync(b.data.&)
   let focus = id == a.focus
   let l = measure(a, id)
-  if l.header draw-header(a, f, w, b, focus)
-  if l.status draw-status(a, f, w, b, focus)
+  if l.header draw-header(a, f, w, b, focus, id)
+  if l.status {
+    if id == 0 {
+      let status = w.* | .{ area = area | .{ x = 0, width = f.cols } }
+      draw-status(a, f, status.&, b, focus)
+    } else draw-status(a, f, w, b, focus)
+  }
   for part in l.lines { draw-source(a, f, w, b, l, part, l.y + it-index, focus) }
+  for worker in a.workers {
+    for layer in worker.views {
+      if layer.visible and (layer.kind is :decorations or layer.kind is :gutter) {
+        draw-decorations(a, f, b, w, l, layer)
+      }
+    }
+  }
   if focus {
     f.cursor-y = l.y + l.cursor-line
     f.cursor-x = area.x + l.gutter + l.cursor-column
@@ -227,39 +184,60 @@ fn centered(f: *frame, y: size, text: string, fg: role) {
   let _ = f.label(((f.cols - width) / 2).max(0), y, f.cols, text, fg, :paper, false)
 }
 
+// Center the wordmark inside the editable area. The gutter, window bar and
+// two bottom rows stay visible and the buffer remains untouched.
 fn intro(a: *app, f: *frame) {
+  let layout = measure(a, a.focus)
+  let full = layout.width >= 60 and layout.height >= 20
+  if layout.width < 26 or layout.height < 7 return
   f.hide = true
-  if f.rows < 13 or f.cols < 32 {
-    centered(f, f.rows / 2, "red-k1   ·   :help", :accent)
-    return
-  }
-  let y = ((f.rows - 13) / 2).max(1)
+  let width: size = if full 60 else 26
+  let height: size = if full 20 else 7
+  let y = layout.y + (layout.height - height) / 2
+  let x = a.view().area.x + layout.gutter + (layout.width - width) / 2
   let logo: span[string] = #static [
     "                 ╷",
     "╭──╮   ╭──╮   ╭──┤",
     "│      ├──╯   │  │",
     "╵      ╰──╴   ╰──╯"
   ]
-  for line in logo {
-    let _ = f.label(f.cols / 2 - 10, y + it-index, 19, line, :bright, :paper, true)
+  let base = x + (width - 21) / 2
+  for line in logo { let _ = f.label(base, y + it-index, 18, line, :bright, :paper, true) }
+  f.put(base + 20, y + 3, "●", 1, :accent, :paper, true)
+  let version = "red v0.16.3"
+  let _ = f.label(x + (width - version.len()) / 2, y + 5, width, version, :dim, :paper, false)
+  if not full {
+    let _ = f.label(x, y + 6, width, "press Space ? for commands", :dim, :paper, false)
+    return
   }
-  f.put(f.cols / 2 + 10, y + 3, "●", 1, :accent, :paper, true)
-  centered(f, y + 5, "red-k1   /   0.1.0", :dim)
-  let keys: span[string] = #static ["Ctrl-P", "Space ?", "i", ":q"]
-  let actions: span[string] = #static ["Find a file", "Browse commands", "Start writing", "Quit"]
-  for key in keys {
-    let _ = f.label(f.cols / 2 - 13, y + 7 + it-index, 10, key, :accent, :paper, true)
-    let _ = f.label(
-      f.cols / 2 - 1,
-      y + 7 + it-index,
-      15,
-      actions.[it-index],
-      :text,
-      :paper,
-      false
-    )
+  let lines: span[{ offset: size, text: string }] = #static [
+    .{ offset = 6, text = "the editor that respects your muscle memory" },
+    .{ offset = 7, text = "github.com/codersauce/red" },
+    .{ offset = 18, text = "everything your fingers expect —" },
+    .{ offset = 19, text = "everything else included" }
+  ]
+  for line in lines {
+    let cells = unicode/column(line.text, line.text.len(), 1)
+    let _ = f.label(x + (width - cells) / 2, y + line.offset, width, line.text, :dim, :paper, false)
   }
-  if (a.mode is :help) centered(f, f.rows - 1, "Press any key to return", :dim)
+  for i in 0.until(width) {
+    f.put(x + i, y + 9, "─", 1, :edge, :paper, false)
+    f.put(x + i, y + 16, "─", 1, :edge, :paper, false)
+  }
+  let hints: span[{ verb: string, key: string, label: string }] = #static [
+    .{ verb = "press", key = "Space ?", label = "to discover every command" },
+    .{ verb = "press", key = "Ctrl-p", label = "to find a file" },
+    .{ verb = "press", key = "Space A", label = "to ask the agent" },
+    .{ verb = "type", key = ":AgentHistory<Enter>", label = "to inspect agent edits" },
+    .{ verb = "press", key = "Space t", label = "to change the theme" },
+    .{ verb = "type", key = ":q<Enter>", label = "to exit" }
+  ]
+  for hint in hints {
+    let row = y + 10 + it-index
+    let _ = f.label(x, row, 7, hint.verb, :dim, :paper, false)
+    let _ = f.label(x + 7, row, 22, hint.key, :accent, :paper, true)
+    let _ = f.label(x + 29, row, 31, hint.label, :text, :paper, false)
+  }
 }
 
 fn paint(a: *app): frame {
@@ -270,18 +248,9 @@ fn paint(a: *app): frame {
   draw-pane(a, f.&, 0)
   draw-tree(a, f.&)
   footer(a, f.&)
-  let y = f.rows - 3
-  for worker in a.workers {
-    if worker.overlay.is-empty() continue
-    for line in worker.overlay.split("\n") {
-      if y < 0 break
-      let width = unicode/column(line, line.len(), 1).min(f.cols)
-      let _ = f.label((f.cols - width - 1).max(0), y, width, line, :text, :panel, false)
-      y = y - 1
-    }
-  }
-  if (a.mode is :picker) draw-picker(a, f.&)
   if a.splash { intro(a, f.&) }
+  draw-plugin-views(a, f.&)
+  if (a.mode is :picker) draw-picker(a, f.&)
   if (a.mode is :help) draw-info(a, f.&)
   if (a.mode is :agent) draw-agent(a, f.&)
   if a.copilot.preview draw-info(a, f.&)

@@ -1,0 +1,97 @@
+// A Lua response borrows the event arena. Keep one replaceable arena per
+// contribution, so a long stream of updates cannot retain old rows.
+ns plugins
+use std/json/json
+
+type model = { memory: ?*arena, data: json, bytes: size }
+type surface = either(u8) { panel, workspace, overlay, decorations, gutter, bar }
+type view = {
+  id: string,
+  kind: surface,
+  options: model,
+  content: model,
+  status: string,
+  visible: bool,
+  focused: bool,
+  busy: bool,
+  index: size,
+  top: size,
+  window: size
+}
+
+ns for model {
+  fn clear(*self) {
+    if self.memory is :some memory memory.release()
+    self.* = .0
+  }
+
+  fn set(*self, data: json): result[empty, string] {
+    let raw = std/json/to-string(data)
+    if raw.len() > FRAME_LIMIT return :err "View model exceeds 8 MiB"
+    let memory = arena/init(4096)
+    let copy = mem/with-arena(memory, std/json/parse[json](raw.copied()))
+    require copy is :ok item else { memory.release(); return :err "Invalid view model" }
+    self.clear()
+    self.memory = :some memory
+    self.bytes = raw.len()
+    self.data = item
+    :ok
+  }
+}
+
+ns for view {
+  fn destroy(*self) {
+    self.options.clear()
+    self.content.clear()
+    owned/free(self.id)
+    owned/free(self.status)
+    heap.free-t(self)
+  }
+
+  fn rows(*self): span[json] {
+    if self.content.data is :array elements return elements
+    value/elements(value/field(self.content.data, "rows"))
+  }
+
+  fn width(*self, available: size): size {
+    if (not self.visible) or not self.kind is :panel return 0
+    let width = value/number(value/field(self.options.data, "width"), 30)
+    if available <= 16 return 0
+    width.max(1).min(available - 16)
+  }
+
+  fn right(*self): bool { value/prop(self.options.data, "side") == "right" }
+}
+
+ns for worker {
+  fn lookup(*self, kind: surface, id: string, window: size): ?*view {
+    for view in self.views {
+      if view.kind == kind and view.id == id and view.window == window return :some view
+    }
+    :none
+  }
+
+  fn surface-for(*self, kind: surface, id: string, window: size): result[*view, string] {
+    if self.lookup(kind, id, window) is :some existing return :ok existing
+    if self.views.len >= 128 or id.is-empty() or id.len() > 256 return :err "Invalid or excessive plugin views"
+    let layer = heap.new(view.0 | .{ kind, id = owned/copy(id), visible = true, window })
+    self.views.append-in(heap, layer)
+    :ok layer
+  }
+
+  fn discard(*self, kind: surface, id: string) {
+    let keep: size = 0
+    for view in self.views {
+      if view.kind == kind and view.id == id view.destroy()
+      else { self.views.[keep] = view; keep = keep + 1 }
+    }
+    self.views.len = keep
+  }
+
+  fn publish(*self, target: *model, data: json): result[empty, string] {
+    let n: size = 0
+    for view in self.views { n = n + view.options.bytes + view.content.bytes }
+    if n - target.bytes + std/json/to-string(data).len() > child/LIMIT return :err "Too many retained plugin rows"
+    target.set(data)
+  }
+}

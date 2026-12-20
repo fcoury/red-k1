@@ -47,6 +47,14 @@ fn segments(t: *doc/text, row: size, width: size, tabs: size, wrap: bool, helix:
   result.append(.{ row, start = first + start, end, column = base, clipped = false })
 }
 
+ns for app {
+  fn gutter(*self, width: size, rows: size): size {
+    if width < 12 return 0
+    if not self.options.number return 1
+    if self.hx.enabled "${rows}".len().max(2) + 3 else "${rows}".len().max(3) + 1
+  }
+}
+
 fn measure(a: *app, id: size): layout {
   let w = a.panes.[id].view.&
   let b = a.lookup(w.buffer-id).!
@@ -55,10 +63,19 @@ fn measure(a: *app, id: size): layout {
   let rows = t.rows().max(row + 1)
   let column = unicode/source-column(t.line(row), w.cursor - t.start(row), b.indentation.tabstop, a.hx.enabled)
   let area = w.area
-  let header = area.height >= 5 and not a.hx.enabled
+  let cfg = if (a.config is :null) config/BUILTIN else a.config
+  let configured = value/nested(cfg, "plugins", "barbecue") is :str _
+  if not value/yes(value/field(value/nested(cfg, "plugin_config", "barbecue"), "enabled"), true) {
+    configured = false
+  }
+  for name in value/elements(value/field(cfg, "disabled_plugins")) {
+    if value/str(name, "") == "barbecue" { configured = false }
+  }
+  let requested = a.plugin-bar(id).is-some()
+  let header = area.height >= 5 and (requested or (configured and (not a.splash) and not a.hx.enabled))
   let status = area.height >= 2
   let height = area.height - (if header 1 else 0) - (if status 1 else 0)
-  let gutter: size = if area.width < 12 0 else if a.options.number "${rows}".len().max(2) + 3 else 1
+  let gutter = a.gutter(area.width, rows)
   let width = (area.width - gutter).max(1)
   let lines: list[segment] = []
   let cursor: size = 0

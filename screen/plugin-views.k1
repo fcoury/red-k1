@@ -1,0 +1,200 @@
+ns editor
+use plugins/view
+use screen/frame
+use std/json/json
+
+ns for app {
+  fn plugin-bar(*self, id: size): ?*view {
+    for worker in self.workers {
+      for layer in worker.views {
+        if layer.kind is :bar and layer.visible and layer.window == id return :some layer
+      }
+    }
+    :none
+  }
+
+  fn panel-space(*self, tree: size): { left: size, right: size } {
+    let left = tree
+    let right: size = 0
+    for worker in self.workers {
+      for layer in worker.views {
+        let width = layer.width(self.cols - left - right)
+        if width <= 0 continue
+        if layer.right() { right = right + width + 1 }
+        else { left = left + width + 1 }
+      }
+    }
+    .{ left, right }
+  }
+}
+
+fn row-label(row: json): string {
+  if row is :str text return text
+  if row is :array _ return sdk/lines(row, "")
+  if row.get("segments") is :some segments return sdk/lines(segments, "")
+  if row.get("text") is :some text return value/str(text, "")
+  value/prop(row, "label")
+}
+
+fn draw-panel(f: *frame, layer: *view, x: size, width: size) {
+  let border = if layer.right() x - 1 else x + width
+  let rows = layer.rows()
+  let height = (f.rows - 2).max(0)
+  let visible = if layer.status.is-empty() height else height - 1
+  layer.top = layer.top.min(layer.index).max(layer.index - visible + 1).max(0)
+  for y in 0.until(height) {
+    f.put(border, y, "│", 1, :edge, :paper, false)
+    if y == visible {
+      let _ = f.label(x, y, width, layer.status, :dim, :panel, false)
+      continue
+    }
+    let index = layer.top + y
+    if index >= rows.len() continue
+    let row = rows.[index]
+    let selected = layer.focused and index == layer.index
+    let bg: screen/role = if selected :selection else :panel
+    f.fill(x, y, width, bg)
+    let right = sdk/lines(value/field(row, "right_segments"), "")
+    let cols = unicode/column(right, right.len(), 1).min(width)
+    let _ = f.label(x, y, width - cols, row-label(row), :text, bg, selected)
+    let _ = f.label(x + width - cols, y, cols, right, :dim, bg, false)
+  }
+}
+
+fn draw-layer(f: *frame, layer: *view) {
+  let config = layer.options.data
+  let right = f.cols - value/number(value/field(config, "x_padding"), 1).min(f.cols).max(0)
+  let max = value/number(value/field(config, "max_width"), 0)
+  let width = if max > 0 max.min(right) else right
+  let rows = layer.rows().take((f.rows - 2).max(0))
+  let padding = value/number(value/field(config, "y_padding"), 0).min(f.rows).max(0)
+  let top = if (value/prop(config, "align") == "top") padding else f.rows - 2 - padding - rows.len()
+  for row in rows {
+    let text = sdk/text-of(row)
+    let cells = unicode/column(text, text.len(), 1)
+    if cells > width and value/prop(config, "overflow") != "truncate_right" {
+      let marker = value/str(value/field(config, "truncate_marker"), "…")
+      let skip = cells - width + unicode/column(marker, marker.len(), 1)
+      text = marker.concat(text.drop(unicode/at-column(text, skip, 1)))
+    }
+    let _ = f.label(right - cells.min(width), top + it-index, width, text, :text, :panel, false)
+  }
+}
+
+fn draw-decorations(a: *app, f: *frame, b: *item, w: *window, layout, layer: *view) {
+  let index = sdk/index-of(a, b.data.id)
+  for entry in layer.rows() {
+    if value/number(value/field(entry, "buffer_index"), index) != index continue
+    let line = value/number(value/field(entry, "line"), -1)
+    let col = value/number(value/field(entry, "column"), 0)
+    let text = value/prop(entry, "text")
+    if col < 0 or col > disk/LIMIT or text.is-empty() continue
+    let whitespace = value/yes(value/field(entry, "only_whitespace"), false)
+    let repeat = value/yes(value/field(entry, "repeat_linebreak"), false)
+    for part in layout.lines {
+      if part.row != line or (part.column > 0 and not repeat) continue
+      let start = if (layer.kind is :gutter) 0 else layout.gutter
+      let offset = if part.clipped w.left else if repeat 0 else part.column
+      let left = w.area.x + start
+      let right = w.area.x + w.area.width
+      let y = layout.y + it-index
+      let x = left + col - offset
+      let at: size = 0
+      while at < text.len() and x < right {
+        let g = unicode/next(text, at, x.max(0), 1)
+        if x >= left and x + g.cells <= right and y >= 0 and y < f.rows and g.printable {
+          let cell = f.cells.[y * f.cols + x]
+          if (not whitespace) or (cell.text == " " and not cell.tail) {
+            f.put(x, y, text.slice(at, g.end), g.cells, :edge, cell.bg, false)
+          }
+        }
+        at = g.end
+        x = x + g.cells
+      }
+    }
+  }
+}
+
+fn draw-plugin-views(a: *app, f: *frame) {
+  let left = a.tree.span(f.cols)
+  let right = f.cols
+  for worker in a.workers {
+    for layer in worker.views {
+      if not layer.visible continue
+      if (layer.kind is :overlay) draw-layer(f, layer)
+      if layer.kind is :panel {
+        let width = layer.width(right - left)
+        if width <= 0 continue
+        if layer.right() {
+          draw-panel(f, layer, right - width, width)
+          right = right - width - 1
+        } else {
+          draw-panel(f, layer, left, width)
+          left = left + width + 1
+        }
+      }
+    }
+  }
+  for worker in a.workers {
+    for layer in worker.views {
+      if layer.kind is :workspace and layer.visible { draw-workspace(f, layer); return }
+    }
+  }
+}
+
+fn draw-workspace(f: *frame, layer: *view) {
+  let content = layer.content.data
+  let options = layer.options.data
+  let heading = value/prop(options, "title")
+  let status = f.rows - 2
+  f.hide = true
+  for y in 0.until(status + 1) { f.fill(0, y, f.cols, :paper) }
+  let _ = f.label(2, 0, f.cols - 3, heading, :bright, :paper, true)
+  if f.cols < 12 or f.rows < 5 return
+  let header = sdk/lines(value/field(content, "header"), "")
+  let _ = f.label(1, 1, f.cols - 2, header, :dim, :paper, false)
+  let columns = f.cols >= value/number(value/field(options, "min_two_pane_width"), 100)
+  let ratio = value/number(value/field(options, "detail_ratio"), 55).max(10).min(90)
+  let stacked = (not columns) and f.rows >= value/number(value/field(options, "min_stacked_height"), 16)
+  let width = if columns (f.cols - f.cols * ratio / 100).max(4) else f.cols
+  let height = if stacked 2 + (status - 2) / 3 else status
+  let _ = f.label(1, 2, width - 2, "› Changes", :accent, :paper, true)
+  let rows = layer.rows()
+  for y in 3.until(height) {
+    let index = layer.top + y - 3
+    if index >= rows.len() break
+    let selected = index == layer.index
+    let bg: screen/role = if selected :selection else :paper
+    let _ = f.label(1, y, width - 2, row-label(rows.[index]), :text, bg, selected)
+  }
+  if columns or stacked {
+    let x = if columns width + 1 else 1
+    let y = if columns 2 else height + 1
+    if columns {
+      for row in 2.until(status) { f.put(width, row, "│", 1, :edge, :paper, false) }
+    } else {
+      for i in 0.until(f.cols) { f.put(i, height, "─", 1, :edge, :paper, false) }
+    }
+    let title = value/prop(content, "detail_title")
+    if title.is-empty() { title = "Diff" }
+    let wrap = if value/yes(value/field(options, "detail_wrap"), true) "wrap" else "nowrap"
+    let _ = f.label(x + 2, y, f.cols - x - 3, "$title · $wrap", :dim, :paper, false)
+    let detail = value/elements(value/field(content, "detail"))
+    if detail.is-empty() {
+      detail = value/elements(value/nested(content, "detail_document", "lines"))
+    }
+    for line in detail.take((status - y - 2).max(0)) {
+      let _ = f.label(x, y + 2 + it-index, f.cols - x - 1, row-label(line), :text, :paper, false)
+    }
+  }
+  let labels: list[string] = ["FILES"]
+  for action in value/elements(value/field(content, "actions")) {
+    let hint = value/field(action, "hint")
+    labels.append("${value/prop(hint, "key")} ${value/prop(hint, "label")}")
+  }
+  labels.append("? actions")
+  labels.append("q close")
+  f.fill(0, status, f.cols, :panel)
+  let _ = f.label(1, status, f.cols - 5, string/join(labels, " · "), :text, :panel, false)
+  let _ = f.label(f.cols - 3, status, 2, "F1", :bright, :panel, true)
+}

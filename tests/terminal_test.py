@@ -174,7 +174,7 @@ class EditorTest(unittest.TestCase):
         e.sees("[+]")
         e.send("\x12")
         self.file.unlink()
-        e.sees("[!]")
+        e.sees("[DELETED]")
         e.sees("external")
         e.send(":w\r")
         e.sees("changed on disk")

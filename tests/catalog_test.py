@@ -154,7 +154,7 @@ class PluginCatalogTest(unittest.TestCase):
                 self.assertEqual(tests["passed"], len(case["tests"]))
                 fixture.write_text(json.dumps(case["fixture"]))
                 actual = self.data("try", name, "--fixture", fixture)
-                self.assertEqual(len(actual.pop("screen")), 24)
+                self.assertEqual(len(actual["screen"]), 24)
                 self.assertEqual(actual, case["expected"])
 
     def test_try_arguments_dialogs_and_revisions(self):

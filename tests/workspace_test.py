@@ -86,10 +86,15 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn("Ctrl-E", e.screen)
         e.send("\x05q")
         self.assertNotIn("Ctrl-E", e.screen)
-        e.send("\x1b[<0;11;3M")
+        # Click the 'e' in "let", measured from the actual four-cell gutter.
+        self.assertTrue(e.lines[3].startswith("  2     let value"))
+        x = e.lines[3].index("let") + 2
+        e.send(f"\x1b[<0;{x};3M")
         e.sees("2:6")
-        e.send("\x1b[<32;14;3M\x1b[<0;14;3m")
+        self.assertEqual(e.cursor, (x, 3))
+        e.send(f"\x1b[<32;{x+3};3M\x1b[<0;{x+3};3m")
         e.sees("VISUAL")
+        e.sees("2:9")
         e.send("\x1b")
         e.quit()
 

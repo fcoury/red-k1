@@ -14,6 +14,7 @@ Run `make verify` to build the optimized terminal binary and run both K1 test co
 | [Randomized edits](../tests/text.k1) and [input](../tests/invariants.k1) | 4,000 replacements against flat text and two deterministic runs of mixed keys, Unicode, splits and resizes |
 | [Process tests](../tests/) | Crash recovery, storage permissions, stale edits, LSP, providers, plugins, project navigation, Git and live sessions |
 | [Filetype detection](../tests/filetypes.k1) | 2,751 cases and 601 supplemental probes from Red. The CLI and interactive editor share one detector. |
+| [Lua scenarios](../tests/parity/plugins.json) | 39 tests in the 13 shipped plugins and 13 scripted 80×24 editor sessions, including every returned row |
 | [Session client](../tools/wire-check.rs) | Rust Red's own version 5 client attaches, edits, pastes, resizes, detaches, reconnects and stops a K1 owner |
 | [Desktop test](../desktop/bridge.k1) | Native keyboard handling, undo, project tree and an image of the AppKit view |
 
@@ -35,6 +36,17 @@ cargo run --locked --example red_k1_oracle -- /path/to/red-k1/tests/reference.js
 ```
 
 The driver uses Red's production test harness and bundled key config with services disabled. It overwrites only its designated test output. Review any changes before updating the reference. The K1 test compares every state and prints the first difference per scenario.
+
+## Compare plugin runs
+
+Use the same input file to check either executable. Each check runs the plugins' own Lua assertions and compares the scripted editor reports, including request IDs, revisions, open dialogs and screen text. The reports do not contain terminal colors. The seven generated packages add nine more tests.
+
+```fish
+python3 tests/parity/plugins.py .cache/reference/target/release/red
+python3 tests/parity/plugins.py bin/red-k1
+```
+
+Use `--update` only with a reviewed reference build after changing a scenario or the pinned Red revision. Inspect the JSON diff before committing it. The authoring worker uses simulated time, process events and service replies. A passing fixture does not establish that a real process or server works.
 
 ## Measure interactive work
 

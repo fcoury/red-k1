@@ -60,7 +60,17 @@ make verify
 
 Red K1 reads `$XDG_CONFIG_HOME/red-k1/config.toml` or `~/.config/red-k1/config.toml`. Runtime state goes under `$XDG_STATE_HOME/red-k1` or `~/.local/state/red-k1`. The editor leaves Rust Red's configuration and stored sessions alone.
 
-Use `--runtime-files` to see which plugins and themes come from user settings, `RED_RUNTIME` or the bundled catalog. Run `--eject themes/nord.json` to customize a copy. Lua ejection includes the plugin’s modules. Loading the full Red plugin API is still in progress.
+Use `--runtime-files` to see which plugins and themes come from user settings, `RED_RUNTIME` or the bundled catalog. Run `--eject themes/nord.json` to customize a copy. Lua ejection includes the plugin’s modules. Use `plugin api list` to explore the Red 0.23.0 catalog and `plugin api describe editor.info` to inspect a call. The live host is still incomplete.
+
+Run an existing plugin's checks, or try a new package in a disposable editor.
+
+```fish
+bin/red-k1 plugin check @buffer_picker
+bin/red-k1 plugin test @neotree
+bin/red-k1 plugin new demo-picker --template picker
+bin/red-k1 plugin test demo-picker
+bin/red-k1 plugin try demo-picker DemoPicker --fixture demo-picker/tests/two-buffers.json --json
+```
 
 Put VS Code JSON themes under `~/.config/red-k1/themes/` or select a file with `:theme /path/to/theme.json`. The editor uses the theme's editor and terminal color roles.
 
