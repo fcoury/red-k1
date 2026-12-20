@@ -20,7 +20,7 @@ Use `python3 tests/parity/plugins.py path/to/red` to verify the plugin scenarios
 
 ## Compare every key with recovery state
 
-The original [per-key corpus](../reference.json) checks 734 events in 138 sequences. [The extended check](editor.py) reuses those inputs and adds [47 further sequences](editing.json) covering 267 steps. The pinned Rust binary supplies fresh expectations for the added inputs. It asks both editors for live schema 2 snapshots without closing the current insert or writing a recovery file. It also compares pending input, command prompt, viewport and rendered caret. Both drivers disable plugins, clipboard, AI, LSP and format-on-save.
+The original [per-key corpus](../reference.json) checks 734 events in 138 sequences. [The extended check](editor.py) reuses those inputs and adds [59 further sequences](editing.json) covering 330 steps. The pinned Rust binary supplies fresh expectations for the added inputs. It asks both editors for live schema 2 snapshots without closing the current insert or writing a recovery file. It also compares pending input, command prompt, viewport and rendered caret. Both drivers disable plugins, clipboard, AI, LSP and format-on-save.
 
 From the isolated Rust checkout, copy the current `tools/oracle.rs` from K1 to `examples/red_k1_oracle.rs` and build with `cargo build --locked --example red_k1_oracle`. From red-k1 run the following command.
 

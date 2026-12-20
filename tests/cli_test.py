@@ -65,6 +65,13 @@ class UtilityTest(unittest.TestCase):
             self.assertIn("override #1", result.stderr)
             self.assertIn(why, result.stderr)
 
+    def test_register_prefix_requires_a_boolean(self):
+        valid = self.cli("--print-config", "-c", "vim_register_prefix=true")
+        self.assertIn("vim_register_prefix = true", valid.stdout)
+        bad = self.cli("--check-config", "-c", "vim_register_prefix=0", check=False)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("vim_register_prefix must be true or false", bad.stderr)
+
     def test_theme_extends_resolves_parent_and_rejects_cycles(self):
         themes = self.home / "themes"
         themes.mkdir()

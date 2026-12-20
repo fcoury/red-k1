@@ -346,7 +346,9 @@ class DetachTest(unittest.TestCase):
         folder = self.root / "aaa/nested"
         folder.mkdir(parents=True)
         (folder / "visible.txt").write_text("shown only if both ancestors expand")
-        e = Editor(self.root, ["--import-red", source])
+        e = Editor(
+            self.root, ["-c", "vim_register_prefix=true", "--import-red", source]
+        )
         self.addCleanup(e.close)
         e.sees("visible.txt")
         e.sees("▾ nested")

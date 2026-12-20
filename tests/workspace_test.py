@@ -282,8 +282,18 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn(b"237;99;119", e.raw)
         e.quit()
 
+    def test_double_quote_leaves_the_following_key_to_normal_mode(self):
+        e = self.start("a.txt")
+        e.send('"aTEST')
+        e.sees("hTESTello")
+        e.send("\x1b")
+        e.quit(":wq\r")
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"hTESTello\n")
+
     def test_explicit_osc52_clipboard(self):
         e = self.start(
+            "-c",
+            "vim_register_prefix=true",
             "-c",
             "clipboard.backend=osc52",
             "-c",

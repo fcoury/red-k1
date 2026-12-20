@@ -22,6 +22,7 @@ This preview targets [Rust Red at 705bf1bd](https://github.com/codersauce/red/tr
 
 - **Line endings.** As in Rust Red, opening a line with `o` or pressing Enter inserts LF. Existing CRLF bytes remain in place. A document can therefore contain mixed line endings.
 - **Default keys.** Escape preserves an idle Normal-mode count. An unbound Ctrl-W in Insert mode types a literal `w`. Custom mappings take precedence.
+- **Named registers.** By default a double quote in Vim Normal mode leaves the next key unbound to a register, matching Rust Red. Set `vim_register_prefix = true` to retain the earlier K1 shortcuts such as `"ap`, `"0p` and `"+y`.
 - **Settings.** The parser accepts TOML and common Red configuration fields. Unsupported keys may have no effect. Named action mappings cover a subset of Red's catalog. Runtime settings such as a theme change apply to the current session.
 - **Privacy.** Vim mode enables clipboard sync on yank by default. Set `clipboard.sync_on_yank = false` to keep ordinary yanks local. Normal and Insert mode macros do not trigger assisted submissions. The displayed context may include unsaved text.
 - **Shell commands.** `:!` runs an explicit command through your shell. Ranged filters require the source revision to be unchanged. Commands can still change files or other state with your normal OS permissions.
