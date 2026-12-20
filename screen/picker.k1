@@ -25,6 +25,7 @@ fn overlay(f: *screen/frame, rect, label: string, footer: string) {
 
 fn preview-for(a: *app, entry: picker/choice): string {
   let p = a.chooser.&
+  if (p.kind is :inspect) and entry.row == 0 and entry.payload.non-empty() return entry.payload
   // Live buffers may have unsaved edits, so prefer them over cached disk text.
   if entry.id != 0 and a.lookup(entry.id) is :some b {
     return b.data.text.slice(0, b.data.text.len().min(131072))
@@ -78,7 +79,8 @@ fn draw-picker(a: *app, f: *screen/frame) {
   let h = (f.rows * 3 / 4).min(36).max(6)
   let x = (f.cols - w) / 2
   let y = (f.rows - h) / 2
-  let preview = w >= 80 and (p.kind is :files or p.kind is :buffers or p.kind is :grep or p.kind is :locations or p.kind is :plugin or p.kind is :git)
+  let preview = w >= 80 and (p.kind is :files or p.kind is :buffers or p.kind is :grep or p.kind is :locations or p.kind is :plugin or p.kind is :git or
+    (p.kind is :inspect and (p.inspection is :config or p.inspection is :plugins)))
   let area: rect = .{ x, y, width = w, height = h }
   let hint = if (p.kind is :git) "↵ open   Ctrl-D diff   Esc close" else if preview "↑↓ select   ↵ open   Ctrl-V split   Esc close" else "↑↓ select   ↵ confirm   Esc close"
   if p.status.non-empty() { hint = p.status }
@@ -125,7 +127,7 @@ fn draw-picker(a: *app, f: *screen/frame) {
       selected
     )
     if item.detail.non-empty() and shown + 3 < room {
-      let offset = if (p.kind is :commands) (shown + 2).max((room / 3).min(23)) else shown + 2
+      let offset = shown + 2
       let _ = f.label(
         x + 4 + offset,
         line,

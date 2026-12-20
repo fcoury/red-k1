@@ -1,0 +1,114 @@
+ns editor
+use std/json/json
+
+// Launch settings are retained for the editor's entire lifetime. Picker
+// rows take their own copies, including the path of any diagnostic target.
+type startup-settings = { file: string, problems: span[config/issue], flags: span[string] }
+
+ns for app {
+  fn inspect(*self, kind: picker/inspection, title: string, history: string): *picker/state {
+    self.begin-picker(:inspect, "")
+    let p = self.chooser.&
+    p.inspection = kind
+    p.title = title.copied-in(p.results.space())
+    p.history-key = history.copied-in(p.results.space())
+    p
+  }
+
+  fn choose-inspection(*self, item: picker/choice) {
+    let kind = self.chooser.inspection
+    let title = item.title.copied()
+    let path = item.path.copied()
+    let detail = item.detail.copied()
+    let row = item.row
+    let message = item.payload.copied()
+    self.cancel-picker()
+    if kind is {
+      :syntax -> self.set-syntax(title),
+      :config -> {
+        if row != 0 and path.non-empty() {
+          self.open-path(path)
+          if not self.error self.moved(self.text().start((row - 1).min(self.text().rows() - 1)))
+        } else self.say(message)
+      },
+      :plugins -> self.say("$title: $detail"),
+      :view -> {}
+    }
+  }
+
+  fn config-diagnostics(*self) {
+    let data = self.startup
+    let p = self.inspect(:config, "Configuration diagnostics", "config-diagnostics")
+    for issue in data.problems {
+      let source = if issue.location.line > 0 {
+        "${data.file}:${issue.location.line}:${issue.location.column}"
+      } else data.file
+      let title = "${issue.code}  ${issue.key}"
+      let description = issue.message.split-once("\n").before
+      let text = "$title\n\n${issue.message}\n\nFallback: ${issue.fallback}\n\n$source"
+      p.add(.0 | .{
+        title,
+        detail  = description,
+        path    = data.file,
+        row     = issue.location.line,
+        payload = text
+      })
+    }
+    for flag in data.flags {
+      let text = flag.map(fn c. if c == '\n' or c == '\r' { ' ' } else c)
+      p.add(.0 | .{
+        title   = "-c/--config  $text",
+        detail  = "highest precedence",
+        payload = "startup override -c $text (precedence: defaults < config file < -c/--config)"
+      })
+    }
+    let status = if p.entries.len == 0 { "No configuration problems" }
+      else { "${data.problems.len()} problems · ${data.flags.len()} CLI overrides" }
+    p.set-footer(status, "")
+    p.rank("", true)
+  }
+
+  fn syntax-picker(*self) {
+    let b = self.active()
+    let detected = language/resolve(b.file.path, self.text().contents(), self.config, true)
+    let kind = if detected.name.is-empty() "unknown" else detected.name
+    let key = if detected.syntax.non-empty() detected.syntax else kind
+    let id = grammar/expand(key, self.config)
+    let provider = if grammar/available(id, self.config) id else language/highlighter(id)
+    if provider.is-empty() { provider = "none" }
+    let p = self.inspect(:syntax, "Syntax", "")
+    p.set-footer("Auto $kind (${detected.origin}) · Highlighter $provider", "")
+    p.add(.0 | .{ title = "auto" })
+    p.add(.0 | .{ title = "off" })
+    for name in ex/syntax-names(self, "") {
+      if name != "auto" and name != "off" p.add(.0 | .{ title = name })
+    }
+    p.rank("", true)
+  }
+}
+
+ns for app {
+  fn plugin-status(*self) {
+    let entries = plugins/statuses(self)
+    if entries.is-empty() { self.say("no plugins are configured"); return }
+    let p = self.inspect(:plugins, "Plugin status", "plugin-status")
+    let problems: size = 0
+    for row in entries {
+      let label = plugins/STATES.[row.rank]
+      let preview = "Plugin: ${row.name}\nState: $label\nSource: ${row.path}"
+      if row.reason.non-empty() {
+        problems = problems + 1
+        preview = "$preview\n\n${row.reason}"
+        if row.rank == 1 { preview = "$preview\n\nThe previous version is still running." }
+      }
+      p.add(.0 | .{ title = row.name, detail = label, path = row.path, payload = preview })
+    }
+    let status = "${entries.len()} plugins"
+    if problems != 0 {
+      let word = if problems == 1 { "problem" } else "problems"
+      status = "$status · $problems $word"
+    }
+    p.set-footer(status, "")
+    p.rank("", true)
+  }
+}

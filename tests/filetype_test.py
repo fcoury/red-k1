@@ -98,5 +98,6 @@ class FiletypeTest(unittest.TestCase):
         self.addCleanup(editor.close)
         editor.wait(lambda: editor.frames > 0)
         editor.send(":ft\r")
-        editor.sees("rust")
+        editor.sees("Auto rust (configured)")
+        editor.send("\x1b")
         editor.quit()

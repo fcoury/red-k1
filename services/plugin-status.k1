@@ -1,0 +1,96 @@
+// A worker's diagnostics must remain readable after its process and arena
+// are gone. Only the newest failure for each entry point is retained.
+ns plugins
+use std/json/json
+
+type problem = { path: string, name: string, reason: string }
+type failures = { memory: lifetime/region, entries: span[problem] }
+type status = { name: string, path: string, rank: size, reason: string, order: string }
+
+let STATES: span[string] = [
+  "quarantined", "active, reload rejected", "starting", "pending", "active", "loads on first use", "disabled"
+]
+
+ns for failures {
+  fn get(*self, path: string): ?problem {
+    for item in self.entries { if item.path == path return :some item }
+    :none
+  }
+
+  fn replace(*self, path: string, name: string, reason: string) {
+    if reason.is-empty() and self.get(path).is-none() return
+    let next = lifetime/region.0
+    let items: list[problem] = []
+    if reason.non-empty() {
+      let a = next.space()
+      let text = if std/utf8/is-valid(reason.span-bytes()) reason else "Invalid plugin output"
+      items.append-in(a, .{
+        path   = path.copied-in(a),
+        name   = name.copied-in(a),
+        reason = text.take(unicode/floor(text, text.len().min(8192))).copied-in(a)
+      })
+    }
+    for entry in self.entries {
+      if entry.path == path continue
+      if items.len >= 64 break
+      let a = next.space()
+      items.append-in(a, .{
+        path   = entry.path.copied-in(a),
+        name   = entry.name.copied-in(a),
+        reason = entry.reason.copied-in(a)
+      })
+    }
+    self.memory.release()
+    self.memory = next
+    self.entries = items.as-span()
+  }
+}
+
+fn describe(a: *editor/app, name: string, path: string, disabled: bool): status {
+  let rank: size = if disabled 6 else 5
+  let reason = ""
+  for w in a.workers {
+    if w.path != path or w.failed continue
+    if w.ready { rank = 4; break }
+    rank = 2
+  }
+  if (not disabled) and a.failures.get(path) is :some failure {
+    reason = failure.reason
+    rank = if rank == 4 { 1 } else { 0 }
+  }
+  let location = if path.starts-with("builtin:") {
+    "plugins/${path.drop(8)}.lua"
+  } else path
+  .{ name, path = location, rank, reason, order = "$rank $name" }
+}
+
+fn statuses(a: *editor/app): span[status] {
+  let rows: list[status] = []
+  let paths: list[string] = []
+  for opt in config/sorted(value/field(a.config, "plugins")) {
+    let path = a.plugin-path(opt.key) ? value/str(opt.value, "")
+    paths.append(path)
+    rows.append(describe(a, opt.key, path, false))
+  }
+  for plugin in value/elements(value/field(a.config, "disabled_plugins")) {
+    require plugin is :str name and value/nested(config/BUILTIN, "plugins", name) is :str file else { continue }
+    if rows.find-index(fn[name] item. item.name == name).is-some() continue
+    rows.append(describe(a, name, "builtin:${file.drop-right(4)}", true))
+  }
+  for package in a.packages {
+    if not (package.rpc or package.lua or package.husk) continue
+    paths.append(package.root)
+    rows.append(describe(a, package.id, package.root, false))
+  }
+  for w in a.workers {
+    if paths.find-index(fn[w] path. path == w.path).is-some() continue
+    paths.append(w.path)
+    rows.append(describe(a, w.name, w.path, false))
+  }
+  for issue in a.failures.entries {
+    if paths.find-index(fn[issue] path. path == issue.path).is-some() continue
+    rows.append(describe(a, issue.name, issue.path, false))
+  }
+  rows.sort-by(fn row. row.order)
+  rows.as-span()
+}

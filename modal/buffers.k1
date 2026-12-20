@@ -134,18 +134,21 @@ ns for app {
 
   fn set-syntax(*self, name: string) {
     let b = self.active()
-    if name.is-empty() { self.say(b.syntax.lang); return }
-    let key = name.to-ascii-lower()
+    if name.is-empty() { self.syntax-picker(); return }
+    if name.split-by-ascii-space().to-list().len != 1 {
+      self.warn("usage: syntax [language|auto|off]")
+      return
+    }
+    let key = name.to-ascii-lower().drop-while(fn c. c == '.')
     let lang = if key is {
       "off" -> "text",
       "auto" -> language/syntax-for(b.file.path, b.data.text.contents(), self.config),
-      _ -> ""
+      "k1" -> "k1",
+      _ -> language/highlighter(key)
     }
-    for id in syntax/LANGUAGES { if key == id { lang = id } }
-    if key == "k1" { lang = "k1" }
     let custom = grammar/expand(key, self.config)
-    if grammar/available(custom, self.config) { lang = custom }
-    if lang.is-empty() { self.warn("Unknown syntax: $name"); return }
+    if value/field(self.config, "languages").get(custom).is-some() { lang = custom }
+    if lang.is-empty() { self.warn("unknown syntax ${value/quote(name)} (try :syntax)"); return }
     let next = if grammar/load(lang, self.config) is {
       :ok state -> state, :err message -> { self.warn(message); return }
     }
@@ -153,6 +156,7 @@ ns for app {
     b.syntax = next
     b.indentation.destroy()
     b.indentation = indentation-for(self.config, self.options, lang)
-    self.say(lang)
+    let selected = if (key == "auto" or key == "off") key else lang
+    self.say("syntax: $selected")
   }
 }

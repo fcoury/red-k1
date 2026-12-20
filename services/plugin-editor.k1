@@ -7,7 +7,10 @@ ns for app {
     if self.workers.len >= 32 { self.warn("Plugin limit reached"); return }
     if plugins/start(name, rpc, launch, self.unchecked-husk) is {
       :ok w -> { self.workers.append-in(self.registry.space(), w); self.say("Loading ${w.name}…") },
-      :err reason -> self.warn(reason)
+      :err reason -> {
+        self.failures.replace(name, disk/basename(name), reason)
+        self.warn(reason)
+      }
     }
   }
 
@@ -204,7 +207,7 @@ ns for app {
       self.warn("${w.name}: ${value/prop(error, "message")}")
       w.pending = 0
       w.set-text(w.staged.&, "")
-      if not w.ready { w.failed = true }
+      if not w.ready { w.failed = true; w.fatal = value/prop(error, "message").copied-in(w.memory.space()) }
       return
     }
     let result = value/field(msg, "result")
@@ -215,7 +218,8 @@ ns for app {
         if other.path == w.path or other.failed or not other.ready continue
         for command in w.commands {
           if plugins/matches(other.commands, command) {
-            self.warn("$command already registered by ${other.name}")
+            w.fatal = "$command already registered by ${other.name}".copied-in(w.memory.space())
+            self.warn(w.fatal)
             w.failed = true
             return
           }
@@ -268,6 +272,9 @@ ns for app {
       let timeout = w.pending > 0 and std/time/elapsed-ms(w.started) > 5000
       if w.failed or w.child.ended or w.child.failed or timeout or w.child.incoming.view().len() > plugins/FRAME_LIMIT {
         let err = if timeout "Timed out" else w.child.stderr().split-once("\n").before
+        if w.fatal.non-empty() { err = w.fatal }
+        if err.is-empty() { err = "Plugin stopped before completing its request" }
+        self.failures.replace(w.path, w.name, err)
         self.warn("Stopped ${w.name}. $err")
         w.child.destroy()
         w.failed = true
