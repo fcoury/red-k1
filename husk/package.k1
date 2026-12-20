@@ -1,0 +1,134 @@
+// The package root is the only source of local modules. An explicit script
+// is a single input and must not cause a nearby lockfile to be rewritten.
+ns husk
+use std/json/json
+
+let SOURCE_LIMIT: size = 1024 * 1024
+let HELLO: string = "fn main() {\n    std::println(\"Hello from Husk!\");\n}\n"
+
+type package = { root: string, name: string, version: string, entry: string, extensions: json }
+
+fn valid-name(name: string): bool {
+  if name.is-empty() return false
+  for c in name {
+    if not (c.is-ascii-letter() or (c >= '0' and c <= '9') or ".-_".contains(c)) return false
+  }
+  true
+}
+
+fn header(name: string, version: string): string {
+  "schema_version = 1\n\n[package]\nname = ${value/quote(name)}\nversion = ${value/quote(version)}\n"
+}
+
+fn empty-lock(name: string, version: string): string {
+  header(name, version).concat("\n[extensions]\n")
+}
+
+fn ignore(root: string): result[string, string] {
+  let path = "$root/.gitignore"
+  let existing = ""
+  if disk/os/kind(path.to-c()) != -2 {
+    existing = disk/read(path, SOURCE_LIMIT).try.content
+    if not std/utf8/is-valid(existing.span-bytes()) return :err ".gitignore is not UTF-8"
+    for line in existing.split("\n") { if line.trim-ascii-space() == "/.husk/" return :ok existing }
+    if existing.non-empty() and not existing.ends-with("\n") { existing = existing.concat("\n") }
+  }
+  :ok existing.concat("/.husk/\n")
+}
+
+fn create(dir: string, override: string): result[string, string] {
+  let root = disk/canonical(dir).try
+  let name = if override.is-empty() disk/basename(root) else override
+  if not valid-name(name) return :err "invalid package or extension name `$name`"
+  let fresh = disk/os/kind(root.to-c()) == -2
+  if fresh and std/files/make-dir(root) is :err _ return :err "Cannot create $root"
+  if disk/os/kind(root.to-c()) != 1 return :err "Expected a package directory"
+  let new-src = disk/os/kind("$root/src".to-c()) == -2
+  let plans: list[assets/publication] = []
+  let count: size = 0
+  let complete = false
+  defer {
+    if not complete {
+      while count > 0 { count = count - 1; let _ = plans.[count].rollback() }
+      if new-src { let _ = std/files/remove-dir("$root/src") }
+      if fresh { let _ = std/files/remove-dir(root) }
+    }
+  }
+  let manifest = header(name, "0.1.0").concat("entry = \"src/main.hk\"\n")
+  let files: span[assets/asset] = [
+    .{ path = "Husk.lock", contents = empty-lock(name, "0.1.0") },
+    .{ path = "src/main.hk", contents = HELLO },
+    .{ path = ".gitignore", contents = ignore(root).try },
+    .{ path = "Husk.toml", contents = manifest }
+  ]
+  for file in files {
+    let path = "$root/${file.path}"
+    if file.path != ".gitignore" and disk/os/kind(path.to-c()) != -2 {
+      return :err "refusing to overwrite existing project file `$path`"
+    }
+    plans.append(assets/plan-file(root, file, file.path == ".gitignore").try)
+  }
+  for i in 0.until(plans.len) {
+    let _ = plans.[i].publish().try
+    count = count + 1
+  }
+  complete = true
+  :ok "created Husk package `$name` at $root"
+}
+
+fn manifest(file: string): result[package, string] {
+  let data = config/parse(disk/read(file, 256 * 1024).try.content).try
+  let _ = value/validate-fields(data, ["schema_version", "package", "extensions"]).try
+  if value/number(value/field(data, "schema_version"), 1) != 1 return :err "Unsupported Husk.toml schema"
+  let info = value/field(data, "package")
+  let _ = value/validate-fields(info, ["name", "version", "entry"]).try
+  let name = value/prop(info, "name")
+  let version = value/prop(info, "version")
+  if not valid-name(name) return :err "invalid package or extension name `$name`"
+  if not packages/version(version) return :err "Invalid Husk package version"
+  let dir = std/files/dir-of(file)
+  let entry = packages/file(dir, value/prop(info, "entry")).try
+  :ok .{ name, version, root = dir, entry, extensions = value/field(data, "extensions") }
+}
+
+fn open(input: string, locked: bool, install: bool): result[package, string] {
+  let path = disk/canonical(input).try
+  let dir = disk/os/kind(path.to-c()) == 1
+  if (not dir) and disk/basename(path) != "Husk.toml" {
+    if locked or install return :err "`--locked` requires a package directory or Husk.toml input"
+    return :ok .{ entry = path, name = "", root = "", version = "", extensions = :null }
+  }
+  let pkg = manifest(if dir "$path/Husk.toml" else path).try
+  let lock = "${pkg.root}/Husk.lock"
+  if locked or install {
+    let data = config/parse(disk/read(lock, SOURCE_LIMIT).try.content).try
+    if value/number(value/field(data, "schema_version"), 0) != 1 or
+       value/str(value/nested(data, "package", "name"), "") != pkg.name or
+       value/str(value/nested(data, "package", "version"), "") != pkg.version {
+      return :err "verify Husk.toml against Husk.lock: package identity changed"
+    }
+    if value/field(data, "extensions") is :object fields and fields.non-empty() {
+      return :err "Husk.lock requires installed extension bundles"
+    }
+  }
+  if pkg.extensions is :object list and list.non-empty() {
+    return :err "Package requires extension bundles"
+  }
+  if not (locked or install) {
+    let contents = empty-lock(pkg.name, pkg.version)
+    if disk/os/kind(lock.to-c()) == -2 {
+      let _ = disk/write(lock, .0, "", contents, false).try
+    } else if disk/read(lock, SOURCE_LIMIT).try.content != contents {
+      let _ = workspace/publish(lock, contents).try
+    }
+  }
+  :ok pkg
+}
+
+fn(test-runtime) package-templates() {
+  assert(valid-name("example.hk-1"))
+  assert(not valid-name("../example"))
+  let data = config/parse(empty-lock("example", "0.1.0")).!
+  assert-equals(value/str(value/nested(data, "package", "name"), ""), "example")
+  assert(value/field(data, "extensions") is :object _)
+}

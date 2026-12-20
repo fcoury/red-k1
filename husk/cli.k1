@@ -1,0 +1,55 @@
+ns husk
+
+fn usage(): i32 {
+  println("Compile and run Husk scripts")
+  println("Usage: red-k1 husk <COMMAND>")
+  println("  new PATH [--name NAME]")
+  println("  install [--package PATH] [--locked] [--offline]")
+  0
+}
+
+fn dispatch(args: span[string]): result[i32, string] {
+  let op = args.[0]
+  let locked = false
+  let name = ""
+  let root = "."
+  let positionals: list[string] = []
+  let i: size = 1
+  while i < args.len() {
+    let token = args.[i]
+    i = i + 1
+    if token is {
+      "--locked" -> { locked = true },
+      "--offline" -> {},
+      "--name" or "--package" -> {
+        if i == args.len() return :err "Missing value for $token"
+        if token == "--name" { name = args.[i] } else { root = args.[i] }
+        i = i + 1
+      },
+      _ -> positionals.append(token)
+    }
+  }
+  if op == "new" and positionals.len == 1 {
+    println(create(positionals.[0], name).try)
+    return :ok 0
+  }
+  if op == "install" and positionals.len == 0 {
+    let pkg = open(root, locked, true).try
+    let _ = assets/ensure-dir("${pkg.root}/.husk").try
+    let _ = assets/ensure-dir("${pkg.root}/.husk/extensions").try
+    println("installed 0 extensions into .husk/extensions")
+    return :ok 0
+  }
+  let _ = usage()
+  :ok 2
+}
+
+fn run(args: span[string]): i32 {
+  if args.is-empty() { let _ = usage(); return 2 }
+  if args.[0] == "--help" or args.[0] == "-h" return usage()
+  if args.[0] == "--version" or args.[0] == "-V" { println("husk 0.1.0"); return 0 }
+  if dispatch(args) is {
+    :ok status -> status,
+    :err reason -> { eprintln(reason); 1 }
+  }
+}
