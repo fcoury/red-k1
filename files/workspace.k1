@@ -28,8 +28,11 @@ ns for app {
     if b.record.location.non-empty() and b.record.revision == b.data.revision return :ok
     let pos = if self.view().buffer-id == b.data.id self.view().cursor else b.cursor
     let s: recovery/snapshot = .{
-      path = b.file.path, saved = b.data.saved, contents = b.data.text.contents(),
-      cursor = pos.min(b.data.text.len()), existed = b.file.present
+      path     = b.file.path,
+      saved    = b.data.saved,
+      contents = b.data.text.contents(),
+      cursor   = pos.min(b.data.text.len()),
+      existed  = b.file.present
     }
     recovery/write(b.record.&, self.state-dir, s, b.data.revision)
   }
@@ -52,6 +55,7 @@ ns for app {
       return :err "Destination is open in another buffer"
     }
     if b.conflict and path == b.file.path and not force return :err disk/CONFLICT
+    // Keep recovery data until the write and identity checks both succeed.
     let _ = self.checkpoint(b).try
     let contents = b.data.text.contents()
     let stamp = disk/write(path, b.file, b.data.saved, contents, force).try
@@ -68,7 +72,10 @@ ns for app {
     b.file.present = true
     b.data.mark-saved(contents)
     self.notify-save(b)
-    self.plugin-event("file:saved", std/json/to-string(.{ file = b.file.path, revision = b.data.revision }))
+    self.plugin-event("file:saved", std/json/to-string(.{
+      file     = b.file.path,
+      revision = b.data.revision
+    }))
     b.conflict = false
     b.missing = false
     recovery/clear(b.record.&)
@@ -133,7 +140,13 @@ ns for app {
     let focused = b.data.id == self.view().buffer-id
     let before = if focused self.view().cursor else b.cursor
     b.data.begin(before, source)
-    let _ = self.change(b, b.data.revision, left, old.len() - right, text.slice(left, text.len() - right))
+    let _ = self.change(
+      b,
+      b.data.revision,
+      left,
+      old.len() - right,
+      text.slice(left, text.len() - right)
+    )
     if focused self.clamp(false)
     let _ = b.data.commit(if focused self.view().cursor else b.cursor.min(t.len()))
   }

@@ -96,8 +96,14 @@ fn write(target: string, prior: backing, baseline: string, contents: string, for
 
 fn write-handle(fd: i32, text: string): i32 { os/write(fd, text.data-ptr(), text.len()) }
 
-fn write-with(target: string, prior: backing, baseline: string, contents: string, force: bool,
-              write-fn: *fn(i32, string) -> i32): result[stamp, string] {
+fn write-with(
+  target: string,
+  prior: backing,
+  baseline: string,
+  contents: string,
+  force: bool,
+  write-fn: *fn(i32, string) -> i32
+): result[stamp, string] {
   let known = prior.present and prior.path == target
   let creating = not known
   let fd = os/open(target.to-c(), if known 1 else 2)
@@ -115,6 +121,7 @@ fn write-with(target: string, prior: backing, baseline: string, contents: string
   if (not force) and known and ((not same(prior.info, original.info)) or original.content != baseline) {
     return :err CONFLICT
   }
+  // The lock follows the descriptor. A rename can still replace the path.
   let current = stamp.0
   if os/stat(target.to-c(), current.&) < 0 or not unchanged(current, original.info) return :err CONFLICT
   let rc = write-fn(fd, contents)

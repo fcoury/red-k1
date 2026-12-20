@@ -4,14 +4,29 @@ type origin = either(u8) { user, disk, restore, lsp, plugin, agent, formatter, c
 type change = { at: size, scalar: size, old: string, replacement: string }
 type delta = { at: size, removed: size, inserted: size }
 type transaction = {
-  selections-before: selections, selections-after: selections,
-  origin, before: size, after: size, changes: list[change],
-  parent: size, last-child: size, selected: size, prev: size, next: size
+  selections-before: selections,
+  selections-after: selections,
+  origin,
+  before: size,
+  after: size,
+  changes: list[change],
+  parent: size,
+  last-child: size,
+  selected: size,
+  prev: size,
+  next: size
 }
 
 type document = {
-  id: size, text, saved: string, revision: size, dirty: bool,
-  nodes: list[transaction], current: size, recording: bool, pending: transaction,
+  id: size,
+  text,
+  saved: string,
+  revision: size,
+  dirty: bool,
+  nodes: list[transaction],
+  current: size,
+  recording: bool,
+  pending: transaction,
   history-bytes: size
 }
 
@@ -71,10 +86,18 @@ ns for document {
     let old = self.text.slice(from, to)
     if old == replacement return :none
     let edit: change = .{
-      at = from, scalar = self.text.scalar-offset(from),
-      old = owned/copy(old), replacement = owned/copy(replacement)
+      at          = from,
+      scalar      = self.text.scalar-offset(from),
+      old         = owned/copy(old),
+      replacement = owned/copy(replacement)
     }
-    self.text.replace-raw(from, to, edit.replacement, edit.scalar, std/utf8/count-code-points(edit.old))
+    self.text.replace-raw(
+      from,
+      to,
+      edit.replacement,
+      edit.scalar,
+      std/utf8/count-code-points(edit.old)
+    )
     self.revision = self.revision + 1
     self.dirty = not self.text.matches(self.saved)
     self.record(edit)
@@ -105,8 +128,14 @@ ns for document {
   fn commit(*self, cursor: size): bool {
     if not self.recording return false
     self.recording = false
-    if self.pending.changes.len == 0 { destroy-step(self.pending); self.pending = .0; return false }
-    let cost = (self.pending.selections-before.ranges.len + self.pending.selections-after.ranges.len) * types/size[directed]
+    if self.pending.changes.len == 0 {
+      destroy-step(self.pending)
+      self.pending = .0
+      return false
+    }
+    let before = self.pending.selections-before.ranges.len
+    let after = self.pending.selections-after.ranges.len
+    let cost = (before + after) * types/size[directed]
     for change in self.pending.changes {
       cost = cost + change.old.len() + change.replacement.len() + types/size[change]
     }
@@ -142,6 +171,8 @@ ns for document {
     true
   }
 
+  // Undo visits changes in reverse because each offset belongs to the text
+  // immediately before that change. Redo follows the selected child.
   fn replay(*self, redo: bool): ?{ cursor: size, deltas: span[delta] } {
     if self.recording return :none
     let id = if redo self.nodes.[self.current].selected else self.current
@@ -152,7 +183,13 @@ ns for document {
       let edit = t.changes.[if redo n else t.changes.len - n - 1]
       let remove = if redo edit.old else edit.replacement
       let restore = if redo edit.replacement else edit.old
-      self.text.replace-raw(edit.at, edit.at + remove.len(), restore, edit.scalar, std/utf8/count-code-points(remove))
+      self.text.replace-raw(
+        edit.at,
+        edit.at + remove.len(),
+        restore,
+        edit.scalar,
+        std/utf8/count-code-points(remove)
+      )
       results.append(.{ at = edit.at, removed = remove.len(), inserted = restore.len() })
       self.revision = self.revision + 1
     }
