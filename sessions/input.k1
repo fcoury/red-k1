@@ -34,6 +34,7 @@ fn encode-key(key: string): ?string {
     code = std/json/to-string(.{ function = terminal/number(s.drop(1), 0) })
   } else {
     for c in CODES { if c.name == s { code = value/quote(c.wire) } }
+    if key == "<S-Tab>" { code = value/quote("back_tab") }
   }
   if code.is-empty() return :none
   :some "{\"kind\":\"key\",\"code\":$code,\"modifiers\":${std/json/to-string(mods.as-span())}}"
@@ -89,5 +90,6 @@ fn(test-runtime) key-roundtrip() {
   for key in ["👋", "a", "A", "<C-w>", "<C-Space>", "<Left>", "<F1>", "<A-Enter>", "<S-Tab>"]: span[string] {
     let data = std/json/parse[json](encode-key(key).!).!
     assert-equals(decode-key(data).!, key)
+    if key == "<S-Tab>" assert-equals(value/prop(data, "code"), "back_tab")
   }
 }

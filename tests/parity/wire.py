@@ -9,7 +9,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from terminal_test import BINARY, Editor
+from terminal_test import BINARY, Editor, existing_user
 
 
 @contextmanager
@@ -74,12 +74,13 @@ def verify(red, client):
             PATH="/usr/bin:/bin",
             TERM="xterm-256color",
         )
+        existing_user(root)
         cfg = root / "config/red"
         cfg.mkdir(parents=True)
         (cfg / "config.toml").write_text(
-            "disable_ai=true\n"
+            "disable_ai=true\nshow_whats_new=false\nfetch_release_notes=false\n"
             'disabled_plugins=["git","session_restore","barbecue","fidget","inlay_hints","indent_guides"]\n'
-            "[lsp]\nenabled=false\n[clipboard]\nsync_on_yank=false\n"
+            '[updates]\nmode="off"\n[lsp]\nenabled=false\n[clipboard]\nsync_on_yank=false\n'
         )
         file = root / "demo.txt"
         file.write_text("abc\n")

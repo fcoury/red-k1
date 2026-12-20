@@ -1,0 +1,67 @@
+// Helix splits accept a sequence of literal filenames. Keep byte offsets
+// so completion can replace just the unfinished path before the cursor.
+ns ex
+
+type argument = { start: size, end: size, text: string, unterminated: bool }
+
+fn delimiter(c: char): bool { c == ' ' or c == '\t' }
+fn quoted(c: char): bool { c == '\'' or c == '"' or c == '`' }
+
+fn paths(line: string): span[argument] {
+  let result: list[argument] = []
+  let i: size = 0
+  while i < line.len() {
+    if delimiter(line.[i]) { i = i + 1; continue }
+    let start = i
+    let out = string-builder/new()
+    let first = line.[i]
+    let unterminated = quoted(first)
+    if unterminated {
+      i = i + 1
+      while i < line.len() {
+        let c = line.[i]
+        i = i + 1
+        if c == first {
+          if i >= line.len() or line.[i] != first { unterminated = false; break }
+          i = i + 1
+        }
+        out.write-char(c)
+      }
+    } else {
+      while i < line.len() and not delimiter(line.[i]) {
+        let c = line.[i]
+        i = i + 1
+        if (not params.windows) and c == '\\' and i < line.len() {
+          let next = line.[i]
+          if delimiter(next) or (i == start + 1 and (quoted(next) or next == '%')) {
+            c = next
+            i = i + 1
+          }
+        }
+        out.write-char(c)
+      }
+    }
+    result.append(.{ start, end = i, text = out.build(), unterminated })
+  }
+  result.as-span()
+}
+
+fn quote-path(path: string): string {
+  if path.is-empty() return ""
+  if path.contains(' ') or path.contains('\t') or quoted(path.[0]) or path.starts-with("%") {
+    return "'${value/replace(path, "'", "''")}'"
+  }
+  path
+}
+
+fn(test-runtime) literal-path-arguments() {
+  let parts = paths(" one 'two files' \"三\" 'can''t' `open")
+  assert-equals(parts.len(), 5)
+  assert-equals(parts.[1].text, "two files")
+  assert-equals(parts.[2].text, "三")
+  assert-equals(parts.[3].text, "can't")
+  assert(parts.[4].unterminated)
+  for item in ["name", "don't split", "'single'", "%", "foo bar"] : span[string] {
+    assert-equals(paths(quote-path(item)).[0].text, item)
+  }
+}

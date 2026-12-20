@@ -65,6 +65,24 @@ ns for app {
     if cmd == "j" or cmd == "join" { self.join-lines(call); return }
     if call.range.non-empty() { self.warn("Command does not support a line range"); return }
     if self.guide-command(cmd, arg) return
+    if ex/helix-split(self, cmd) {
+      let names = ex/paths(arg)
+      // Validate the entire invocation before creating a pane. A stray
+      // opening quote after the first path must not split the workspace.
+      for name in names {
+        if name.unterminated or name.text.is-empty() {
+          self.warn("expected a filename after :hsplit")
+          return
+        }
+      }
+      if names.is-empty() { let _ = self.split(false) }
+      for name in names {
+        if not self.split(false) break
+        self.open-path(name.text)
+        if self.error break
+      }
+      return
+    }
     if cmd is {
       "" -> {},
       "\$" -> self.moved(self.text().start(self.text().rows() - 1)),
@@ -246,6 +264,10 @@ ns for app {
     if self.mode is :command or self.mode is :search {
       if self.prompts.skip { self.prompts.skip = false; return }
       if key == "<Up>" or key == "<Down>" { self.recall-prompt(key == "<Up>"); return }
+      if self.mode is :command and (key == "<Tab>" or key == "<S-Tab>") {
+        self.complete-command(key == "<S-Tab>")
+        return
+      }
       if key == "<C-v>" or key == "<C-r>" or key == "<C-q>" { self.prompts.skip = true; return }
       self.prompts.cycle.clear()
     }

@@ -8,7 +8,6 @@ let HISTORY_LIMIT: size = 100
 type recent = { memory: lifetime/region, lines: span[string] }
 type recall = {
   memory: lifetime/region,
-  fragment: string,
   suffix: string,
   original: string,
   cursor: size,
@@ -70,7 +69,6 @@ ns for recall {
       memory     = next,
       original,
       cursor     = caret,
-      fragment   = original.take(caret),
       suffix     = original.drop(caret),
       matches    = kept.as-span(),
       next       = kept.len,
@@ -109,6 +107,26 @@ ns for app {
       if self.prompt.is-empty() self.moved(self.search.before)
       else self.find-match(self.backward, 1)
     }
+  }
+
+  fn complete-command(*self, previous: bool) {
+    let c = self.prompts.cycle.&
+    if c.completing and c.matches.len() > 1 {
+      let n = c.matches.len()
+      c.next = (c.next + (if previous n - 1 else 1)) % n
+    } else {
+      c.clear()
+      let plan = ex/complete(self, self.prompt.take(self.prompt-at))
+      if plan.entries.is-empty() return
+      c.remember(self.prompt, self.prompt-at, plan.entries, true)
+      c.start = plan.start
+      c.next = if previous c.matches.len() - 1 else 0
+    }
+    let inserted = c.matches.[c.next]
+    let text = "${c.original.take(c.start)}$inserted${c.suffix}"
+    if text.len() > 4096 return
+    self.prompt = self.prompt-storage.store(text)
+    self.prompt-at = c.start + inserted.len()
   }
 
   fn recall-prompt(*self, previous: bool) {

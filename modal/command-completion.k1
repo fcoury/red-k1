@@ -1,0 +1,299 @@
+// Resolve the command and its argument position without executing anything.
+// The caller retains the original candidate set while Tab cycles through it.
+ns ex
+use editor/app
+use std/json/json
+
+let SPECIAL: span[string] = [
+  "Copilot", "InlineHistory", "inline-history", "InlineActivity", "inline-activity",
+  "InlineLast", "inline-last", "InlineHistoryExport", "commands", "command-palette",
+  "keys", "keyboard-shortcuts", "whats-new", "changelog", "learn", "tutorial",
+  "welcome", "db", "dh", "di", "dc", "dt", "registers", "undotree", "register", "j", "join"
+]
+let COPILOT: span[string] = ["enable", "disable", "signin", "signout", "status", "restart", "complete"]
+let SET_OPTIONS: span[string] = ["relativenumber", "rnu", "norelativenumber", "nornu"]
+let SYNTAX: span[string] = [
+  "bash", "cfg", "conf", "confini", "diff", "dosini", "fish", "gitcommit", "gitconfig", "html",
+  "husk", "javascript", "json", "jsonc", "jsx", "lua", "markdown", "powershell", "python",
+  "rust", "toml", "tsx", "typescript", "yaml"
+]
+let ALIASES: span[string] = [
+  "rs", "js", "mjs", "cjs", "ts", "yml", "md", "sh", "shell", "zsh", "htm", "pwsh",
+  "ps1", "psm1", "psd1", "py", "py3", "python3", "pyw", "pyi", "hk", "ini", "git-commit", "commit"
+]
+
+type replacements = { start: size, entries: span[string] }
+
+fn helix-split(a: *app, name: string): bool {
+  a.hx.enabled and (name == "hs" or name == "hsplit")
+}
+
+fn built-in(a: *app, name: string): bool {
+  if helix-split(a, name) return true
+  if SPECIAL.find-index(fn[name] item. item == name).is-some() return true
+  resolve(name).is-some()
+}
+
+fn unique(items: *list[string]): span[string] {
+  items.sort()
+  let count: size = 0
+  for i in 0.until(items.len) {
+    let name = items.[i]
+    if count != 0 and name == items.[count - 1] continue
+    items.[count] = name
+    count = count + 1
+  }
+  items.len = count
+  items.as-span()
+}
+
+fn declarations(a: *app): span[json] {
+  let result: list[json] = []
+  for w in a.workers {
+    if w.ready and not w.failed result.append-span(value/elements(w.specifications))
+  }
+  // Lazy activation still exposes a bundled plugin's declared commands.
+  if catalog/PLUGINS is :object plugins {
+    for plugin in plugins {
+      if value/nested(a.config, "plugins", plugin.key) is :null continue
+      if a.workers.find-index(fn[plugin] w. w.name == plugin.key and w.ready).is-some() continue
+      result.append-span(value/elements(value/field(plugin.value, "commands")))
+    }
+  }
+  result.as-span()
+}
+
+fn command-names(a: *app, prefix: string, nested: bool): span[string] {
+  let out: list[string] = []
+  for item in COMMANDS {
+    if item.name.starts-with(prefix) and not (nested and item.name == "bufdo") out.append(item.name)
+  }
+  for name in SPECIAL { if name.starts-with(prefix) out.append(name) }
+  if a.hx.enabled {
+    for name in ["hs", "hsplit"]: span[string] { if name.starts-with(prefix) out.append(name) }
+  }
+  for spec in declarations(a) {
+    let name = value/prop(spec, "name")
+    if name.is-empty() or not name.starts-with(prefix) continue
+    if value/yes(value/field(spec, "visible"), true) and not built-in(a, name) out.append(name)
+  }
+  for package in a.packages {
+    for command in package.commands() {
+      let name = value/str(command, "")
+      if name.starts-with(prefix) and not built-in(a, name) out.append(name)
+    }
+  }
+  unique(out.&)
+}
+
+fn syntax-names(a: *app, text: string): span[string] {
+  let out: list[string] = []
+  let fragment = text.to-ascii-lower()
+  let key = fragment.drop-while(fn c. c == '.')
+  for name in ["auto", "off"]: span[string] { if name.starts-with(fragment) out.append(name) }
+  for name in SYNTAX { if name.starts-with(key) out.append(name) }
+  for alias in ALIASES {
+    if alias.starts-with(key) {
+      let name = language/highlighter(alias)
+      if name.non-empty() out.append(name)
+    }
+  }
+  if value/field(a.config, "languages") is :object languages {
+    for lang in languages {
+      if lang.key.starts-with(key) out.append(lang.key)
+      for field in ["aliases", "extensions"]: span[string] {
+        for item in value/elements(value/field(lang.value, field)) {
+          let alias = value/str(item, "").drop-while(fn c. c == '.').to-ascii-lower()
+          if alias.starts-with(key) out.append(lang.key)
+        }
+      }
+    }
+  }
+  unique(out.&)
+}
+
+fn argument-choices(a: *app, name: string, position: size, prefix: string): span[string] {
+  let out: list[string] = []
+  if built-in(a, name) {
+    if position != 0 return []
+    let choices: span[string] = if (resolve(name) ? name) is {
+      "set" -> SET_OPTIONS, "Copilot" -> COPILOT, "languages" -> ["reload"],
+      "syntax" or "syn" or "ft" -> { return syntax-names(a, prefix) },
+      _ -> []
+    }
+    for option in choices { if option.starts-with(prefix) out.append(option) }
+  } else {
+    for item in declarations(a) {
+      if value/prop(item, "name") != name continue
+      if not (value/yes(value/field(item, "visible"), true) and
+              value/yes(value/field(item, "arguments"), false)) continue
+      let choices = value/elements(value/field(item, "completions"))
+      for option in value/elements(value/arg(choices, position)) {
+        if option is :str label and label.starts-with(prefix) out.append(label)
+      }
+      break
+    }
+  }
+  unique(out.&)
+}
+
+fn path-candidates(fragment: string): span[string] {
+  if fragment == "." or fragment == ".." return [fragment.concat("/")]
+  if fragment == "~" and std/sys/env("HOME").is-some() return ["~/"]
+  let index = fragment.len()
+  while index > 0 and fragment.[index - 1] != '/' { index = index - 1 }
+  let prefix = fragment.drop(index)
+  let dir = fragment.take(index)
+  let folder = if dir.is-empty() "." else dir
+  if folder.starts-with("~/") and std/sys/env("HOME") is :some home {
+    folder = home.concat(folder.drop(1))
+  }
+  if folder.contains-string("\0") return []
+  require std/files/list-dir(folder) is :ok names else { return [] }
+  let directories: list[string] = []
+  let files: list[string] = []
+  for item in names {
+    if not item.starts-with(prefix) continue
+    if item == "." or item == ".." or item.contains('\n') or item.contains('\r') continue
+    if not std/utf8/is-valid(item.span-bytes()) continue
+    if disk/os/kind("$folder/$item".to-c()) == 1 directories.append("$dir$item/")
+    else files.append("$dir$item")
+  }
+  directories.sort()
+  files.sort()
+  directories.append-span(files.as-span())
+  directories.as-span()
+}
+
+fn nested-start(line: string): ?size {
+  let part = line.drop-while(fn c. c.is-ascii-space())
+  if part.starts-with("%") { part = part.drop(1) }
+  else {
+    let digits = part.take-while(fn c. c >= '0' and c <= '9')
+    if digits.non-empty() {
+      part = part.drop(digits.len())
+      if part.starts-with(",") { part = part.drop(1).drop-while(fn c. c >= '0' and c <= '9') }
+    }
+  }
+  part = part.drop-while(fn c. c.is-ascii-space())
+  let name = part.take-while(fn c. not c.is-ascii-space())
+  if name.len() == part.len() return :none
+  let token = if name.ends-with("!") name.drop-right(1) else name
+  if (resolve(token) ? "") != "bufdo" return :none
+  :some(line.len() - part.drop(name.len()).drop-while(fn c. c.is-ascii-space()).len())
+}
+
+fn complete(a: *app, prefix: string): replacements {
+  let nested = nested-start(prefix)
+  let line = prefix.drop(nested ? 0).drop-while(fn c. c.is-ascii-space())
+  let start = prefix.len() - line.len()
+  if line.is-empty() {
+    if nested.is-some() return .{ start, entries = command-names(a, "", true) }
+    return .0
+  }
+  let token = line.take-while(fn c. not c.is-ascii-space())
+  let force = token.ends-with("!")
+  let name = if force token.drop-right(1) else token
+  let canonical = resolve(name) ? name
+  let rest = line.drop(token.len())
+  let bare = rest.is-empty()
+  let files = if canonical is {
+    "edit" or "write" or "saveas" or "file" or "new" or "vnew" or "split" or
+    "sp" or "vsplit" or "vs" or "InlineHistoryExport" -> true,
+    _ -> false
+  }
+  let syntax = canonical == "syntax" or canonical == "syn" or canonical == "ft"
+  let helix = helix-split(a, token)
+  let exact = name.len() == 1 or COMMANDS.find-index(fn[name] item. item.name == name).is-some()
+  if bare and (not helix) and not ((files or syntax) and exact) {
+    return .{ start, entries = command-names(a, token, nested.is-some()) }
+  }
+  let pos = prefix.len()
+  let choices: span[string] = []
+  let add-space = bare
+  if helix {
+    let fragment = ""
+    let parts = paths(rest)
+    if parts.non-empty() {
+      let last = parts.[parts.len() - 1]
+      if last.end == rest.len() { pos = start + token.len() + last.start; fragment = last.text }
+    }
+    let quoted: list[string] = []
+    for candidate in path-candidates(fragment) { quoted.append(quote-path(candidate)) }
+    choices = quoted.as-span()
+  } else if files {
+    let fragment = rest.drop-while(fn c. c.is-ascii-space())
+    add-space = fragment.is-empty()
+    pos = if add-space { start + token.len() } else prefix.len() - fragment.len()
+    choices = path-candidates(fragment)
+  } else {
+    while pos > start + token.len() and not prefix.[pos - 1].is-ascii-space() { pos = pos - 1 }
+    let before = prefix.slice(start + token.len(), pos)
+    let index = before.split-by-ascii-space().to-list().len
+    choices = argument-choices(a, name, index, prefix.drop(pos))
+  }
+  if add-space {
+    let spaced: list[string] = []
+    for item in choices { spaced.append(" $item") }
+    choices = spaced.as-span()
+  }
+  .{ start = pos, entries = choices }
+}
+
+fn(test-runtime) builtin-argument-completion() {
+  let a = editor/new()
+  defer editor/destroy(a)
+  for item in [
+    ["Copilot en", "Copilot enable"],
+    ["Copilot ", "Copilot complete"],
+    ["Copilot", "Copilot"],
+    ["Copilot enable ", "Copilot enable "],
+    ["Copilot Enable", "Copilot Enable"],
+    ["copilot en", "copilot en"],
+    ["languages re", "languages reload"],
+    ["set norn", "set nornu"],
+    ["se norn", "se nornu"],
+    ["set rnu ", "set rnu "],
+    ["syntax RU", "syntax rust"],
+    ["sy ru", "sy rust"],
+    ["syn ru", "syn rust"],
+    ["bufdo synt", "bufdo syntax"],
+    ["bufdo syntax RU", "bufdo syntax rust"],
+    ["bufd! synt", "bufd! syntax"],
+    ["2,4bufdo synt", "2,4bufdo syntax"],
+    ["ft ", "ft auto"],
+    ["syntax rust extra", "syntax rust extra"],
+    ["q sr", "q sr"],
+    ["wq sr", "wq sr"],
+    ["  Copilot   en", "  Copilot   enable"]
+  ]: span[span[string]] {
+    a.start-prompt(:command, item.[0])
+    a.prompt-key("<Tab>")
+    assert-equals(a.prompt, item.[1])
+  }
+}
+
+fn(test-runtime) plugin-choices-honor-argument-position-and-visibility() {
+  let a = editor/new()
+  defer editor/destroy(a)
+  let w = plugins/new-worker("fixture:commands", "commands")
+  w.ready = true
+  a.workers.append-in(a.registry.space(), w)
+  let specs = std/json/parse[json](string/join([
+    "[{\"name\":\"Example\",\"visible\":true,\"arguments\":true,\"completions\":[[\"svg\"],[\"雪人\",\"雪山\"]]},\n",
+    "{\"name\":\"Legacy\",\"visible\":true,\"arguments\":false,\"completions\":[[\"bad\"]]},\n",
+    "{\"name\":\"Hidden\",\"visible\":false,\"arguments\":true,\"completions\":[[\"bad\"]]}]"
+  ], "")).!
+  w.specifications = specs
+  let draft = "Example svg 雪"
+  a.start-prompt(:command, draft)
+  a.prompt-key("<Tab>")
+  assert-equals(a.prompt, "Example svg 雪人")
+  a.prompt-key("<S-Tab>")
+  assert-equals(a.prompt, "Example svg 雪山")
+  for token in ["Legacy b", "Hidden b", "Hidd"]: span[string] {
+    a.start-prompt(:command, token)
+    a.prompt-key("<Tab>")
+    assert-equals(a.prompt, token)
+  }
+}

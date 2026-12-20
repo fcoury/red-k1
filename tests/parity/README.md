@@ -60,3 +60,7 @@ Run `python3 tests/parity/welcome.py .cache/reference/target/release/red` to ope
 Add `--guided` to compare 20 checkpoints in the seven-lesson track. On Red `705bf1bd` this currently fails two comparisons. Undo restores the original practice text but leaves the coach at lesson 1, phase 3. Esc closes the theme dialog but leaves the coach at lesson 7, phase 1. K1 advances for each completed action. The script records the discrepancy before using `:tutorial next` to inspect later cases.
 
 Run `python3 tests/parity/learn.py .cache/reference/target/release/red` to compare the four Essentials lessons. All 31 checkpoints include the set of completed lesson IDs and the bytes of any disposable practice note. Both editors must remove the temporary workspace when leaving the last lesson. [Local tests](../learn_test.py) also cover external changes, symlinks, restart, resize and restoration of unsaved split windows.
+
+## Check command-line editing
+
+`python3 tests/parity/prompts.py .cache/reference/target/release/red` compares 96 live drafts and the saved command and search history through the v5 client. It includes caret movement, prefix recall, forward and reverse Tab, file paths, nested `bufdo` commands and multiline paste. [Prompt tests](../prompt_test.py) also exercise Unicode suffixes, a fresh process and quoted Helix split arguments.
