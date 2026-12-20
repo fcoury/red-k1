@@ -1,0 +1,119 @@
+ns editor
+use screen/frame
+use std/json/json
+
+fn lesson-title(step: lesson): string {
+  if step is {
+    :editing -> "Editing that feels familiar",
+    :discovery -> "Discover every command",
+    :navigation -> "Find files and search projects",
+    :completion -> "Code intelligence, immediately",
+    :git -> "Git without leaving Red",
+    :agent -> "An agent that knows your editor",
+    :themes -> "Make Red yours"
+  }
+}
+
+fn explanation(step: lesson): string {
+  if step is {
+    :editing -> "Use your normal Vim editing keys in this practice buffer.",
+    :discovery -> "Search commands, descriptions and your actual keymaps.",
+    :navigation -> "Preview files and search a project from the keyboard.",
+    :completion -> "Open buffers supply suggestions even without a language server.",
+    :git -> "This sample leaves your repository unchanged.",
+    :agent -> "The proposal edits only this practice buffer. No provider runs.",
+    :themes -> "Bundled themes and plugins work without a config file."
+  }
+}
+
+fn shortcut(table: json, prefix: string, name: string, arg: string): ?string {
+  require table is :object fields else { return :none }
+  for field in fields {
+    let key = if (field.key == " ") "Space" else field.key
+    let label = if prefix.is-empty() key else "$prefix $key"
+    if arg.is-empty() {
+      if value/str(field.value, "") == name return :some label
+    } else if value/prop(field.value, name) == arg return :some label
+    if field.value is :object _ and not bindings/single(field.value) {
+      if shortcut(field.value, label, name, arg) is :some found return :some found
+    }
+  }
+  :none
+}
+
+fn hint(a: *app, mode: string, name: string, arg: string, fallback: string): string {
+  let custom = value/nested(a.explicit, "keys", mode)
+  if shortcut(custom, "", name, arg) is :some label return label
+  let effective = value/nested(a.config, "keys", mode)
+  shortcut(effective, "", name, arg) ? fallback
+}
+
+fn instruction(a: *app, progress): string {
+  let phase = progress.phase
+  if progress.current() is {
+    :editing -> if phase is {
+      0 -> "Press ${hint(a, "normal", "EnterMode", "Insert", "i")} to enter Insert mode.",
+      1 -> "Type a few characters in the practice buffer.",
+      2 -> "Press ${hint(a, "insert", "EnterMode", "Normal", "Esc")} to return to Normal mode.",
+      _ -> "Press ${hint(a, "normal", "Undo", "", "u")} to undo your practice edit."
+    },
+    :discovery -> "Press ${hint(a, "normal", "CommandPalette", "", "Space ?")} to open the command palette.",
+    :navigation -> if phase == 0 {
+      "Press ${hint(a, "normal", "FilePicker", "", "Ctrl-p")} to open the fuzzy file picker."
+    } else {
+      let key = hint(a, "normal", "PluginCommand", "ProjectSearch", "Space g")
+      "Close the picker, then press $key to search the project."
+    },
+    :completion -> if phase == 0 {
+      "Press ${hint(a, "normal", "EnterMode", "Insert", "i")} to enter Insert mode first."
+    } else {
+      "Press ${hint(a, "insert", "RequestCompletion", "", "Ctrl-Space")} for buffer completion."
+    },
+    :git -> if phase == 0 {
+      let key = hint(a, "normal", "PluginCommand", "GitDashboard", "Space G")
+      "Press $key to inspect a safe sample diff."
+    } else { "Inspect the sample diff, then press Esc to continue." },
+    :agent -> if phase == 0 {
+      let key = hint(a, "normal", "PluginCommand", "Agent", "Space A")
+      "Press $key to inspect a safe Agent demonstration."
+    } else { "Press a to apply the practice edit, or r to continue without it." },
+    :themes -> if phase == 0 {
+      let key = hint(a, "normal", "PluginCommand", "ThemeBrowser", "Space t")
+      "Press $key to browse installed themes."
+    } else { "Preview a theme, then select one or close the browser." }
+  }
+}
+
+fn draw-coach(a: *app, p: *app, f: *frame) {
+  if f.cols < 26 or f.rows < 10 or (p.mode is :picker) or (not a.guide.page is :none) return
+  let progress = a.guide.progress
+  let step = progress.current()
+  let w = (f.cols - 4).min(96)
+  let box: rect = .{ x = (f.cols - w) / 2, y = f.rows - 9, width = w, height = 7 }
+  let title = "${lesson-title(step)}   ·   ${progress.index + 1}/${progress.lessons().len()}"
+  overlay(f, box, title, "")
+  let x = box.x + 3
+  let _ = f.label(x, box.y + 2, w - 6, instruction(a, progress), :bright, :active, true)
+  let _ = f.label(x, box.y + 3, w - 6, explanation(step), :text, :active, false)
+  let _ = f.label(x, box.y + 4, w - 6, ":tutorial next  ·  :tutorial quit", :dim, :active, false)
+}
+
+fn draw-demo(a: *app, f: *frame) {
+  let git = a.guide.page is :git
+  let w = (f.cols - 4).min(82)
+  let h = (f.rows - 2).min(14)
+  let box: rect = .{ x = (f.cols - w) / 2, y = (f.rows - h) / 2, width = w, height = h }
+  let title = if git "GIT · SAFE PRACTICE DIFF" else "AGENT · SAFE PRACTICE"
+  let footer = if git "Esc Continue" else "a Apply practice edit · r Decline"
+  overlay(f, box, title, footer)
+  let label = if git "Sample change · no files staged" else "Simulated proposal · no provider request"
+  let x = box.x + 3
+  let y = box.y
+  let _ = f.label(x, y + 1, w - 6, label, :cyan, :active, true)
+  if h >= 9 {
+    let _ = f.label(x, y + 3, w - 6, "@@ fn total_price(prices: &[u32]) -> u32 @@", :blue, :active, false)
+    let _ = f.label(x, y + 4, w - 6, "−    prices.iter().sum()", :accent, :active, false)
+    let _ = f.label(x, y + 5, w - 6, "+    prices.iter().copied().sum()", :green, :active, false)
+    center-in(f, box, h - 2, "Your project stays unchanged.", :dim, false)
+  }
+}

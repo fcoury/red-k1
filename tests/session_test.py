@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
-from terminal_test import BINARY, Editor
+from terminal_test import BINARY, Editor, existing_user
 
 
 class DetachTest(unittest.TestCase):
@@ -29,6 +29,7 @@ class DetachTest(unittest.TestCase):
         self.file.write_bytes(b"abc\n")
 
     def owner(self):
+        existing_user(self.root)
         proc = subprocess.Popen(
             [BINARY, "--serve", "test", self.file], cwd=self.root, env=self.env
         )

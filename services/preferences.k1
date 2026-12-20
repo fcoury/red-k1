@@ -1,0 +1,83 @@
+// Keep one installation's state under its own config root. Read the latest
+// JSON under the writer lock so two windows do not lose unrelated choices.
+ns preferences
+use std/json/json
+
+let LIMIT: size = 8 * 1024 * 1024
+let PATH: string = "preferences.json"
+
+fn directory(): result[string, string] {
+  let dir = config/directory()
+  if dir.is-empty() return :err "Set HOME or XDG_CONFIG_HOME for preferences"
+  if disk/os/kind(dir.to-c()) == 2 return disk/canonical(dir)
+  let _ = assets/ensure-dir(dir).try
+  :ok dir
+}
+
+fn read(dir: string): result[json, string] {
+  let path = "$dir/$PATH"
+  let kind = disk/os/kind(path.to-c())
+  if kind == -2 return :ok :object []
+  if kind != 0 return :err "Expected a regular preferences file"
+  let contents = disk/read(path, LIMIT).try.content
+  if std/json/parse[json](contents) is :ok data and data is :object _ return :ok data
+  :err "Invalid preferences file. Your previous settings were kept"
+}
+
+fn defaults(): json {
+  std/json/to-value(.{
+    command_history         = json:array [],
+    search_history          = json:array [],
+    picker_history          = json:object [],
+    plugin_storage          = json:object [],
+    panel_layouts           = json:object [],
+    copilot_setup_hint_seen = false,
+    welcome_completed       = false
+  })
+}
+
+fn publish(dir: string, data: json): result[empty, string] {
+  let path = "$dir/$PATH"
+  let text = std/json/to-string-pretty(data, 2).concat("\n")
+  if text.len() > LIMIT return :err "Preferences exceed 8 MiB"
+  let rc = disk/os/checkpoint(path.to-c(), text.data-ptr(), text.len())
+  if rc < 0 return :err "Cannot save preferences: ${disk/message(rc)}"
+  :ok
+}
+
+fn save(patch: json): result[empty, string] {
+  let dir = directory().try
+  let lock = session/os/lock("$dir/.preferences.lock".to-c())
+  if lock < 0 return :err "Preferences are busy or unavailable"
+  defer { let _ = disk/os/close(lock) }
+  let current = read(dir).try
+  publish(dir, defaults().merge(current).merge(patch))
+}
+
+fn starter(): string {
+  let out = string-builder/new()
+  out.write("# Red user config.\n# Defaults are built into this version of red.\n")
+  out.write("# Uncomment settings below to override them.\n")
+  out.write("# Uncomment the matching table header, such as [keys.normal], with any setting inside it.\n\n")
+  for line in config/DEFAULTS.split("\n") {
+    if line.trim-ascii-space().non-empty() { out.write("# "); out.write(line) }
+    out.write("\n")
+  }
+  out.build()
+}
+
+fn create-config(): result[string, string] {
+  let dir = directory().try
+  let path = "$dir/config.toml"
+  let kind = disk/os/kind(path.to-c())
+  if kind == 0 return :ok path
+  if kind != -2 return :err "Refusing to overwrite $path"
+  // An exclusive create also protects files written after this check.
+  let _ = disk/write(path, .0, "", starter(), false).try
+  :ok path
+}
+
+fn(test-runtime) starter-is-an-empty-override() {
+  let config = config/parse(starter()).!
+  assert(config is :object fields and fields.is-empty())
+}

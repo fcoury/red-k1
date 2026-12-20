@@ -81,7 +81,10 @@ class WorkspaceTest(unittest.TestCase):
         e = self.start("a.txt")
         e.send("\x05")
         e.sees("▸ src")
-        e.send("glj\r")
+        # The temporary home can also contain a newly created config
+        # folder. Count actual entries below the project heading.
+        row = next(i for i, line in e.lines.items() if "▸ src" in line)
+        e.send("g" + "j" * (row - 2) + "lj\r")
         e.sees("fn main()")
         self.assertIn("Ctrl-E", e.screen)
         e.send("\x05q")

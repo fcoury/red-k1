@@ -1,0 +1,155 @@
+// Release notes describe the standalone editor. They remain readable
+// before a network connection or a configuration file exists.
+ns editor
+use screen/frame
+use screen/role
+
+let HIGHLIGHTS: span[string] = [
+  "Editing", "",
+  "• Follow the guided tour in an isolated practice document.",
+  "• Try Vim or Helix with the same editor in the terminal and on the desktop.",
+  "", "Recovery", "",
+  "• Resume a workspace with red-k1 --resume.",
+  "• Inspect a configuration problem with red-k1 --check-config.",
+  "", "Extensions", "",
+  "• Run red-k1 --self-check to test every bundled plugin and theme."
+]
+let RELEASE_DETAILS: span[string] = [
+  "Red K1 preview", "",
+  "This build uses its own preferences and recovery files.",
+  "Your Rust Red installation keeps its original configuration.",
+  "", "Language tools", "",
+  "• Inspect a document with :LspInfo or press K for hover.",
+  "• Use red-k1 language detect to inspect filetype selection.",
+  "• Run red-k1 husk --help for the embedded Husk tools.",
+  "", "Updates", "",
+  "• Use red-k1 update --check to look for a stable K1 release.",
+  "• Preview builds have no release signing key."
+]
+let WELCOME_KEYS: span[string] = [
+  "Enter     Choose the selected card",
+  "← → Tab   Switch cards",
+  "t         Guided tour",
+  "i         Quick tour",
+  "r         Resume an unfinished tour",
+  "v         View highlights",
+  "c         Create a starter config",
+  "Esc  q    Start editing"
+]
+
+fn center-in(f: *frame, box: rect, row: size, text: string, fg: role, bold: bool) {
+  if row <= 0 or row >= box.height - 1 return
+  let width = unicode/column(text, text.len(), 1)
+  let at = ((box.width - width) / 2).max(1)
+  let _ = f.label(box.x + at, box.y + row, box.width - at - 1, text, fg, :active, bold)
+}
+
+fn card(f: *frame, box: rect, selected: bool, title: string, summary: string, more: string) {
+  overlay(f, box, "", "")
+  if selected {
+    for row in 1.until(box.height - 1) {
+      f.fill(box.x + 1, box.y + row, box.width - 2, :selection)
+    }
+  }
+  let bg: role = if selected :selection else :active
+  let _ = f.label(box.x + 2, box.y + 1, box.width - 4, title, if selected :bright else :cyan, bg, true)
+  let _ = f.label(box.x + 2, box.y + 2, box.width - 4, summary, :text, bg, false)
+  let _ = f.label(box.x + 2, box.y + 3, box.width - 4, more, if selected :cyan else :dim, bg, false)
+}
+
+fn welcome-home(a: *app, f: *frame, box: rect) {
+  let wide = box.width >= 74 and box.height >= 19
+  let second = a.guide.selected
+  let hint = "Already know Vim? Press i for the 90-second highlights tour."
+  if wide {
+    center-in(f, box, 2, "red ●", :accent, true)
+    center-in(f, box, 4, "Your editor. Your muscle memory.", :bright, true)
+    center-in(f, box, 5, "An agent that knows your editor.", :text, false)
+    let half = (box.width - 10) / 2
+    let left: rect = .{ x = box.x + 3, y = box.y + 7, width = half + 1, height = 5 }
+    let right = left | .{ x = left.x + left.width + 2, width = half - 1 }
+    card(f, left, not second, "Take the guided tour", "Learn Red by using it.", "Editing · Git · safe agents")
+    card(f, right, second, "What’s new", "Discover release highlights.", "Immediate and offline-ready")
+    center-in(f, box, 13, hint, :dim, false)
+  } else {
+    center-in(f, box, 1, "red ●", :accent, true)
+    center-in(f, box, 2, "Your editor. Your muscle memory.", :text, false)
+    center-in(f, box, 3, "An agent that knows your editor.", :text, false)
+    let y = box.y + 4
+    for text in ["Take the guided tour", "What’s new"]: span[string] {
+      let chosen = (it-index == 1) == second
+      let line = if chosen "› $text" else "  $text"
+      let _ = f.label(box.x + 2, y + it-index, box.width - 4, line, if chosen :bright else :dim, :active, chosen)
+    }
+    if box.height > 11 { center-in(f, box, 7, "i  Quick tour    c  Create config", :cyan, false) }
+  }
+  if a.guide.resumable and box.height > 10 {
+    center-in(f, box, box.height - 4, "r  Resume tour", :green, true)
+  }
+  let keys = if box.width > 83 {
+    "Enter Choose · Esc Start editing · i Quick tour · v What’s new · c Config · F1 Keys"
+  } else if box.width > 52 { "Enter Choose · Esc Start editing · i Quick tour" }
+  else "Enter Choose · Esc Edit"
+  let _ = f.label(box.x + 1, box.y + box.height - 2, box.width - 2, keys, :cyan, :active, true)
+}
+
+fn wrap-guidance(lines: span[string], width: size): span[string] {
+  let result: list[string] = []
+  for line in lines {
+    let rest = line
+    loop {
+      let end = unicode/at-column(rest, width, 1)
+      if end <= 0 or end >= rest.len() break
+      let last: size = 0
+      for c in rest.take(end) { if c == ' ' { last = it-index } }
+      if last > width / 3 { end = last }
+      result.append(rest.take(end))
+      rest = rest.drop(end).drop-while(fn c. c == ' ')
+    }
+    result.append(rest)
+  }
+  result.as-span()
+}
+
+fn notes(a: *app, f: *frame, box: rect) {
+  let g = a.guide.&
+  let short = g.page is :highlights
+  let keys = g.page is :shortcuts
+  let lines = if keys WELCOME_KEYS else if g.alternate RELEASE_DETAILS else HIGHLIGHTS
+  let title = if keys "Keyboard shortcuts" else if short "What’s new in Red"
+    else if g.alternate "Highlights   ·   [Details]" else "[Highlights]   ·   Details"
+  center-in(f, box, 1, title, :bright, true)
+  if not keys center-in(f, box, 2, "Release ${release/VERSION}", :cyan, false)
+  let offset: size = if keys 3 else 4
+  let height = (box.height - offset - 3).max(1)
+  let rows = wrap-guidance(lines, box.width - 6)
+  g.limit = (rows.len() - height).max(0)
+  g.top = g.top.min(g.limit)
+  for row in rows.drop(g.top).take(height) {
+    let header = row.non-empty() and (not row.starts-with("•")) and (not keys) and row.len() < 24
+    let text = if header "▍ $row" else row
+    let _ = f.label(box.x + 3, box.y + offset + it-index, box.width - 6, text,
+                    if header :cyan else :text, :active, header)
+  }
+  let hint = if short "Esc Back · t Guided tour · j/k Scroll · o Full release notes"
+    else if keys "Esc Back" else "Esc Close · Tab Switch view · j/k Scroll"
+  let _ = f.label(box.x + 1, box.y + box.height - 2, box.width - 2, hint, :dim, :active, false)
+}
+
+fn draw-guide(a: *app, f: *frame) {
+  let page = a.guide.page
+  if page is :none return
+  f.hide = true
+  if f.cols < 18 or f.rows < 7 { centered(f, 0, "Esc  Close", :accent); return }
+  let w = (f.cols - 4).min(100)
+  let h = (f.rows - 2).min(27)
+  let box: rect = .{ x = (f.cols - w) / 2, y = (f.rows - h) / 2, width = w, height = h }
+  if page is :git or page is :proposal { draw-demo(a, f); return }
+  let title = if (page is :notes) "RELEASE NOTES" else "WELCOME TO RED · v${release/VERSION}"
+  overlay(f, box, "", "")
+  let width = unicode/column(title, title.len(), 1)
+  let x = box.x + ((w - width - 2) / 2).max(1)
+  let _ = f.label(x, box.y, (box.x + w - x - 1).max(0), " $title ", :accent, :active, true)
+  if h < 9 { center-in(f, box, h / 2, "Esc  Close", :text, true); return }
+  if (page is :welcome) welcome-home(a, f, box) else notes(a, f, box)
+}

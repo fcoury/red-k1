@@ -30,6 +30,10 @@ def smoke(binaries, wine=None, capture=None):
                 folder.mkdir()
             env[key] = "Z:" + str(folder).replace("/", "\\") if wine else str(folder)
 
+        cfg = root / "config/red-k1"
+        cfg.mkdir(parents=True, exist_ok=True)
+        (cfg / "preferences.json").write_text('{"welcome_completed":true,"last_seen_version":"0.1.0"}')
+
         def command(name, *args):
             return [wine, name, *args] if wine else [str(root / name), *args]
 

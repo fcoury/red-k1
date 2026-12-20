@@ -52,3 +52,9 @@ python3 tests/parity/settings.py .cache/reference/target/release/red --group the
 - The main comparison exercises 258 launches with strict overrides, user-file recovery, disabled plugins, missing tools, invalid themes and language definitions. It checks both output streams and exit status.
 - The catalog compares all 155 shipped settings from a user file and from `-c`, with both `--check-config` and `--print-config`. The theme comparison reads the resolved JSON of all 134 bundled themes.
 - Red serializes hash-map keys in a different order between invocations. Compare the actual TOML and JSON values and the stable precedence comments. A theme error still leaves the effective TOML on stdout.
+
+## Compare a fresh installation
+
+Run `python3 tests/parity/welcome.py .cache/reference/target/release/red` to open both session owners with fresh homes. The same v5 client exercises each owner, checks that the starter file is byte-identical, protects an existing config and compares all nine snapshots of quick-tour progress. It also checks that the source file remains unchanged.
+
+Add `--guided` to compare 20 checkpoints in the seven-lesson track. On Red `705bf1bd` this currently fails two comparisons. Undo restores the original practice text but leaves the coach at lesson 1, phase 3. Esc closes the theme dialog but leaves the coach at lesson 7, phase 1. K1 advances for each completed action. The script records the discrepancy before using `:tutorial next` to inspect later cases.

@@ -1,0 +1,185 @@
+// Welcome and release panels belong to the session owner. A detached
+// editor waits for an actual client viewport before presenting either.
+ns editor
+use std/json/json
+
+type guide-page = either(u8) { none, welcome, highlights, notes, shortcuts, git, proposal }
+type lesson = either(u8) { editing, discovery, navigation, completion, git, agent, themes }
+type progress = { quick: bool, index: size, phase: size, completed: bool }
+type guidance = {
+  pending: guide-page,
+  page: guide-page,
+  selected: bool,
+  alternate: bool,
+  top: size,
+  limit: size,
+  resumable: bool,
+  progress,
+  practice: ?*app
+}
+
+let GUIDED: span[lesson] = [:editing, :discovery, :navigation, :completion, :git, :agent, :themes]
+let QUICK: span[lesson] = [:discovery, :navigation, :agent]
+
+ns for progress {
+  fn lessons(self): span[lesson] { if self.quick QUICK else GUIDED }
+  fn current(self): lesson { self.lessons().[self.index] }
+
+  fn from-settings(data: json): progress {
+    let quick = value/prop(data, "track") == "quick"
+    let index = value/number(value/field(data, "lesson_index"), 0)
+    let phase = value/number(value/field(data, "phase"), 0)
+    let completed = value/yes(value/field(data, "completed"), false)
+    let version = value/number(value/field(data, "curriculum_version"), 1)
+    let entry: progress = .{ quick, index, phase, completed }
+    if version != 1 or index < 0 or phase < 0 or phase > 255 or
+       (index >= entry.lessons().len() and not completed) {
+      return .0 | .{ quick }
+    }
+    entry
+  }
+
+  fn snapshot(self): json {
+    std/json/to-value(.{
+      curriculum_version = 1,
+      track              = if self.quick "quick" else "guided",
+      lesson_index       = self.index,
+      phase              = self.phase,
+      completed          = self.completed
+    })
+  }
+}
+
+ns for app {
+  fn initialize-guides(*self, fresh: bool, prefs: json) {
+    let guide = self.guide.&
+    if prefs.get("tutorial_progress") is :some saved and saved is :object _ {
+      guide.progress = progress/from-settings(saved)
+      guide.resumable = not guide.progress.completed
+    }
+    if self.session.resumed return
+    if fresh and not value/yes(value/field(prefs, "welcome_completed"), false) {
+      guide.pending = :welcome
+    } else if value/yes(value/field(self.config, "show_whats_new"), true) and
+              value/prop(prefs, "last_seen_version") != release/VERSION {
+      guide.pending = :notes
+    }
+  }
+
+  fn remember-guide(*self, patch: json) {
+    if preferences/save(patch) is :err error self.warn(error)
+  }
+
+  fn open-guide(*self, page: guide-page): bool {
+    let welcome = page is :welcome
+    if self.cols < (if welcome 36 else 26) or self.rows < (if welcome 12 else 9) return false
+    let guide = self.guide.&
+    guide.pending = :none
+    guide.page = page
+    guide.top = 0
+    guide.limit = 0
+    guide.selected = false
+    guide.alternate = false
+    if page is :notes {
+      self.remember-guide(std/json/to-value(.{ last_seen_version = release/VERSION }))
+    }
+    true
+  }
+
+  fn present-guide(*self) {
+    let page = self.guide.pending
+    if page is :none or (not self.mode is :normal) or (not self.guide.page is :none) return
+    let _ = self.open-guide(page)
+  }
+
+  fn finish-welcome(*self) {
+    self.guide.pending = :none
+    self.guide.page = :none
+    self.remember-guide(std/json/to-value(.{ welcome_completed = true }))
+  }
+
+  fn starter-config(*self) {
+    if preferences/create-config() is {
+      :ok path -> self.say("starter config: $path"),
+      :err error -> self.warn("could not create config: $error")
+    }
+  }
+
+  fn guide-command(*self, cmd: string, arg: string): bool {
+    if cmd is {
+      "welcome" -> {
+        if not self.open-guide(:welcome) self.warn("terminal is too small for the welcome screen")
+      },
+      "whats-new" or "changelog" -> {
+        if not self.open-guide(:notes) self.warn("terminal is too small for release notes")
+      },
+      "tutorial" -> self.tour-command(arg),
+      _ -> { return false }
+    }
+    true
+  }
+
+  fn guide-key(*self, key: string) {
+    let g = self.guide.&
+    if g.page is :welcome {
+      if key is {
+        "<Esc>" or "q" -> self.finish-welcome(),
+        "<Left>" or "<Right>" or "<Tab>" or "<S-Tab>" -> { g.selected = not g.selected },
+        "<Enter>" -> {
+          if g.selected { g.page = :highlights; g.top = 0 } else self.tour-command("")
+        },
+        "t" -> self.tour-command(""),
+        "i" -> self.tour-command("quick"),
+        "r" -> { if g.resumable self.tour-command("resume") },
+        "c" -> self.starter-config(),
+        "v" -> { g.page = :highlights; g.top = 0 },
+        "<F1>" -> { g.page = :shortcuts },
+        _ -> {}
+      }
+      return
+    }
+    if g.page is :shortcuts {
+      if key == "<Esc>" or key == "<F1>" or key == "q" { g.page = :welcome }
+      return
+    }
+    if g.page is :git or g.page is :proposal {
+      self.demo-key(key)
+      return
+    }
+    if key is {
+      "q" or "<Esc>" -> {
+        g.page = if (g.page is :highlights) :welcome else :none
+        g.top = 0
+      },
+      "o" -> {
+        if g.page is :highlights {
+          self.finish-welcome()
+          let _ = self.open-guide(:notes)
+        }
+      },
+      "t" -> { if (g.page is :highlights) self.tour-command("") },
+      "j" or "<Down>" -> { g.top = (g.top + 1).min(g.limit) },
+      "k" or "<Up>" -> { g.top = (g.top - 1).max(0) },
+      "<PageDown>" or "<C-d>" -> { g.top = (g.top + (self.rows - 10).max(1)).min(g.limit) },
+      "<PageUp>" or "<C-u>" -> { g.top = (g.top - (self.rows - 10).max(1)).max(0) },
+      "g" or "<Home>" -> { g.top = 0 },
+      "G" or "<End>" -> { g.top = g.limit },
+      "<Tab>" or "<Right>" or "<Left>" or "<S-Tab>" -> {
+        if g.page is :notes { g.alternate = not g.alternate; g.top = 0 }
+      },
+      _ -> {}
+    }
+  }
+
+  fn guide-input(*self, s: stroke): bool {
+    if not self.guide.page is :none {
+      if not s.paste self.guide-key(s.value)
+      return true
+    }
+    if self.guide.practice is :some practice {
+      self.practice-input(practice, s)
+      return true
+    }
+    false
+  }
+}

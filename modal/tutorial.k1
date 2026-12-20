@@ -1,0 +1,324 @@
+// The controller owns a separate editor for practice. Its buffers are
+// unreachable from project saves, workspace snapshots and recovery jobs.
+ns editor
+use std/json/json
+
+let PRACTICE_TEXT: string = string/join([
+  "// Welcome to Red. This practice buffer never touches your project.\n\n",
+  "fn total_price(prices: &[u32]) -> u32 {\n    prices.iter().sum()\n}\n\n",
+  "fn main() {\n    let prices = [12, 8, 4];\n    println!(\\\"Total: {}\\\", total_price(&prices));\n}\n"
+], "")
+let PRACTICE_CONFIG: json = config/restricted-settings(config/BUILTIN).merge(
+  std/json/to-value(.{ clipboard = .{ enabled = false, sync_on_yank = false, sync_on_paste = false } })
+)
+
+type observation = either(u8) {
+  insert, typed, normal, undo, commands, files, search, completion, git, inspected, agent, decided, themes, selected
+}
+
+ns for progress {
+  fn advance(*self) {
+    if self.completed return
+    self.index = self.index + 1
+    self.phase = 0
+    self.completed = self.index >= self.lessons().len()
+  }
+
+  fn observe(*self, action: observation): bool {
+    if self.completed return false
+    let phase = self.phase
+    let done = if self.current() is {
+      :editing -> {
+        if phase == 0 and action is :insert { false }
+        else if phase == 1 and action is :typed { false }
+        else if phase == 2 and action is :normal { false }
+        else if phase == 3 and action is :undo { true }
+        else { return false }
+      },
+      :discovery -> { if not action is :commands return false; true },
+      :navigation -> {
+        if phase == 0 and action is :files { false }
+        else if phase == 1 and action is :search { true }
+        else { return false }
+      },
+      :completion -> {
+        if action is :completion { true }
+        else if phase == 0 and action is :insert { false }
+        else { return false }
+      },
+      :git -> {
+        if phase == 0 and action is :git { false }
+        else if phase == 1 and action is :inspected { true }
+        else { return false }
+      },
+      :agent -> {
+        if phase == 0 and action is :agent { false }
+        else if phase == 1 and action is :decided { true }
+        else { return false }
+      },
+      :themes -> {
+        if phase == 0 and action is :themes { false }
+        else if phase == 1 and action is :selected { true }
+        else { return false }
+      }
+    }
+    if done self.advance() else { self.phase = self.phase + 1 }
+    true
+  }
+}
+
+ns for app {
+  fn new-practice(*self, text: string): *app {
+    let practice = new()
+    practice.options = self.options
+    practice.config = PRACTICE_CONFIG
+    practice.cols = self.cols
+    practice.rows = self.rows
+    let _ = practice.install("", text, :none)
+    practice.layout()
+    practice
+  }
+
+  fn close-practice(*self) {
+    if self.guide.practice is :some practice {
+      self.guide.practice = :none
+      destroy(practice)
+    }
+    self.guide.page = :none
+    self.refresh = true
+  }
+
+  fn save-progress(*self) {
+    let progress = self.guide.progress
+    self.guide.resumable = not progress.completed
+    self.remember-guide(std/json/to-value(.{
+      welcome_completed = true,
+      tutorial_progress = progress.snapshot()
+    }))
+    if progress.completed {
+      self.close-practice()
+      self.say("Red tour complete — your project was never modified")
+    }
+  }
+
+  fn observe-tour(*self, action: observation) {
+    if self.guide.progress.observe(action) self.save-progress()
+  }
+
+  fn tour-command(*self, arg: string) {
+    let g = self.guide.&
+    if arg is {
+      "next" or "skip" -> {
+        require g.practice is :some practice else { return }
+        if (practice.mode is :picker) practice.cancel-picker()
+        if (practice.mode is :insert) practice.finish-insert()
+        practice.normal()
+        g.page = :none
+        g.progress.advance()
+        self.save-progress()
+        return
+      },
+      "quit" or "exit" -> {
+        if g.practice.is-some() { self.save-progress(); self.close-practice() }
+        return
+      },
+      "" or "restart" or "quick" or "resume" -> {},
+      _ -> { self.warn("usage: tutorial [quick|resume|restart|essentials|next|quit]"); return }
+    }
+    self.close-practice()
+    g.pending = :none
+    self.splash = false
+    if arg != "resume" or not g.resumable {
+      g.progress = progress.0 | .{ quick = arg == "quick" }
+    }
+    let practice = self.new-practice(PRACTICE_TEXT)
+    g.practice = :some practice
+    let step = g.progress.current()
+    let phase = g.progress.phase
+    // A resumed phase needs its precondition as well as the saved label.
+    if step is :editing and phase > 0 {
+      practice.start-insert(0)
+      if phase >= 2 practice.type-text("x")
+      if phase >= 3 practice.finish-insert()
+    } else if step is :completion and phase == 1 { practice.start-insert(0) }
+    else if step is :git and phase == 1 { g.page = :git }
+    else if step is :agent and phase == 1 { g.page = :proposal }
+    else if step is :themes and phase == 1 { practice.begin-picker(:themes, "") }
+    self.save-progress()
+  }
+
+  fn demo-key(*self, key: string) {
+    let guide = self.guide.&
+    require guide.practice is :some practice else { return }
+    if guide.page is :git {
+      if key != "<Esc>" and key != "<Enter>" and key != "q" return
+      guide.page = :none
+      self.observe-tour(:inspected)
+      return
+    }
+    if key == "a" or key == "<Enter>" {
+      let before = "prices.iter().sum()"
+      if practice.text().contents().index-of-string(before) is :some start {
+        practice.begin-labeled(:user, "accept tutorial practice proposal")
+        let _ = practice.edit(start, start + before.len(), "prices.iter().copied().sum()")
+        let _ = practice.commit()
+      }
+    } else if key != "<Esc>" and key != "q" and key != "r" return
+    guide.page = :none
+    self.observe-tour(:decided)
+  }
+
+  fn practice-command(*self, p: *app, text: string) {
+    let cmd = ex/parse(text.trim-ascii-space())
+    if cmd.name is {
+      "tutorial" -> self.tour-command(cmd.args),
+      "q" or "quit" or "qa" or "qall" -> self.tour-command("quit"),
+      "undo" or "u" -> self.training-undo(p),
+      "commands" or "command-palette" -> self.open-example(p, :commands, :commands),
+      "FilePicker" or "find" -> self.open-example(p, :files, :files),
+      "ProjectSearch" or "grep" -> self.open-example(p, :grep, :search),
+      "GitDashboard" -> self.show-example(:git, :git),
+      "Agent" or "AgentOpen" -> self.show-example(:proposal, :agent),
+      "themes" or "ThemeBrowser" -> self.open-example(p, :themes, :themes),
+      _ -> p.warn("Practice only · use :tutorial quit to return to your project")
+    }
+  }
+
+  fn training-undo(*self, p: *app) {
+    let version = p.active().data.revision
+    p.undo(false)
+    if p.active().data.revision != version self.observe-tour(:undo)
+  }
+
+  fn open-example(*self, p: *app, kind: picker/kind, action: observation) {
+    p.begin-picker(kind, "")
+    self.observe-tour(action)
+  }
+
+  fn show-example(*self, page: guide-page, action: observation) {
+    self.guide.page = page
+    self.observe-tour(action)
+  }
+
+  fn practice-picker(*self, p: *app, key: string) {
+    let kind = p.chooser.kind
+    let select = key == "<Enter>" or key == "<C-s>" or key == "<C-v>"
+    if select and not kind is :completion {
+      require p.chooser.current() is :some chosen else { return }
+      let title = chosen.title.copied()
+      let path = chosen.path.copied()
+      p.cancel-picker()
+      if kind is :themes {
+        self.set-theme(path)
+        self.observe-tour(:selected)
+      } else if kind is :commands { self.practice-command(p, title) }
+      else { p.say("Practice preview · ${title}") }
+      return
+    }
+    p.picker-key(key)
+    if kind is :themes and (not p.mode is :picker) self.observe-tour(:selected)
+  }
+
+  // Use the effective keymap, including user-assigned sequences. Never
+  // dispatch an arbitrary command, process or file write from a lesson.
+  fn practice-map(*self, p: *app, key: string): ?json {
+    let mode = if (p.mode is :insert) "insert" else "normal"
+    let mapping = p.mapping.&
+    let scope = if (mapping.table is :object _) mapping.table else value/nested(self.config, "keys", mode)
+    mapping.table = :null
+    if scope.get(setting-key(key)) is :some binding {
+      if binding is :object _ and not bindings/single(binding) {
+        mapping.table = binding
+        return :some :null
+      }
+      return :some binding
+    }
+    :none
+  }
+
+  fn practice-action(*self, p: *app, binding: json) {
+    let name = value/str(binding, "")
+    if binding is :object fields and fields.len() == 1 {
+      let member = fields.[0]
+      let arg = value/str(member.value, "")
+      if member.key == "PluginCommand" { self.practice-command(p, arg); return }
+      if member.key == "EnterMode" {
+        if arg == "Normal" and p.mode is :insert {
+          p.finish-insert()
+          self.observe-tour(:normal)
+        } else if arg == "Insert" and p.mode is :normal {
+          p.start-insert(p.view().cursor)
+          self.observe-tour(:insert)
+        } else if arg == "Command" { p.start-prompt(:command, "") }
+        return
+      }
+      name = member.key
+    }
+    if name is {
+      "Undo" -> self.training-undo(p),
+      "Redo" -> p.undo(true),
+      "CommandPalette" -> self.open-example(p, :commands, :commands),
+      "FilePicker" -> self.open-example(p, :files, :files),
+      "RequestCompletion" -> {
+        p.word-completion()
+        self.observe-tour(:completion)
+      },
+      "MoveUp" or "MoveDown" or "MoveLeft" or "MoveRight" or "MoveToNextWord" or
+      "MoveToPreviousWord" or "MoveToNextWordEnd" or "MoveToLineStart" or "MoveToLineEnd" or
+      "DeletePreviousChar" or "DeleteCharAtCursorPos" or "InsertTab" or "InsertNewLine" -> {
+        p.apply-key(action-key(name))
+      },
+      _ -> {}
+    }
+  }
+
+  fn practice-input(*self, p: *app, s: stroke) {
+    let key = s.value
+    if p.mode is :command {
+      if s.paste { p.apply-paste(key); return }
+      if key == "<Enter>" {
+        let text = p.prompt.copied()
+        p.normal()
+        self.practice-command(p, text)
+      } else p.prompt-key(key)
+      return
+    }
+    if p.mode is :picker {
+      if s.paste p.apply-paste(key) else self.practice-picker(p, key)
+      return
+    }
+    p.say("")
+    if not s.paste {
+      if self.practice-map(p, key) is :some mapping {
+        if mapping is :array sequence {
+          for item in sequence {
+            self.practice-action(p, item)
+            require self.guide.practice is :some current and current.as[ptr] == p.as[ptr] else { break }
+            if not self.guide.page is :none break
+          }
+        } else self.practice-action(p, mapping)
+        return
+      }
+    }
+    if p.mode is :insert {
+      let before = p.active().data.revision
+      if s.paste p.apply-paste(key) else p.insert-key(key)
+      if not p.mode is :insert { self.observe-tour(:normal) }
+      else if before != p.active().data.revision self.observe-tour(:typed)
+    } else if key == "<Esc>" { p.normal() }
+  }
+}
+
+fn(test-runtime) guided-curriculum() {
+  let current = progress.0
+  for step in [
+    :insert, :typed, :normal, :undo, :commands, :files, :search, :insert,
+    :completion, :git, :inspected, :agent, :decided, :themes, :selected
+  ]: span[observation] { assert(current.observe(step)) }
+  assert(current.completed)
+  assert-equals(current.index, 7)
+  assert(not current.observe(:undo))
+  let stale = progress/from-settings(std/json/to-value(.{ curriculum_version = 0, track = "quick", lesson_index = 2 }))
+  assert(stale.quick)
+  assert-equals(stale.index, 0)
+}

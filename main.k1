@@ -157,6 +157,21 @@ fn main(argc: u32, argv: ptr): i32 {
     }
     return diagnostics/agent-check(cfg, opts.strict)
   }
+  let first = false
+  let prefs = std/json/json:object []
+  if not opts.utility-requested() {
+    if preferences/directory() is :ok dir {
+      first = opts.config-file.is-empty() and disk/os/kind("$dir/config.toml".to-c()) == -2 and
+              disk/os/kind("$dir/preferences.json".to-c()) == -2
+      if preferences/read(dir) is :ok data { prefs = data }
+      if (not loaded.restricted) and cfg.get("log_file") is :some :str file {
+        if config/check-log(file) is :err why {
+          loaded.report("CFG303", ["log_file"], "configured log file could not be opened: $why",
+                        "disabled logging")
+        }
+      }
+    }
+  }
   let installed: span[packages/entry] = []
   if not loaded.restricted {
     if packages/active(cfg) is {
@@ -283,6 +298,9 @@ fn main(argc: u32, argv: ptr): i32 {
   } else { a.switch-to(a.buffers.[0]) }
   mem/tmp().pop-to-mark(tmp)
   workspace/enable(a, if resume restore-workspace else "")
+  if loaded.issues.len == 0 and opts.restore.is-empty() and opts.capture.is-empty() {
+    a.initialize-guides(first, prefs)
+  }
   if not loaded.restricted a.start-plugins()
   if loaded.issues.len > 0 {
     let first = loaded.ordered().[0]

@@ -135,6 +135,19 @@
   }
 
   fn menu(a: *editor/app, cmd: string) {
+    // Native menus normally operate on the owner. During practice the
+    // visible buffer belongs to a different editor and cannot save over it.
+    if a.guide.practice is :some practice {
+      if cmd is {
+        "close" or "quit" -> a.close-practice(),
+        "undo" -> a.key("u"),
+        "redo" -> a.key("<C-r>"),
+        "save" -> a.practice-command(practice, "w"),
+        _ -> practice.warn("Leave practice before using this menu command")
+      }
+      return
+    }
+    if (not a.guide.page is :none) and cmd != "quit" and cmd != "close" return
     if cmd == "paste" { request-paste(a); return }
     if cmd == "copy" or cmd == "cut" {
       if a.visual() {
@@ -167,7 +180,8 @@
       1 -> a.event(:key text),
       2 -> {
         if std/utf8/count-code-points(text) == 1 a.event(:key text)
-        else if a.mode is :insert or a.mode is :command or a.mode is :search or a.mode is :picker or a.mode is :agent {
+        else if a.guide.practice.is-some() or a.mode is :insert or a.mode is :command or
+                a.mode is :search or a.mode is :picker or a.mode is :agent {
           a.event(:paste text)
         }
       },
@@ -186,6 +200,8 @@
       4 -> a.event(:mouse .{ button = e.button, x = e.x, y = e.y, release = e.release != 0 }),
       5 -> menu(a, text),
       6 -> {
+        if a.guide.practice.is-some() a.close-practice()
+        if not a.guide.page is :none { a.guide.page = :none }
         finish-mode(a)
         if disk/os/kind(text.to-c()) == 1 {
           if chdir(text.to-c()) == 0 {
@@ -205,6 +221,12 @@
   fn smoke(a: *editor/app, path: string, cache: *screen/cache): i32 {
     let e = input.0
     let initial = a.text().contents().copied()
+    let practice = a.new-practice("lesson")
+    a.guide.practice = :some practice
+    menu(a, "save")
+    if not practice.error { eprintln("Native Save bypassed practice"); return 1 }
+    menu(a, "close")
+    if a.guide.practice.is-some() or a.quit return 1
     os/test-key("i".to-c())
     os/test-key("K".to-c())
     while os/event(e.&, 0) != 0 { handle(a, e) }

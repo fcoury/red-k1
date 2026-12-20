@@ -31,6 +31,9 @@ def stop(proc):
 
 
 def drive(root, exe, image, env):
+    cfg = Path(env["XDG_CONFIG_HOME"]) / "red-k1"
+    cfg.mkdir(parents=True, exist_ok=True)
+    (cfg / "preferences.json").write_text('{"welcome_completed":true,"last_seen_version":"0.1.0"}')
     source = root / "desktop.txt"
     source.write_text("seed\n")
     subprocess.run(

@@ -21,10 +21,22 @@ SGR = re.compile(rb"\x1b\[[\d;]*m")
 POSITION = re.compile(rb"\x1b\[(\d+);(\d+)H")
 
 
+def existing_user(root):
+    # Most fixtures start at the editing surface. First-run tests exercise
+    # both panels and the actual persistence of a fresh user's decisions.
+    cfg = root / "config/red-k1"
+    cfg.mkdir(parents=True, exist_ok=True)
+    prefs = cfg / "preferences.json"
+    if not prefs.exists():
+        prefs.write_text('{"welcome_completed":true,"last_seen_version":"0.1.0"}\n')
+
+
 class Editor:
     """Read successive frames and retain rows that did not change."""
 
-    def __init__(self, root, args, env=None):
+    def __init__(self, root, args, env=None, *, fresh=False):
+        if not fresh and "--attach" not in args:
+            existing_user(root)
         self.master, self.slave = pty.openpty()
         self.before = termios.tcgetattr(self.slave)
         self.resize(96, 26)
