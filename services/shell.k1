@@ -3,6 +3,7 @@
 ns editor
 
 type shell = {
+  memory: lifetime/region,
   batch: filter-batch,
   proc: child/process,
   filter: bool,
@@ -17,9 +18,8 @@ type shell = {
 
 fn close-shell(s: *shell) {
   s.proc.destroy()
-  s.batch.destroy()
-  owned/free(s.command)
-  owned/free(s.result)
+  s.batch.original.ranges.destroy()
+  s.memory.release()
   s.* = .0
 }
 
@@ -57,7 +57,10 @@ ns for app {
     if child/start([sh, "-c", command]) is {
       :ok proc -> {
         close-shell(s)
+        let memory = lifetime/region.0
+        let copy = command.copied-in(memory.space())
         s.* = .0 | .{
+          memory,
           proc,
           filter,
           start      = from,
@@ -65,7 +68,7 @@ ns for app {
           id         = b.data.id,
           revision   = b.data.revision,
           generation = b.generation,
-          command    = owned/copy(command)
+          command    = copy
         }
         if filter { let _ = s.proc.send(t.slice(from, to)) }
         s.proc.close-after-write = true
@@ -105,7 +108,7 @@ ns for app {
     let text = p.incoming.view()
     let valid = std/utf8/is-valid(text.span-bytes())
     let why = p.stderr()
-    owned/set(s.result.&, if valid "${text}${why}" else "Non-UTF-8 output")
+    s.result = if valid "${text}${why}".copied-in(s.memory.space()) else "Non-UTF-8 output"
     if p.status != 0 { self.warn("Command exited ${p.status}. ${why.split-once("\n").before}"); return true }
     if not valid { self.warn("Non-UTF-8 output. No changes applied"); return true }
     if not s.filter {

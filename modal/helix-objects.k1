@@ -190,13 +190,13 @@ ns for app {
   fn hx-await(*self, op: string, count: size) {
     self.reset-keys()
     self.hx.argument-count = count
-    owned/set(self.hx.waiting.&, op)
+    self.hx.waiting = self.hx.waiting-storage.store(op)
   }
 
   fn hx-receive(*self, key: string) {
     let state = self.hx.&
     let op = state.waiting.copied()
-    owned/set(state.waiting.&, "")
+    state.waiting = ""
     if op == "ms" or op == "md" or op == "mr" or op == "replace-pair" {
       self.hx-surround(op, key)
       return
@@ -227,10 +227,7 @@ ns for app {
     let motion: argument = .{ op, ch, count = state.argument-count, extend = self.mode is :visual }
     if ch != "\n" {
       state.structural = false
-      owned/set(state.motion.ch.&, ch)
-      owned/set(state.motion.op.&, op)
-      state.motion.count = motion.count
-      state.motion.extend = motion.extend
+      state.keep-motion(motion)
     }
     self.hx-argument-motion(motion, 1)
   }

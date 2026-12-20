@@ -5,6 +5,15 @@ use doc/directed
 use doc/selections
 
 type helix = {
+  memory: lifetime/region,
+  motion-memory: lifetime/region,
+  query-memory: lifetime/region,
+  slot-storage: lifetime/bytes,
+  search-storage: lifetime/bytes,
+  recording-storage: lifetime/bytes,
+  source-storage: lifetime/bytes,
+  waiting-storage: lifetime/bytes,
+  filter-storage: lifetime/bytes,
   trails: array[trail, 63],
   pairs: list[pair],
   motion: argument,
@@ -42,32 +51,43 @@ type helix = {
   applying: bool,
   op: string,
   previous: selections,
-  reg: list[string],
+  reg: slot,
   append: bool,
   insert-before: bool
 }
 
 ns for helix {
-  fn clear-register(*self) {
-    for text in self.reg { owned/free(text) }
-    self.reg.clear()
+  fn keep-motion(*self, motion: argument) {
+    let next = lifetime/region.0
+    let a = next.space()
+    self.motion = motion | .{ op = motion.op.copied-in(a), ch = motion.ch.copied-in(a) }
+    self.motion-memory.release()
+    self.motion-memory = next
   }
+
+  fn close-query(*self) {
+    self.previous.destroy()
+    self.history-copy = .0
+    self.history-name = ""
+    self.op = ""
+    self.filter = ""
+    self.filter-storage.release()
+    self.query-memory.release()
+  }
+
   fn destroy(*self) {
     for i in 0.until(63) { self.trails.[i].destroy() }
     self.tape.release()
-    owned/free(self.recording)
-    self.pairs.inner-buffer().free-in(heap)
     self.last.release()
-    owned/free(self.copy-source)
-    owned/free(self.waiting)
     self.expansion.clear()
-    owned/free(self.motion.ch)
-    owned/free(self.motion.op)
-    self.labels.inner-buffer().free-in(heap)
-    self.goals.inner-buffer().free-in(heap)
-    self.previous.destroy()
     self.release-registers()
-    owned/free(self.op)
+    self.close-query()
+    self.recording-storage.release()
+    self.source-storage.release()
+    self.waiting-storage.release()
+    self.motion-memory.release()
+    self.memory.release()
+    self.* = .0
   }
 }
 

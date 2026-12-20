@@ -13,14 +13,6 @@ type filter-batch = {
 }
 
 ns for filter-batch {
-  fn destroy(*self) {
-    owned/free(self.kind)
-    self.original.ranges.destroy()
-    free-values(self.outputs.&)
-    self.keep.inner-buffer().free-in(heap)
-    self.* = .0
-  }
-
   fn shared(*self): bool { self.kind == "!" or self.kind == "<A-!>" }
 }
 
@@ -35,7 +27,6 @@ ns for app {
     h.shell-register = false
     if key == "<Esc>" or key == "<C-c>" or key == "<Enter>" {
       self.mode = if h.query-select :visual else :normal
-      h.previous.destroy()
       if key != "<Enter>" return
       let history = h.history()
       let last = if history.is-empty() "" else history.[0]
@@ -50,12 +41,13 @@ ns for app {
       let s = self.shell.&
       close-shell(s)
       let b = self.active()
-      s.command = owned/copy(command)
+      let memory = s.memory.space()
+      s.command = command.copied-in(memory)
       s.id = b.data.id
       s.generation = b.generation
       s.revision = b.data.revision
       s.batch = .0 | .{
-        kind     = owned/copy(h.op),
+        kind     = h.op.copied-in(memory),
         original = .{ id = s.id, ranges = self.hx-set().duplicate() },
         window   = self.focus,
         mode     = self.mode
@@ -109,8 +101,9 @@ ns for app {
     loop {
       batch.bytes = batch.bytes + text.len()
       if batch.bytes > 8388608 return :err "Combined shell output exceeds 8 MiB"
-      batch.outputs.append-in(heap, owned/copy(text))
-      batch.keep.append-in(heap, success)
+      let memory = s.memory.space()
+      batch.outputs.append-in(memory, text.copied-in(memory))
+      batch.keep.append-in(memory, success)
       if (not batch.shared()) or batch.outputs.len >= selections.ranges.len break
     }
     p.destroy()

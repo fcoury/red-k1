@@ -193,3 +193,35 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) helix-registers-and-prompt-ownership() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.hx.enabled = true
+    let _ = a.install("", "abc\n", :none)
+    let h = a.hx.&
+    h.store("a", ["α", "β", "👋"])
+    h.store("a", h.stored("a").drop(1))
+    assert-equals(h.stored("a").[0], "β")
+    assert-equals(h.stored("a").[1], "👋")
+    h.store("/", ["previous"])
+    let live: size = 0
+    for i in 0.until(100) {
+      let mark = mem/current-arena().mark()
+      a.hx-begin-query("/")
+      let prior = h.history().[0].copied()
+      h.store("/", ["update $i"])
+      assert-equals(h.history().[0], prior)
+      a.hx-query("<Esc>")
+      mem/current-arena().pop-to-mark(mark)
+      assert(h.history().is-empty())
+      assert(h.query-memory.memory.is-none())
+      assert-equals(h.stored("/").[0], "update $i")
+      if i == 0 { live = lifetime/census/live }
+      assert-equals(lifetime/census/live, live)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

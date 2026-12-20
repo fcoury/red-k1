@@ -85,7 +85,7 @@ fn hx-regex(query: string): ?pattern/matcher {
 ns for app {
   fn hx-begin-query(*self, op: string) {
     let state = self.hx.&
-    state.previous.destroy()
+    state.close-query()
     state.selection-id = self.active().data.id
     state.selection-revision = self.active().data.revision
     state.previous = self.hx-set().duplicate()
@@ -93,22 +93,22 @@ ns for app {
     state.query-top = self.hx-viewport()
     state.history-index = -1
     state.candidate = -1
-    owned/set(state.filter.&, "")
     state.shell-register = false
-    owned/set(state.history-name.&, if shell-query(op) "|" else state.current-slot("/"))
-    free-values(state.history-copy.&)
+    // Prompt navigation must see the history at the moment the query opened.
+    let a = state.query-memory.space()
+    state.history-name = if shell-query(op) "|" else state.current-slot("/").copied-in(a)
     for value in self.hx-values(state.history-name) {
-      state.history-copy.append-in(heap, owned/copy(value))
+      state.history-copy.append-in(a, value.copied-in(a))
     }
-    owned/set(state.op.&, op)
+    state.op = op.copied-in(a)
     self.start-prompt(:select-query, "")
   }
 
   fn hx-query(*self, key: string) {
     let state = self.hx.&
+    defer { if not (self.mode is :select-query) state.close-query() }
     let selected = self.hx-set()
     if self.active().data.id != state.selection-id or self.active().data.revision != state.selection-revision {
-      state.previous.destroy()
       self.normal()
       selected.set([point(self.text(), self.view().cursor)], 0)
       self.warn("Document changed. Selection search cancelled")
@@ -144,14 +144,15 @@ ns for app {
           self.hx-cursor()
           if hx-directional(state.op) self.hx-reveal(self.hx-viewport(), true)
         }
-        if submit and hx-directional(state.op) owned/set(state.last-search.&, state.history-name)
+        if submit and hx-directional(state.op) {
+          state.last-search = state.search-storage.store(state.history-name)
+        }
       } else {
         self.hx-scroll(state.query-top)
         if submit self.warn("Invalid regex: $query")
       }
     }
     if cancel or submit {
-      state.previous.destroy()
       self.mode = if state.query-select :visual else :normal
     }
     self.hx-cursor()
@@ -199,6 +200,6 @@ ns for app {
     let name = self.hx.current-slot("/")
     if name == "#" or name == "." or name == "%" return
     self.hx.add-history(name, string/join(alternatives, "|"))
-    owned/set(self.hx.last-search.&, name)
+    self.hx.last-search = self.hx.search-storage.store(name)
   }
 }

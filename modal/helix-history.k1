@@ -2,7 +2,7 @@ ns editor
 use doc/selections
 
 type visit = { id: size, ranges: selections }
-type trail = { entries: list[visit], cursor: size }
+type trail = { memory: lifetime/region, entries: list[visit], cursor: size }
 
 ns for visit {
   fn same(*self, id: size, other: *selections): bool {
@@ -19,7 +19,7 @@ ns for visit {
 ns for trail {
   fn destroy(*self) {
     for i in 0.until(self.entries.len) { self.entries.[i].ranges.destroy() }
-    self.entries.inner-buffer().free-in(heap)
+    self.memory.release()
     self.* = .0
   }
 
@@ -34,7 +34,7 @@ ns for trail {
       entries.[0].ranges.destroy()
       entries.remove(0)
     }
-    entries.append-in(heap, .{ id, ranges = ranges.duplicate() })
+    entries.append-in(self.memory.space(), .{ id, ranges = ranges.duplicate() })
     self.cursor = entries.len
   }
 

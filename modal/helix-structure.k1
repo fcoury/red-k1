@@ -2,6 +2,7 @@ ns editor
 use doc/directed
 
 type expansion-history = {
+  memory: lifetime/region,
   id: size,
   revision: size,
   window: size,
@@ -11,7 +12,7 @@ type expansion-history = {
 ns for expansion-history {
   fn clear(*self) {
     for i in 0.until(self.previous.len) { self.previous.[i].destroy() }
-    self.previous.inner-buffer().free-in(heap)
+    self.memory.release()
     self.* = .0
   }
 
@@ -59,9 +60,7 @@ ns for app {
       h.window = self.focus
     }
     if times == 1 {
-      owned/set(self.hx.motion.op.&, action)
-      owned/set(self.hx.motion.ch.&, name)
-      self.hx.motion.count = count
+      self.hx.keep-motion(.{ op = action, ch = name, count, extend = self.hx.motion.extend })
       self.hx.structural = true
     }
     b.syntax.sync(b.data.&)
@@ -92,7 +91,7 @@ ns for app {
         }
       }
       if same { next.destroy(); break }
-      if action == "expand" and h.previous.len < 256 h.previous.append-in(heap, s.*)
+      if action == "expand" and h.previous.len < 256 h.previous.append-in(h.memory.space(), s.*)
       else s.destroy()
       s.* = next
     }
