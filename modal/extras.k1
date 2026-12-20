@@ -198,11 +198,28 @@ ns for app {
 
   fn mark-key(*self, key: string, which: string) {
     let slot = letter(key)
-    if slot <= 0 { self.reset-keys(); return }
-    let mark = self.active().marks.[slot - 1].&
-    if which == "mark" { mark.* = :some self.view().cursor }
-    else if mark.* is :some at {
-      let target = if which == "mark-line" first-text(self.text(), self.text().row(at)) else at
+    let global = slot > 0 and key.[0].is-ascii-upper()
+    if which == "mark" {
+      if global { self.global-marks.[slot - 1] = :some self.location-here() }
+      else if slot > 0 { self.active().marks.[slot - 1] = :some self.view().cursor }
+      self.reset-keys()
+      return
+    }
+    let dest: ?place = :none
+    if global { dest = self.global-marks.[slot - 1] }
+    else if key == "'" or key == "`" { dest = self.view().jumps.previous }
+    else {
+      let at: ?size = :none
+      if slot > 0 { at = self.active().marks.[slot - 1] }
+      else if SPECIAL.find-index(fn[key] item. item == key) is :some i { at = self.active().special.[i] }
+      if at is :some byte { dest = :some .{ id = self.view().buffer-id, byte } }
+    }
+    if dest is :some mark and self.lookup(mark.id) is :some b {
+      let current = self.location-here()
+      if current.id != mark.id and self.op.non-empty() { self.reset-keys(); return }
+      self.switch-to(b)
+      self.view().jumps.previous = :some current
+      let target = if which == "mark-line" first-text(self.text(), self.text().row(mark.byte)) else mark.byte
       self.destination(target, false, which == "mark-line")
     } else self.say("Mark is not set")
     self.reset-keys()

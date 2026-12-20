@@ -1,0 +1,187 @@
+// Convert stable saved buffer indices to live identities. Restore registers
+// directly so loading a snapshot never copies anything to the system clipboard.
+ns workspace
+use std/json/json
+use editor/app
+
+let REGISTERS: string = "\"abcdefghijklmnopqrstuvwxyz0123456789-+"
+
+fn file-name(b: *editor/item): json {
+  if b.file.path.is-empty() :null else :str b.file.path
+}
+
+fn place(a: *app, data: json): ?editor/place {
+  let index = value/number(value/field(data, "buffer_index"), -1)
+  if index < 0 or index >= a.buffers.len {
+    let path = value/prop(data, "file")
+    if path.is-empty() return :none
+    index = a.buffers.as-span().find-index(fn[path] b. b.file.path == path).try
+  }
+  let b = a.buffers.[index]
+  let t = b.data.text.&
+  let at = value/number(value/field(data, "char_index"), -1)
+  if t.scalar-byte(at) is :some byte return :some .{ id = b.data.id, byte }
+  if data.get("fallback") is :some p and editor/scalar-offset(t, p) is :some byte {
+    return :some .{ id = b.data.id, byte }
+  }
+  :some .{ id = b.data.id, byte = byte-for(t, num(data, "y"), num(data, "x")) }
+}
+
+fn read-jumps(a: *app, w: *editor/window, saved: json) {
+  let entries = value/elements(value/field(saved, "jumps"))
+  let position = num(saved, "jump_index").min(entries.len())
+  let jumps = w.jumps.&
+  let start = (entries.len() - 31).max(0)
+  for data in entries.drop(start) {
+    if place(a, data) is :some dest jumps.push(dest)
+  }
+  if position >= entries.len() and entries.non-empty() {
+    jumps.push(.{ id = w.buffer-id, byte = w.cursor })
+  } else { jumps.index = (position - start).max(0).min((jumps.len - 1).max(0)) }
+  jumps.previous = place(a, value/field(saved, "previous_context"))
+}
+
+fn read-navigation(a: *app, saved: json) {
+  if value/field(saved, "registers") is :object registers {
+    for item in registers {
+      let id = editor/register-id(item.key)
+      if id < 0 or id >= REGISTERS.len() continue
+      let kind = value/prop(item.value, "kind")
+      a.set-register(id, value/prop(item.value, "text"), kind == "Linewise", kind == "Blockwise")
+    }
+  }
+  for group in ["local_marks", "global_marks", "special_marks"]: span[string] {
+    for mark in value/elements(value/field(saved, group)) {
+      require place(a, mark) is :some pos and a.lookup(pos.id) is :some b else { continue }
+      let name = value/prop(mark, "name")
+      let slot = editor/letter(name)
+      if group == "special_marks" {
+        if editor/SPECIAL.find-index(fn[name] key. key == name) is :some i {
+          b.special.[i] = :some pos.byte
+        }
+      } else if slot > 0 {
+        if group == "global_marks" { a.global-marks.[slot - 1] = :some pos }
+        else { b.marks.[slot - 1] = :some pos.byte }
+      }
+    }
+  }
+  for last in value/elements(value/field(saved, "last_visual_selections")) {
+    let index = value/number(value/field(last, "buffer_index"), -1)
+    if index < 0 or index >= a.buffers.len continue
+    let b = a.buffers.[index]
+    require b.special.[1] is :some start and b.special.[2] is :some end else { continue }
+    let forward = value/yes(value/field(last, "anchor_at_start"), true)
+    let mode: editor/mode = if value/prop(last, "mode") is {
+      "block" -> :block, "line" -> :lines, _ -> :visual
+    }
+    b.last-area = :some .{ mode, anchor = if forward start else end, cursor = if forward end else start }
+  }
+  let ids = a.windows()
+  let per-window = value/elements(value/field(saved, "window_jumps"))
+  if per-window.is-empty() read-jumps(a, a.view(), saved)
+  for entry in per-window {
+    let i = num(entry, "window_index")
+    if i < ids.len read-jumps(a, a.panes.[ids.[i]].view.&, entry)
+  }
+}
+
+fn mark(b: *editor/item, index: size, name: string, offset: size, right: bool): json {
+  let t = b.data.text.&
+  let byte = offset.min(t.len()).max(0)
+  let pos = t.position(byte)
+  std/json/to-value(.{
+    name,
+    buffer_index = index,
+    file         = file-name(b),
+    char_index   = t.scalar-offset(byte),
+    fallback     = .{ line = pos.row, character = pos.scalar },
+    affinity     = if right "right" else "left"
+  })
+}
+
+fn jump(a: *app, target: editor/place): json {
+  require a.lookup(target.id) is :some b else { return :null }
+  let t = b.data.text.&
+  let byte = target.byte.max(0).min(t.len())
+  let pos = t.caret-at(byte)
+  std/json/to-value(.{
+    file         = file-name(b),
+    x            = pos.x,
+    y            = pos.y,
+    buffer_index = sdk/index-of(a, b.data.id),
+    char_index   = t.scalar-offset(byte)
+  })
+}
+
+fn write-jumps(a: *app, w: *editor/window, index: size): json {
+  let list: list[json] = []
+  let previous = if w.jumps.previous is :some dest jump(a, dest) else json:null
+  let position: size = 0
+  for j in 0.until(w.jumps.len) {
+    let entry = w.jumps.path.[j]
+    if j + 1 == w.jumps.len and j == w.jumps.index and
+       entry.id == w.buffer-id and entry.byte == w.cursor break
+    let data = jump(a, entry)
+    if data is :null continue
+    if j < w.jumps.index { position = position + 1 }
+    list.append(data)
+  }
+  std/json/to-value(.{
+    window_index     = index,
+    jumps            = list.as-span(),
+    jump_index       = position,
+    previous_context = previous
+  })
+}
+
+fn navigation(a: *app, base: json): json {
+  let registers = value/field(base, "registers")
+  if not registers is :object _ { registers = :object [] }
+  for i in 0.until(REGISTERS.len()) {
+    let r = a.vim.registers.[i]
+    let name = REGISTERS.slice(i, i + 1)
+    let kind = if r.block "Blockwise" else if r.lines "Linewise" else "Charwise"
+    let prior = value/field(registers, name)
+    if value/prop(prior, "text") == r.value and value/prop(prior, "kind") == kind continue
+    if r.value.is-empty() and prior is :null continue
+    registers = value/with-field(registers, name, std/json/to-value(.{ text = r.value, kind }))
+  }
+  let local: list[json] = []
+  let global: list[json] = []
+  let special: list[json] = []
+  let visual: list[json] = []
+  for b in a.buffers {
+    let index = it-index
+    for i in 0.until(26) {
+      let name = REGISTERS.slice(i + 1, i + 2)
+      if b.marks.[i] is :some at local.append(mark(b, index, name, at, true))
+      if a.global-marks.[i] is :some m and m.id == b.data.id {
+        global.append(mark(b, index, name.to-ascii-upper(), m.byte, true))
+      }
+    }
+    for name in editor/SPECIAL {
+      if b.special.[it-index] is :some at {
+        special.append(mark(b, index, name, at, name == ">" or name == "]"))
+      }
+    }
+    if b.last-area is :some area {
+      let mode = if area.mode is { :block -> "block", :lines -> "line", _ -> "character" }
+      visual.append(std/json/to-value(.{
+        buffer_index = index, mode, anchor_at_start = area.anchor <= area.cursor
+      }))
+    }
+  }
+  let jumps: list[json] = []
+  for id in a.windows() { jumps.append(write-jumps(a, a.panes.[id].view.&, it-index)) }
+  let current = write-jumps(a, a.view(), 0)
+  std/json/to-value(.{
+    registers,
+    local_marks            = local.as-span(),
+    global_marks           = global.as-span(),
+    special_marks          = special.as-span(),
+    last_visual_selections = visual.as-span(),
+    window_jumps           = jumps.as-span(),
+    jumps                  = value/field(current, "jumps"),
+    jump_index             = value/field(current, "jump_index")
+  })
+}

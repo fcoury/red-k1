@@ -1,0 +1,80 @@
+// Red records a NeoTree selection as "./dir/file". A restored path can
+// identify a row but must never choose a new filesystem root.
+ns workspace
+use std/json/json
+use editor/app
+
+fn tree-path(root: string, raw: string): ?string {
+  if raw == "." return :some root
+  if not raw.starts-with("./") return :none
+  for component in raw.drop(2).split("/") {
+    if not assets/valid(component) return :none
+  }
+  :some "$root/${raw.drop(2)}"
+}
+
+fn relative-path(root: string, path: string): string {
+  if path.starts-with("$root/") "./${path.drop(root.len() + 1)}" else "."
+}
+
+fn read-panels(a: *app, saved: json) {
+  if a.plugin-path("neotree").is-none() return
+  let controls = value/field(saved, "panels")
+  let stored = value/nested(saved, "plugin_extensions", "neotree:pane_session")
+  let tree = a.tree.&
+  for dir in value/elements(value/field(stored, "expanded")).take(5000) {
+    require tree-path(a.root, value/str(dir, "")) is :some full else { continue }
+    if full != a.root and not tree.open(full) tree.toggle(full)
+  }
+  for row in value/elements(value/field(stored, "selected")).take(5000) {
+    require tree-path(a.root, value/str(row, "")) is :some full else { continue }
+    if not plugins/matches(tree.selected, full) tree.select(full)
+  }
+  for panel in value/elements(value/field(controls, "panels")) {
+    if value/prop(panel, "id") != "neotree" continue
+    tree.visible = value/yes(value/field(panel, "visible"), false)
+    tree.width = num(panel, "vertical_size").min(4096)
+    tree.focus = tree.visible and value/prop(controls, "focused") == "neotree"
+    let selection = tree-path(a.root, value/prop(panel, "selected_row_id")) ? ""
+    tree.rebuild(a.root, selection)
+    tree.top = num(panel, "row_scroll").min(tree.index)
+    break
+  }
+}
+
+fn panels(a: *app, base: json): json {
+  let tree = a.tree.&
+  if tree.memory.is-none() and tree.expanded.len == 0 and tree.selected.len == 0 return :object []
+  let old = value/field(base, "panels")
+  let controls: list[json] = []
+  let focused = value/field(old, "focused")
+  if tree.focus { focused = :str "neotree" }
+  else if value/str(focused, "") == "neotree" { focused = :null }
+  for panel in value/elements(value/field(old, "panels")) {
+    if value/prop(panel, "id") != "neotree" controls.append(panel)
+  }
+  let selected: json = :null
+  if tree.index >= 0 and tree.index < tree.rows.len {
+    selected = :str relative-path(a.root, tree.rows.[tree.index].path)
+  }
+  controls.append(std/json/to-value(.{
+    id              = "neotree",
+    kind            = "row",
+    side            = "left",
+    visible         = tree.visible,
+    z_index         = 0,
+    row_scroll      = tree.top,
+    vertical_size   = if tree.width > 0 tree.width else 32,
+    selected_row_id = selected
+  }))
+  let expanded: list[string] = ["."]
+  for dir in tree.expanded { expanded.append(relative-path(a.root, dir)) }
+  let marked: list[string] = []
+  for row in tree.selected { marked.append(relative-path(a.root, row)) }
+  let pane = std/json/to-value(.{ expanded = expanded.as-span(), selected = marked.as-span() })
+  let state = value/with-field(value/field(base, "plugin_extensions"), "neotree:pane_session", pane)
+  std/json/to-value(.{
+    panels            = .{ panels = controls.as-span(), focused },
+    plugin_extensions = state
+  })
+}

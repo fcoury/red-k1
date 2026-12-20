@@ -1,7 +1,8 @@
 ns editor
 
 type place = { id: size, byte: size }
-type jumps = { path: array[place, 32], len: size, index: size }
+type jumps = { path: array[place, 32], len: size, index: size, previous: ?place }
+let SPECIAL: span[string] = [".", "<", ">", "[", "]", "^", "\""]
 type visual-area = { mode, anchor: size, cursor: size }
 
 ns for jumps {
@@ -68,6 +69,7 @@ ns for app {
     self.moved(byte)
     let after = self.location-here()
     if before.byte == after.byte return
+    self.view().jumps.previous = :some before
     self.view().jumps.push(before)
     self.view().jumps.push(after)
   }
@@ -93,6 +95,8 @@ ns for app {
 
   fn keep-visual(*self) {
     if not self.visual() return
+    self.active().special.[1] = :some self.view().anchor.min(self.view().cursor)
+    self.active().special.[2] = :some self.view().anchor.max(self.view().cursor)
     self.active().last-area = :some .{
       mode   = self.mode,
       anchor = self.view().anchor,

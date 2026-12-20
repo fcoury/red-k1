@@ -245,6 +245,64 @@ class DetachTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, status)
 
+    def test_rust_navigation_and_nested_neotree_expansions(self):
+        # Captured with Red 705bf1bd, with absolute names relocated to this
+        # workspace and one unknown plugin field to check lossless storage.
+        fixture = Path(__file__).with_name("schema2-navigation.json")
+        data = json.loads(fixture.read_text().replace("/example", str(self.root)))
+        source = self.root / "input.json"
+        source.write_text(json.dumps(data))
+        (self.root / "demo.rs").write_text(data["buffers"][0]["contents"])
+        folder = self.root / "aaa/nested"
+        folder.mkdir(parents=True)
+        (folder / "visible.txt").write_text("shown only if both ancestors expand")
+        e = Editor(self.root, ["--import-red", source])
+        self.addCleanup(e.close)
+        e.sees("visible.txt")
+        e.sees("▾ nested")
+        e.send("\t")
+        e.sees("✓ nested")
+        e.send("\x1b")
+        e.send(":SessionSave restored\r")
+        e.sees("Saved workspace")
+        result = json.loads(
+            (self.root / "state/red-k1/workspace-restored.json").read_bytes()
+        )
+        for name in (
+            "registers",
+            "local_marks",
+            "global_marks",
+            "last_visual_selections",
+            "window_jumps",
+        ):
+            self.assertEqual(result[name], data[name], name)
+        extensions = result["plugin_extensions"]
+        self.assertEqual(extensions["custom:data"], {"persist": [3, "雪"]})
+        tree = extensions["neotree:pane_session"]
+        self.assertEqual(tree["expanded"], [".", "./aaa", "./aaa/nested"])
+        self.assertEqual(tree["selected"], ["./aaa/nested"])
+        e.send("\x0f")
+        e.sees("3:4")
+        e.send("\t")
+        e.sees("1:4")
+        e.send("~")
+        e.send("u")
+        e.send("\x60a")
+        e.sees("1:2")
+        e.send("\x60A")
+        e.sees("2:2")
+        e.send("gv")
+        e.sees("VISUAL")
+        e.send("\x1b")
+        e.send('"0p')
+        e.wait(lambda: e.screen.count("fn demo() {}") == 2)
+        e.quit()
+        reopened = Editor(self.root, ["--session", "restored"])
+        self.addCleanup(reopened.close)
+        reopened.sees("✓ nested")
+        reopened.sees("visible.txt")
+        reopened.quit()
+
     def test_imported_undo_tree_preserves_redo_and_rejects_bad_offsets(self):
         path = self.root / "history.json"
         doc = json.loads(Path(__file__).with_name("schema2.json").read_text())

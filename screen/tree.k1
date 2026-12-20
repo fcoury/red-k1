@@ -24,7 +24,10 @@ ns for app {
     if key is {
       "<C-e>" or "q" -> self.toggle-tree(),
       "<C-w>" -> { self.pending = "window" },
-      "<Esc>" or "<Tab>" -> { tree.focus = false },
+      "<Esc>" -> { tree.focus = false },
+      "<Tab>" -> {
+        if tree.index < tree.rows.len tree.select(tree.rows.[tree.index].path)
+      },
       "<C-p>" -> { tree.focus = false; self.begin-picker(:files, "") },
       ":" -> { tree.focus = false; self.start-prompt(:command, "") },
       "j" or "<Down>" -> { tree.index = (tree.index + 1).min((tree.rows.len - 1).max(0)) },
@@ -68,9 +71,9 @@ fn draw-tree(a: *app, f: *screen/frame) {
   let tree = a.tree.&
   let width = tree.span(f.cols)
   if width <= 0 return
-  let height = (f.rows - 3).max(0)
+  let height = (f.rows - 4).max(0)
   let name = disk/basename(a.root)
-  for y in 0.until(f.rows - 1) {
+  for y in 0.until(f.rows - 2) {
     f.fill(0, y, width, :active)
     f.put(width - 1, y, "│", 1, :edge, :paper, false)
   }
@@ -85,14 +88,15 @@ fn draw-tree(a: *app, f: *screen/frame) {
     let fg: screen/role = if cursor :bright else if active :accent else if item.dir :blue else :text
     let x = (1 + item.depth * 2).min((width - 8).max(1))
     f.fill(0, y, width - 1, bg)
-    let badge = if item.opened "▾" else if item.dir "▸" else if active "●" else "·"
+    let marked = plugins/matches(tree.selected, item.path)
+    let badge = if marked "✓" else if item.opened "▾" else if item.dir "▸" else if active "●" else "·"
     let _ = f.label(x, y, width - x - 1, badge, if active :accent else :dim, bg, false)
     let _ = f.label(x + 2, y, width - x - 3, item.name, fg, bg, cursor)
   }
   let status = if tree.truncated "Limited listing" else if tree.focus "↵ open   Esc return" else "Ctrl-E  Files"
-  if f.rows >= 3 {
-    f.fill(0, f.rows - 2, width - 1, :panel)
-    let _ = f.label(1, f.rows - 2, width - 2, status, :dim, :panel, false)
+  if f.rows >= 4 {
+    f.fill(0, f.rows - 3, width - 1, :panel)
+    let _ = f.label(1, f.rows - 3, width - 2, status, :dim, :panel, false)
   }
   if tree.focus { f.hide = true }
 }

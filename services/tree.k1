@@ -11,6 +11,7 @@ type state = {
   memory: ?*arena,
   rows: list[row],
   expanded: list[string],
+  selected: list[string],
   truncated: bool
 }
 
@@ -22,14 +23,25 @@ fn before(a: row, b: row): bool {
 ns for state {
   fn destroy(*self) {
     if self.memory is :some a { a.release() }
-    for path in self.expanded { owned/free(path) }
-    self.expanded.inner-buffer().free-in(heap)
+    plugins/free-names(self.expanded)
+    plugins/free-names(self.selected)
     self.* = .0
   }
 
   fn open(*self, path: string): bool {
     for p in self.expanded { if p == path return true }
     false
+  }
+
+  fn select(*self, path: string) {
+    for i in 0.until(self.selected.len) {
+      if self.selected.[i] != path continue
+      owned/free(self.selected.[i])
+      self.selected.[i] = self.selected.[self.selected.len - 1]
+      let _ = self.selected.pop()
+      return
+    }
+    self.selected.append-in(heap, owned/copy(path))
   }
 
   fn toggle(*self, path: string) {

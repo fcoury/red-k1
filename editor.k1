@@ -25,6 +25,7 @@ type item = {
   selected: doc/selections,
   language: lsp/attachment,
   marks: array[?size, 26],
+  special: array[?size, 7],
   syntax: syntax/state,
   data: doc/document,
   file: disk/backing,
@@ -80,6 +81,7 @@ type settings = {
 
 type app = {
   buffers: list[*item],
+  global-marks: array[?place, 26],
   next-id: size,
   panes: list[pane],
   focus: size,
@@ -279,12 +281,25 @@ ns for app {
     }
     for i in 0.until(26) {
       if b.marks.[i] is :some at { b.marks.[i] = :some doc/map-anchor(at, d) }
+      if self.global-marks.[i] is :some mark and mark.id == id {
+        self.global-marks.[i] = :some(mark | .{ byte = doc/map-anchor(mark.byte, d) })
+      }
+    }
+    for i in 0.until(SPECIAL.len()) {
+      if b.special.[i] is :some at {
+        if at != d.at or SPECIAL.[i] == ">" or SPECIAL.[i] == "]" {
+          b.special.[i] = :some doc/map-anchor(at, d)
+        }
+      }
     }
     for i in 0.until(self.panes.len) {
       let p = self.panes.[i].&
       if (not p.used) or p.first != 0 continue
       if self.hx.enabled self.hx.trails.[i].rebase(id, d)
       let jumps = p.view.jumps.&
+      if jumps.previous is :some mark and mark.id == id {
+        jumps.previous = :some(mark | .{ byte = doc/map-anchor(mark.byte, d) })
+      }
       for j in 0.until(jumps.len) {
         if jumps.path.[j].id == id { jumps.path.[j].byte = doc/map-anchor(jumps.path.[j].byte, d) }
       }
@@ -330,7 +345,10 @@ ns for app {
     let d = self.active().data.&
     let changed = d.commit(self.view().cursor)
     if changed { d.nodes.[d.current].after-location.vtop = d.text.row(self.view().top) }
-    if changed self.keep-change()
+    if changed {
+      self.active().special.[0] = :some self.view().cursor
+      self.keep-change()
+    }
     changed
   }
 
