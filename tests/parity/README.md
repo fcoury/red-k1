@@ -29,3 +29,12 @@ python3 tests/parity/editor.py .cache/reference/target/debug/examples/red_k1_ora
 ```
 
 The check requires the original states to match before comparing extended data. It accounts for temporary paths, capture times, distinct generated transaction IDs, unordered marks and omitted fields with their schema defaults. It verifies UUID uniqueness within each snapshot. Differences in content, order of edits, transaction boundaries, labels, saved revisions, marks, registers, jumps and split state fail the command. Each difference in the report identifies the case, key number and field. A match covers these scenarios only.
+
+## Compare command-line startup
+
+```fish
+python3 tools/cli_help.py .cache/reference/target/release/red --k1 bin/red-k1
+python3 tests/parity/launch.py .cache/reference/target/release/red
+```
+
+The first command compares 182 help invocations across 64 topics. The second compares 89 launches, including exit status, both streams, ejected assets and process-editor output. Each launch uses a disposable home and workspace. It parses effective TOML as data, and accounts for the different executable names, versions, paths and shell function names. It does not contact providers or run an updater.

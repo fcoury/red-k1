@@ -1,8 +1,10 @@
 ns completions
 
+let SHELLS: span[string] = ["bash", "zsh", "fish", "powershell", "elvish"]
+
 fn scripts(): span[{ name: string, source: string }] {
   let out: list[{ name: string, source: string }] = []
-  for name in ["bash", "zsh", "fish", "powershell", "elvish"]: span[string] {
+  for name in SHELLS {
     out.append(.{ name, source = catalog/read("completions/$name") })
   }
   out.as-span()
@@ -19,6 +21,14 @@ fn run(args: span[string]): i32 {
       }
     }
   }
-  eprintln("Usage: red-k1 completions <bash|zsh|fish|powershell|elvish>")
-  2
+  let usage = "completions <SHELL>"
+  let issue = if args.is-empty() {
+    cli/syntax("the following required arguments were not provided:\n  <SHELL>", usage)
+  } else if args.[0].starts-with("-") {
+    cli/unexpected(args.[0], usage)
+  } else if args.len() > 1 {
+    cli/syntax("unexpected argument '${args.[1]}' found", usage)
+  } else cli/bad-choice("<SHELL>", args.[0], SHELLS)
+  eprintln(issue.message)
+  issue.code
 }

@@ -1,0 +1,120 @@
+// Red's CLI parser ranks spelling suggestions with Jaro similarity.
+// Configuration keys use a different distance and a schema-aware search.
+ns cli
+
+let FLAGS: span[string] = [
+  "root", "config", "print-config", "runtime-files", "self-check",
+  "check-config", "agent-check", "strict", "resume", "no-typecheck",
+  "detach", "attach", "stop", "core-session", "process-editor-replace",
+  "eject", "eject-force"
+]
+
+fn group-usage(): string {
+  let labels: list[string] = []
+  for name in FLAGS { labels.append(label("--$name")) }
+  labels.append("FILES")
+  "<${string/join(labels.as-span(), "|")}>"
+}
+
+fn similarity(text: string, option: string): f64 {
+  // All options have short ASCII names. Count non-ASCII input once per
+  // scalar so a multibyte typo cannot displace the following characters.
+  if text.is-empty() or option.is-empty() or option.len() > 64 return 0.0
+  let n = std/utf8/count-code-points(text)
+  let radius = (n.max(option.len()) / 2 - 1).max(0)
+  let seen: array[bool, 64] = .0
+  let matched: array[char, 64] = .0
+  let count: size = 0
+  let pos: size = 0
+  for i in 0.until(n) {
+    let scalar = unicode/decode(text, pos)
+    pos = scalar.end
+    if scalar.value > 127 continue
+    let lo = (i - radius).max(0)
+    let hi = option.len().min(i + radius + 1)
+    if lo >= hi continue
+    for j in lo.until(hi) {
+      if seen.[j] or option.[j].as-u8().as[i32] != scalar.value continue
+      seen.[j] = true
+      matched.[count] = option.[j]
+      count = count + 1
+      break
+    }
+  }
+  if count == 0 return 0.0
+  let different: size = 0
+  let at: size = 0
+  for c in option {
+    if not seen.[it-index] continue
+    if matched.[at] != c { different = different + 1 }
+    at = at + 1
+  }
+  let m = count.to-f64()
+  (m / n.to-f64() + m / option.len().to-f64() + (count - different / 2).to-f64() / m) / 3.0
+}
+
+fn suggestions(text: string, options: span[string]): span[string] {
+  let hits: list[{ score: f64, name: string }] = []
+  for name in options {
+    let score = similarity(text, name)
+    if score > 0.7 hits.append(.{ score, name })
+  }
+  hits.sort-by(fn hit. hit.score)
+  let names: list[string] = []
+  for hit in hits { names.append(hit.name) }
+  names.as-span()
+}
+
+fn tip(noun: string, text: string, options: span[string]): string {
+  let hits = suggestions(text, options)
+  if hits.is-empty() return ""
+  if hits.len() == 1 return "\n\n  tip: a similar $noun exists: '${hits.[0]}'"
+  "\n\n  tip: some similar ${noun}s exist: '${string/join(hits, "', '")}'"
+}
+
+fn bad-choice(spec: string, text: string, choices: span[string]): problem {
+  let values = string/join(choices, ", ")
+  let hint = tip("value", text, choices)
+  syntax("invalid value '$text' for '$spec'\n  [possible values: $values]$hint", "")
+}
+
+fn unexpected(flag: string, usage: string): problem {
+  let hint = "  tip: to pass '$flag' as a value, use '-- $flag'"
+  syntax("unexpected argument '$flag' found\n\n$hint", usage)
+}
+
+fn unknown(raw: string): problem {
+  let usage = "[OPTIONS] [FILES]... [COMMAND]"
+  if not raw.starts-with("--") {
+    return unexpected(raw.take(unicode/decode(raw, 1).end), usage)
+  }
+  let flag = raw.split-once("=").before
+  let choices = list/from-span(FLAGS)
+  choices.append-span(["config-override", "help", "version"])
+  let hits = suggestions(flag.drop(2), choices.as-span())
+  if hits.is-empty() return unexpected(flag, usage)
+  let best = hits.[hits.len() - 1]
+  let hint = "  tip: a similar argument exists: '--$best'"
+  let form = if (best == "help" or best == "version") "--$best [FILES]..." else group-usage()
+  syntax("unexpected argument '$flag' found\n\n$hint", form)
+}
+
+fn known(flag: string): bool {
+  if flag == "-" or flag == "--" or flag == "-V" or flag == "-h" return true
+  let name = split(flag).name
+  for key in FLAGS { if name == "--$key" return true }
+  if name is {
+    "--help" or "--version" or "--help-k1" or "--bench" or "--config-file" or
+    "--list-recovery" or "--session" or "--import-red" or "--recover" or "--serve" or
+    "--desktop-test" or "--gui" -> true,
+    _ -> false
+  }
+}
+
+fn(test-runtime) cli-similarity() {
+  assert-equals(similarity("x", "x"), 1.0)
+  assert(similarity("chekc", "check") > 0.9)
+  assert(similarity("chec💡k", "check") > 0.9)
+  assert(similarity("badflag", "attach") < 0.7)
+  assert-equals(suggestions("foo", FLAGS).[0], "root")
+}

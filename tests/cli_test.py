@@ -53,6 +53,20 @@ class UtilityTest(unittest.TestCase):
         self.assertEqual(missing.stdout, "")
         self.assertEqual(missing.stderr, self.cli("plugin", "api", "--help").stdout)
 
+    def test_cli_reports_invalid_flags_choices_and_commands(self):
+        for args, suggestion in [
+            (["--chec-config"], "'--check-config'"),
+            (["plugin", "insall"], "'skill', 'disable', 'install'"),
+            (["keys", "--protocol", "kit"], "'kitty'"),
+            (["completions", "fi"], "'fish'"),
+            (["--badflag"], "'-- --badflag'"),
+        ]:
+            with self.subTest(args=args):
+                result = self.cli(*args, check=False)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn(suggestion, result.stderr)
+
     def test_separator_protects_utility_names_and_help_flags(self):
         for name in ("--help", "help", "plugin", "language", "husk"):
             with self.subTest(name=name):
