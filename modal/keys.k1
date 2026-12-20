@@ -5,10 +5,15 @@ ns for app {
     let w = self.view()
     let t = self.text()
     let row = t.row(w.cursor)
+    // In 2d3w the count on the operator multiplies the count on the motion.
     let count = (self.count.max(1) * self.op-count.max(1)).min(100000)
     let pending = self.pending
     if key == "<Esc>" or key == "<C-c>" { self.normal(); return }
-    if pending == "Space" { self.reset-keys(); self.leader(key); return }
+    if pending == "Space" {
+      self.reset-keys()
+      self.leader(key)
+      return
+    }
     if pending == "window" {
       self.reset-keys()
       self.window-command(key)
@@ -34,7 +39,13 @@ ns for app {
       else if key == "u" or key == "U" or key == "~" or key == "c" {
         let op = if key is { "u" -> "gu", "U" -> "gU", "c" -> "gc", _ -> "g~" }
         if self.visual() self.operate(op, self.selection())
-        else { self.pending = ""; self.op = op; self.op-count = self.count; self.count = 0; return }
+        else {
+          self.pending = ""
+          self.op = op
+          self.op-count = self.count
+          self.count = 0
+          return
+        }
       }
       self.reset-keys()
       return
@@ -53,7 +64,11 @@ ns for app {
       self.macro-key(key, pending == "q", count)
       return
     }
-    if pending == "r" { self.replace-chars(key, count); self.reset-keys(); return }
+    if pending == "r" {
+      self.replace-chars(key, count)
+      self.reset-keys()
+      return
+    }
     if pending == "i" or pending == "a" {
       let around = pending == "a"
       let result = if key == "f" or key == "m" or key == "c" or key == "k" self.structured-object(key, around)
@@ -89,7 +104,10 @@ ns for app {
       },
       "J" -> self.join(count, false),
       "~" -> {
-        let range = if self.visual() self.selection() else between(w.cursor, self.sideways(true, count))
+        let range = if self.visual() self.selection() else between(
+          w.cursor,
+          self.sideways(true, count)
+        )
         self.change-case(if self.visual() "g~" else "~", range)
       },
       "v" -> self.toggle-visual(:visual),
@@ -194,6 +212,7 @@ ns for app {
       if key == "<Esc>" { self.copilot.clear(); return }
       self.copilot.clear()
     }
+    // An active snippet gets first refusal on Tab even when the user remapped it.
     if self.snippet-input(key, false) return
     if self.remap(key) return
     if self.multi-key(key) return
@@ -223,7 +242,10 @@ ns for app {
         }
       },
       :insert -> { if self.hx.enabled or self.multi.id != 0 self.hx-edit("type", text) else self.type-text(text) },
-      :select-query -> { self.prompt-edit(self.prompt-at, self.prompt-at, text); self.hx-query("") },
+      :select-query -> {
+        self.prompt-edit(self.prompt-at, self.prompt-at, text)
+        self.hx-query("")
+      },
       :agent -> {
         if self.assist.stage is :compose { self.prompt-edit(self.prompt-at, self.prompt-at, text) }
       },
@@ -255,7 +277,7 @@ fn(test-runtime) edit-through-production-keys() {
   let a = new()
   defer destroy(a)
   let b = a.install("", "abc", :none)
-  let steps: span[string] = ["i", "A", "👋", "<Enter>", "é", "<Esc>"]
+  let steps: span[string] = #static ["i", "A", "👋", "<Enter>", "é", "<Esc>"]
   for k in steps { a.key(k) }
   assert(b.data.text.matches("A👋\néabc"))
   assert-equals(a.view().cursor, 6)

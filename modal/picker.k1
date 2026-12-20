@@ -1,7 +1,7 @@
 ns editor
 
 type command-info = { name: string, description: string }
-let catalog: span[command-info] = [
+let CATALOG: span[command-info] = [
   .{ name = "Inline", description = "Review a proposed edit   Space i" },
   .{ name = "Agent", description = "Ask a question   Space A" },
   .{ name = "GitDashboard", description = "Working tree   Space G" },
@@ -49,14 +49,26 @@ ns for app {
       :buffers -> {
         for b in self.buffers {
           let mark = if b.data.dirty " [+]" else ""
-          p.add(.0 | .{ title = "${display-name(self.root, b.file.path)}$mark", id = b.data.id,
-                         detail = "${b.data.id}", path = b.file.path })
+          p.add(.0 | .{
+            title  = "${display-name(self.root, b.file.path)}$mark",
+            id     = b.data.id,
+            detail = "${b.data.id}",
+            path   = b.file.path
+          })
         }
       },
       :themes -> {
         let custom = self.palette.name.non-empty()
-        p.add(.0 | .{ title = "Red Dark", path = "red.json", detail = if self.options.light or custom "" else "active" })
-        p.add(.0 | .{ title = "Red Light", path = "red-light.json", detail = if self.options.light and not custom "active" else "" })
+        p.add(.0 | .{
+          title  = "Red Dark",
+          path   = "red.json",
+          detail = if self.options.light or custom "" else "active"
+        })
+        p.add(.0 | .{
+          title  = "Red Light",
+          path   = "red-light.json",
+          detail = if self.options.light and not custom "active" else ""
+        })
         if std/files/list-dir("${config/directory()}/themes") is :ok names {
           for name in names {
             if name.ends-with(".json") and name != "red.json" and name != "red-light.json" {
@@ -66,7 +78,7 @@ ns for app {
         }
       },
       :commands -> {
-        for c in catalog { p.add(.0 | .{ title = c.name, detail = c.description }) }
+        for c in CATALOG { p.add(.0 | .{ title = c.name, detail = c.description }) }
       },
       :recovery -> {
         for name in recovery/list-records(self.state-dir) {
@@ -91,7 +103,10 @@ ns for app {
       self.plugin-choice("selected", action)
       return
     }
-    if kind is :completion or kind is :actions { self.choose-suggestion(entry); return }
+    if kind is :completion or kind is :actions {
+      self.choose-suggestion(entry)
+      return
+    }
     let path = entry.path.copied()
     let title = entry.title.copied()
     p.close()

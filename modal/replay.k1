@@ -4,12 +4,28 @@ type stroke = { value: string, paste: bool }
 type tape = { strokes: list[stroke], bytes: size, truncated: bool }
 type register = { value: string, lines: bool, block: bool }
 type vim = {
-  capture: tape, last: tape, recording: size, recent: size,
-  macros: array[tape, 26], registers: array[register, 40], target: size, append: bool,
-  depth: size, budget: size, repeating: bool, suppress: bool,
-  insert-at: size, insert-count: size, block-origin: size, block-first: size, block-last: size,
-  block-column: size, block-at: size, block-active: bool,
-  find: string, find-dir: string
+  capture: tape,
+  last: tape,
+  recording: size,
+  recent: size,
+  macros: array[tape, 26],
+  registers: array[register, 40],
+  target: size,
+  append: bool,
+  depth: size,
+  budget: size,
+  repeating: bool,
+  suppress: bool,
+  insert-at: size,
+  insert-count: size,
+  block-origin: size,
+  block-first: size,
+  block-last: size,
+  block-column: size,
+  block-at: size,
+  block-active: bool,
+  find: string,
+  find-dir: string
 }
 
 ns for tape {
@@ -36,6 +52,7 @@ ns for tape {
     self.bytes = self.bytes + s.value.len()
   }
 
+  // Replay can change the recording it is reading. Copy both strokes and bytes.
   fn snapshot(*self): span[stroke] {
     let copy: list[stroke] = []
     for s in self.strokes { copy.append(.{ value = s.value.copied(), paste = s.paste }) }
@@ -107,8 +124,13 @@ ns for app {
   fn play(*self, seq: span[stroke], count: size) {
     let v = self.vim.&
     if seq.len() == 0 { self.say("Nothing to replay"); return }
+    // Nested macros share the outer call’s limit so recursion cannot reset it.
     if v.depth == 0 { v.budget = 10000 }
-    if v.depth >= 12 { self.warn("Recursive macro stopped"); v.budget = 0; return }
+    if v.depth >= 12 {
+      self.warn("Recursive macro stopped")
+      v.budget = 0
+      return
+    }
     v.depth = v.depth + 1
     defer { v.depth = v.depth - 1 }
     for 0.until(count) {

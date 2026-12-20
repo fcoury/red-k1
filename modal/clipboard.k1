@@ -3,8 +3,14 @@ ns editor
 ns for app {
   fn copy-text(*self, text: string) {
     if self.vim.depth > 0 return
-    if clipboard/backend(self.config) == "none" { self.warn("Clipboard disabled"); return }
-    if text.len() > 1048576 { self.warn("Clipboard limit is 1 MiB. Text retained in register"); return }
+    if clipboard/backend(self.config) == "none" {
+      self.warn("Clipboard disabled")
+      return
+    }
+    if text.len() > 1048576 {
+      self.warn("Clipboard limit is 1 MiB. Text retained in register")
+      return
+    }
     owned/set(self.clip.copy.&, text)
     self.clip.pending = true
   }
@@ -17,6 +23,7 @@ ns for app {
       return
     }
     let c = self.clip.&
+    // The native clipboard helper can finish after the user has moved on.
     c.target = b.data.id
     c.revision = b.data.revision
     c.cursor = self.view().cursor
@@ -41,9 +48,15 @@ ns for app {
     if c.reading {
       let b = self.active()
       if b.data.id != c.target or b.data.revision != c.revision or self.view().cursor != c.cursor or
-         (not self.mode is :normal) { self.warn("Paste destination changed"); return true }
+         (not self.mode is :normal) {
+           self.warn("Paste destination changed")
+           return true
+         }
       let value = c.proc.incoming.view()
-      if not std/utf8/is-valid(value.span-bytes()) { self.warn("Clipboard is not UTF-8"); return true }
+      if not std/utf8/is-valid(value.span-bytes()) {
+        self.warn("Clipboard is not UTF-8")
+        return true
+      }
       self.paste(value)
     }
     true

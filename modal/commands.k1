@@ -82,11 +82,17 @@ ns for app {
         if arg.non-empty() self.open-path(arg)
         else if self.active().file.path.non-empty() {
           let b = self.active()
-          if b.data.dirty and not force { self.warn("Unsaved changes. Use :e! to reload"); return }
+          if b.data.dirty and not force {
+            self.warn("Unsaved changes. Use :e! to reload")
+            return
+          }
           if disk/read(b.file.path, disk/LIMIT) is {
             :err reason -> self.warn(reason),
             :ok image -> {
-              if not std/utf8/is-valid(image.content.span-bytes()) { self.warn("Invalid UTF-8"); return }
+              if not std/utf8/is-valid(image.content.span-bytes()) {
+                self.warn("Invalid UTF-8")
+                return
+              }
               self.reconcile(b, image.content, :disk)
               b.data.mark-saved(image.content)
               b.file.info = image.info
@@ -145,13 +151,20 @@ ns for app {
       "PluginLoad" or "RpcLoad" -> self.load-plugin(arg, cmd == "RpcLoad", ""),
       "PluginUnload" -> {
         for w in self.workers {
-          if w.name == arg { w.failed = true; w.child.destroy(); self.say("Unloaded $arg") }
+          if w.name == arg {
+            w.failed = true
+            w.child.destroy()
+            self.say("Unloaded $arg")
+          }
         }
       },
       "LspStart" -> self.attach-language(self.active(), true),
       "LspStop" -> { self.stop-languages(); self.say("Language servers stopped") },
       "LspInfo" or "languages" -> {
-        if arg == "reload" { self.stop-languages(); self.attach-language(self.active(), true) }
+        if arg == "reload" {
+          self.stop-languages()
+          self.attach-language(self.active(), true)
+        }
         else if self.active().language.server is :some s {
           let status = if s.failed "stopped" else if s.ready "ready" else "starting"
           self.say("${s.lang}  ·  ${s.command}  ·  $status")
@@ -174,7 +187,7 @@ ns for app {
     }
   }
 
-  fn start-prompt(*self, mode: mode, initial: string) {
+  fn start-prompt(*self, mode, initial: string) {
     self.reset-keys()
     self.mode = mode
     owned/set(self.prompt.&, initial)

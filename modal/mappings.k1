@@ -64,7 +64,10 @@ ns for app {
         if k.non-empty() self.apply-key(k)
         return
       }
-      if item.key == "EnterSearch" { self.apply-key(if (arg == "Backward") "?" else "/"); return }
+      if item.key == "EnterSearch" {
+        self.apply-key(if (arg == "Backward") "?" else "/")
+        return
+      }
       if item.key == "PluginCommand" or item.key == "Command" {
         if self.mode is :insert { self.apply-key("<Esc>") }
         self.command(arg)
@@ -86,6 +89,7 @@ ns for app {
 
   fn remap(*self, key: string): bool {
     let m = self.mapping.&
+    // A mapped action can re-enter key dispatch. Resolve it exactly once.
     if m.running or self.config.get("keys").is-none() return false
     let mode = if self.mode is {
       :normal -> "normal", :insert -> "insert", :visual -> "visual",
@@ -109,7 +113,7 @@ ns for app {
       }
       return nested
     }
-    if bound is :object bindings and bindings.len() > 0 {
+    if bound is :object bindings and bindings.non-empty() {
       let entry = bindings.[0].key
       let action = bindings.len() == 1 and entry.len() >= 2 and entry.[0].is-ascii-upper() and
                    (not entry.starts-with("Ctrl-")) and (not entry.starts-with("Alt-"))

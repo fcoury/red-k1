@@ -2,7 +2,10 @@ ns editor
 
 ns for app {
   fn prepare-agent(*self, inline: bool, initial: string) {
-    if value/yes(value/field(self.config, "disable_ai"), false) { self.warn("AI is disabled"); return }
+    if value/yes(value/field(self.config, "disable_ai"), false) {
+      self.warn("AI is disabled")
+      return
+    }
     let r = self.assist.&
     if r.stage is :waiting or r.stage is :proposal {
       self.mode = :agent
@@ -14,8 +17,14 @@ ns for app {
     let cursor = self.view().cursor
     let row = t.row(cursor)
     let include = inline or self.visual()
-    if self.mode is :block { self.warn("Choose a character or line selection first"); return }
-    if include and agent/sensitive(b.file.path) { self.warn("Sensitive path excluded from assistance"); return }
+    if self.mode is :block {
+      self.warn("Choose a character or line selection first")
+      return
+    }
+    if include and agent/sensitive(b.file.path) {
+      self.warn("Sensitive path excluded from assistance")
+      return
+    }
     let range = between(cursor, cursor)
     if self.visual() { range = self.selection() }
     else if inline {
@@ -26,18 +35,27 @@ ns for app {
     }
     if range.to - range.from > 131072 { self.warn("Select at most 128 KiB"); return }
     let backend = value/str(value/nested(self.config, "agent", "backend"), "codex")
-    if backend != "codex" and backend != "claude" { self.warn("Unsupported agent backend"); return }
+    if backend != "codex" and backend != "claude" {
+      self.warn("Unsupported agent backend")
+      return
+    }
     r.destroy()
     r.* = .0 | .{
-      stage = :compose, inline, id = b.data.id, revision = b.data.revision,
+      stage    = :compose,
+      inline,
+      id       = b.data.id,
+      revision = b.data.revision,
       provider = if (backend == "claude") "claude" else "codex",
-      from = range.from, to = range.to, original = owned/copy(t.slice(range.from, range.to)),
-      path = owned/copy(if include display-name(self.root, b.file.path) else "")
+      from     = range.from,
+      to       = range.to,
+      original = owned/copy(t.slice(range.from, range.to)),
+      path     = owned/copy(if include display-name(self.root, b.file.path) else "")
     }
     self.start-prompt(:agent, initial)
     self.agent-panel()
   }
 
+  // A response can arrive after an edit or a buffer switch. Recheck at approval.
   fn fresh-target(*self): bool {
     let r = self.assist.&
     let b = self.active()
@@ -85,7 +103,11 @@ ns for app {
     }
     self.normal()
     let _ = b.data.commit(self.view().cursor)
-    if not changed { self.say("No change applied"); r.destroy(); return }
+    if not changed {
+      self.say("No change applied")
+      r.destroy()
+      return
+    }
     r.destroy()
     if save {
       if self.save(b, "", false) is :err why self.warn("Applied and still unsaved. $why")
@@ -113,15 +135,25 @@ ns for app {
     if (r.stage is :compose) {
       if key == "<C-s>" {
         if self.vim.depth != 0 { self.warn("Send must be pressed directly"); return }
-        if self.prompt.trim-ascii-space().is-empty() { self.warn("Enter an instruction first"); return }
-        if not self.fresh-target() { self.warn("The target changed. Reopen assistance"); return }
+        if self.prompt.trim-ascii-space().is-empty() {
+          self.warn("Enter an instruction first")
+          return
+        }
+        if not self.fresh-target() {
+          self.warn("The target changed. Reopen assistance")
+          return
+        }
         r.start(value/field(self.config, "agent"), self.root, self.prompt)
         self.agent-panel()
       } else if key == "<Enter>" self.prompt-edit(self.prompt-at, self.prompt-at, " ")
       else if key != "<BS>" or self.prompt.non-empty() self.prompt-key(key)
     } else if r.stage is :proposal and (key == "a" or key == "s" or key == "d") {
       if self.vim.depth != 0 { self.warn("Choose an action directly"); return }
-      if key == "d" { r.destroy(); self.normal(); self.say("Proposal declined") }
+      if key == "d" {
+        r.destroy()
+        self.normal()
+        self.say("Proposal declined")
+      }
       else self.apply-proposal(key == "s")
     } else if key == "j" or key == "k" or key == "<Up>" or key == "<Down>" self.info-key(key)
     else if key == "q" self.normal()
@@ -152,7 +184,15 @@ fn draw-agent(a: *app, f: *screen/frame) {
     let col = unicode/column(a.prompt, a.prompt-at, 1)
     let left = unicode/at-column(a.prompt, (col + 5 - f.cols).max(0), 1)
     let text = if a.prompt.is-empty() "Type your instruction" else a.prompt.drop(left)
-    let _ = f.label(3, y - 1, f.cols - 4, text, if a.prompt.is-empty() :dim else :bright, :active, false)
+    let _ = f.label(
+      3,
+      y - 1,
+      f.cols - 4,
+      text,
+      if a.prompt.is-empty() :dim else :bright,
+      :active,
+      false
+    )
     f.cursor-x = (3 + col - unicode/column(a.prompt, left, 1)).min(f.cols - 1)
     f.cursor-y = y - 1
     f.hide = false

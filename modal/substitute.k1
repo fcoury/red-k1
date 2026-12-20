@@ -2,8 +2,13 @@ ns editor
 
 type substitution = { from: size, to: size, text: string, accepted: bool }
 type confirmation = {
-  edits: list[substitution], buffer-id: size, revision: size, cursor: size, index: size,
-  first-visual: size, last-visual: size
+  edits: list[substitution],
+  buffer-id: size,
+  revision: size,
+  cursor: size,
+  index: size,
+  first-visual: size,
+  last-visual: size
 }
 
 fn clear-confirm(c: *confirmation) {
@@ -54,14 +59,20 @@ ns for app {
       start = self.address(sides.before)
       end = self.address(sides.after ? sides.before)
     }
-    if start < 0 or end < start or end >= t.rows() { self.warn("Invalid substitution range"); return true }
+    if start < 0 or end < start or end >= t.rows() {
+      self.warn("Invalid substitution range")
+      return true
+    }
     let i: size = 2
     let term = read-part(rest, delim, i.&)
     if term.is-empty() { term = self.pattern }
     let template = read-part(rest, delim, i.&)
     let flags = rest.drop(i)
     for c in flags {
-      if not "giceIn".contains(c) { self.warn("Unknown substitution flag"); return true }
+      if not "giceIn".contains(c) {
+        self.warn("Unknown substitution flag")
+        return true
+      }
     }
     let insensitive = flags.contains('i') or ((not flags.contains('I')) and self.options.ignorecase and
                        ((not self.options.smartcase) or not has-uppercase(term)))
@@ -85,21 +96,37 @@ ns for app {
       let pos: size = 0
       while pos <= text.len() {
         require m.find(text, pos) is :some h else { break }
-        if c.edits.len >= 100000 { clear-confirm(c); self.warn("Too many replacements"); return true }
+        if c.edits.len >= 100000 {
+          clear-confirm(c)
+          self.warn("Too many replacements")
+          return true
+        }
         require m.expand(text, template, t.newline(row)) is :some result else {
           clear-confirm(c)
           self.warn("Expanded replacement exceeds the document limit")
           return true
         }
         projected = projected + (result.len() - h.to + h.from).max(0)
-        if projected > disk/LIMIT { clear-confirm(c); self.warn("Substitution exceeds size limit"); return true }
-        c.edits.append-in(heap, .{ from = origin + h.from, to = origin + h.to,
-                                   text = owned/copy(result), accepted = not confirm })
+        if projected > disk/LIMIT {
+          clear-confirm(c)
+          self.warn("Substitution exceeds size limit")
+          return true
+        }
+        c.edits.append-in(heap, .{
+          from     = origin + h.from,
+          to       = origin + h.to,
+          text     = owned/copy(result),
+          accepted = not confirm
+        })
         if not flags.contains('g') break
         pos = pattern/advance(text, h)
       }
       mem/current-arena().pop-to-mark(mark)
-      if m.error != 0 { clear-confirm(c); self.warn(pattern/message(m.error)); return true }
+      if m.error != 0 {
+        clear-confirm(c)
+        self.warn(pattern/message(m.error))
+        return true
+      }
     }
     if flags.contains('n') {
       self.say("${c.edits.len} matches")

@@ -23,7 +23,10 @@ fn hx-motion(t: *doc/text, r: directed, key: string, n: size, select: bool, tabs
       let base = t.row(r.lo())
       let top = t.row((r.hi() - 1).max(r.lo()))
       let extra = if key == "x" and (r.hi() == t.after(top) and r.lo() == t.start(base)) n else n - 1
-      let range: directed = .{ anchor = t.start(base), head = t.after((top + extra).min(t.starts.len - 1)) }
+      let range: directed = .{
+        anchor = t.start(base),
+        head   = t.after((top + extra).min(t.starts.len - 1))
+      }
       return if r.reversed() range.flip() else range
     },
     "w" or "W" or "b" or "B" or "e" or "E" -> {
@@ -66,14 +69,24 @@ ns for app {
 
   fn hx-insert-key(*self, key: string) {
     if key is {
-      "<Esc>" or "<C-c>" -> { self.mode = :normal; self.hx-commit(); self.reset-keys() },
+      "<Esc>" or "<C-c>" -> {
+        self.mode = :normal
+        self.hx-commit()
+        self.reset-keys()
+      },
       "<BS>" or "<C-h>" -> self.hx-edit("bs", ""),
       "<Delete>" -> self.hx-edit("del", ""),
       "<C-w>" -> self.hx-edit("word-bs", ""),
       "<C-u>" -> self.hx-edit("line-bs", ""),
       "<C-Space>" -> self.request-language(:completion, ""),
-      "<Tab>" -> self.hx-edit("type", if self.indent-options().expandtab spaces(self.indent-options().shiftwidth) else "\t"),
-      "<Enter>" or "<C-j>" -> self.hx-edit("type", self.text().newline(self.text().row(self.view().cursor))),
+      "<Tab>" -> self.hx-edit(
+        "type",
+        if self.indent-options().expandtab spaces(self.indent-options().shiftwidth) else "\t"
+      ),
+      "<Enter>" or "<C-j>" -> self.hx-edit(
+        "type",
+        self.text().newline(self.text().row(self.view().cursor))
+      ),
       "<Left>" or "<Right>" or "<Up>" or "<Down>" or "<Home>" or "<End>" -> {
         self.hx-commit()
         self.hx-move(key, 1)
@@ -101,7 +114,10 @@ ns for app {
       return true
     }
     if self.pending == "hx-object" {
-      if key == "i" or key == "a" { self.pending = if (key == "i") "hx-inner" else "hx-around"; return true }
+      if key == "i" or key == "a" {
+        self.pending = if (key == "i") "hx-inner" else "hx-around"
+        return true
+      }
       self.reset-keys()
       if key == "m" and matching(t, self.view().cursor) is :some p {
         s.set([point(t, p)], 0)
@@ -164,7 +180,14 @@ ns for app {
         let select = s.active()
         let below = key == "C"
         let out: list[directed] = []
-        let next = hx-motion(t, select, if below "j" else "k", count, false, self.indent-options().tabstop)
+        let next = hx-motion(
+          t,
+          select,
+          if below "j" else "k",
+          count,
+          false,
+          self.indent-options().tabstop
+        )
         let idx: size = 0
         for i in 0.until(s.ranges.len) {
           if i == s.primary and not below { idx = out.len; out.append(next) }

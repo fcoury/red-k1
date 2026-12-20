@@ -1,7 +1,12 @@
 ns editor
 
 type indentation = {
-  tabstop: size, shiftwidth: size, soft: size, expandtab: bool, autoindent: bool, smarttab: bool
+  tabstop: size,
+  shiftwidth: size,
+  soft: size,
+  expandtab: bool,
+  autoindent: bool,
+  smarttab: bool
 }
 
 fn indentation-for(cfg: std/json/json, s: settings, lang: string): indentation {
@@ -9,12 +14,17 @@ fn indentation-for(cfg: std/json/json, s: settings, lang: string): indentation {
   let fallback = value/number(value/field(local, "indent_width"), s.shiftwidth)
   let tab = value/number(value/field(local, "tabstop"), s.tabstop).max(1).min(32)
   let shift = value/number(value/field(local, "shiftwidth"), fallback)
+  let smart = value/yes(value/field(cfg, "smarttab"), false)
   .{
-    tabstop = tab, shiftwidth = if shift == 0 tab else shift.max(1).min(32),
-    soft = value/number(value/field(local, "softtabstop"), value/number(value/field(cfg, "softtabstop"), -1)).max(-1).min(32),
-    expandtab = value/yes(value/field(local, "expandtab"), s.expandtab),
+    tabstop    = tab,
+    shiftwidth = if shift == 0 tab else shift.max(1).min(32),
+    soft       = value/number(
+      value/field(local, "softtabstop"),
+      value/number(value/field(cfg, "softtabstop"), -1)
+    ).max(-1).min(32),
+    expandtab  = value/yes(value/field(local, "expandtab"), s.expandtab),
     autoindent = value/yes(value/field(local, "autoindent"), s.autoindent),
-    smarttab = value/yes(value/field(local, "smarttab"), value/yes(value/field(cfg, "smarttab"), false))
+    smarttab   = value/yes(value/field(local, "smarttab"), smart)
   }
 }
 

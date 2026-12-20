@@ -49,7 +49,9 @@ ns for app {
       if number is :some dest {
         if v.is-empty() { self.say("$key=${dest.*}"); continue }
         let n = terminal/number(v, -1)
-        if n < 0 or (dest.as[ptr] == indent.tabstop.&.as[ptr] and n == 0) or n > (if dest.as[ptr] == s.scrolloff.&.as[ptr] 512 else 32) {
+        let tabstop = dest.as[ptr] == indent.tabstop.&.as[ptr]
+        let limit = if dest.as[ptr] == s.scrolloff.&.as[ptr] 512 else 32
+        if n < 0 or (tabstop and n == 0) or n > limit {
           self.warn("Invalid $key value")
           return
         }
@@ -60,7 +62,10 @@ ns for app {
 
   fn delete-buffer(*self, force: bool) {
     let b = self.active()
-    if b.data.dirty and not force { self.warn("Unsaved changes. Use :bd! to discard"); return }
+    if b.data.dirty and not force {
+      self.warn("Unsaved changes. Use :bd! to discard")
+      return
+    }
     let id = b.data.id
     let next = self.lookup(self.view().alternate)
     if next is :none {
@@ -72,8 +77,12 @@ ns for app {
     for p in self.windows() {
       let w = self.panes.[p].view.&
       if w.buffer-id == id {
-        w.* = window.0 | .{ buffer-id = target.data.id, cursor = target.cursor.min(target.data.text.len()),
-                             preferred = -1, area = w.area }
+        w.* = window.0 | .{
+          buffer-id = target.data.id,
+          cursor    = target.cursor.min(target.data.text.len()),
+          preferred = -1,
+          area      = w.area
+        }
       }
       if w.alternate == id { w.alternate = 0 }
     }
