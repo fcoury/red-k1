@@ -258,3 +258,28 @@ int rk_package_mode(const char *path, int mode) {
     rk_close(fd);
     return ok ? 0 : -EPERM;
 }
+
+/* ReplaceFile preserves the existing file's access control information.
+ * Closing the probe handle first also permits non-sharing filesystem drivers. */
+int rk_publish_config(const char *name, const char *source, const struct rk_stamp *prior) {
+    if (prior) {
+        int fd = rk_open(name, 1);
+        if (fd < 0) return fd;
+        rk_close(fd);
+        struct rk_stamp current;
+        int rc = rk_lstat(name, &current);
+        if (rc) return rc;
+        if (memcmp(prior, &current, sizeof current)) return -EAGAIN;
+    }
+    wchar_t *path = rk_path(name);
+    wchar_t *staged = rk_path(source);
+    int rc = -EINVAL;
+    if (path && staged) {
+        BOOL ok = prior ? ReplaceFileW(path, staged, NULL, 0, NULL, NULL)
+                        : MoveFileExW(staged, path, MOVEFILE_WRITE_THROUGH);
+        rc = ok ? 0 : rk_win_error(GetLastError());
+    }
+    free(path);
+    free(staged);
+    return rc;
+}

@@ -1,0 +1,176 @@
+// The TOML reader validates the document. This scanner only finds byte
+// ranges for source edits, keeping comments and unrelated formatting intact.
+ns config
+
+fn after-line(source: string, from: size): size {
+  if source.drop(from).index-of-string("\n") is :some n from + n + 1 else source.len()
+}
+
+fn after-quoted(source: string, first: size): size {
+  let q = source.[first]
+  let triple = first + 2 < source.len() and source.[first + 1] == q and source.[first + 2] == q
+  let i = first + (if triple 3 else 1)
+  while i < source.len() {
+    if q == '"' and source.[i] == '\\' { i = (i + 2).min(source.len()); continue }
+    if source.[i] != q { i = i + 1; continue }
+    i = i + 1
+    if not triple return i
+    if i + 1 < source.len() and source.[i] == q and source.[i + 1] == q {
+      i = i + 2
+      while i < source.len() and source.[i] == q { i = i + 1 }
+      return i
+    }
+  }
+  source.len()
+}
+
+fn end-of-value(source: string, start: size): size {
+  let depth: size = 0
+  let i = start
+  while i < source.len() {
+    let c = source.[i]
+    if c == '"' or c == '\'' { i = after-quoted(source, i); continue }
+    if c == '#' {
+      if depth == 0 break
+      i = after-line(source, i)
+      continue
+    }
+    if c == '[' or c == '{' { depth = depth + 1 }
+    else if c == ']' or c == '}' {
+      if depth == 0 break
+      depth = depth - 1
+    } else if depth == 0 and (c == '\n' or c == ',') break
+    i = i + 1
+  }
+  while i > start and source.[i - 1].is-ascii-space() { i = i - 1 }
+  i
+}
+
+fn setting-parts(input: string): span[string] {
+  let parts: list[string] = []
+  let rest = input
+  loop {
+    let end = separator(rest, '.') ? rest.len()
+    parts.append(source-key(rest.take(end).trim-ascii-space()))
+    if end == rest.len() break
+    rest = rest.drop(end + 1)
+  }
+  parts.as-span()
+}
+
+fn prefix-of(parent: span[string], full: span[string]): bool {
+  if parent.len() > full.len() return false
+  for name in parent { if name != full.[it-index] return false }
+  true
+}
+
+fn inline-assignment(text: string, key: span[string], value: string): result[string, string] {
+  if key.is-empty() return :ok value
+  if not (text.starts-with("{") and text.ends-with("}")) {
+    return :err "The parent of ${string/join(key, ".")} must be a table"
+  }
+  let i: size = 1
+  let last = i
+  while i < text.len() {
+    i = i + leading(text.drop(i))
+    if i == text.len() or text.[i] == '}' break
+    require separator(text.drop(i), '=') is :some n else { return :err "Invalid inline table" }
+    let names = setting-parts(text.slice(i, i + n))
+    let from = i + n + 1 + leading(text.drop(i + n + 1))
+    let to = end-of-value(text, from)
+    if prefix-of(names, key) {
+      let fresh = inline-assignment(text.slice(from, to), key.drop(names.len()), value).try
+      return :ok "${text.take(from)}$fresh${text.drop(to)}"
+    }
+    last = to
+    i = to + leading(text.drop(to))
+    if i == text.len() or text.[i] != ',' break
+    i = i + 1
+  }
+  let join = if last == 1 { " " } else ", "
+  :ok "${text.take(last)}$join${string/join(key, ".")} = $value${text.drop(last)}"
+}
+
+fn put-line(text: string, offset: size, line: string, newline: string): string {
+  let before = text.take(offset)
+  let sep = if before.is-empty() or before.ends-with("\n") { "" } else newline
+  "${before}$sep$line$newline${text.drop(offset)}"
+}
+
+fn patch-value(source: string, key: span[string], replacement: string, newline: string): result[string, string] {
+  let group = key.take(key.len() - 1)
+  let field = key.[key.len() - 1]
+  let section: span[string] = []
+  let anchor: size = -1
+  let dotted: size = -1
+  let parent: size = 0
+  let first-header = source.len()
+  let i: size = 0
+  while i < source.len() {
+    let end = after-line(source, i)
+    let raw = source.slice(i, end)
+    let line = raw.trim-ascii-space()
+    if line.is-empty() or line.starts-with("#") { i = end; continue }
+    if line.starts-with("[") {
+      first-header = first-header.min(i)
+      let open: size = if line.starts-with("[[") 2 else 1
+      let rest = line.drop(open)
+      require separator(rest, ']') is :some close else { return :err "Invalid TOML table" }
+      section = setting-parts(rest.take(close))
+      if section.len() == group.len() and prefix-of(section, group) { anchor = end }
+      i = end
+      continue
+    }
+    require separator(line, '=') is :some eq else { return :err "Invalid settings key" }
+    let names = list/from-span(section)
+    names.append-span(setting-parts(line.take(eq)))
+    let from = i + leading(raw) + eq + 1
+    from = from + leading(source.drop(from))
+    let to = end-of-value(source, from)
+    if prefix-of(names.as-span(), key) {
+      let remaining = key.drop(names.len)
+      let value = inline-assignment(source.slice(from, to), remaining, replacement).try
+      return :ok "${source.take(from)}$value${source.drop(to)}"
+    }
+    i = after-line(source, to)
+    if section.len() == group.len() and prefix-of(section, group) { anchor = i }
+    else if names.len > section.len() + 1 and section.len() < group.len() and
+            prefix-of(names.as-span().take(section.len() + 1), group) {
+      // Dotted-key parents cannot be opened later as explicit TOML tables.
+      dotted = i
+      parent = section.len()
+    }
+  }
+  if group.is-empty() { anchor = first-header }
+  if anchor >= 0 return :ok put-line(source, anchor, "$field = $replacement", newline)
+  if dotted >= 0 {
+    let name = string/join(key.drop(parent), ".")
+    return :ok put-line(source, dotted, "$name = $replacement", newline)
+  }
+  let pad = if source.is-empty() or source.ends-with(newline.concat(newline)) { "" } else newline
+  :ok put-line(source, source.len(), "$pad[${string/join(group, ".")}]$newline$field = $replacement", newline)
+}
+
+fn(test-runtime) edit-user-toml() {
+  let source = "# editor\r\ntheme  = 'red.json' # unchanged comment\r\n[appearance] # mode\r\nmode = 'fixed'\r\n"
+  let patched = patch-source(source, [
+    .{ path = ["theme"], value = :str "red-light.json" },
+    .{ path = ["appearance", "mode"], value = :str "terminal" },
+    .{ path = ["appearance", "dark_theme"], value = :str "red.json" }
+  ]).!
+  assert-equals(patched, "# editor\r\ntheme  = \"red-light.json\" # unchanged comment\r\n[appearance] # mode\r\nmode = \"terminal\"\r\ndark_theme = \"red.json\"\r\n")
+  let triple = "text=\"\"\"\ntheme = '# untouchable'\n[appearance]\n\"\"\"\n"
+  let inline-table = "appearance = { mode = 'fixed', light_theme = 'a#b' } # retained\n"
+  let other = patch-source(triple.concat(inline-table), [
+    .{ path = ["appearance", "mode"], value = :str "terminal" },
+    .{ path = ["appearance", "dark_theme"], value = :str "dark" }
+  ]).!
+  assert(other.starts-with(triple))
+  assert(other.contains-string("{ mode = \"terminal\", light_theme = 'a#b', dark_theme = \"dark\" } # retained"))
+  let dotted = patch-source("copilot.command = 'c'\n", [
+    .{ path = ["copilot", "enabled"], value = :bool true }
+  ]).!
+  assert-equals(dotted, "copilot.command = 'c'\ncopilot.enabled = true\n")
+  assert(patch-source("bad = [", []) is :err _)
+  assert(patch-source("appearance = 7", [.{ path = ["appearance", "mode"], value = :str "fixed" }]) is :err _)
+}

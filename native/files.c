@@ -135,3 +135,26 @@ int rk_package_mode(const char *path, int mode) {
     close(fd);
     return rc;
 }
+
+/* The lock belongs to the resolved config target, not its current inode.
+ * Keep a fresh file exclusive and preserve permissions on replacements. */
+int rk_publish_config(const char *path, const char *staged, const struct rk_stamp *prior) {
+    if (!prior) return link(staged, path) == 0 ? 0 : -errno;
+    int fd = open(path, O_WRONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    struct stat old;
+    int rc = fstat(fd, &old) == 0 ? 0 : -errno;
+    close(fd);
+    if (rc) return rc;
+    if (!S_ISREG(old.st_mode)) return -EINVAL;
+    fd = open(staged, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    rc = fchmod(fd, old.st_mode & 0777) == 0 ? 0 : -errno;
+    close(fd);
+    if (rc) return rc;
+    struct rk_stamp current;
+    rc = rk_lstat(path, &current);
+    if (rc) return rc;
+    if (memcmp(prior, &current, sizeof current)) return -EAGAIN;
+    return rename(staged, path) == 0 ? 0 : -errno;
+}

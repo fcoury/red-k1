@@ -1,0 +1,132 @@
+// One lock covers the read, TOML transformation and atomic publish. A
+// symlink continues to name its original target, including after a save.
+ns config
+use std/json/json
+
+ns(lib("rk")) native {
+  fn(extern("rk_publish_config")) publish(path: *u8, stage: *u8, prior: ptr): i32
+}
+
+type revision = { file: string, target: string, present: bool, image: disk/image, lock: i32 }
+
+ns for revision {
+  fn acquire(file: string): result[revision, string] {
+    if file.is-empty() or file.contains-string("\0") return :err "Missing config path"
+    let parent = std/files/dir-of(file)
+    if parent.non-empty() and disk/os/kind(parent.to-c()) == -2 {
+      let _ = assets/ensure-dir(parent).try
+    }
+    let target = disk/canonical(file).try
+    let dir = std/files/dir-of(target)
+    let name = disk/basename(target)
+    let lock = session/os/lock("$dir/.$name.red-lock".to-c())
+    if lock < 0 return :err "$file is being updated, try again"
+    let keep = false
+    defer { if not keep { let _ = disk/os/close(lock) } }
+    let kind = disk/os/kind(target.to-c())
+    if kind != 0 and kind != -2 return :err "Expected a regular config file"
+    let present = kind == 0
+    let image = if present { disk/read(target, 1024 * 1024).try } else disk/image.0
+    if not std/utf8/is-valid(image.content.span-bytes()) return :err "Config must be valid UTF-8"
+    let _ = parse(image.content).try
+    keep = true
+    :ok .{ file, target, present, image, lock }
+  }
+
+  fn release(self) { let _ = disk/os/close(self.lock) }
+
+  fn commit(*self, text: string): result[empty, string] {
+    if self.image.content == text return :ok
+    let _ = parse(text).try
+    let dir = disk/temporary-directory-in(std/files/dir-of(self.target), ".red-save").try
+    defer { let _ = std/files/remove-dir(dir) }
+    let staged = "$dir/config.toml"
+    if disk/os/checkpoint(staged.to-c(), text.data-ptr(), text.len()) < 0 {
+      return :err "Could not stage config changes"
+    }
+    defer { let _ = std/files/remove(staged) }
+    let changed = "${self.file} changed during the update, try again"
+    if disk/canonical(self.file).try != self.target return :err changed
+    let stamp = ptr/null
+    if self.present {
+      let latest = disk/read(self.target, 1024 * 1024).try
+      if (not disk/unchanged(latest.info, self.image.info)) or latest.content != self.image.content {
+        return :err changed
+      }
+      stamp = self.image.info.&.as[ptr]
+    }
+    let rc = native/publish(self.target.to-c(), staged.to-c(), stamp)
+    if rc < 0 return :err "Cannot save config: ${disk/message(rc)}"
+    :ok
+  }
+}
+
+type assignment = { path: span[string], value: json }
+
+// Refuse to publish a textual transformation unless parsing the result
+// reproduces the entire original TOML tree with only the requested changes.
+fn same-values(left: json, right: json): bool {
+  if left is :object fields {
+    require right is :object other and fields.len() == other.len() else { return false }
+    for pair in fields {
+      require right.get(pair.key) is :some item else { return false }
+      if not same-values(pair.value, item) return false
+    }
+    return true
+  }
+  if left is :array items {
+    require right is :array others and items.len() == others.len() else { return false }
+    for item in items { if not same-values(item, others.[it-index]) return false }
+    return true
+  }
+  std/json/to-string(left) == std/json/to-string(right)
+}
+
+fn patch-source(source: string, changes: span[assignment]): result[string, string] {
+  let final = source
+  let expected = parse(source).try
+  let newline = if source.contains-string("\r\n") "\r\n" else "\n"
+  for change in changes {
+    let key = change.path
+    if key.is-empty() return :err "Missing settings key"
+    let out = string-builder/new()
+    toml-value(change.value, out.&)
+    final = patch-value(final, key, out.build(), newline).try
+    expected = replace(expected, key, :some change.value)
+  }
+  if not same-values(expected, parse(final).try) {
+    return :err "Could not preserve the existing configuration"
+  }
+  :ok final
+}
+
+fn persist(file: string, changes: span[assignment]): result[empty, string] {
+  let original = revision/acquire(file).try
+  defer original.release()
+  original.commit(patch-source(original.image.content, changes).try)
+}
+
+#if k1/test fn(test-runtime) preserve-concurrent-config-edits() {
+  let dir = disk/temporary-directory("red-settings").!
+  defer { let _ = packages/clear(dir, 0) }
+  let file = "$dir/config.toml"
+  let previous = "wrap = true\n"
+  let edit = "wrap = false\n"
+  {
+    let tx = revision/acquire(file).!
+    defer tx.release()
+    assert(revision/acquire(file) is :err _)
+    let _ = disk/write(file, .0, "", previous, false).!
+    assert(tx.commit(edit) is :err _)
+    assert-equals(disk/read(file, 4096).!.content, previous)
+  }
+  {
+    let tx = revision/acquire(file).!
+    defer tx.release()
+    assert-equals(disk/os/checkpoint(file.to-c(), edit.data-ptr(), edit.len()), 0)
+    assert(tx.commit("wrap = true\nscrolloff = 9\n") is :err _)
+    assert-equals(disk/read(file, 4096).!.content, edit)
+  }
+  let _ = persist(file, [.{ path = ["scrolloff"], value = :int 12 }]).!
+  assert-equals(disk/read(file, 4096).!.content, "wrap = false\nscrolloff = 12\n")
+}
