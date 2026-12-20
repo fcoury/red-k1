@@ -28,6 +28,7 @@ desktop:
 .PHONY: verify sanitize bench
 verify: build
 	bin/red-k1 --self-check
+	@if [ "$$(uname -s)" = Linux ]; then (ulimit -v 131072 && bin/red-k1 --self-check); fi
 	python3 tests/key_protocol.py
 	./tools/k1 test .
 	./tools/k1 test . --optimize

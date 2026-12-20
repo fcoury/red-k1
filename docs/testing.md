@@ -1,6 +1,6 @@
 # Testing red-k1
 
-Run `make verify` to build the optimized terminal binary and run both K1 test configurations, the Red replay corpus and Python process tests. `make sanitize` also exercises K1's sanitizer mode. A real model, account or clipboard is unnecessary for the test suite.
+Run `make verify` to build the optimized terminal binary and run both K1 test configurations, the Red replay corpus and Python process tests. `make sanitize` also exercises K1's sanitizer mode. Linux also runs the offline install check with a 128 MiB address space limit. A real model, account or clipboard is unnecessary for the test suite.
 
 ## What each check establishes
 

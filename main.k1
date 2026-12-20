@@ -14,6 +14,11 @@ fn usage() {
 fn(extern) chdir(path: *u8): i32
 
 fn main(argc: u32, argv: ptr): i32 {
+  // K1's default scratch arena reserves 1 GiB on first use. Install a
+  // growable arena before even parsing argv for small and headless hosts.
+  let startup = arena/init(256 * arena/kb)
+  mem/set-tmp-arena(startup)
+  defer startup.release()
   let args = std/sys/parse-main-args(argc, argv)
   if args.len() > 1 and args.[1] == "keys" return terminal/keys(args)
   if args.len() == 3 and args.[1] == "--grep-worker" return grep/run(args.[2])
