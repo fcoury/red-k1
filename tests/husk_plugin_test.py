@@ -114,3 +114,30 @@ class HuskPluginTest(unittest.TestCase):
         editor.sees("Hello through a module")
         self.assertFalse((self.root / "Husk.lock").exists())
         editor.quit()
+
+    def test_no_typecheck_preserves_host_validation(self):
+        self.script.write_text(
+            '#[red::command(name="PrintLoose")]\n'
+            'fn show(){ let x: i32 = "unchecked value"; red::execute("Print", x); }'
+        )
+        strict = self.start()
+        strict.send(":PluginLoad sample.hk\r")
+        strict.sees("Stopped sample")
+        strict.quit()
+        editor = Editor(self.root, ["--no-typecheck", "test.txt"])
+        self.addCleanup(editor.close)
+        editor.sees("NORMAL")
+        editor.send(":PluginLoad sample.hk\r")
+        editor.sees("Loaded sample")
+        editor.send(":PrintLoose\r")
+        editor.sees("unchecked value")
+        self.script.write_text(
+            '#[red::command(title="missing name")] fn invalid() {}\n'
+            'pub fn activate(){red::execute("Print", "invalid activation");}'
+        )
+        editor.send(":PluginLoad sample.hk\r")
+        editor.sees("Stopped sample")
+        self.assertNotIn("invalid activation", editor.screen)
+        editor.send(":PrintLoose\r")
+        editor.sees("unchecked value")
+        editor.quit()

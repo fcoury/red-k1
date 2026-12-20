@@ -22,9 +22,9 @@ fn result-text(p: ptr): string {
   string/wrap-raw(data, length)
 }
 
-fn start(p: ptr, name: string): result[json, string] {
+fn start(p: ptr, name: string, unchecked: bool): result[json, string] {
   let path = if name.starts-with("builtin:") "@${name.drop(8)}" else name
-  let pkg = husk/plugin(p, path).try
+  let pkg = husk/plugin(p, path, unchecked).try
   // Test declarations are evaluated by the offline author tools only.
   pkg.tests.clear()
   let report = prepare(p, pkg.encode()).try
@@ -57,11 +57,11 @@ fn dispatch(p: ptr, report: json, line: string): bool {
   std/fd/write-all(.{ raw = 1 }, payload.concat("\n").span-bytes()).is-ok()
 }
 
-fn run(name: string): i32 {
+fn run(name: string, unchecked: bool): i32 {
   let p = vm/create()
   if p == ptr/null return 1
   defer vm/close(p)
-  let report = if start(p, name) is {
+  let report = if start(p, name, unchecked) is {
     :ok data -> data,
     :err reason -> { eprintln(reason); return 1 }
   }

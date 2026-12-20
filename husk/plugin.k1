@@ -62,8 +62,8 @@ fn annotation(sym: symbol, attr: *node): result[json, string] {
   :ok info
 }
 
-fn install(vm: ptr, file: string, id: string, declared: span[json]): result[lua/package, string] {
-  let p = program.0 | .{ plugin = true }
+fn install(vm: ptr, file: string, id: string, declared: span[json], unchecked: bool): result[lua/package, string] {
+  let p = program.0 | .{ plugin = true, unchecked }
   if file.ends-with("/Husk.toml") {
     let pkg = manifest(file).try
     if pkg.extensions is :object fields and fields.non-empty() return :err "Package requires extension bundles"
@@ -90,7 +90,7 @@ fn install(vm: ptr, file: string, id: string, declared: span[json]): result[lua/
   })
 }
 
-fn plugin(vm: ptr, path: string): result[lua/package, string] {
+fn plugin(vm: ptr, path: string, unchecked: bool): result[lua/package, string] {
   if path.starts-with("@") return lua/package-at(path)
   let dir = if disk/os/kind(path.to-c()) == 1 path else std/files/dir-of(path)
   let metadata = "$dir/red-plugin.toml"
@@ -117,5 +117,5 @@ fn plugin(vm: ptr, path: string): result[lua/package, string] {
     file = "$dir/Husk.toml"
   } else if not script(path) { return lua/package-at(path) }
   if not plugins/permitted(id) return :err "Invalid plugin name"
-  install(vm, file, id, declared)
+  install(vm, file, id, declared, unchecked)
 }

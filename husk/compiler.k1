@@ -77,6 +77,12 @@ fn method-type(name: string, ty: string, target: string): string {
 }
 
 ns for compiler {
+  // The development flag relaxes only static compatibility. The parser,
+  // host declarations, capability table and worker limits are unchanged.
+  fn accepts(*self, expected: string, actual: string): bool {
+    self.program.unchecked or compatible(expected, actual)
+  }
+
   fn error(*self, n: *node, message: string): string {
     "HUSK-T0001 at ${location(self.current.file.path, n.site)}: $message"
   }
@@ -164,7 +170,7 @@ ns for compiler {
     for arg in nodes {
       let ty = if it-index < expected.len() expected.[it-index].hint else ""
       let arg-val = self.lower(arg, ty).try
-      if not compatible(ty, arg-val.ty) {
+      if not self.accepts(ty, arg-val.ty) {
         return :err self.error(arg, "mismatched argument type: expected $ty, found ${arg-val.ty}")
       }
       parts.append(arg-val.code)
@@ -201,7 +207,7 @@ ns for compiler {
       if name == "std::println" or name == "std::print" {
         if rest.len() != 1 return :err self.error(n, "$name expects one argument")
         let arg = self.lower(rest.[0], "String").try
-        if not compatible("String", arg.ty) {
+        if not self.accepts("String", arg.ty) {
           return :err self.error(rest.[0], "mismatched argument type: expected String, found ${arg.ty}")
         }
         let newline = if (name == "std::println") "true" else "false"
@@ -246,14 +252,14 @@ ns for compiler {
         if (fn-def.op is :function) {
           let target = self.identifier(callee).try
           let count = fn-def.args.len - 1
-          if rest.len() != count return :err self.error(n, "function expects $count argument(s), got ${rest.len()}")
+          if rest.len() != count and not self.program.unchecked return :err self.error(n, "function expects $count argument(s), got ${rest.len()}")
           let args = self.args(rest, fn-def.args.as-span().take(count)).try
           return :ok val("${target.code}($args)", fn-def.hint)
         }
       }
     }
     let target = self.lower(callee, "").try
-    if concrete(target.ty) return :err self.error(callee, "cannot call non-function type ${target.ty}")
+    if concrete(target.ty) and not self.program.unchecked return :err self.error(callee, "cannot call non-function type ${target.ty}")
     let args = self.args(rest, []).try
     :ok val("(${target.code})($args)", "")
   }

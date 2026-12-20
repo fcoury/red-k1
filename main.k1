@@ -6,6 +6,7 @@ fn usage() {
   println("       red-k1 --resume | --session NAME | --import-red SNAPSHOT")
   println("       red-k1 --list-recovery | --recover NAME")
   println("       red-k1 husk <COMMAND>")
+  println("       --no-typecheck  Skip Husk plugin type checks during development")
   println("       red-k1 keys [--protocol auto|legacy|kitty|xterm] [--count N]")
   println("       red-k1 --agent-check [--strict] | clipboard [--test-copy]")
   println("       red-k1 --runtime-files | --eject ASSET | --eject-force ASSET")
@@ -32,7 +33,10 @@ fn main(argc: u32, argv: ptr): i32 {
   if args.len() > 1 and args.[1] == "keys" return terminal/keys(args)
   if args.len() == 3 and args.[1] == "--grep-worker" return grep/run(args.[2])
   if args.len() == 3 and args.[1] == "--grep-plugin" return grep/plugin(args.[2])
-  if args.len() == 3 and args.[1] == "--lua-worker" return lua/run(args.[2])
+  if args.len() == 3 and args.[1] == "--lua-worker" return lua/run(args.[2], false)
+  if args.len() == 4 and args.[1] == "--lua-worker" and args.[3] == "--no-typecheck" {
+    return lua/run(args.[2], true)
+  }
   if args.len() == 4 and args.[1] == "--plugin-author" return author/worker(args.[2], args.[3])
   let names: list[string] = []
   let i: size = 1
@@ -42,6 +46,7 @@ fn main(argc: u32, argv: ptr): i32 {
   let config-check = false
   let agent-check = false
   let strict = false
+  let unchecked = false
   let replace = false
   let self-test = false
   let clipboard = false
@@ -135,6 +140,7 @@ fn main(argc: u32, argv: ptr): i32 {
       "--self-check" -> { self-test = true },
       "--agent-check" -> { agent-check = true },
       "--strict" -> { strict = true },
+      "--no-typecheck" -> { unchecked = true },
       "--process-editor-replace" -> { replace = true },
       "--bench" -> { return benchmark/run() },
       "--version" or "-V" -> { println("red-k1 0.1.0"); return 0 },
@@ -313,6 +319,7 @@ fn main(argc: u32, argv: ptr): i32 {
   let a = editor/new()
   defer editor/destroy(a)
   a.config = cfg
+  a.unchecked-husk = unchecked
   a.packages = installed
   a.explicit = if installed.is-empty() loaded.explicit else packages/keymaps(loaded.explicit, installed)
   a.copilot.enabled = value/yes(value/nested(cfg, "copilot", "enabled"), false)
@@ -362,7 +369,7 @@ fn main(argc: u32, argv: ptr): i32 {
   if owner is :some endpoint return session/serve(a, endpoint)
   if gui {
     #if params.desktop { return desktop/run(a, _capture) }
-    else { eprintln("Use make desktop on macOS to build the desktop frontend"); return 2 }
+    else { eprintln("Use make desktop to build the desktop frontend"); return 2 }
   }
   interactive/run(a)
 }
