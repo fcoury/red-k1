@@ -1,15 +1,59 @@
 ns editor
 
+let REGISTERS: string = "\"abcdefghijklmnopqrstuvwxyz0123456789-+"
+
 type stroke = { value: string, paste: bool }
 type tape = { memory: lifetime/region, strokes: list[stroke], bytes: size, truncated: bool }
 type register-write = either(u8) { yank, remove, numbered }
-type register = { storage: lifetime/bytes, value: string, lines: bool, block: bool }
+type register-data = either { plain, multi(span[string]), recording(span[stroke]) }
+type register = {
+  storage: lifetime/bytes,
+  details: lifetime/region,
+  data: register-data,
+  value: string,
+  lines: bool,
+  block: bool
+}
+
+ns for register {
+  fn playback(*self): span[stroke] {
+    // The macro itself can overwrite a register it is reading.
+    let keys: list[stroke] = []
+    if self.data is :recording original {
+      for key in original { keys.append(.{ value = key.value.copied(), paste = key.paste }) }
+      return keys.as-span()
+    }
+    let text = self.value
+    let i: size = 0
+    while i < text.len() and keys.len <= 10000 {
+      let scalar = unicode/decode(text, i)
+      let code = scalar.value.as-size()
+      let token = if code is {
+        27 -> "<Esc>", 10 or 13 -> "<Enter>", 8 or 127 -> "<BS>", 9 -> "<Tab>",
+        _ -> {
+          if code < 32 "<C-${"@abcdefghijklmnopqrstuvwxyz[\\]^_".[code]}>"
+          else text.slice(i, scalar.end)
+        }
+      }
+      keys.append(.{ value = token.copied(), paste = false })
+      i = scalar.end
+    }
+    keys.as-span()
+  }
+
+  fn release(*self) {
+    self.details.release()
+    self.storage.release()
+    self.* = .0
+  }
+}
+
 type vim = {
   capture: tape,
   last: tape,
   recording: size,
   recent: size,
-  macros: array[tape, 26],
+  draft: tape,
   registers: array[register, 40],
   target: size,
   append: bool,
@@ -66,8 +110,8 @@ ns for tape {
 fn free-vim(v: *vim) {
   v.capture.release()
   v.last.release()
-  for i in 0.until(26) { v.macros.[i].release() }
-  for i in 0.until(40) { v.registers.[i].storage.release() }
+  v.draft.release()
+  for i in 0.until(40) { v.registers.[i].release() }
   v.find-storage.release()
 }
 
@@ -92,8 +136,28 @@ ns for app {
   fn set-register(*self, id: size, text: string, lines: bool, block: bool) {
     let r = self.vim.registers.[id].&
     r.value = r.storage.store(text)
+    r.details.release()
+    r.data = :plain
     r.lines = lines
     r.block = block
+  }
+
+  // Segment boundaries are independent of embedded newlines. Borrow
+  // slices of the register's value and retire the index on replacement.
+  fn set-multi-register(*self, id: size, parts: span[string]) {
+    let text = string/join(parts, "\n")
+    let sizes: list[size] = []
+    for part in parts { sizes.append(part.len()) }
+    self.set-register(id, text, false, true)
+    let r = self.vim.registers.[id].&
+    let a = r.details.space()
+    let segments: list[string] = list/new-in(a, sizes.len)
+    let start: size = 0
+    for n in sizes {
+      segments.append-in(a, r.value.slice(start, start + n))
+      start = start + n + 1
+    }
+    r.data = :multi segments.as-span()
   }
 
   fn remember(*self, text: string, lines: bool, block: bool, action: register-write) {
@@ -105,7 +169,7 @@ ns for app {
     else if yank self.set-register(27, value, lines, block)
     else if (action is :numbered) or lines or text.contains-string("\n") {
       // Rotation transfers ownership of each slot with its bytes.
-      v.registers.[36].storage.release()
+      v.registers.[36].release()
       let n: size = 36
       while n > 28 { v.registers.[n] = v.registers.[n - 1]; n = n - 1 }
       v.registers.[28] = .0
@@ -131,7 +195,7 @@ ns for app {
     if seq.len() == 0 { self.say("Nothing to replay"); return }
     // Nested macros share the outer call’s limit so recursion cannot reset it.
     if v.depth == 0 { v.budget = 10000 }
-    if v.depth >= 12 {
+    if v.depth >= 20 {
       self.warn("Recursive macro stopped")
       v.budget = 0
       return
@@ -166,18 +230,51 @@ ns for app {
     self.play(seq.drop(start), 1)
   }
 
+  fn finish-recording(*self) {
+    let v = self.vim.&
+    let id = v.recording
+    v.recording = 0
+    let tape = v.draft
+    v.draft = .0
+    if tape.truncated {
+      tape.release()
+      self.warn("Macro recording limit reached")
+      return
+    }
+    let notation = string-builder/new()
+    for key in tape.strokes {
+      notation.write(if key.value is {
+        "<" -> "<lt>",
+        "<Enter>" -> "<CR>",
+        _ -> key.value
+      })
+    }
+    // Publish the notation and original events together. The previous
+    // register remains usable throughout a recording, including append.
+    self.set-register(id, notation.build(), false, false)
+    let r = v.registers.[id].&
+    r.details = tape.memory
+    r.data = :recording tape.strokes.as-span()
+    self.say("Recording finished")
+  }
+
   fn macro-key(*self, key: string, record: bool, count: size) {
     let v = self.vim.&
-    let n = if key == "@" and not record v.recent else letter(key)
-    if n == 0 { self.warn("Expected a macro register a–z"); return }
-    let macro = v.macros.[n - 1].&
+    let id = if key == "@" and not record v.recent else register-id(key)
+    if id < 1 or id > 36 { self.warn("Expected a macro register a–z or 0–9"); return }
+    let r = v.registers.[id].&
     if record {
       if v.depth > 0 return
-      if key == key.to-ascii-lower() macro.clear()
-      v.recording = n
+      v.draft.clear()
+      if key != key.to-ascii-lower() {
+        for s in r.playback() { v.draft.push(s) }
+      }
+      v.recording = id
     } else {
-      v.recent = n
-      self.play(macro.snapshot(), count)
+      let seq = r.playback()
+      if seq.is-empty() { self.say("Nothing to replay"); return }
+      v.recent = id
+      self.play(seq, count)
     }
   }
 
@@ -193,12 +290,11 @@ ns for app {
     let ready = (self.mode is :normal) and self.op.is-empty() and self.pending.is-empty()
     if v.depth == 0 and v.recording > 0 {
       if ready and (not s.paste) and s.value == "q" {
-        v.recording = 0
+        self.finish-recording()
         self.reset-keys()
-        self.say("Recording finished")
         return
       }
-      if not s.paste v.macros.[v.recording - 1].push(s)
+      if not s.paste v.draft.push(s)
     }
     if not v.repeating {
       if ready and self.count == 0 and v.target == 0 { v.capture.clear() }

@@ -3,8 +3,7 @@
 ns workspace
 use std/json/json
 use editor/app
-
-let REGISTERS: string = "\"abcdefghijklmnopqrstuvwxyz0123456789-+"
+use editor/REGISTERS
 
 fn file-name(b: *editor/item): json {
   if b.file.path.is-empty() :null else :str b.file.path
@@ -49,7 +48,14 @@ fn read-navigation(a: *app, saved: json) {
       let id = editor/register-id(item.key)
       if id < 0 or id >= REGISTERS.len() continue
       let kind = value/prop(item.value, "kind")
-      a.set-register(id, value/prop(item.value, "text"), kind == "Linewise", kind == "Blockwise")
+      let text = value/prop(item.value, "text")
+      let parts: list[string] = []
+      for part in value/elements(value/field(item.value, "multi_cursor_segments")) {
+        if part is :str fragment parts.append(fragment)
+      }
+      if kind == "Blockwise" and parts.non-empty() and string/join(parts, "\n") == text {
+        a.set-multi-register(id, parts.as-span())
+      } else a.set-register(id, text, kind == "Linewise", kind == "Blockwise")
     }
   }
   for group in ["local_marks", "global_marks", "special_marks"]: span[string] {
@@ -142,7 +148,13 @@ fn navigation(a: *app, base: json): json {
     let name = REGISTERS.slice(i, i + 1)
     let kind = if r.block "Blockwise" else if r.lines "Linewise" else "Charwise"
     let prior = value/field(registers, name)
-    if value/prop(prior, "text") == r.value and value/prop(prior, "kind") == kind continue
+    if r.data is :multi segments {
+      let record = std/json/to-value(.{ text = r.value, kind, multi_cursor_segments = segments })
+      registers = value/with-field(registers, name, record)
+      continue
+    }
+    if value/prop(prior, "text") == r.value and value/prop(prior, "kind") == kind and
+       prior.get("multi_cursor_segments").is-none() continue
     if r.value.is-empty() and prior is :null continue
     registers = value/with-field(registers, name, std/json/to-value(.{ text = r.value, kind }))
   }

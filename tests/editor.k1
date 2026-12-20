@@ -300,3 +300,39 @@
     assert-equals(a.vim.registers.[28].value, "foo\n")
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) recorded-keys-and-text-use-the-same-register() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "abc", :none)
+    keys(a, ["q", "a", "i", "<", "<Esc>", "q"])
+    assert-equals(a.vim.registers.[1].value, "i<lt><Esc>")
+    keys(a, ["q", "A", "a", "x", "<Esc>", "q"])
+    assert-equals(a.vim.registers.[1].value, "i<lt><Esc>ax<Esc>")
+    a.set-register(1, "x", false, false)
+    keys(a, ["0", "@", "a"])
+    assert(b.data.text.matches("xabc"))
+    keys(a, ["q", "1", "i", "λ", "<Esc>", "q", "@", "1"])
+    assert-equals(a.vim.registers.[28].value, "iλ<Esc>")
+    assert(b.data.text.matches("λλxabc"))
+  }
+
+  fn(test-runtime) multi-register-preserves-embedded-newlines-across-restore() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("", "abcd", :none)
+    a.set-multi-register(0, ["a\nb", "c\nd"])
+    let mark = mem/current-arena().mark()
+    let saved = std/json/parse[std/json/json](std/json/to-string(workspace/navigation(a, :object []))).!
+    a.set-register(0, "other", false, false)
+    workspace/read-navigation(a, saved)
+    mem/current-arena().pop-to-mark(mark)
+    let item = a.vim.registers.[0]
+    assert-equals(item.value, "a\nb\nc\nd")
+    require item.data is :multi segments else { crash("Missing selection segments") }
+    assert-equals(segments.len(), 2)
+    assert-equals(segments.[0], "a\nb")
+    assert-equals(segments.[1], "c\nd")
+  }
+}
