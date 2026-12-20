@@ -6,6 +6,7 @@ fn usage() {
   println("       red-k1 --session NAME | --import-red SNAPSHOT")
   println("       red-k1 --list-recovery | --recover NAME")
   println("       red-k1 keys [--protocol auto|legacy|kitty|xterm] [--count N]")
+  println("       red-k1 language detect [--json] [--name NAME] <FILES>...")
   println("       red-k1 --self-check | --bench | --version | --help")
   println("")
   println("Press i to insert, Escape to return to Normal mode, :w to save, :q to quit.")
@@ -36,12 +37,17 @@ fn main(argc: u32, argv: ptr): i32 {
   let restore-workspace = ""
   let legacy = false
   let paths = false
+  let detect: size = -1
   let gui = params.desktop
   let _capture = ""
   while i < args.len() {
     let arg = args.[i]
     i = i + 1
     if paths { names.append(arg); continue }
+    if arg == "language" and names.len == 0 and i < args.len() and args.[i] == "detect" {
+      detect = i + 1
+      break
+    }
     if arg.starts-with("--detach=") {
       detach = arg.drop(9)
       if detach.is-empty() { eprintln("Session name is empty"); return 2 }
@@ -62,14 +68,14 @@ fn main(argc: u32, argv: ptr): i32 {
       "--help" or "-h" -> { usage(); return 0 },
       "--check-config" -> { config-check = true },
       "--print-config" -> { config-print = true },
-      "-c" or "--config" or "--config-file" -> {
+      "-c" or "--config" or "--config-override" or "--config-file" -> {
         if i == args.len() { eprintln("$arg needs a value"); return 2 }
         if arg == "--config-file" { config-file = args.[i] } else overrides.append(args.[i])
         i = i + 1
       },
-      "--root" or "--recover" -> {
+      "-r" or "--root" or "--recover" -> {
         if i == args.len() { eprintln("$arg needs a value"); return 2 }
-        if arg == "--root" { root = args.[i] } else { restore = args.[i] }
+        if arg == "--root" or arg == "-r" { root = args.[i] } else { restore = args.[i] }
         i = i + 1
       },
       "--session" or "--import-red" -> {
@@ -110,6 +116,7 @@ fn main(argc: u32, argv: ptr): i32 {
     :ok data -> data,
     :err reason -> { eprintln("Invalid red-k1 configuration: $reason"); return 2 }
   }
+  if detect >= 0 return language/detect(args.drop(detect), cfg)
   if config-print { println(std/json/to-string-pretty(cfg, 2)); return 0 }
   if config-check { println("Configuration OK"); return 0 }
   let owner: ?session/listener = :none

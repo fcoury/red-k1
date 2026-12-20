@@ -1,0 +1,59 @@
+// Generated selectors are decoded at compile time. Match results can safely
+// borrow names from these immutable tables after an event arena is reset.
+ns filetype
+
+type predicate = { kind: string, value: string, guard: string }
+type entry = { key: string, index: size }
+type rule = { target: string, test: predicate, index: size }
+type group = { parent: predicate, rules: span[rule] }
+type action = { kind: string, name: string, fallback: string, test: predicate }
+
+type registry = {
+  names: span[entry],
+  extensions: span[entry],
+  early: span[group],
+  late: span[group],
+  interpreters: span[{ test: predicate, name: string }],
+  signatures: span[{ first: size, last: size, test: predicate, name: string }],
+  actions: span[action]
+}
+
+let TABLES: registry = std/json/parse[registry](
+  std/files/read-to-string("${k1/module-dir()}/runtime/filetypes.json").!
+).!
+
+fn lookup(table: span[entry], key: string): ?action {
+  let left: size = 0
+  let right = table.len()
+  while left < right {
+    let mid = left + (right - left) / 2
+    let e = table.[mid]
+    if e.key == key return :some TABLES.actions.[e.index]
+    if e.key.compare(key) is :less { left = mid + 1 } else { right = mid }
+  }
+  :none
+}
+
+fn matches(text: string, regex: string): bool {
+  let re = if pattern/compile(regex, false) is { :ok m -> m, :err _ -> { return false } }
+  defer re.destroy()
+  re.find(text, 0).is-some()
+}
+
+ns for predicate {
+  fn accepts(self, text: string): bool {
+    if self.kind is {
+      "Equal" -> text == self.value,
+      "Prefix" -> text.starts-with(self.value),
+      "Suffix" -> text.ends-with(self.value),
+      "Contains" -> self.value.is-empty() or text.contains-string(self.value),
+      "Regex" -> (self.guard.is-empty() or text.contains-string(self.guard)) and matches(text, self.value),
+      _ -> false
+    }
+  }
+}
+
+fn(test-runtime) registry-order() {
+  assert-equals(lookup(TABLES.extensions, "rs").!.name, "rust")
+  assert-equals(lookup(TABLES.names, ".htaccess").!.name, "apache")
+}

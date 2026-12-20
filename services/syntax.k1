@@ -43,9 +43,9 @@ ns(lib("trees")) ts {
 
 fn grammar(lang: string): ptr {
   if lang is {
-    "rust" -> ts/rust(), "json" -> ts/json(), "toml" -> ts/toml(), "yaml" -> ts/yaml(),
+    "rust" -> ts/rust(), "json" or "jsonc" -> ts/json(), "toml" -> ts/toml(), "yaml" -> ts/yaml(),
     "python" -> ts/python(), "fish" -> ts/fish(), "bash" -> ts/bash(), "html" -> ts/html(),
-    "javascript" -> ts/javascript(), "typescript" -> ts/typescript(), "tsx" -> ts/tsx(),
+    "javascript" or "jsx" -> ts/javascript(), "typescript" -> ts/typescript(), "tsx" -> ts/tsx(),
     "markdown" -> ts/markdown(), "lua" -> ts/lua(), "powershell" -> ts/powershell(),
     _ -> ptr/null
   }
@@ -62,7 +62,8 @@ type state = { lang: string, parser: ptr, tree: ptr, revision: size, tracked: si
 
 ns for state {
   fn create(lang: string): state {
-    let s = state.0 | .{ lang, revision = -1, tracked = -1 }
+    // A modeline or user rule can supply a name borrowed from the input.
+    let s = state.0 | .{ lang = owned/copy(lang), revision = -1, tracked = -1 }
     let grammar = grammar(lang)
     if grammar != ptr/null {
       let parser = ts/parser()
@@ -84,6 +85,7 @@ ns for state {
   fn destroy(*self) {
     self.invalidate()
     if self.parser != ptr/null ts/destroy-parser(self.parser)
+    owned/free(self.lang)
     self.* = .0
   }
 

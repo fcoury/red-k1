@@ -39,6 +39,21 @@ fn classify(s: *syntax/state, text: string, base: size, start: size): token {
   let lang = s.lang
   let end = text.len()
   if lang.is-empty() or lang == "text" return .{ end, color = :text }
+  if lang == "gitcommit" {
+    if text.starts-with("#") return .{ end, color = :dim }
+    if base == 0 return .{ end, color = :blue }
+    return .{ end, color = :text }
+  }
+  if lang == "conf" or lang == "cfg" or lang == "dosini" or lang == "confini" or lang == "gitconfig" {
+    let body = text.trim-ascii-space()
+    if body.starts-with("#") or body.starts-with(";") return .{ end, color = :dim }
+    if body.starts-with("[") and body.ends-with("]") return .{ end, color = :blue }
+    if text.index-of-string("=") is :some divider {
+      if start < divider return .{ end = divider, color = :cyan }
+      if start == divider return .{ end = divider + 1, color = :dim }
+    }
+    return .{ end, color = :text }
+  }
   if lang == "diff" {
     let color: role = if text.starts-with("+") :green else if text.starts-with("-") :accent
                       else if text.starts-with("@") :blue else :text

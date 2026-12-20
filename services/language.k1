@@ -1,0 +1,170 @@
+// A document still has a filetype when Red lacks a highlighter for it.
+ns language
+use std/json/json
+
+fn options(cfg: json): filetype/options {
+  let settings = value/field(cfg, "filetypes")
+  filetype/defaults() | .{
+    bundled     = true,
+    preferences = value/field(settings, "preferences"),
+    rules       = value/elements(value/field(settings, "rules")),
+    modelines   = value/number(value/field(settings, "modelines"), 5),
+    languages   = value/field(cfg, "languages")
+  }
+}
+
+fn bundled-extension(ext: string): string {
+  if ext.to-ascii-lower() is {
+    "rs" -> "rust",
+    "md" or "markdown" -> "markdown",
+    "js" or "mjs" or "cjs" -> "javascript",
+    "jsx" -> "jsx",
+    "ts" -> "typescript",
+    "tsx" -> "tsx",
+    "json" -> "json",
+    "jsonc" -> "jsonc",
+    "toml" -> "toml",
+    "yml" or "yaml" -> "yaml",
+    "sh" or "bash" or "zsh" -> "bash",
+    "fish" -> "fish",
+    "ps1" or "psm1" or "psd1" -> "powershell",
+    "py" or "pyw" or "pyi" -> "python",
+    "lua" -> "lua",
+    "html" or "htm" -> "html",
+    "gitcommit" -> "gitcommit",
+    "cfg" -> "cfg",
+    "ini" -> "dosini",
+    "gitconfig" -> "gitconfig",
+    "diff" or "patch" -> "diff",
+    "hk" or "husk" -> "husk",
+    _ -> ""
+  }
+}
+
+fn highlighter(id: string): string {
+  if id is {
+    "typescriptreact" -> "tsx",
+    "javascriptreact" -> "jsx",
+    "sh" or "bash" or "zsh" or "ksh" or "shell" -> "bash",
+    "ps1" or "pwsh" -> "powershell",
+    "commit" or "git-commit" -> "gitcommit",
+    "py3" or "python3" -> "python",
+    "cfg" or "gitconfig" or "gitcommit" or "conf" or "confini" -> id,
+    "dosini" or "husk" or "jsonc" or "diff" or "jsx" -> id,
+    _ -> {
+      for lang in syntax/LANGUAGES { if lang == id return lang }
+      bundled-extension(id)
+    }
+  }
+}
+
+fn resolve(path: string, text: string, cfg: json, local: bool): filetype/detection {
+  let opts = options(cfg)
+  if local {
+    opts.exists = disk/os/kind(path.to-c()) == 0
+    if path.ends-with(".m4") {
+      let dir = std/files/dir-of(path)
+      opts.autoconf = disk/os/kind("$dir/configure.ac".to-c()) == 0 or
+                      disk/os/kind("$dir/../configure.ac".to-c()) == 0
+    }
+  }
+  filetype/resolve(path, text, opts)
+}
+
+fn syntax-for(path: string, text: string, cfg: json): string {
+  let found = resolve(path, text, cfg, true)
+  let id = if found.syntax.non-empty() found.syntax else found.name
+  let lang = highlighter(id)
+  if lang.non-empty() return lang
+  if id.non-empty() return id
+  // K1's own lexical colors are available without an installed grammar.
+  if path.ends-with(".k1") "k1" else "text"
+}
+
+fn optional(s: string): string { if s.is-empty() "null" else value/quote(s) }
+
+fn dialect(result: filetype/detection): string {
+  let kind = result.dialect
+  let name = value/quote(result.flavor)
+  let data = if kind is {
+    "" -> { return "\"none\"" },
+    "meta_fun" -> { return "\"meta_fun\"" },
+    "modula2" -> "{\"dialect\":$name,\"extension\":${value/quote(result.extension)}}",
+    "doc_book" -> "{\"format\":$name,\"version\":${if result.extension == "5" 5 else 4}}",
+    "fvwm" or "xfree86" -> result.flavor,
+    _ -> name
+  }
+  "{${value/quote(kind)}:$data}"
+}
+
+fn describe(name: string, text: string, cfg: json, local: bool, structured: bool) {
+  let result = resolve(name, text, cfg, local)
+  let ft = result.name
+  let lang = highlighter(if result.syntax.non-empty() result.syntax else ft)
+  if structured {
+    let line = string-builder/new()
+    line.write("{\"dialect\":${dialect(result)},\"fallback\":${result.origin == "fallback"}")
+    line.write(",\"filetype\":${optional(ft)},\"highlighter\":${optional(lang)}")
+    line.write(",\"origin\":${value/quote(result.origin)},\"path\":${optional(name)}")
+    line.write(",\"pending\":false,\"syntax\":${optional(result.syntax)}}")
+    println(line.build())
+  } else {
+    let label = if name.is-empty() "-" else name
+    let kind = if ft.is-empty() "unknown" else ft
+    let provider = if lang.is-empty() "none" else lang
+    println("$label  $kind (${result.origin})  highlighter $provider")
+  }
+}
+
+fn detect(args: span[string], cfg: json): i32 {
+  let files: list[string] = []
+  let name = ""
+  let structured = false
+  let paths = false
+  let stdin: size = 0
+  let i: size = 0
+  while i < args.len() {
+    let arg = args.[i]
+    i = i + 1
+    if not paths {
+      if arg == "--" { paths = true; continue }
+      if arg == "--json" { structured = true; continue }
+      if arg == "--name" {
+        if i == args.len() { eprintln("--name requires a value"); return 2 }
+        name = args.[i]
+        i = i + 1
+        continue
+      }
+      if arg.starts-with("--name=") { name = arg.drop(7); continue }
+      if arg == "-h" or arg == "--help" {
+        println("Usage: red-k1 language detect [--json] [--name NAME] <FILES>...")
+        println("Use - to read standard input once.")
+        return 0
+      }
+      if arg.starts-with("-") and arg != "-" { eprintln("Unknown option: $arg"); return 2 }
+    }
+    if arg == "-" { stdin = stdin + 1 }
+    files.append(arg)
+  }
+  if files.len == 0 { eprintln("Expected files or '-' for standard input"); return 2 }
+  if stdin > 1 { eprintln("Error: standard input can only be read once"); return 1 }
+  if name.non-empty() and stdin == 0 { eprintln("Error: --name requires '-' for standard input"); return 1 }
+  for file in files {
+    let mark = mem/current-arena().mark()
+    defer { mem/current-arena().pop-to-mark(mark) }
+    let pipe = file == "-"
+    let text = if pipe {
+      require std/fd/read-all(.{ raw = 0 }) is :ok bytes else { eprintln("Error reading stdin"); return 1 }
+      bytes
+    } else {
+      let path = if disk/canonical(file) is { :ok path -> path, :err _ -> file }
+      if disk/read(path, disk/LIMIT) is {
+        :ok img -> img.content,
+        :err reason -> { eprintln("Error: could not read $file: $reason"); return 1 }
+      }
+    }
+    if not std/utf8/is-valid(text.span-bytes()) { eprintln("Invalid UTF-8"); return 1 }
+    describe(if pipe name else file, text, cfg, not pipe, structured)
+  }
+  0
+}

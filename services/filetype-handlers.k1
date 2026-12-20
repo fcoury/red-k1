@@ -1,0 +1,292 @@
+// A suffix can select a detector instead of a language. Empty results let the
+// remaining path rules and content checks run.
+ns filetype
+
+fn preference(kind: string): string {
+  if kind is {
+    "E" or "Ex" or "Euphoria" -> "filetype_euphoria",
+    "Markdown" -> "filetype_md",
+    "ProgressCweb" -> "filetype_w",
+    "ProgressPascal" -> "filetype_p",
+    "App" or "Asa" or "Asp" or "Bas" or "Cfg" or "Cls" or "Dsp" or "F" or "Frm" or
+    "Fs" or "I" or "Inc" or "Int" or "Lsl" or "M" or "Mac" or "Pl" or "Pp" or "Prg" or
+    "Sig" or "Sql" or "Src" or "Sys" or "Typ" or "V" -> "filetype_${kind.to-ascii-lower()}",
+    _ -> ""
+  }
+}
+
+fn log-name(path: string): string {
+  let lower = path.to-ascii-lower()
+  for prefix in ["upstream", "upstreaminstall", "usserver", "usw2kagt"]: span[string] {
+    require lower.split-once(prefix).after is :some rest else { continue }
+    if (rest.starts-with(".") or (prefix == "upstream" and rest.starts-with("-"))) and
+       rest.contains-string(".log") return prefix.concat("log")
+  }
+  ""
+}
+
+let VB: string = "(?i)^\\s*(?:Attribute\\s+VB_Name|Begin\\s+(?:VB\\.|\\{(?:[[:xdigit:]]+-)+[[:xdigit:]]+\\}))"
+let PROLOG: string = "(?i)\\bprolog\\b|^\\s*(?::-|%+(?:\\s|\$)|/\\*)|\\.\\s*\$"
+let PASCAL: string = "(?i)^\\s*(?:(?:program|unit|library|uses|begin|procedure|function|const|type|var)\\b|\\{|\\(\\*|//)"
+let RAPID: string = "(?i)^\\s*(?:%%%|module\\s+\\w+\\s*(?:\\(|\$))"
+let ROUTINE: string = "(?i)^\\s*routine\\s+[%a-z][%a-z0-9_.]*(?:\\s*[\\[;]|\$)"
+
+ns for detector {
+  fn nonblank(*self): string {
+    for line in self.lines { if line.trim-ascii-space().non-empty() return line }
+    ""
+  }
+
+  fn handle(*self, kind: string): string {
+    let pref = preference(kind)
+    if pref.non-empty() and self.pref(pref).non-empty() return self.pref(pref)
+    let first = self.line(0)
+    let name = self.tail
+    if kind is {
+      "App" -> self.erlang(),
+      "Asa" -> "aspvbs",
+      "Asm" -> self.assembly(true),
+      "Asp" -> if self.sample(3).to-ascii-lower().contains-string("perlscript") "aspperl" else "aspvbs",
+      "Bas" -> self.basic(),
+      "Bash" -> self.shell("bash"),
+      "Bindzone" -> if zone(string/join(self.lines.take(4), "")) "bindzone" else "",
+      "Btm" -> if self.enabled("dosbatch_syntax_for_btm") "dosbatch" else "btm",
+      "Cfg" -> if matches(first, "(?i)(eio|mmc|moc|proc|sio|sys):cfg") "rapid" else "cfg",
+      "Change" -> self.change-file(),
+      "Changelog" or "News" -> {
+        if first.to-ascii-lower().contains-string("; urgency=") return "debchangelog"
+        if (kind == "Changelog") "changelog" else ""
+      },
+      "Cl" -> if self.sample(4).contains-string("/*") "opencl" else "lisp",
+      "Class" -> "stata",
+      "Cls" -> self.class-file(),
+      "Cmd" -> {
+        if matches(string/join(self.lines.take(20), ""), "MEMORY|SECTIONS|^(--\\S|//)") return "lnk"
+        if first.starts-with("/*") "rexx" else "dosbatch"
+      },
+      "Control" -> {
+        if first.starts-with("Source:") or first.starts-with("Package:") return "debcontrol"
+        if first.starts-with("Tests:") or first.starts-with("Test-Command:") return "autopkgtest"
+        ""
+      },
+      "Copyright" -> if first.starts-with("Format:") "debcopyright" else "",
+      "Cpp" -> if self.enabled("cynlib_syntax_for_cpp") "cynlib" else "cpp",
+      "Csh" -> self.shell("csh"),
+      "Dat" -> {
+        if matches(name, "(?i)(^upstream(\\..*)?|.*\\.upstream)\\.dat\$") return "upstreamdat"
+        if self.pref("filetype_dat").non-empty() return self.pref("filetype_dat")
+        if matches(self.nonblank(), "(?i)^\\s*(&\\w+|defdat\\b)") "krl" else ""
+      },
+      "Decl" -> if self.any(3, "(?i)^<!sgml") "sgmldecl" else "",
+      "Def" or "Mod" -> self.module-file(kind),
+      "Dep3patch" -> {
+        if name == "series" return ""
+        for line in self.lines.take(100) {
+          if line.starts-with("---") break
+          if matches(line, "^(Description|Subject|Origin|Bug|Forwarded|Author|From|Reviewed-by|Acked-by|Last-Updated|Applied-Upstream):") return "dep3patch"
+        }
+        ""
+      },
+      "Dsp" -> {
+        if name.starts-with-ignore-ascii-case("makefile") or
+           self.any(200, "#|Microsoft Developer Studio Project File|^!MESSAGE This is not a valid makefile\\.|^!(IF,ELSEIF,ENDIF)|^SOURCE=") return "make"
+        "faust"
+      },
+      "Dtrace" -> {
+        for line in self.lines.take(100) {
+          if matches(line, "(?i)^(module|import)\\b") return "d"
+          if matches(line, "^#!\\S+dtrace|#pragma\\s+D\\s+option|:\\S*:\\S*:") return "dtrace"
+        }
+        "d"
+      },
+      "E" -> if self.any(100, "^\\s*(<'|'>)\\s*\$") "specman" else "eiffel",
+      "Edn" -> if matches(first, "(?i)^\\s*\\(\\s*edif\\b") "edif" else "clojure",
+      "Ent" -> if matches(self.nonblank(), "^\\s*[#{]") "cl" else "dtd",
+      "Euphoria" -> "euphoria3",
+      "Ex" -> if self.any(100, "(?i)^(--|ifdef\\b|include\\b)") "euphoria3" else "elixir",
+      "F" or "Fs" -> {
+        if matches(self.nonblank(), "(?i)^(\\{(\\s|\$)|optional\\s)") or self.any(100, "^[:(\\\\] ") return "forth"
+        if (kind == "F") "fortran" else "fsharp"
+      },
+      "Foam" -> {
+        let header = false
+        for line in self.lines.take(15) {
+          if header and line.trim-ascii-space().starts-with("object") return "foam"
+          if line.starts-with("FoamFile") { header = true }
+        }
+        ""
+      },
+      "Frm" -> if ((first == "VERSION 5.00") or self.any(5, VB)) "vb" else "form",
+      "FvwmV1" or "FvwmV2" -> self.dialect("fvwm", kind.take-right(1), "fvwm"),
+      "Git" -> if matches(first, "^([[:xdigit:]]{40,}\\b|ref: )") "git" else "",
+      "Haredoc" -> {
+        let limit = value/number(value/field(self.options.preferences, "haredoc_search_depth"), 1)
+        if self.enabled("filetype_haredoc") and self.options.hare-depth > 0 and self.options.hare-depth <= limit return "haredoc"
+        ""
+      },
+      "Header" -> {
+        let c = self.enabled("c_syntax_for_h")
+        if self.any(200, "(?i)^@(interface|end|class)") return if c "objc" else "objcpp"
+        if c "c" else if self.enabled("ch_syntax_for_h") "ch" else "cpp"
+      },
+      "Help" -> if matches(self.last, "(^|\\s)vim:(.*[:\\s])?(ft|filetype)=help([:\\s]|\$)") "help" else "",
+      "Hook" -> if (first == "[Trigger]") "confini" else "",
+      "Html" -> self.html(),
+      "Hw" -> if first.to-ascii-lower().contains-string("<?php") "php" else "virata",
+      "I" -> self.swig(),
+      "Idl" -> if self.any(50, "(?i)^\\s*import\\s+\"(unknwn|objidl)\"\\.idl") "msidl" else "idl",
+      "Inc" -> self.include-file(),
+      "Inp" -> {
+        if first.contains-string("%%") return "tex"
+        if first.starts-with("*") return "abaqus"
+        if self.any(500, "(?i)^header surface data") "trasys" else ""
+      },
+      "Install" -> if first.to-ascii-lower().contains-string("<?php") "php" else self.shell("bash"),
+      "Int" -> if matches(first, ROUTINE) "objectscript_routine" else "hex",
+      "Ksh" -> self.shell("ksh"),
+      "Ll" -> {
+        if matches(first, ";|\\b(source_filename|target)\\b") return "llvm"
+        if self.any(100, "^\\s*%") "lex" else "lifelines"
+      },
+      "Log" -> log-name(self.absolute),
+      "Lpc" -> {
+        if self.enabled("lpc_syntax_for_c") and self.any(12, "^(//|inherit|private|protected|nosave|string|object|mapping|mixed)") return "lpc"
+        "c"
+      },
+      "Lsl" -> if matches(self.nonblank(), "^\\s*%|:\\s*trait\\s*\$") "larch" else "lsl",
+      "M" -> self.matlab(),
+      "M4" -> {
+        if name.ends-with("html.m4") return "htmlm4"
+        if name.contains-string("fvwm2rc") return "fvwm2m4"
+        if name == "aclocal.m4" or self.any(200, "^\\s*A[CMSUT]_") or self.options.autoconf return "config"
+        "m4"
+      },
+      "Mac" -> if matches(first, ROUTINE) "objectscript_routine" else self.assembly(true),
+      "Make" -> self.make-file(),
+      "Markdown" -> "markdown",
+      _ -> self.handle-other(kind)
+    }
+  }
+}
+
+ns for detector {
+  fn handle-other(*self, kind: string): string {
+    let first = self.line(0)
+    if kind is {
+      "Mc" -> {
+        for line in self.lines.take(20) {
+          let s = line.trim-ascii-space()
+          if s.starts-with(";") return "msmessages"
+          if s.starts-with("#") or s.starts-with-ignore-ascii-case("dnl") break
+        }
+        "m4"
+      },
+      "Me" -> if matches(self.tail, "(?i)^(read|click)\\.me\$") "" else "nroff",
+      "Mm" -> if self.any(20, "(?i)^\\s*(#\\s*(include|import)\\b|@import\\b|/\\*)") "objcpp" else "nroff",
+      "Mms" -> {
+        for line in self.lines.take(20) {
+          if line.trim-ascii-space().starts-with("#") return "make"
+          if matches(line, "^\\s*(%|//)|^\\*") break
+        }
+        "mmix"
+      },
+      "Modutils" -> "modconf",
+      "Mp" -> self.dialect("meta_fun", "1", "mp"),
+      "Nroff" -> if self.any(5, "^[.']\\s*(TH|D[dt]|S[Hh]|d[es]1?|so)\\s+\\S|^[.']\\s*ig\\b|^([.']\\s*)?\\\\\"") "nroff" else "",
+      "PacmanLog" -> if self.options.exists "pacmanlog" else "",
+      "Patch" -> if matches(first, "^From [[:xdigit:]]{40,} Mon Sep 17 00:00:00 2001\$") "gitsendemail" else "diff",
+      "Perl" -> if (matches(first, "(?i)^#.*perl") or self.any(30, "(?i)^use\\s+\\w")) "perl" else "",
+      "Pl" -> if matches(self.nonblank(), PROLOG) "prolog" else "perl",
+      "Pm" -> if first.contains-string("XPM2") "xpm2" else if first.contains-string("XPM") "xpm" else "perl",
+      "Pp" -> if matches(self.nonblank(), PASCAL) "pascal" else "puppet",
+      "Prg" -> if matches(self.nonblank(), RAPID) "rapid" else "clipper",
+      "Printcap" -> self.dialect("print_cap", "print", "ptcap"),
+      "Termcap" -> self.dialect("print_cap", "term", "ptcap"),
+      "ProgressCweb" -> {
+        if first.starts-with-ignore-ascii-case("&analyze") or
+           self.line(2).starts-with-ignore-ascii-case("&global-define") return "progress"
+        "cweb"
+      },
+      "ProgressPascal" -> if matches(self.nonblank(), PASCAL) "pascal" else "progress",
+      "Proto" -> {
+        if self.line(1).contains-string("/* Generated automatically */") return "c"
+        if matches(self.line(1), ".;\$") return "cpp"
+        if matches(self.nonblank(), PROLOG) "prolog" else ""
+      },
+      "Psf" -> if matches(first, "(?i)^\\s*(distribution|installed_software|root|bundle|product)\\s*\$") "psf" else "",
+      "R" -> {
+        if matches(self.sample(50), "(?i)\\brebol\\b") return "rebol"
+        for line in self.lines.take(50) {
+          if line.trim-ascii-space().starts-with("#") return "r"
+          if line.trim-ascii-space().starts-with("/*") return "rexx"
+        }
+        if self.pref("filetype_r").non-empty() self.pref("filetype_r") else "r"
+      },
+      "Rc" -> if self.absolute.contains-string("/etc/Muttrc.d/") "" else "rc",
+      "Redif" -> if self.any(5, "(?i)^template-type:") "redif" else "",
+      "Reg" -> if matches(first, "(?i)^(regedit[0-9]*|windows registry editor version [0-9]*\\.[0-9]*)\\s*\$") "registry" else "",
+      "Rul" -> if self.sample(6).to-ascii-lower().contains-string("installshield") "ishd" else "diva",
+      "Rules" -> {
+        let path = self.absolute.to-ascii-lower()
+        if path.contains-string("/etc/udev/") or path.contains-string("/lib/udev/") return "udevrules"
+        if path.starts-with("/etc/ufw/") return "conf"
+        if path.starts-with("/etc/polkit-1/rules.d") or path.contains-string("/usr/share/polkit-1/rules.d") return "javascript"
+        "hog"
+      },
+      "Sa" -> if self.any(4, "^;") "tiasm" else "sather",
+      "Sc" -> if self.any(25, "var\\s<|\\^this.*|\\|[a-zA-Z0-9]+\\||\\+\\s[a-zA-Z0-9]*\\s\\{|\\*ar\\s") "supercollider" else "scala",
+      "Scd" -> if matches(first, "^\\S+\\([0-9][0-9A-Za-z]*\\)(?:\\s+\"[^\"]*\"){0,2}\$") "scdoc" else "supercollider",
+      "Sgml" -> {
+        if self.sample(5).contains-string("linuxdoc") return "sgmllnx"
+        if self.any(5, "<!DOCTYPE.*DocBook") return self.dialect("doc_book", "sgml", "docbk")
+        "sgml"
+      },
+      "Sh" -> self.shell(if first.starts-with("#!") interpreter(first) else first),
+      "Sig" -> {
+        let s = self.nonblank()
+        if matches(s, "^\\s*(/\\*|%|sig\\s+[a-zA-Z])") return "lprolog"
+        if matches(s, "^\\s*(\\(\\*|(signature|structure)\\s+[a-zA-Z])") "sml" else ""
+      },
+      "Sil" -> if matches(self.nonblank(), "^\\s*[\\\\%]") "sile" else "sil",
+      "Smi" -> if matches(first, "(?i)\\bsmil\\b") "smil" else "mib",
+      "Sql" -> "sql",
+      "Src" -> if matches(self.nonblank(), "(?i)^\\s*(&\\w+|(global\\s+)?def(fct)?\\b)") "krl" else "",
+      "Sys" -> if matches(self.nonblank(), RAPID) "rapid" else "bat",
+      "Tcsh" or "TcshExtension" -> self.shell("tcsh"),
+      "Tex" -> self.tex(),
+      "Tf" -> {
+        for line in self.text.split("\n") {
+          let s = line.trim-ascii-space()
+          if s.non-empty() and s.[0] != ';' and s.[0] != '/' return "terraform"
+        }
+        "tf"
+      },
+      "Ttl" -> if matches(first, "(?i)^@?(prefix|base)") "turtle" else "teraterm",
+      "Txt" -> if matches(self.last, "vim:.*ft=help") "" else "text",
+      "Typ" -> if self.any(200, "^CASE\\s?=\\s?(SAME|LOWER|UPPER|OPPOSITE)\$|^TYPE\\s") "sql" else "typst",
+      "Uci" -> {
+        for line in self.lines.take(3) {
+          let s = line.trim-ascii-space()
+          if s.is-empty() or s.starts-with("#") continue
+          if matches(s, "^([cp]|config|package)\\s+\\S") return "uci"
+          break
+        }
+        ""
+      },
+      "V" -> self.verilog(),
+      "Vba" -> if matches(first, "^[\"#] Vimball Archiver") "vim" else "vb",
+      "Web" -> if self.any(5, "^%") "web" else "winbatch",
+      "Xfree86V3" -> if matches(first, "\\bXConfigurator\\b") self.dialect("xfree86", "3", "xf86conf") else "xf86conf",
+      "Xfree86V4" -> self.dialect("xfree86", "4", "xf86conf"),
+      "Xml" -> self.xml(),
+      "Y" -> {
+        for line in self.lines.take(100) {
+          if line.trim-ascii-space().starts-with("%") break
+          if matches(line, "(?i)^\\s*(#|class\\b)") and not matches(line, "(?i)^\\s*#\\s*include") return "racc"
+        }
+        "yacc"
+      },
+      _ -> ""
+    }
+  }
+}

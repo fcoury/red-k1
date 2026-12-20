@@ -1,0 +1,268 @@
+// File facts are supplied by the caller. Detecting stdin or remote text must
+// never consult unrelated paths on the editor's local filesystem.
+ns filetype
+use std/json/json
+
+type options = {
+  cwd: string,
+  home: string,
+  xdg: string,
+  gnupg: string,
+  term: string,
+  shell: string,
+  preferences: json,
+  languages: json,
+  bundled: bool,
+  rules: span[json],
+  modelines: size,
+  autoconf: bool,
+  hare-depth: size,
+  exists: bool
+}
+
+type detection = {
+  name: string,
+  origin: string,
+  syntax: string,
+  dialect: string,
+  flavor: string,
+  extension: string
+}
+
+type detector = {
+  options,
+  path: string,
+  absolute: string,
+  tail: string,
+  lines: span[string],
+  last: string,
+  text: string,
+  found: detection,
+  retry: size
+}
+
+fn defaults(): options {
+  .0 | .{
+    cwd         = if disk/resolve(".") is { :ok dir -> dir, :err _ -> "." },
+    home        = std/sys/env("HOME") ? "",
+    xdg         = std/sys/env("XDG_CONFIG_HOME") ? "",
+    gnupg       = std/sys/env("GNUPGHOME") ? "",
+    term        = std/sys/env("TERM") ? "",
+    shell       = std/sys/env("SHELL") ? "",
+    preferences = json:null,
+    modelines   = 5
+  }
+}
+
+fn stem(path: string): string {
+  let i = path.len()
+  while i > 0 {
+    i = i - 1
+    if path.[i] == '/' break
+    if path.[i] == '.' return path.take(i)
+  }
+  path
+}
+
+fn validate-name(s: string): bool {
+  if s.is-empty() or s.len() > 128 return false
+  for c in s {
+    if not (c.is-ascii-letter() or (c >= '0' and c <= '9') or "._-+".contains(c)) return false
+  }
+  true
+}
+
+fn resolve(path: string, text: string, options): detection {
+  let name = if path.contains('\\') path.map(fn c. if (c == '\\') '/' else c) else path
+  if name.starts-with("~") and options.home.non-empty() { name = options.home.concat(name.drop(1)) }
+  let lines: list[string] = []
+  let contents = if text.ends-with("\n") text.drop-right(1) else text
+  for line in contents.split("\n") {
+    lines.append(if line.ends-with("\r") line.drop-right(1) else line)
+    if lines.len == 2000 break
+  }
+  let start = contents.len()
+  while start > 0 and contents.[start - 1] != '\n' { start = start - 1 }
+  let last = contents.drop(start).drop-right-while(fn c. c == '\r')
+  let ctx: detector = .0 | .{ options, lines = lines.as-span(), last, text }
+  let backup = false
+  loop {
+    ctx.found = .0 | .{ origin = "unknown" }
+    ctx.path = name
+    ctx.absolute = name
+    if name.non-empty() and not (name.starts-with("/") or (name.len() > 1 and name.[1] == ':')) {
+      ctx.absolute = options.cwd.drop-right-while(fn c. c == '/').concat("/").concat(name)
+    }
+    ctx.tail = disk/basename(name)
+    ctx.retry = -1
+    ctx.select()
+    if ctx.retry < 0 or ctx.retry >= name.len() break
+    // Recursive backup detection uses the shortened absolute path.
+    name = ctx.absolute.drop-right(name.len() - ctx.retry)
+    backup = true
+  }
+  if backup and ctx.found.name.non-empty() { ctx.found.origin = "backup" }
+  ctx.modeline()
+  ctx.found
+}
+
+ns for detector {
+  fn line(*self, n: size): string { if n >= 0 and n < self.lines.len() self.lines.[n] else "" }
+
+  fn sample(*self, n: size): string {
+    string/join(self.lines.take(n), "\n")
+  }
+
+  fn any(*self, n: size, regex: string): bool {
+    let re = if pattern/compile(regex, false) is { :ok m -> m, :err _ -> { return false } }
+    defer re.destroy()
+    for line in self.lines.take(n) {
+      if re.find(line, 0).is-some() return true
+    }
+    false
+  }
+
+  fn pref(*self, name: string): string { value/prop(self.options.preferences, name) }
+
+  fn enabled(*self, name: string): bool {
+    let v = value/field(self.options.preferences, name)
+    value/yes(v, false) or value/number(v, 0) != 0 or value/str(v, "").non-empty()
+  }
+
+  fn ignored(*self): bool {
+    let pattern = self.pref("ft_ignore_pat")
+    if pattern.non-empty() return matches(self.absolute, pattern)
+    matches(self.absolute, "\\.(?:Z|gz|bz2|zip|tgz)\$")
+  }
+
+  fn run(*self, action, origin: string): bool {
+    let name = if action.kind is {
+      "Fixed" -> action.name,
+      "Check" -> self.handle(action.name),
+      "First" -> if action.test.accepts(self.line(0)) action.name else action.fallback,
+      "Or" -> {
+        let result = ""
+        for handler in action.name.split(",") {
+          result = self.handle(handler)
+          if result.non-empty() break
+        }
+        self.found.dialect = ""
+        if result.non-empty() result else action.fallback
+      },
+      "StripExtension" -> {
+        let base = stem(self.path)
+        if base.is-empty() or base == self.path or base.ends-with("/") return false
+        self.retry = base.len()
+        return true
+      },
+      "StripTildes" -> {
+        let end = self.path.drop-right-while(fn c. c == '~').len()
+        if end == 0 return false
+        self.retry = end
+        return true
+      },
+      _ -> ""
+    }
+    if name.is-empty() return false
+    self.found.name = name
+    self.found.origin = origin
+    true
+  }
+
+  fn applies(*self, rule): bool {
+    if rule.target == "Name" return rule.test.accepts(self.tail)
+    if rule.target == "Path" return rule.test.accepts(self.absolute) or rule.test.accepts(self.path)
+    let base = if rule.target is {
+      "HOME" -> self.options.home,
+      "XDG_CONFIG_HOME" -> self.options.xdg,
+      "GNUPGHOME" -> self.options.gnupg,
+      _ -> ""
+    }
+    if base.is-empty() return false
+    for path in [self.path, self.absolute]: span[string] {
+      if path.starts-with(base) and rule.test.accepts(path.drop(base.len())) return true
+    }
+    false
+  }
+
+  fn patterns(*self, groups: span[group], late: bool): bool {
+    for g in groups {
+      if not (g.parent.accepts(self.absolute) or g.parent.accepts(self.path) or g.parent.accepts(self.tail)) continue
+      for r in g.rules {
+        if not self.applies(r) continue
+        let target = TABLES.actions.[r.index]
+        if late and target.name != "Git" and self.ignored() continue
+        if self.run(target, "pattern") {
+          if late { self.found.dialect = "" }
+          return true
+        }
+      }
+    }
+    false
+  }
+
+  fn custom-rule(*self, stage: size): bool {
+    let best: size = -2147483648
+    let choice = ""
+    for r in self.options.rules {
+      let priority = value/number(value/field(r, "priority"), 0)
+      let order: size = if value/yes(value/field(r, "fallback_only"), false) 2 else if priority < 0 1 else 0
+      if order != stage or priority <= best continue
+      let pat = value/prop(r, "pattern")
+      let sample = if pat.contains('/') self.absolute else self.tail
+      if not matches(sample, "\\A(?:$pat)\\z") continue
+      let content-rule = value/prop(r, "contents")
+      if content-rule.non-empty() and not matches(self.text, content-rule) continue
+      choice = value/prop(r, "filetype")
+      best = priority
+    }
+    if choice.is-empty() return false
+    self.found = .0 | .{ name = choice, origin = "configured" }
+    true
+  }
+
+  fn configured(*self, selector: string, value: string): bool {
+    require self.options.languages is :object entries else { return false }
+    for e in entries {
+      for key in value/elements(value/field(e.value, selector)) {
+        if key is :str pattern and value == pattern {
+          self.found = .0 | .{ name = e.key, origin = "configured" }
+          return true
+        }
+      }
+    }
+    false
+  }
+
+  fn select(*self) {
+    if self.configured("filenames", self.absolute) or self.configured("filenames", self.tail) return
+    if lookup(TABLES.names, self.absolute) is :some a and self.run(a, "path") return
+    if lookup(TABLES.names, self.tail) is :some a and self.run(a, "filename") return
+    if self.options.bundled and self.tail == "SQUASH_MSG" {
+      self.found = .0 | .{ name = "gitcommit", origin = "filename" }
+      return
+    }
+    if self.custom-rule(0) or self.patterns(TABLES.early, false) return
+    let base = stem(self.tail)
+    if base.len() < self.tail.len() {
+      let ext = self.tail.drop(base.len() + 1)
+      if self.configured("file_extensions", ext.to-ascii-lower()) return
+      if lookup(TABLES.extensions, ext) is :some a {
+        if self.run(a, "extension") return
+      } else if self.options.bundled {
+        let id = language/bundled-extension(ext)
+        if id.non-empty() {
+          self.found = .0 | .{ name = id, origin = "extension" }
+          return
+        }
+      }
+    }
+    if self.custom-rule(1) or self.patterns(TABLES.late, true) return
+    if self.contents() or self.custom-rule(2) return
+    let ignored = self.pref("ft_ignore_pat")
+    if ignored.non-empty() and matches(self.absolute, ignored) return
+    if self.tail.ends-with(".conf") or self.any(5, "^#") {
+      self.found = .0 | .{ name = "conf", origin = "fallback" }
+    }
+  }
+}

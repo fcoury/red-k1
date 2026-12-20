@@ -1,0 +1,194 @@
+ns filetype
+
+fn interpreter(line: string): string {
+  if not line.starts-with("#!") return ""
+  let command = line.drop(2).trim-ascii-space()
+  // A drive-qualified executable may include spaces before its final slash.
+  if command.len() > 1 and command.[1] == ':' {
+    let base = disk/basename(command.map(fn c. if (c == '\\') '/' else c))
+    return base.take-while(fn c. c.is-ascii-letter() or c == '_' or (c >= '0' and c <= '9'))
+  }
+  let fields = command.split-by-ascii-space()
+  if fields.len == 0 return ""
+  let head = fields.[0]
+  if head.contains('\\') { head = head.map(fn c. if (c == '\\') '/' else c) }
+  let name = disk/basename(head)
+  if name != "env" {
+    if name == head return name.drop-right-while(fn c. not (c.is-ascii-letter() or c == '_' or (c >= '0' and c <= '9')))
+    return name
+  }
+  let i: size = 1
+  while i < fields.len {
+    let w = fields.[i]
+    i = i + 1
+    if w.starts-with("--split-string=") { w = w.drop(15) }
+    if w == "--split-string" or w == "--ignore-environment" continue
+    if w == "-u" or w == "-C" or w == "--unset" or w == "--chdir" { i = i + 1; continue }
+    if w == "--" return if i < fields.len disk/basename(fields.[i]) else ""
+    if w.starts-with("--unset=") or w.starts-with("--chdir=") continue
+    if w == "env" return ""
+    if w.starts-with("-") {
+      if w.drop(1).drop-while(fn c. c == 'i' or c == 'S').non-empty() return ""
+      continue
+    }
+    if not w.contains('=') return disk/basename(w)
+  }
+  ""
+}
+
+fn zone(s: string): bool {
+  s.contains-string("\$ORIGIN") or s.contains-string("\$TTL") or matches(s, "^; <<>> DiG [0-9.]+.* <<>>|IN\\s+SOA")
+}
+
+ns for detector {
+  fn dialect(*self, family: string, value: string, name: string): string {
+    self.found.dialect = family
+    self.found.flavor = value
+    name
+  }
+
+  fn shell(*self, name: string): string {
+    if self.ignored() return ""
+    let id = self.shell-id(name)
+    let continued = false
+    for line in self.lines.drop(1) {
+      if (not continued) and matches(line, "(?i)exec\\s+.*\\b(tclsh|wish)") return "tcl"
+      continued = line.trim-ascii-space().starts-with("#") and line.ends-with("\\")
+    }
+    id
+  }
+
+  fn shell-id(*self, name: string): string {
+    if name == "csh" {
+      if self.pref("filetype_csh").non-empty() return self.pref("filetype_csh")
+      if self.options.shell.contains-string("tcsh") return "tcsh"
+    }
+    if name == "csh" or name == "tcsh" or name == "zsh" return name
+    if name == "ksh" return self.dialect("shell", "ksh", "sh")
+    if name == "bash" or name == "bash2" or self.enabled("bash_is_sh") return self.dialect("shell", "bash", "sh")
+    if name == "sh" or name == "dash" return self.dialect("shell", "sh", "sh")
+    "sh"
+  }
+
+  fn signature(*self): string {
+    let first = self.line(0)
+    let second = self.line(1)
+    if first.starts-with("--- ") and second.starts-with("+++ ") return "diff"
+    if first.starts-with("*** ") and second.starts-with("--- ") return "diff"
+    if first.starts-with("* looking for ") and second.starts-with("* comparing to ") return "diff"
+    if first.starts-with("=== ") and (matches(first, "^=== (removed|added|renamed|modified)") or
+       (second.starts-with("--- ") and self.line(2).starts-with("+++")) or
+       (self.line(2).starts-with("--- ") and self.line(3).starts-with("+++"))) return "diff"
+    if self.any(100, "^\\s*dnl\\b") return "m4"
+    if self.options.term == "amiga" and (first.starts-with(";") or first.starts-with-ignore-ascii-case(".bra")) return "amiga"
+    if first.starts-with("__libc_start_main") or matches(first, "^[0-9:. ]*execve\\(") return "strace"
+    if self.lines.len() >= 4 {
+      if zone(string/join(self.lines.take(4), "")) return "bindzone"
+      for i in 0.until(2) {
+        if self.line(i).contains-string("|*") and self.line(i + 1).contains-string("VRC ") return "baan"
+      }
+    }
+    if first == "Flat profile:" and second.is-empty() and self.line(2).starts-with("Each sample counts as ") and
+       self.line(2).ends-with(" seconds.") return "gprof"
+    for s in TABLES.signatures {
+      if s.first < 0 {
+        if s.test.accepts(self.last) return s.name
+      } else {
+        for n in (s.first - 1).until(s.last.min(self.lines.len())) {
+          if s.test.accepts(self.line(n)) return s.name
+        }
+      }
+    }
+    if self.any(100, "^Index:\\s+\\S+\$") return "diff"
+    if matches(self.path, "[a-zA-Z]{2}_[a-zA-Z]{2}(?:\$|[.@]|(?:i18n|POSIX)\$|translit_)") and
+       self.any(100, "^LC_(IDENTIFICATION|CTYPE|COLLATE|MONETARY|NUMERIC|TIME|MESSAGES|PAPER|TELEPHONE|MEASUREMENT|NAME|ADDRESS)\$") return "fdcc"
+    ""
+  }
+
+  fn contents(*self): bool {
+    if self.text.is-empty() return false
+    let first = self.line(0)
+    if first.starts-with("﻿") { first = first.drop(3) }
+    let id = ""
+    let origin = "contents"
+    if first.starts-with("#!") {
+      origin = "shebang"
+      let cmd = if self.line(2).starts-with("exec wish") "wish" else interpreter(first)
+      if cmd.is-empty() return false
+      if self.configured("interpreters", cmd) return true
+      if matches(cmd, "^(bash[0-9]*|dash|ksh[0-9]*|sh|t?csh)\\b") {
+        id = self.shell(cmd)
+      } else {
+        for spec in TABLES.interpreters {
+          if spec.test.accepts(cmd) { id = spec.name; break }
+        }
+        if id.is-empty() and lookup(TABLES.extensions, cmd) is :some a return self.run(a, origin)
+      }
+    } else if first == ":" { id = self.shell("") }
+    else { id = self.signature() }
+    if id.is-empty() return false
+    self.found.name = id
+    self.found.origin = origin
+    true
+  }
+
+  // Only read literal settings. A file cannot run Ex commands through a modeline.
+  fn modeline(*self) {
+    let n = self.options.modelines.max(0).min(100)
+    if n == 0 or not self.text.contains(':') return
+    let candidates: list[string] = []
+    for line in self.lines.take(n) { candidates.append(line) }
+    let start = self.text.len()
+    if start > 0 and self.text.[start - 1] == '\n' { start = start - 1 }
+    let count: size = 0
+    while start > 0 and count < n {
+      start = start - 1
+      if self.text.[start] == '\n' { count = count + 1 }
+    }
+    if start > 0 { start = start + 1 }
+    for line in self.text.drop(start).split("\n") { candidates.append(line) }
+    for line in candidates {
+      if not line.contains(':') continue
+      let re = pattern/compile("(?:^|[ \\t])(vi|[vV]im|ex)([<=>]?)([0-9]*):[ \\t]*", false).!
+      defer re.destroy()
+      require re.find(line, 0) is :some hit else { continue }
+      let name = capture(re.&, line, 1)
+      if name == "ex" and line.starts-with("ex:") continue
+      let version = terminal/number(capture(re.&, line, 3), -1)
+      if version >= 0 {
+        if name != "vim" and name != "Vim" continue
+        let valid = if capture(re.&, line, 2) is {
+          ">" -> 801 > version, "<" -> 801 < version, "=" -> 801 == version, _ -> 801 >= version
+        }
+        if not valid continue
+      }
+      let tail = line.drop(hit.to)
+      if tail.starts-with("set ") or (name != "Vim" and tail.starts-with("se ")) {
+        tail = tail.drop(if tail.starts-with("se ") 3 else 4)
+        let end: size = -1
+        for c in tail {
+          if c == ':' and (it-index == 0 or tail.[it-index - 1] != '\\') { end = it-index; break }
+        }
+        if end < 0 continue
+        tail = tail.take(end)
+      } else if name == "Vim" continue
+      let disable = false
+      for part in tail.split(":") {
+        for token in part.split-by-ascii-space() {
+          if token == "noml" or token == "nomodeline" { disable = true }
+          let pair = token.split-once("=")
+          let v = pair.after ? ""
+          if not validate-name(v) continue
+          if pair.before == "ft" or pair.before == "filetype" {
+            self.found = .0 | .{ name = v, origin = "modeline" }
+          } else if pair.before == "syn" or pair.before == "syntax" { self.found.syntax = v }
+        }
+      }
+      if disable return
+    }
+  }
+}
+
+fn capture(re: *pattern/matcher, text: string, group: size): string {
+  if re.group(text, group) is :some hit text.slice(hit.from, hit.to) else ""
+}

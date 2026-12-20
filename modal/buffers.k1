@@ -69,7 +69,7 @@ ns for app {
     b.language.close()
     owned/set(b.file.path.&, path)
     b.syntax.destroy()
-    b.syntax = syntax/state/create(filetype/detect(path))
+    b.syntax = syntax/state/create(language/syntax-for(path, b.data.text.contents(), self.config))
     b.indentation = indentation-for(self.config, self.options, b.syntax.lang)
     self.attach-language(b, false)
   }
@@ -135,8 +135,11 @@ ns for app {
     let b = self.active()
     if name.is-empty() { self.say(b.syntax.lang); return }
     let key = name.to-ascii-lower()
-    let lang = if (key == "off") "text" else if (key == "auto") filetype/detect(b.file.path) else ""
-    // Hold a static language ID, never a slice of the command prompt.
+    let lang = if key is {
+      "off" -> "text",
+      "auto" -> language/syntax-for(b.file.path, b.data.text.contents(), self.config),
+      _ -> ""
+    }
     for id in syntax/LANGUAGES { if key == id { lang = id } }
     if key == "k1" { lang = "k1" }
     if lang.is-empty() { self.warn("Unknown syntax: $name"); return }

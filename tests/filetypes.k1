@@ -1,0 +1,82 @@
+#if k1/test ns test-filetypes {
+  use std/json/json
+
+  // Mirror Red's isolated file-fact provider. Cases never read from the host.
+  fn check(raw: string, n: size): bool {
+    let data = std/json/parse[json](raw).!
+    let test = value/prop(data, "test")
+    let opts: filetype/options = .0 | .{
+      cwd         = "/example",
+      home        = "/example/home",
+      xdg         = "/example/xdg",
+      gnupg       = "/example/gnupg",
+      shell       = "sh",
+      term        = value/str(value/nested(data, "env", "TERM"), ""),
+      preferences = value/field(data, "globals"),
+      modelines   = if (test == "Test_help_file") 0 else 5,
+      autoconf    = value/yes(value/field(data, "autoconf"), false),
+      hare-depth  = value/number(value/field(data, "hare_depth"), 0),
+      exists      = test == "Test_pacmanlog"
+    }
+    if test == "Test_other_type" {
+      opts.rules = [std/json/parse[json]("{\"filetype\":\"testfile\",\"pattern\":\".*\",\"fallback_only\":true}").!]
+    }
+    let path = value/prop(data, "path")
+    if path.starts-with("\${HOME}") { path = opts.home.concat(path.drop(7)) }
+    if path.starts-with("\${XDG_CONFIG_HOME}") { path = opts.xdg.concat(path.drop(18)) }
+    if path.starts-with("\${GNUPGHOME}") { path = opts.gnupg.concat(path.drop(12)) }
+    let result = filetype/resolve(path, value/prop(data, "text"), opts)
+    let expected = value/prop(data, "ft")
+    let candidates = value/elements(value/field(data, "neovim"))
+    if candidates.non-empty() { expected = value/str(candidates.[0], "") }
+    let ok = expected == result.name
+    for candidate in candidates { if value/str(candidate, "") == result.name { ok = true } }
+    if data.get("fallback") is :some fallback {
+      ok = ok and value/yes(fallback, false) == (result.origin == "fallback")
+    }
+    if data.get("metadata") is :some meta {
+      if result.dialect == "modula2" {
+        ok = ok and result.flavor == value/str(value/nested(meta, "modula2", "dialect"), "") and
+             result.extension == value/str(value/nested(meta, "modula2", "extension"), "")
+      } else if result.dialect == "make" {
+        ok = ok and result.flavor == value/prop(meta, "make_flavor")
+      } else if result.dialect == "assembly" {
+        ok = ok and result.flavor == value/prop(meta, "asmsyntax")
+      } else if result.dialect == "shell" {
+        let key = if (result.flavor == "ksh") "is_kornshell" else "is_${result.flavor}"
+        ok = ok and value/number(value/field(meta, key), 0) == 1
+      } else if result.dialect == "doc_book" {
+        ok = ok and value/prop(meta, "docbk_type") == result.flavor and
+             value/number(value/field(meta, "docbk_ver"), 0) == terminal/number(result.extension, 4)
+      } else if result.dialect == "print_cap" {
+        ok = ok and value/prop(meta, "ptcap_type") == result.flavor
+      } else if result.dialect == "xfree86" {
+        ok = ok and value/number(value/field(meta, "xf86conf_xfree86_version"), 0) == terminal/number(result.flavor, -1)
+      } else {
+        ok = ok and result.dialect.is-empty() and std/json/to-string(meta) == "{}"
+      }
+    }
+    if not ok {
+      println("case $n $path expected=$expected got=${result.name} origin=${result.origin} dialect=${result.dialect}:${result.flavor}")
+    }
+    ok
+  }
+
+  fn verify(file: string, count: size) {
+    let corpus = std/files/read-to-string("${k1/module-dir()}/tests/$file").!
+    let total: size = 0
+    let passed: size = 0
+    for line in corpus.split("\n") {
+      if line.is-empty() continue
+      let mark = mem/current-arena().mark()
+      total = total + 1
+      if check(line, total) { passed = passed + 1 }
+      mem/current-arena().pop-to-mark(mark)
+    }
+    assert-equals(total, count)
+    assert-equals(passed, total)
+  }
+
+  fn(test-runtime) upstream-filetypes() { verify("filetypes.jsonl", 2751) }
+  fn(test-runtime) supplemental-filetypes() { verify("filetype-probes.jsonl", 601) }
+}
