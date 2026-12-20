@@ -1,0 +1,259 @@
+ns editor
+use screen/frame
+use screen/role
+
+type study-track = {
+  title: string,
+  category: string,
+  duration: string,
+  summary: string,
+  lessons: span[string]
+}
+
+let TRACKS: span[study-track] = [
+  .{
+    title    = "Essentials",
+    category = "Start here",
+    duration = "~4 min",
+    summary  = "Make your first edit without losing your place.",
+    lessons  = LESSON_NAMES
+  },
+  .{
+    title    = "Build with AI",
+    category = "AI coding",
+    duration = "~12 min",
+    summary  = "Use AI to fix a small bug and review the result.",
+    lessons  = ["Understand selected code", "Make a focused change", "Choose what to keep",
+                "Continue in Agent", "Review what changed"]
+  },
+  .{
+    title    = "Fix & ship",
+    category = "LSP + Git",
+    duration = "~15 min",
+    summary  = "Diagnose, repair and commit one small change.",
+    lessons  = ["Read the diagnostic", "Follow the symbol", "Repair the code",
+                "Stage the right hunk", "Make a local commit"]
+  },
+  .{
+    title    = "Find your way",
+    category = "Navigation",
+    duration = "~8 min",
+    summary  = "Find a file, search the project and move between symbols.",
+    lessons  = ["Open a file by name", "Search the project", "Follow symbols", "Arrange your workspace"]
+  },
+  .{
+    title    = "Edit with precision",
+    category = "Modal editing",
+    duration = "~10 min",
+    summary  = "Make a precise edit, repeat it and recover confidently.",
+    lessons  = ["Move with intent", "Change a text object", "Repeat and recover", "Find and replace"]
+  },
+  .{
+    title    = "Make Red yours",
+    category = "Setup + workflow",
+    duration = "~7 min",
+    summary  = "Choose settings and shortcuts you can change later.",
+    lessons  = ["Choose a theme", "Discover your keymap", "Check language support", "Keep your place"]
+  }
+]
+
+type hub = { box: rect, area: rect, wide: bool, first: size, count: size, row-height: size }
+
+fn learn-layout(cols: size, rows: size, selected: size): hub {
+  let w = if cols >= 96 { (cols - 4).min(128) } else cols
+  let h = rows.min(42)
+  let box: rect = .{ x = (cols - w) / 2, y = (rows - h) / 2, width = w, height = h }
+  let wide = w >= 92 and h >= 22
+  let top = if h >= 20 { 8 } else { 3 }
+  let area: rect = .{
+    x      = box.x + 2,
+    y      = box.y + top,
+    width  = if wide { (w * 4 / 10).min(48) } else w - 4,
+    height = (h - top - 4).max(1)
+  }
+  let row-height = (area.height / 6).min(3).max(1)
+  let count = (area.height / row-height).min(6).max(1)
+  let first = (selected + 1 - count).max(0)
+  .{ box, area, wide, first, count, row-height }
+}
+
+fn learn-tracks(f: *frame, layout: hub, study: *learning) {
+  let area = layout.area
+  for row in 0.until(layout.count) {
+    let i = layout.first + row
+    let chosen = i == study.track
+    let track = TRACKS.[i]
+    let bg: role = if chosen :selection else :active
+    let y = area.y + row * layout.row-height
+    let prefix = if chosen "▏" else " "
+    f.fill(area.x, y, area.width, bg)
+    let _ = f.label(area.x, y, area.width, "$prefix 0${i + 1}  ${track.title}",
+                    if chosen :bright else :text, bg, chosen)
+    if layout.row-height > 1 {
+      f.fill(area.x, y + 1, area.width, bg)
+      let _ = f.label(area.x + 5, y + 1, area.width - 5,
+                      "${track.category} · ${track.duration}", :dim, bg, false)
+    }
+  }
+}
+
+fn learn-details(f: *frame, area: rect, study: *learning) {
+  let track = TRACKS.[study.track]
+  let x = area.x
+  let y = area.y
+  let w = area.width
+  let _ = f.label(x, y, w, track.title, :bright, :active, true)
+  let line: size = 1
+  if area.height >= 9 {
+    for part in wrap-guidance([track.summary], w) {
+      let _ = f.label(x, y + line, w, part, :text, :active, false)
+      line = line + 1
+    }
+    line = line + 1
+    let _ = f.label(x, y + line, w, "YOUR PATH", :cyan, :active, true)
+    line = line + 1
+  }
+  for lesson in track.lessons {
+    if line >= area.height - 1 break
+    let complete = study.track == 0 and study.done.[it-index]
+    let mark = if complete "✓ " else "0${it-index + 1}"
+    let _ = f.label(x, y + line, w, "$mark  $lesson", if complete :green else :text, :active, false)
+    line = line + 1
+  }
+  let hint = if study.track != 0 { "Preview · lessons coming soon" }
+    else if study.next() == 0 { "Enter  Start the first lesson →" } else { "Enter  Continue lesson →" }
+  if area.height >= 3 { let _ = f.label(x, y + area.height - 1, w, hint, :cyan, :active, true) }
+}
+
+fn draw-learn-hub(a: *app, f: *frame) {
+  let study = a.guide.study.&
+  let layout = learn-layout(f.cols, f.rows, study.track)
+  let box = layout.box
+  let area = layout.area
+  overlay(f, box, "", "")
+  let _ = f.label(box.x + 2, box.y + 1, box.width - 4, "red ●   │   Learn", :accent, :active, true)
+  if box.height >= 20 {
+    let _ = f.label(box.x + 3, box.y + 3, box.width - 6,
+                    "What would you like to do?", :bright, :active, true)
+    let _ = f.label(box.x + 3, box.y + 4, box.width - 6,
+                    "Pick a path. Learn by doing. Come back whenever you like.", :dim, :active, false)
+    for col in 1.until(box.width - 1) { f.put(box.x + col, box.y + 6, "─", 1, :edge, :active, false) }
+  }
+  if layout.wide or not study.details learn-tracks(f, layout, study)
+  if layout.wide {
+    let split = area.x + area.width + 1
+    for row in 0.until(area.height) { f.put(split, area.y + row, "│", 1, :edge, :active, false) }
+    learn-details(f, area | .{ x = split + 3, width = box.x + box.width - split - 5 }, study)
+  } else if study.details learn-details(f, area, study)
+  let hint = if box.width < 46 { "Enter Open · Esc Back" }
+    else if study.details and not layout.wide { "Enter Start · Esc All tracks" }
+    else { "Learn Red · Enter Choose · Esc Start editing · j/k Choose track" }
+  let _ = f.label(box.x + 2, box.y + box.height - 2, box.width - 4, hint, :cyan, :active, true)
+}
+
+let CHECKPOINTS: span[span[string]] = [
+  ["Enter Insert mode", "Change the practice text", "Return to Normal mode", "Undo back to the original"],
+  ["Find the extra semicolon", "Delete one character", "Undo the change", "Redo to keep the fix"],
+  ["Open the command palette", "Turn line wrapping off", "Open keyboard shortcuts", "Return to the practice buffer"],
+  ["Change the practice note", "Write the file to disk", "Make an unsaved change", "Save the latest version"]
+]
+
+fn learn-instruction(a: *app, study: *learning): string {
+  let phase = study.checkpoint
+  if study.lesson is {
+    0 -> {
+      if phase == 4 return "Your original text is restored."
+      return instruction(a, progress.0 | .{ phase })
+    },
+    1 -> if phase is {
+      0 -> "Press ${hint(a, "normal", "MoveToLineEnd", "", "\$")} to reach the extra semicolon.",
+      1 -> "Press ${hint(a, "normal", "DeleteCharAtCursorPos", "", "x")} to delete the extra semicolon.",
+      2 -> "Press ${hint(a, "normal", "Undo", "", "u")} to bring the extra semicolon back.",
+      3 -> "Press ${hint(a, "normal", "Redo", "", "Ctrl-r")} to redo the change and keep the fix.",
+      _ -> "The extra semicolon is gone. Undo and redo both worked."
+    },
+    2 -> if phase is {
+      0 -> "Open the command palette with ${hint(a, "normal", "CommandPalette", "", "Alt-x")} or :commands.",
+      1 -> "Search for Toggle line wrapping and press Enter. Reopen :commands if needed.",
+      2 -> "Press ${hint(a, "normal", "KeyboardShortcuts", "", "F1")} to explore the keyboard shortcuts.",
+      3 -> "Close keyboard shortcuts with Esc to return to the practice buffer.",
+      _ -> "You found a command and its shortcuts. The practice text is unchanged."
+    },
+    _ -> if phase is {
+      0 -> "Press ${hint(a, "normal", "EnterMode", "Insert", "i")} and add a word to the disposable practice.txt.",
+      1 -> "Return to Normal mode with Esc, then use :w to write practice.txt.",
+      2 -> "The first version is on disk. Enter Insert mode and change the note again.",
+      3 -> "Return to Normal mode and use :w again. Compare the saved text.",
+      _ -> "Your latest text is saved. Essentials complete! Leaving removes the practice file."
+    }
+  }
+}
+
+fn draw-lesson(a: *app, f: *frame, area: rect) {
+  let study = a.guide.study.&
+  let end = area.y + area.height
+  let wide = area.width == 40 and area.height > 7
+  let w = area.width - 4
+  let x = area.x + 2
+  let title = "ESSENTIALS  ·  ${LESSON_NAMES.[study.lesson]}"
+  let footer = if study.checkpoint == 4 { ":learn next  ·  :learn quit" }
+    else { ":learn quit  ·  :learn restart" }
+  let text = learn-instruction(a, study)
+  if area.height < 5 {
+    let _ = f.label(x, area.y + 1, w, text, :cyan, :active, true)
+    return
+  }
+  overlay(f, area, title, "")
+  let line = area.y + 2
+  if wide {
+    for name in CHECKPOINTS.[study.lesson] {
+      let done = it-index < study.checkpoint
+      let active = it-index == study.checkpoint
+      let mark = if done "✓" else if active "›" else "·"
+      let role: screen/role = if done :green else if active :bright else :dim
+      let _ = f.label(x, line, w, "$mark  $name", role, :active, active)
+      line = line + 1
+    }
+    line = line + 1
+  }
+  for chunk in wrap-guidance([text], w) {
+    if line >= end - 2 break
+    let _ = f.label(x, line, w, chunk, :bright, :active, true)
+    line = line + 1
+  }
+  let _ = f.label(x, end - 2, w, footer, :dim, :active, false)
+}
+
+// Reserve the coach's rows or columns before laying out the practice
+// buffer. Resizing must not change the owner's viewports or cover edits.
+fn lesson-frame(a: *app, p: *app): frame {
+  let wide = a.cols >= 104 and a.rows >= 18
+  let top: size = if wide 2 else if a.rows >= 8 { 1 } else { 0 }
+  let bottom: size = if wide 0 else if a.rows >= 14 { 7 } else if a.rows >= 8 { 3 } else { 0 }
+  let right: size = if wide 40 else 0
+  p.cols = (a.cols - right).max(1)
+  p.rows = (a.rows - top - bottom).max(1)
+  let body = paint(p)
+  let f = frame/new(a.cols, a.rows, body.light)
+  f.palette = body.palette
+  f.bar = body.bar
+  f.hide = body.hide
+  f.cursor-x = body.cursor-x
+  f.cursor-y = body.cursor-y + top + (if body.cursor-y >= body.rows - 2 { bottom } else { 0 })
+  for y in 0.until(body.rows) {
+    let dest = y + top + (if y >= body.rows - 2 { bottom } else { 0 })
+    for x in 0.until(body.cols) {
+      f.cells.[dest * f.cols + x] = body.cells.[y * body.cols + x]
+    }
+  }
+  if top > 0 {
+    f.fill(0, 0, f.cols, :active)
+    let label = if a.guide.study.lesson == 3 { "Disposable practice file" } else { "Practice buffer" }
+    let _ = f.label(2, 0, f.cols - 4, "red ●   Learn / Essentials   ·   $label", :cyan, :active, true)
+  }
+  if wide draw-lesson(a, f.&, .{ x = p.cols, y = top, width = right, height = p.rows })
+  else if bottom > 0 {
+    draw-lesson(a, f.&, .{ x = 0, y = a.rows - bottom - 2, width = a.cols, height = bottom })
+  }
+  f
+}

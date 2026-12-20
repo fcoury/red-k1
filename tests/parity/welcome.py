@@ -24,7 +24,7 @@ OFFLINE = [
 
 
 @contextmanager
-def first_launch(exe, reference):
+def first_launch(exe, reference, scratch=None):
     with tempfile.TemporaryDirectory(prefix="rk-ui-", dir="/tmp") as tmp:
         root = Path(tmp).resolve()
         env = dict(
@@ -36,6 +36,8 @@ def first_launch(exe, reference):
             PATH="/usr/bin:/bin",
             TERM="xterm-256color",
         )
+        if scratch is not None:
+            env["TMPDIR"] = str(scratch)
         directory = root / ("config/red" if reference else "config/red-k1")
         endpoint = directory / "run" if reference else root / "state/red-k1/run"
         source = root / "demo.txt"

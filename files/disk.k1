@@ -176,3 +176,15 @@ fn(test-runtime) same-size-conflict() {
     assert-equals(read(path, 1024).!.content, "original contents")
   }
 }
+
+fn(extern) mkdtemp(path: *u8): ptr
+
+fn temporary-directory(prefix: string): result[string, string] {
+  let temp = std/sys/env("TMPDIR") ? "/tmp"
+  let template = "$temp/${prefix}-XXXXXX".to-c()
+  if mkdtemp(template) == ptr/null return :err "Cannot create a temporary workspace"
+  let dir = string/from-c(template)
+  if canonical(dir) is :ok path return :ok path
+  let _ = std/files/remove-dir(dir)
+  :err "Cannot resolve temporary workspace"
+}

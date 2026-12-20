@@ -47,7 +47,7 @@ The event loop owns the editor. A retained allocation belongs to the shortest li
 
 | Owner | Lifetime | What ends sooner |
 |---|---|---|
-| Practice editor | A tour or lesson | A separate app owns practice text, undo, key state and pickers. Only the project app writes session snapshots. Exiting the tour closes the practice app and its worker processes. |
+| Practice editor | A tour or lesson | A separate app owns practice text, undo, key state and pickers. Only the project app writes session snapshots. The last Essentials lesson uses a private temporary directory and checks file identity and bytes on save. Exiting closes the practice app and removes its unchanged note. |
 | Launch configuration | Until the editor finishes | Each parse attempt can be discarded on error. The editor borrows the effective settings. |
 | App | One editor invocation | Buffer IDs identify independently closed documents. The pane table holds views, so several windows can share a document. |
 | Picker | Open through selection, cancellation or restart | Search results belong to one query. Reuse hit storage. Replace the preview and status when their contents change. Copy a chosen action before closing. |

@@ -13,7 +13,8 @@ let PRACTICE_CONFIG: json = config/restricted-settings(config/BUILTIN).merge(
 )
 
 type observation = either(u8) {
-  insert, typed, normal, undo, commands, files, search, completion, git, inspected, agent, decided, themes, selected
+  insert, typed, normal, undo, commands, files, search, completion, git, inspected, agent, decided, themes, selected,
+  moved, deleted, redo, wrap, shortcuts, saved
 }
 
 ns for progress {
@@ -68,18 +69,23 @@ ns for progress {
 }
 
 ns for app {
-  fn new-practice(*self, text: string): *app {
+  fn new-practice(*self, text: string): *app { self.practice-editor(text, "") }
+
+  fn practice-editor(*self, text: string, dir: string): *app {
     let practice = new()
     practice.options = self.options
     practice.config = PRACTICE_CONFIG
     practice.cols = self.cols
     practice.rows = self.rows
-    let _ = practice.install("", text, :none)
+    let file = if dir.is-empty() "" else "$dir/practice.txt"
+    practice.practice-dir = dir.copied-in(practice.registry.space())
+    let _ = practice.install(file, text, :none)
     practice.layout()
     practice
   }
 
   fn close-practice(*self) {
+    self.guide.study.active = false
     if self.guide.practice is :some practice {
       self.guide.practice = :none
       destroy(practice)
@@ -102,11 +108,17 @@ ns for app {
   }
 
   fn observe-tour(*self, action: observation) {
+    if self.guide.study.active { self.lesson-observe(action); return }
     if self.guide.progress.observe(action) self.save-progress()
   }
 
   fn tour-command(*self, arg: string) {
     let g = self.guide.&
+    if arg == "essentials" or arg.starts-with("essentials ") { self.learn-command(arg); return }
+    if g.study.active and (arg == "next" or arg == "quit" or arg == "exit" or arg == "restart") {
+      self.learn-command(arg)
+      return
+    }
     if arg is {
       "next" or "skip" -> {
         require g.practice is :some practice else { return }
@@ -170,6 +182,11 @@ ns for app {
 
   fn practice-command(*self, p: *app, text: string) {
     let cmd = ex/parse(text.trim-ascii-space())
+    if self.guide.study.active {
+      if text == "Toggle line wrapping" { self.lesson-command(p, "set", "wrap!"); return }
+      self.lesson-command(p, cmd.name, cmd.args)
+      return
+    }
     if cmd.name is {
       "tutorial" -> self.tour-command(cmd.args),
       "q" or "quit" or "qa" or "qall" -> self.tour-command("quit"),
@@ -191,7 +208,14 @@ ns for app {
   }
 
   fn open-example(*self, p: *app, kind: picker/kind, action: observation) {
-    p.begin-picker(kind, "")
+    if self.guide.study.active {
+      if self.guide.study.lesson != 2 or (not kind is :commands) return
+      p.chooser.begin(:commands)
+      p.start-prompt(:picker, "")
+      p.chooser.add(.0 | .{ title = "Toggle line wrapping", detail = "set wrap!" })
+      p.chooser.add(.0 | .{ title = "keyboard-shortcuts", detail = "Keyboard shortcuts · F1" })
+      p.chooser.rank("", true)
+    } else p.begin-picker(kind, "")
     self.observe-tour(action)
   }
 
@@ -256,7 +280,10 @@ ns for app {
     }
     if name is {
       "Undo" -> self.training-undo(p),
-      "Redo" -> p.undo(true),
+      "Redo" -> { p.undo(true); self.observe-tour(:redo) },
+      "KeyboardShortcuts" -> { if self.guide.study.active self.lesson-command(p, "keys", "") },
+      "ToggleWrap" -> { if self.guide.study.active self.lesson-command(p, "set", "wrap!") },
+      "Save" -> { if self.guide.study.active self.lesson-command(p, "w", "") },
       "CommandPalette" -> self.open-example(p, :commands, :commands),
       "FilePicker" -> self.open-example(p, :files, :files),
       "RequestCompletion" -> {
@@ -267,6 +294,7 @@ ns for app {
       "MoveToPreviousWord" or "MoveToNextWordEnd" or "MoveToLineStart" or "MoveToLineEnd" or
       "DeletePreviousChar" or "DeleteCharAtCursorPos" or "InsertTab" or "InsertNewLine" -> {
         p.apply-key(action-key(name))
+        if name == "DeleteCharAtCursorPos" self.observe-tour(:deleted) else self.observe-tour(:moved)
       },
       _ -> {}
     }
@@ -274,6 +302,11 @@ ns for app {
 
   fn practice-input(*self, p: *app, s: stroke) {
     let key = s.value
+    if p.mode is :help {
+      if not s.paste p.info-key(key)
+      self.observe-tour(:shortcuts)
+      return
+    }
     if p.mode is :command {
       if s.paste { p.apply-paste(key); return }
       if key == "<Enter>" {

@@ -1,0 +1,46 @@
+// Only the fourth Essentials lesson gets a disk-backed note. Verify its
+// directory and file identity on each save. It must never enter recovery.
+ns editor
+
+ns for app {
+  fn discard-note(*self) {
+    let dir = self.practice-dir
+    if dir.is-empty() or disk/os/kind(dir.to-c()) != 1 return
+    let path = "$dir/practice.txt"
+    let file = self.active().file
+    let actual = disk/stamp.0
+    if file.present and file.path == path and disk/os/stat(path.to-c(), actual.&) == 0 and
+       disk/unchanged(actual, file.info) {
+      let _ = std/files/remove(path)
+    }
+    let _ = std/files/remove-dir(dir)
+  }
+
+  fn save-note(*self): result[empty, string] {
+    let dir = self.practice-dir
+    if dir.is-empty() or disk/os/kind(dir.to-c()) != 1 return :err "Missing practice directory"
+    if disk/canonical(dir).try != dir return :err "Practice directory changed"
+    let b = self.active()
+    let path = "$dir/practice.txt"
+    if b.file.path != path return :err "Refusing to write outside the practice directory"
+    let kind = disk/os/kind(path.to-c())
+    if kind == 0 and b.file.present {
+      let disk = disk/read(path, disk/LIMIT).try
+      if (not disk/unchanged(b.file.info, disk.info)) or disk.content != b.data.saved {
+        return :err "Practice file changed on disk"
+      }
+    } else if kind != -2 or b.file.present {
+      return :err "Refusing to replace a different file"
+    }
+    let contents = b.data.text.contents()
+    let rc = disk/os/checkpoint(path.to-c(), contents.data-ptr(), contents.len())
+    if rc < 0 return :err "Cannot write practice file: ${disk/message(rc)}"
+    let actual = disk/read(path, disk/LIMIT).try
+    if actual.content != contents return :err "The saved note does not match the practice buffer"
+    b.file.present = true
+    b.file.info = actual.info
+    b.data.mark-saved(contents)
+    self.say("Saved practice.txt")
+    :ok
+  }
+}

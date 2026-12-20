@@ -3,7 +3,7 @@
 ns editor
 use std/json/json
 
-type guide-page = either(u8) { none, welcome, highlights, notes, shortcuts, git, proposal }
+type guide-page = either(u8) { none, welcome, highlights, notes, shortcuts, git, proposal, learn }
 type lesson = either(u8) { editing, discovery, navigation, completion, git, agent, themes }
 type progress = { quick: bool, index: size, phase: size, completed: bool }
 type guidance = {
@@ -15,6 +15,7 @@ type guidance = {
   limit: size,
   resumable: bool,
   progress,
+  study: learning,
   practice: ?*app
 }
 
@@ -57,6 +58,7 @@ ns for app {
       guide.progress = progress/from-settings(saved)
       guide.resumable = not guide.progress.completed
     }
+    guide.study.read-progress(prefs)
     if self.session.resumed return
     if fresh and not value/yes(value/field(prefs, "welcome_completed"), false) {
       guide.pending = :welcome
@@ -114,6 +116,7 @@ ns for app {
         if not self.open-guide(:notes) self.warn("terminal is too small for release notes")
       },
       "tutorial" -> self.tour-command(arg),
+      "learn" -> self.learn-command(arg),
       _ -> { return false }
     }
     true
@@ -121,6 +124,7 @@ ns for app {
 
   fn guide-key(*self, key: string) {
     let g = self.guide.&
+    if (g.page is :learn) { self.learn-hub-key(key); return }
     if g.page is :welcome {
       if key is {
         "<Esc>" or "q" -> self.finish-welcome(),

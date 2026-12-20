@@ -4,15 +4,11 @@ ns author
 use std/json/json
 
 let LIMIT: size = 4 * 1024 * 1024
-fn(extern) mkdtemp(path: *u8): ptr
 
 fn isolated(op: string, input: string, job: string): result[json, string] {
   if job.len() > LIMIT return :err "draft job exceeds 4 MiB"
   let path = if input.starts-with("@") input else disk/canonical(input).try
-  let temp = std/sys/env("TMPDIR") ? "/tmp"
-  let template = "$temp/red-plugin-XXXXXX".to-c()
-  if mkdtemp(template) == ptr/null return :err "Cannot create a temporary workspace"
-  let dir = string/from-c(template)
+  let dir = disk/temporary-directory("red-plugin").try
   defer { let _ = std/files/remove-dir(dir) }
   let env: span[string] = [
     "HOME=$dir", "XDG_CONFIG_HOME=$dir", "XDG_STATE_HOME=$dir", "XDG_CACHE_HOME=$dir",

@@ -45,13 +45,23 @@ fn publish(dir: string, data: json): result[empty, string] {
   :ok
 }
 
-fn save(patch: json): result[empty, string] {
+fn save(patch: json): result[empty, string] { update(patch, "") }
+
+fn update(patch: json, lesson: string): result[empty, string] {
   let dir = directory().try
   let lock = session/os/lock("$dir/.preferences.lock".to-c())
   if lock < 0 return :err "Preferences are busy or unavailable"
   defer { let _ = disk/os/close(lock) }
   let current = read(dir).try
-  publish(dir, defaults().merge(current).merge(patch))
+  let next = defaults().merge(current).merge(patch)
+  if lesson.non-empty() {
+    let ids = list/from-span(value/elements(value/field(current, "learn_completed_lessons")))
+    if ids.find-index(fn[lesson] item. value/str(item, "") == lesson).is-none() {
+      ids.append(:str lesson)
+    }
+    next = value/with-field(next, "learn_completed_lessons", :array ids.as-span())
+  }
+  publish(dir, next)
 }
 
 fn starter(): string {

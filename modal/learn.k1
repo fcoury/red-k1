@@ -1,0 +1,234 @@
+// Essentials exercises observe successful edits, view changes and writes.
+// Their checkpoints are independent of the optional first-run tour.
+ns editor
+use std/json/json
+
+let LESSON_IDS: span[string] = [
+  "essentials.find-your-footing.v1", "essentials.edit-with-confidence.v1",
+  "essentials.find-a-command.v1", "essentials.save-a-practice-file.v1"
+]
+let LESSON_NAMES: span[string] = [
+  "Find your footing", "Edit with confidence", "Find a command", "Save a practice file"
+]
+let LEARN_TEXT: span[string] = [
+  "// This practice buffer never touches your project.\n\nfn add_score(score: u32, points: u32) -> u32 {\n    score + points\n}\n",
+  "let score = 41;;\n\n// Remove the extra semicolon on the first line.\n",
+  "This deliberately long line makes wrapping visible. Use the command palette to change how it is displayed, without changing a single character of the practice text.\n\nlet score = 42;\n",
+  "Today I learned:\n"
+]
+let EDIT_RESULT: string = "let score = 41;\n\n// Remove the extra semicolon on the first line.\n"
+let STUDY_HELP: string = "usage: learn [essentials [1-4]|next|restart|quit]"
+
+type learning = {
+  active: bool,
+  lesson: size,
+  checkpoint: size,
+  track: size,
+  details: bool,
+  done: array[bool, 4]
+}
+
+ns for learning {
+  fn read-progress(*self, prefs: json) {
+    for entry in value/elements(value/field(prefs, "learn_completed_lessons")) {
+      let id = value/str(entry, "")
+      for known in LESSON_IDS { if id == known { self.done.[it-index] = true } }
+    }
+  }
+
+  fn next(*self): size {
+    for index in 0.until(LESSON_IDS.len()) {
+      if not self.done.[index] return index
+    }
+    0
+  }
+
+  fn select(*self, delta: size) { self.track = (self.track + delta).max(0).min(5) }
+
+  fn observe(*self, p: *app, action: observation): bool {
+    if self.checkpoint >= 4 return false
+    let step = self.checkpoint
+    let original = p.text().matches(LEARN_TEXT.[self.lesson])
+    let changed = if self.lesson is {
+      0 -> if step is {
+        0 -> p.mode is :insert,
+        1 -> not original,
+        2 -> action is :normal and p.mode is :normal,
+        _ -> action is :undo and original
+      },
+      1 -> if step is {
+        0 -> original and (p.mode is :normal) and p.view().cursor == "let score = 41;".len(),
+        1 -> action is :deleted and p.text().matches(EDIT_RESULT),
+        2 -> action is :undo and original,
+        _ -> action is :redo and p.text().matches(EDIT_RESULT)
+      },
+      2 -> if step is {
+        0 -> action is :commands and p.mode is :picker and p.chooser.kind is :commands,
+        1 -> action is :wrap and not p.options.wrap,
+        2 -> p.mode is :help,
+        _ -> not p.mode is :help
+      },
+      _ -> if step is {
+        0 -> not original,
+        2 -> p.active().data.dirty,
+        _ -> action is :saved and not p.active().data.dirty
+      }
+    }
+    if changed { self.checkpoint = step + 1 }
+    self.checkpoint == 4
+  }
+}
+
+ns for app {
+  fn learn-command(*self, arg: string) {
+    let study = self.guide.study.&
+    if arg.starts-with("essentials ") {
+      let n = terminal/number(arg.drop(11).trim-ascii-space(), 0)
+      if n < 1 or n > 4 { self.warn("choose an Essentials lesson from 1 to 4"); return }
+      self.start-lesson(n - 1)
+      return
+    }
+    if arg is {
+      "" -> self.learn-hub(),
+      "essentials" -> self.start-lesson(study.next()),
+      "restart" -> self.start-lesson(if study.active study.lesson else study.next()),
+      "quit" or "exit" -> { if study.active self.close-practice() },
+      "next" -> {
+        if study.active {
+          if study.checkpoint < 4 {
+            if self.guide.practice is :some p {
+              p.warn("finish this checkpoint first, or use :learn quit to leave")
+            }
+            return
+          }
+          if study.lesson < 3 { self.start-lesson(study.lesson + 1); return }
+        }
+        self.close-practice()
+        self.learn-hub()
+      },
+      _ -> self.warn(STUDY_HELP)
+    }
+  }
+
+  fn learn-hub(*self) {
+    if self.assist.stage is :waiting or self.assist.stage is :proposal {
+      self.warn("Finish the current proposal before opening Learn Red")
+      return
+    }
+    self.guide.study.track = 0
+    self.guide.study.details = false
+    self.guide.page = :learn
+  }
+
+  fn start-lesson(*self, index: size) {
+    if index < 0 or index >= LEARN_TEXT.len() return
+    if self.cols < 32 or self.rows < 12 {
+      self.warn("make the terminal at least 32 columns by 12 rows to start a lesson")
+      return
+    }
+    if self.assist.stage is :waiting or self.assist.stage is :proposal {
+      self.warn("Finish the current proposal before starting a lesson")
+      return
+    }
+    // Set up all fallible resources before dropping a previous lesson.
+    let dir = ""
+    if index == 3 {
+      if disk/temporary-directory("red-learn") is {
+        :ok path -> { dir = path },
+        :err why -> { self.warn(why); return }
+      }
+    }
+    let p = self.practice-editor(LEARN_TEXT.[index], dir)
+    if index == 2 { p.options.wrap = true }
+    self.close-practice()
+    let guide = self.guide.&
+    guide.pending = :none
+    guide.study.active = true
+    guide.study.lesson = index
+    guide.study.checkpoint = 0
+    guide.practice = :some p
+    self.splash = false
+  }
+
+  fn learn-hub-key(*self, key: string) {
+    let study = self.guide.study.&
+    let wide = self.cols >= 96 and self.rows >= 24
+    if key is {
+      "q" or "<Esc>" -> {
+        if study.details and not wide { study.details = false }
+        else { self.guide.page = :none }
+      },
+      "<Down>" or "j" -> study.select(1),
+      "<Up>" or "k" -> study.select(-1),
+      "<Right>" or "<Tab>" -> { study.details = true },
+      "<Left>" or "<S-Tab>" -> { study.details = false },
+      "<Enter>" -> {
+        if not (wide or study.details) { study.details = true }
+        else if study.track == 0 self.start-lesson(study.next())
+      },
+      _ -> {
+        let n = terminal/number(key, 0)
+        if n >= 1 and n <= 6 { study.track = n - 1 }
+      }
+    }
+  }
+
+  fn learn-click(*self, m: terminal/mouse) {
+    if m.release return
+    let study = self.guide.study.&
+    if m.button & 64 != 0 { study.select(if (m.button & 1 == 0) -1 else 1); return }
+    if m.button != 0 return
+    let layout = learn-layout(self.cols, self.rows, study.track)
+    if study.details and not layout.wide return
+    if contains(layout.area, m.x, m.y) {
+      let row = (m.y - layout.area.y) / layout.row-height
+      if row < layout.count { study.track = layout.first + row }
+    }
+  }
+
+  fn lesson-observe(*self, action: observation) {
+    let study = self.guide.study.&
+    require self.guide.practice is :some p and study.active else { return }
+    if study.observe(p, action) {
+      study.done.[study.lesson] = true
+      if preferences/update(:object [], LESSON_IDS.[study.lesson]) is :err why p.warn(why)
+    }
+  }
+
+  fn lesson-command(*self, p: *app, cmd: string, args: string) {
+    let study = self.guide.study.&
+    if cmd is {
+      "learn" -> self.learn-command(args),
+      "tutorial" -> self.tour-command(args),
+      "q" or "quit" or "qa" or "qall" -> self.close-practice(),
+      "w" or "write" -> {
+        if study.lesson != 3 or args.non-empty() {
+          p.warn("This step can only save the disposable practice file")
+          return
+        }
+        if p.save-note() is {
+          :ok -> self.lesson-observe(:saved),
+          :err why -> p.warn(why)
+        }
+      },
+      "commands" or "command-palette" -> {
+        if study.lesson == 2 self.open-example(p, :commands, :commands)
+      },
+      "help" or "keys" or "keyboard-shortcuts" -> {
+        if study.lesson == 2 {
+          p.show-info("Keyboard shortcuts", SHORTCUTS)
+          self.lesson-observe(:shortcuts)
+        }
+      },
+      "set" -> {
+        if study.lesson == 2 and (args == "wrap!" or args == "nowrap") {
+          p.options.wrap = args == "wrap!" and not p.options.wrap
+          self.lesson-observe(:wrap)
+        }
+      },
+      "undo" or "u" -> self.training-undo(p),
+      "redo" -> { p.undo(true); self.lesson-observe(:redo) },
+      _ -> p.warn("This step only edits practice text · use :learn quit to return")
+    }
+  }
+}
