@@ -13,7 +13,8 @@
 
 @interface RKRun : NSObject
 @property NSInteger x, width;
-@property(strong) NSColor *background;
+@property(strong) NSColor *background, *foreground;
+@property int separator;
 @property(copy) NSAttributedString *string;
 @end
 @implementation RKRun
@@ -84,7 +85,19 @@ static Canvas *canvas;
             NSRectFill(area);
             [NSGraphicsContext saveGraphicsState];
             NSRectClip(area);
-            [run.string drawAtPoint:NSMakePoint(area.origin.x, area.origin.y + 1)];
+            if (run.separator) {
+                CGFloat x = run.separator < 3 ? NSMinX(area) : NSMaxX(area);
+                CGFloat tip = run.separator < 3 ? NSMaxX(area) : NSMinX(area);
+                NSBezierPath *arrow = [NSBezierPath bezierPath];
+                [arrow moveToPoint:NSMakePoint(x, NSMinY(area))];
+                [arrow lineToPoint:NSMakePoint(tip, NSMidY(area))];
+                [arrow lineToPoint:NSMakePoint(x, NSMaxY(area))];
+                [run.foreground set];
+                if (run.separator & 1) [arrow fill];
+                else { arrow.lineWidth = 1.5; [arrow stroke]; }
+            } else {
+                [run.string drawAtPoint:NSMakePoint(area.origin.x, area.origin.y + 1)];
+            }
             [NSGraphicsContext restoreGraphicsState];
         }
     }
@@ -288,6 +301,15 @@ int rk_gui_event(RKInput *input, int timeout) {
     }
 }
 
+int rk_gui_icons(void) {
+    @autoreleasepool {
+        for (NSString *family in NSFontManager.sharedFontManager.availableFontFamilies) {
+            if ([family localizedCaseInsensitiveContainsString:@"Nerd Font"]) return 1;
+        }
+        return 0;
+    }
+}
+
 void rk_gui_size(int64_t *cols, int64_t *rows) {
     *cols = fmax(1, floor((canvas.bounds.size.width - 2 * inset) / canvas.pitch));
     *rows = fmax(1, floor((canvas.bounds.size.height - 2 * inset) / canvas.line));
@@ -311,7 +333,9 @@ void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
         RKRun *run = [RKRun new];
         run.x = x; run.width = width;
         run.background = color(bg);
-        run.string = [[NSAttributedString alloc] initWithString:string(data, n)
+        run.foreground = color(fg);
+        run.separator = rk_powerline(data, n);
+        if (!run.separator) run.string = [[NSAttributedString alloc] initWithString:string(data, n)
           attributes:@{ NSForegroundColorAttributeName:color(fg),
              NSFontAttributeName:bold ? canvas.bold : canvas.regular, NSLigatureAttributeName:@0 }];
         [canvas.rows[y] addObject:run];

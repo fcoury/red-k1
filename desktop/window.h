@@ -13,7 +13,17 @@ typedef struct {
 
 _Static_assert(sizeof(RKInput) == 56 && offsetof(RKInput, text) == 40, "K1 input layout");
 
+// Powerline separators occupy exactly one cell. Classify U+E0B0 through
+// U+E0B3 before font fallback can replace them with a missing-glyph box.
+static inline int rk_powerline(const void *data, size_t length) {
+    const unsigned char *s = data;
+    if (length == 3 && s[0] == 0xee && s[1] == 0x82 && s[2] >= 0xb0 && s[2] <= 0xb3)
+        return s[2] - 0xb0 + 1;
+    return 0;
+}
+
 int rk_gui_start(int hidden, int font);
+int rk_gui_icons(void);
 void rk_gui_end(void);
 int rk_gui_event(RKInput *input, int timeout);
 void rk_gui_size(int64_t *cols, int64_t *rows);

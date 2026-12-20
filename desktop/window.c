@@ -125,6 +125,11 @@ static gboolean paint(GtkWidget *widget, cairo_t *cr, gpointer user) {
     return TRUE;
 }
 
+int rk_gui_icons(void) {
+    pango_layout_set_text(view.layout, "󰈙", -1);
+    return pango_layout_get_unknown_glyphs_count(view.layout) == 0;
+}
+
 void rk_gui_size(int64_t *cols, int64_t *rows) {
     ensure_surface();
     *cols = MAX(1, (view.width - 2 * INSET) / view.pitch);
@@ -153,7 +158,21 @@ void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
     cairo_clip(view.cr);
     color(view.cr, bg, 1);
     cairo_paint(view.cr);
-    if (n > 0) {
+    int separator = rk_powerline(data, n);
+    if (separator) {
+        double right = left + view.pitch;
+        double start = separator < 3 ? left : right;
+        double point = separator < 3 ? right : left;
+        color(view.cr, fg, 1);
+        cairo_move_to(view.cr, start, top);
+        cairo_line_to(view.cr, point, top + view.line * .5);
+        cairo_line_to(view.cr, start, top + view.line);
+        if (separator & 1) cairo_fill(view.cr);
+        else {
+            cairo_set_line_width(view.cr, 1.5);
+            cairo_stroke(view.cr);
+        }
+    } else if (n > 0) {
         pango_font_description_set_weight(view.font, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
         pango_layout_set_font_description(view.layout, view.font);
         pango_layout_set_text(view.layout, data, (int)n);
