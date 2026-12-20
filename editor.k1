@@ -120,6 +120,9 @@ type app = {
   options: settings,
   cols: size,
   rows: size,
+  message-storage: lifetime/bytes,
+  prompt-storage: lifetime/bytes,
+  pattern-storage: lifetime/bytes,
   msg: string,
   error: bool,
   prompt: string,
@@ -185,30 +188,29 @@ fn destroy-item(b: *item) {
 }
 
 fn destroy(a: *app) {
-  owned/free(a.mapping.prefix)
+  a.mapping.storage.release()
   close-shell(a.shell.&)
   a.formatter.destroy()
   a.palette.clear()
   a.snippet.close()
   a.copilot.close()
   a.clip.free()
-  owned/free(a.multi.word)
+  a.multi.memory.release()
   a.hx.destroy()
   a.assist.stop()
   stop-git(a.git-job.&)
   a.tree.destroy()
   for w in a.workers { w.destroy() }
   a.stop-languages()
-  owned/free(a.info.title)
-  owned/free(a.info.body)
+  a.info.memory.release()
   for b in a.buffers { destroy-item(b) }
   clear-confirm(a.confirm.&)
   destroy-search(a.search.&)
   a.chooser.close()
   free-vim(a.vim.&)
-  owned/free(a.msg)
-  owned/free(a.prompt)
-  owned/free(a.pattern)
+  a.message-storage.release()
+  a.prompt-storage.release()
+  a.pattern-storage.release()
   a.session.destroy()
   a.project-root.release()
   a.registry.release()
@@ -227,7 +229,7 @@ ns for app {
   fn text(*self): *doc/text { self.active().data.text.& }
 
   fn say(*self, message: string) {
-    owned/set(self.msg.&, message)
+    self.msg = self.message-storage.store(message)
     self.error = false
   }
 

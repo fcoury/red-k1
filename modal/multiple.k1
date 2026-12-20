@@ -1,12 +1,12 @@
 ns editor
 
-type multi = { id: size, word: string, whole: bool }
+type multi = { id: size, memory: lifetime/region, word: string, whole: bool }
 
 ns for app {
   fn clear-multi(*self) {
     if self.multi.id == 0 return
     if self.lookup(self.multi.id) is :some b b.selected.destroy()
-    owned/free(self.multi.word)
+    self.multi.memory.release()
     self.multi = .0
   }
 
@@ -25,7 +25,7 @@ ns for app {
       if r.to <= r.from or t.row(r.from) != t.row(r.to) or r.to - r.from > 4096 return
       self.multi.id = b.data.id
       self.multi.whole = not visual
-      self.multi.word = owned/copy(t.slice(r.from, r.to))
+      self.multi.word = t.slice(r.from, r.to).copied-in(self.multi.memory.space())
       s.set([.{ anchor = r.from, head = r.to }], 0)
       self.normal()
       self.hx-cursor()

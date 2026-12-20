@@ -224,14 +224,14 @@ ns for app {
   fn start-prompt(*self, mode, initial: string) {
     self.reset-keys()
     self.mode = mode
-    owned/set(self.prompt.&, initial)
+    self.prompt = self.prompt-storage.store(initial)
     self.prompt-at = initial.len()
   }
 
   fn prompt-edit(*self, from: size, to: size, value: string) {
     if self.prompt.len() - to + from + value.len() > 4096 return
     let updated = "${self.prompt.take(from)}$value${self.prompt.drop(to)}"
-    owned/set(self.prompt.&, updated)
+    self.prompt = self.prompt-storage.store(updated)
     self.prompt-at = from + value.len()
     if self.mode is :search and self.text().len() <= 2097152 {
       if self.prompt.is-empty() self.moved(self.search.before) else self.find-match(self.backward, 1)
@@ -255,7 +255,7 @@ ns for app {
         self.normal()
         if (mode is :command) self.command(command)
         else {
-          if command.non-empty() owned/set(self.pattern.&, command)
+          if command.non-empty() { self.pattern = self.pattern-storage.store(command) }
           self.moved(self.search.before)
           self.find-match(self.backward, 1)
         }

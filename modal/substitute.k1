@@ -2,6 +2,7 @@ ns editor
 
 type substitution = { from: size, to: size, text: string, accepted: bool }
 type confirmation = {
+  memory: lifetime/region,
   edits: list[substitution],
   buffer-id: size,
   revision: size,
@@ -12,8 +13,7 @@ type confirmation = {
 }
 
 fn clear-confirm(c: *confirmation) {
-  for change in c.edits { owned/free(change.text) }
-  c.edits.inner-buffer().free-in(heap)
+  c.memory.release()
   c.edits = .0
   c.index = 0
 }
@@ -84,7 +84,7 @@ ns for app {
       :err reason -> { self.warn(reason); return true }
     }
     defer m.destroy()
-    owned/set(self.pattern.&, term)
+    self.pattern = self.pattern-storage.store(term)
     let c = self.confirm.&
     clear-confirm(c)
     c.buffer-id = self.active().data.id
@@ -115,10 +115,11 @@ ns for app {
           self.warn("Substitution exceeds size limit")
           return true
         }
-        c.edits.append-in(heap, .{
+        let memory = c.memory.space()
+        c.edits.append-in(memory, .{
           from     = origin + h.from,
           to       = origin + h.to,
-          text     = owned/copy(result),
+          text     = result.copied-in(memory),
           accepted = not confirm
         })
         if not flags.contains('g') break

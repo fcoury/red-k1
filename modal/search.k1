@@ -1,6 +1,7 @@
 ns editor
 
 type search-state = {
+  memory: lifetime/region,
   regex: pattern/matcher,
   term: string,
   nocase: bool,
@@ -12,8 +13,7 @@ type search-state = {
 
 fn destroy-search(s: *search-state) {
   s.regex.destroy()
-  owned/free(s.term)
-  owned/free(s.error)
+  s.memory.release()
 }
 
 fn has-uppercase(text: string): bool {
@@ -27,14 +27,15 @@ ns for app {
     let term = if self.mode is :search and self.prompt.non-empty() self.prompt else self.pattern
     let nocase = self.options.ignorecase and ((not self.options.smartcase) or not has-uppercase(term))
     if s.term != term or s.nocase != nocase {
-      owned/set(s.term.&, term)
-      owned/set(s.error.&, "")
+      s.memory.reset()
+      s.term = term.copied-in(s.memory.space())
+      s.error = ""
       s.nocase = nocase
       s.regex.destroy()
       if term.non-empty() {
         if pattern/compile(term, nocase) is {
           :ok r -> { s.regex = r },
-          :err reason -> owned/set(s.error.&, reason)
+          :err reason -> { s.error = reason.copied-in(s.memory.space()) }
         }
       }
     }
@@ -85,7 +86,7 @@ ns for app {
     if class(t, pos, false) != 1 return
     let text = t.slice(word-start(t, pos, false), word-stop(t, pos, false))
     if text.len() > 2000 return
-    owned/set(self.pattern.&, "\\b${text}\\b")
+    self.pattern = self.pattern-storage.store("\\b${text}\\b")
     self.backward = back
     self.find-match(back, 1)
   }

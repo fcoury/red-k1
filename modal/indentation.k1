@@ -3,6 +3,8 @@ use std/json/json
 use unicode/stops
 
 type indentation = {
+  hard-memory: lifetime/region,
+  soft-memory: lifetime/region,
   tabstop: size,
   shiftwidth: size,
   soft: size,
@@ -18,12 +20,13 @@ type indentation = {
   shiftround: bool
 }
 
-fn intervals(option: json): list[size] {
+fn intervals(option: json, memory: *lifetime/region): list[size] {
+  memory.reset()
   let ends: list[size] = []
   let column: size = 0
   for n in value/elements(option) {
     column = column + value/number(n, 1).max(1).min(9999)
-    ends.append-in(heap, column)
+    ends.append-in(memory.space(), column)
   }
   ends
 }
@@ -37,11 +40,15 @@ fn indentation-for(cfg: json, s: settings, lang: string): indentation {
   }
   let fallback = value/number(value/field(local, "indent_width"), baseline).max(1).min(9999)
   let get = fn[local, cfg] (key: string) { local.get(key) ? value/field(cfg, key) }
-  let hard = intervals(get("vartabstop"))
-  let soft = intervals(get("varsofttabstop"))
+  let hard-memory = lifetime/region.0
+  let soft-memory = lifetime/region.0
+  let hard = intervals(get("vartabstop"), hard-memory.&)
+  let soft = intervals(get("varsofttabstop"), soft-memory.&)
   let tab = value/number(get("tabstop"), fallback).max(1).min(9999)
   let shift = value/number(get("shiftwidth"), fallback)
   .{
+    hard-memory,
+    soft-memory,
     tabstop        = tab,
     shiftwidth     = if shift == 0 stops/new(tab, hard.as-span()).at(0).width else shift.max(1).min(9999),
     soft           = value/number(get("softtabstop"), fallback).max(-1).min(9999),
@@ -60,8 +67,8 @@ fn indentation-for(cfg: json, s: settings, lang: string): indentation {
 
 ns for indentation {
   fn destroy(*self) {
-    self.hard-stops.inner-buffer().free-in(heap)
-    self.soft-stops.inner-buffer().free-in(heap)
+    self.hard-memory.release()
+    self.soft-memory.release()
     self.* = .0
   }
 

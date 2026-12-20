@@ -1,8 +1,8 @@
 ns editor
 
 type stroke = { value: string, paste: bool }
-type tape = { strokes: list[stroke], bytes: size, truncated: bool }
-type register = { value: string, lines: bool, block: bool }
+type tape = { memory: lifetime/region, strokes: list[stroke], bytes: size, truncated: bool }
+type register = { storage: lifetime/bytes, value: string, lines: bool, block: bool }
 type vim = {
   capture: tape,
   last: tape,
@@ -25,20 +25,21 @@ type vim = {
   block-at: size,
   block-active: bool,
   find: string,
+  find-storage: lifetime/bytes,
   find-dir: string
 }
 
 ns for tape {
   fn clear(*self) {
-    for key in self.strokes { owned/free(key.value) }
-    self.strokes.clear()
+    self.strokes = .0
+    self.memory.reset()
     self.bytes = 0
     self.truncated = false
   }
 
-  fn destroy(*self) {
-    self.clear()
-    self.strokes.inner-buffer().free-in(heap)
+  fn release(*self) {
+    self.memory.release()
+    self.* = .0
   }
 
   fn push(*self, s: stroke) {
@@ -48,7 +49,8 @@ ns for tape {
       self.truncated = true
       return
     }
-    self.strokes.append-in(heap, .{ value = owned/copy(s.value), paste = s.paste })
+    let a = self.memory.space()
+    self.strokes.append-in(a, .{ value = s.value.copied-in(a), paste = s.paste })
     self.bytes = self.bytes + s.value.len()
   }
 
@@ -61,11 +63,11 @@ ns for tape {
 }
 
 fn free-vim(v: *vim) {
-  v.capture.destroy()
-  v.last.destroy()
-  for i in 0.until(26) { v.macros.[i].destroy() }
-  for i in 0.until(40) { owned/free(v.registers.[i].value) }
-  owned/free(v.find)
+  v.capture.release()
+  v.last.release()
+  for i in 0.until(26) { v.macros.[i].release() }
+  for i in 0.until(40) { v.registers.[i].storage.release() }
+  v.find-storage.release()
 }
 
 fn letter(key: string): size {
@@ -88,7 +90,7 @@ fn register-id(key: string): size {
 ns for app {
   fn set-register(*self, id: size, text: string, lines: bool, block: bool) {
     let r = self.vim.registers.[id].&
-    owned/set(r.value.&, text)
+    r.value = r.storage.store(text)
     r.lines = lines
     r.block = block
   }
@@ -100,7 +102,8 @@ ns for app {
     if v.target > 0 self.set-register(v.target, value, lines, block)
     else if yank self.set-register(27, value, lines, block)
     else if lines or text.contains-string("\n") {
-      owned/free(v.registers.[36].value)
+      // Rotation transfers ownership of each slot with its bytes.
+      v.registers.[36].storage.release()
       let n: size = 36
       while n > 28 { v.registers.[n] = v.registers.[n - 1]; n = n - 1 }
       v.registers.[28] = .0

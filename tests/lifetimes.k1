@@ -158,3 +158,38 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) vim-rotation-and-replay-retain-current-values() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "", :none)
+    let tape = a.vim.macros.[1].&
+    let live: size = 0
+    for i in 0.until(256) {
+      let mark = mem/current-arena().mark()
+      let text = "row $i\n"
+      a.remember(text, true, false, false)
+      tape.clear()
+      tape.push(.{ value = text, paste = true })
+      let seq = tape.snapshot()
+      tape.clear()
+      assert-equals(seq.[0].value, text)
+      a.start-prompt(:search, text)
+      a.prompt-edit(0, 4, "needle ")
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(a.prompt, "needle $i\n")
+      assert-equals(a.vim.registers.[28].value, "row $i\n")
+      if i >= 8 {
+        assert-equals(a.vim.registers.[36].value, "row ${i - 8}\n")
+        if i == 8 { live = lifetime/census/live }
+        assert-equals(lifetime/census/live, live)
+      }
+    }
+    a.set-register(1, "abc123", false, false)
+    a.set-register(1, a.vim.registers.[1].value.drop(3), false, false)
+    assert-equals(a.vim.registers.[1].value, "123")
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

@@ -1,7 +1,7 @@
 ns editor
 use std/json/json
 
-type mapping = { table: json, prefix: string, running: bool }
+type mapping = { table: json, storage: lifetime/bytes, prefix: string, running: bool }
 
 fn setting-key(k: string): string {
   if k.len() < 3 or k.[0] != '<' or k.[k.len() - 1] != '>' return k
@@ -102,7 +102,7 @@ ns for app {
     require scope.get(label) is :some bound else {
       if nested {
         let prefix = m.prefix.copied()
-        owned/set(m.prefix.&, "")
+        m.prefix = ""
         self.pending = ""
         m.running = true
         if key != "<Esc>" and (prefix == " " or prefix == "g" or prefix == "<C-w>") {
@@ -119,12 +119,12 @@ ns for app {
                    (not entry.starts-with("Ctrl-")) and (not entry.starts-with("Alt-"))
       if not action {
         m.table = bound
-        owned/set(m.prefix.&, m.prefix.concat(key))
+        m.prefix = m.storage.store(m.prefix.concat(key))
         self.pending = "mapping"
         return true
       }
     }
-    owned/set(m.prefix.&, "")
+    m.prefix = ""
     self.pending = ""
     m.running = true
     self.mapped-action(bound, 0)
