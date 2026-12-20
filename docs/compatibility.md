@@ -14,7 +14,7 @@ This preview targets [Rust Red at 9887f406](https://github.com/codersauce/red/tr
 | Extensions | Selected Lua commands, pickers, messages and text panels. Explicitly trusted RPC packages can use a listed set of v1 methods. | The host implements part of Red API 0.23.0. Unsupported methods return errors. Husk, package installation, and the complete Lua SDK are absent. |
 | Assistance | Explicit, ephemeral Codex or Claude requests. Single-target edits require review. Copilot suggestions require opt-in. | No full agent conversation pane, persistent provider threads, automatic completion or built-in Copilot login. Model integration was tested with local fixtures. |
 | Recovery | Private per-buffer checkpoints, named workspace snapshots, explicit read-only import of Red schema 2 documents and window trees | Restored edits can be undone as one change. Older undo trees, panel state, credentials and conversations are excluded. Abrupt process kills can lose input after the last checkpoint. |
-| Live sessions | Authenticated Unix socket, v5 handshake, key and mouse input, chunked paste, row deltas, detach, reconnect and stop | One local client. Socket and token paths are independent of Rust Red. No SSH transport or server-side clipboard reads. |
+| Live sessions | Authenticated Unix socket, v5 handshake, key and mouse input, chunked paste, row deltas, detach, reconnect and stop | One local client. Socket and token paths are independent of Rust Red. A shell filter may finish while detached. No SSH transport or server-side clipboard reads. |
 | Desktop | Apple Silicon AppKit frontend with native menus, input-method hooks, keyboard, mouse and clipboard | Uses K1's cell renderer. Revide-specific effects and image surfaces are absent. IME, accessibility and external displays need hands-on testing. |
 
 ## Decisions that matter when switching
@@ -23,6 +23,7 @@ This preview targets [Rust Red at 9887f406](https://github.com/codersauce/red/tr
 - **Two key differences.** Escape clears a pending count. Ctrl-W in Insert mode deletes the preceding word. The pinned Red key configuration retained the count and inserted a literal `w` in the corresponding cases.
 - **Settings.** The parser accepts TOML and common Red configuration fields. Unsupported keys may have no effect. Named action mappings cover a subset of Red's catalog. Runtime settings such as a theme change apply to the current session.
 - **Privacy.** Ordinary yanks stay local by default. Set `clipboard.sync_on_yank = true` to opt in. Normal and Insert mode macros do not trigger assisted submissions. The displayed context may include unsaved text.
+- **Shell commands.** `:!` runs an explicit command through your shell. Ranged filters require the source revision to be unchanged. Commands can still change files or other state with your normal OS permissions.
 - **Processes.** Configured language servers, provider CLIs and trusted native RPC plugins run with the user's permissions. Only choose executables and workspaces you trust. Native plugin processes are not sandboxed.
 - **Distribution.** Terminal builds target Apple Silicon macOS and x86-64 Linux. The desktop preview is locally signed on macOS. Windows, Intel macOS and Linux ARM64 need separate toolchain and platform work.
 

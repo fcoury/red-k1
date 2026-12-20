@@ -153,12 +153,36 @@ class WorkspaceTest(unittest.TestCase):
         e.send("\x1b")
         e.quit()
 
+    def test_filter_is_undoable_and_late_output_is_rejected(self):
+        e = self.start("a.txt")
+        e.send(":%!tr a-z A-Z\r")
+        e.sees("HELLO")
+        e.send("u")
+        e.sees("hello")
+        e.send(":%!sleep 0.3; tr a-z A-Z\r")
+        e.send("iQ")
+        e.sees("Filter target changed")
+        e.send("\x1b")
+        e.send(":messages\r")
+        e.sees("HELLO")
+        e.send("\x1b")
+        e.quit(":wq\r")
+        self.assertEqual((self.root / "a.txt").read_text(), "Qhello\n")
+
     def test_custom_theme(self):
         themes = self.root / "config/red-k1/themes"
         themes.mkdir(parents=True)
-        (themes / "example.json").write_text(json.dumps({
-            "type": "dark", "colors": {"editor.background": "#131724",
-                                       "terminal.ansiBrightRed": "#ed6377"}}))
+        (themes / "example.json").write_text(
+            json.dumps(
+                {
+                    "type": "dark",
+                    "colors": {
+                        "editor.background": "#131724",
+                        "terminal.ansiBrightRed": "#ed6377",
+                    },
+                }
+            )
+        )
         e = self.start("a.txt")
         e.send(" texample\r")
         e.sees("example")

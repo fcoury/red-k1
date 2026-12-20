@@ -90,8 +90,12 @@ class LanguageTest(unittest.TestCase):
         e.send("iZ")
         e.sees("Save cancelled")
         self.assertEqual(self.file.read_bytes(), "👋xyz\r\n".encode())
-        self.assertFalse(any(json.loads(s).get("method") == "textDocument/didSave"
-                             for s in log.read_text().splitlines()))
+        self.assertFalse(
+            any(
+                json.loads(s).get("method") == "textDocument/didSave"
+                for s in log.read_text().splitlines()
+            )
+        )
         e.send("\x1b")
         e.quit()
 

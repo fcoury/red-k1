@@ -1,0 +1,95 @@
+// Run an explicit Ex command with a private pipe. A filter can only update
+// the original range in the exact revision that supplied its input.
+ns editor
+
+type shell = {
+  proc: child/process, filter: bool, id: size, revision: size, generation: size,
+  start: size, stop: size, result: string, command: string
+}
+
+fn close-shell(s: *shell) {
+  s.proc.destroy()
+  owned/free(s.command)
+  owned/free(s.result)
+  s.* = .0
+}
+
+ns for app {
+  fn shell-command(*self, input: string): bool {
+    require input.index-of-string("!") is :some sep else { return false }
+    let range = input.take(sep)
+    let filter = range.non-empty()
+    let b = self.active()
+    let t = self.text()
+    let from: size = 0
+    let to = t.len()
+    if filter and range != "%" {
+      let span = range.split-once(",")
+      let lo = self.address(span.before)
+      let hi = self.address(span.after ? span.before)
+      if lo < 0 or hi < 0 return false
+      if hi < lo or hi >= t.rows() { self.warn("Invalid filter range"); return true }
+      from = t.start(lo)
+      to = t.after(hi)
+    }
+    if self.vim.depth > 0 { self.warn("Run shell commands directly"); return true }
+    let command = input.drop(sep + 1).trim-ascii-space()
+    if command.is-empty() { self.warn("Expected a shell command"); return true }
+    let s = self.shell.&
+    if s.proc.pid > 0 { self.say("Command already running. Ctrl-C stops it"); return true }
+    if filter and (b.readonly or to - from > 8388608) { self.warn("Cannot filter this range"); return true }
+    let sh = std/sys/env("SHELL") ? "/bin/sh"
+    if child/start([sh, "-c", command]) is {
+      :ok proc -> {
+        close-shell(s)
+        s.* = .0 | .{ proc, filter, start = from, stop = to, id = b.data.id, revision = b.data.revision,
+                       generation = b.generation, command = owned/copy(command) }
+        if filter { let _ = s.proc.send(t.slice(from, to)) }
+        s.proc.close-after-write = true
+        self.say("Running command · Ctrl-C stops it")
+      },
+      :err err -> self.warn(err)
+    }
+    true
+  }
+
+  fn cancel-shell(*self) {
+    close-shell(self.shell.&)
+    self.say("Command stopped. No output applied")
+  }
+
+  fn poll-shell(*self): bool {
+    let s = self.shell.&
+    let p = s.proc.&
+    if p.pid <= 0 return false
+    p.pump()
+    if p.failed or p.incoming.view().len() > 8388608 { self.cancel-shell(); self.warn("Command exceeded output limit"); return true }
+    if not p.done() return false
+    defer p.destroy()
+    let text = p.incoming.view()
+    let valid = std/utf8/is-valid(text.span-bytes())
+    let why = p.stderr()
+    owned/set(s.result.&, if valid "${text}${why}" else "Non-UTF-8 output")
+    if p.status != 0 { self.warn("Command exited ${p.status}. ${why.split-once("\n").before}"); return true }
+    if not valid { self.warn("Non-UTF-8 output. No changes applied"); return true }
+    if not s.filter {
+      if (self.mode is :normal) self.show-info("Command output", s.result)
+      else self.say("Command finished. See :messages")
+      return true
+    }
+    require self.lookup(s.id) is :some target else { self.warn("Target closed. See :messages"); return true }
+    if target.generation != s.generation or target.data.revision != s.revision or
+       target.data.recording or target.readonly or target.conflict {
+      self.warn("Filter target changed. See :messages")
+      return true
+    }
+    let active = s.id == self.view().buffer-id
+    target.data.begin(if active self.view().cursor else target.cursor, :formatter)
+    let _ = self.change(target, s.revision, s.start, s.stop, text)
+    if active self.clamp(false)
+    let changed = target.data.commit(if active self.view().cursor else target.cursor)
+    if changed self.say("Filter applied. Press u to undo")
+    else if not self.error self.say("Filter returned the same text")
+    true
+  }
+}

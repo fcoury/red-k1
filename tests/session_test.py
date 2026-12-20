@@ -170,6 +170,23 @@ class DetachTest(unittest.TestCase):
         self.assertEqual(json.loads(s.readline())["type"], "stopped")
         self.assertEqual(p.wait(timeout=5), 0)
 
+    def test_filter_runs_after_client_disconnects(self):
+        proc = self.owner()
+        e = Editor(self.root, ["--attach", "test"])
+        self.addCleanup(e.close)
+        e.sees("NORMAL")
+        e.send(":%!sleep 0.3; tr a-z A-Z\r")
+        e.sees("Running command")
+        e.quit("\x1c")
+        time.sleep(0.4)
+        e = Editor(self.root, ["--attach", "test"])
+        self.addCleanup(e.close)
+        e.sees("ABC")
+        e.sees("Filter applied")
+        e.quit(":wq\r")
+        self.assertEqual(proc.wait(timeout=4), 0)
+        self.assertEqual(self.file.read_bytes(), b"ABC\n")
+
     def test_actual_detach_and_reattach(self):
         def stop():
             subprocess.run(

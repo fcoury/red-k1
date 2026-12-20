@@ -45,6 +45,7 @@ make verify
 | Select more occurrences | **Ctrl-N**, then **c** to edit or **d** to delete |
 | Jump back or forward | **Ctrl-O**, **Tab** |
 | Comment or change a function | **gcc**, **cif**, **daf** in supported syntax trees |
+| Run a shell command or filter | `:!command`, `:%!sort`, `:messages`, **Ctrl-C** to stop |
 | Inspect Git changes | **Space G**, **Ctrl-D** to view a diff, `:GitDiff` |
 | Switch between Red Dark and Red Light | **Space t** |
 | Save a one-time workspace snapshot | `:SessionSave work` |

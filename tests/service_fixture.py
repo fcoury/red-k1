@@ -44,7 +44,8 @@ def main():
         if method == "initialize":
             result = {
                 "capabilities": {
-                    "documentFormattingProvider": True, "textDocumentSync": {"change": 2, "save": {"includeText": True}}
+                    "documentFormattingProvider": True,
+                    "textDocumentSync": {"change": 2, "save": {"includeText": True}},
                 }
             }
         elif method == "textDocument/didOpen":
