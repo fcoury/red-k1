@@ -1,0 +1,121 @@
+// Live Husk extensions use the same supervisor, SDK requests and callback
+// lifetimes as Lua. The authoring commands continue to validate Lua only.
+ns husk
+use std/json/json
+use std/json/to-value
+
+let BRIDGE: string = std/files/read-to-string("${k1/module-dir()}/husk/plugin.lua").!
+
+fn script(path: string): bool {
+  path.ends-with(".hk") or path.ends-with(".husk") or path.ends-with("/Husk.toml")
+}
+
+fn annotation(sym: symbol, attr: *node): result[json, string] {
+  let info = to-value(.{
+    kind = attr.text.drop(5), handler = sym.name, path = sym.file.path, line = sym.item.site.line
+  })
+  let count = sym.item.args.len - 1
+  if attr.text == "red::command" {
+    if attr.named("name").trim-ascii-space().is-empty() return :err "Command requires a nonempty name"
+    for key in attr.labels {
+      let v = attr.args.[it-index]
+      let value: json = if key is {
+        "name" or "category" or "title" or "description" or "scope" -> {
+          if not (v.op is :string-literal) return :err "Expected a string for $key"
+          :str v.text
+        },
+        "visible" or "arguments" -> {
+          if not (v.op is :boolean) return :err "Expected a boolean for $key"
+          :bool (v.text == "true")
+        },
+        "aliases" or "completions" -> {
+          if not (v.op is :array) return :err "Expected a list for $key"
+          let names: list[string] = []
+          for arg in v.args {
+            if not (arg.op is :string-literal) return :err "Expected strings for $key"
+            names.append(arg.text)
+          }
+          to-value(names)
+        },
+        _ -> return :err "Unknown command attribute $key"
+      }
+      info = value/with-field(info, key, value)
+    }
+    if attr.named("arguments") == "true" {
+      if count != 1 or sym.item.args.[0].hint != "CommandInvocation" {
+        return :err "Command with arguments requires one CommandInvocation parameter"
+      }
+    } else if count != 0 return :err "Command requires a function without parameters"
+  } else if attr.text == "red::state" {
+    if count != 0 or sym.item.hint == "()" or attr.args.non-empty() return :err "Invalid state declaration"
+  } else {
+    let config = attr.text == "red::config"
+    if (not config) and attr.text != "red::on" and attr.text != "red::lifecycle" {
+      return :err "Unknown Red attribute ${attr.text}"
+    }
+    if attr.text != "red::lifecycle" and count != 1 return :err "Expected a function with one parameter"
+    if (not config) and attr.args.len != 1 return :err "Expected a name for ${attr.text}"
+    if attr.args.len > 1 return :err "Expected at most one name"
+    if attr.args.len == 1 and not (attr.args.[0].op is :string-literal) return :err "Expected a string"
+    info = value/with-field(info, "name", :str attr.named(""))
+  }
+  :ok info
+}
+
+fn install(vm: ptr, file: string, id: string, declared: span[json]): result[lua/package, string] {
+  let p = program.0 | .{ plugin = true }
+  if file.ends-with("/Husk.toml") {
+    let pkg = manifest(file).try
+    if pkg.extensions is :object fields and fields.non-empty() return :err "Package requires extension bundles"
+    let _ = p.load(pkg.entry, "", std/files/dir-of(pkg.entry), 0).try
+  } else {
+    let _ = p.load(file, "", "", 0).try
+  }
+  let attrs: list[json] = []
+  for sym in p.symbols {
+    if not (sym.item.op is :function) continue
+    for attr in sym.item.attrs {
+      if attr.text.starts-with("red::") attrs.append(annotation(sym, attr).try)
+    }
+  }
+  let metadata = std/json/to-string(attrs)
+  let code = emit(p.&).try
+  let _ = load(vm, "runtime", RUNTIME).try
+  let _ = load(vm, "prelude", PRELUDE).try
+  let _ = load(vm, "instantiate", code).try
+  lua/vm/source(vm, metadata.data-ptr(), metadata.len(), "husk_attributes".to-c())
+  let _ = load(vm, "husk_plugin", BRIDGE).try
+  :ok (lua/package.0 | .{
+    id, declared, bytes = p.bytes, entry = .{ path = file, label = file, source = "" }
+  })
+}
+
+fn plugin(vm: ptr, path: string): result[lua/package, string] {
+  if path.starts-with("@") return lua/package-at(path)
+  let dir = if disk/os/kind(path.to-c()) == 1 path else std/files/dir-of(path)
+  let metadata = "$dir/red-plugin.toml"
+  let id = disk/basename(path).split-once(".").before
+  if path.ends-with(".hk") and disk/os/kind("${path.drop-right(3)}.red-plugin.toml".to-c()) == 0 {
+    metadata = "${path.drop-right(3)}.red-plugin.toml"
+  }
+  if path.ends-with(".lua") return lua/package-at(path)
+  let file = path
+  let declared: span[json] = []
+  if disk/os/kind(metadata.to-c()) == 0 {
+    let cfg = config/parse(disk/read(metadata, 1048576).try.content).try
+    let info = value/field(cfg, "plugin")
+    let entry = value/prop(info, "entry")
+    let manifest = value/prop(info, "husk_manifest")
+    if entry.non-empty() and manifest.non-empty() return :err "Choose one script entrypoint"
+    if manifest.is-empty() and not script(entry) return lua/package-at(path)
+    if not lua/accepts-api(value/prop(info, "red_api"), 23) return :err "Incompatible Husk plugin API"
+    file = packages/file(dir, if manifest.non-empty() manifest else entry).try
+    if file != path and path != metadata and path != dir return :err "Expected the declared plugin entry"
+    id = value/prop(info, "id")
+    declared = value/elements(value/nested(cfg, "activation", "commands"))
+  } else if path == dir and disk/os/kind("$dir/Husk.toml".to-c()) == 0 {
+    file = "$dir/Husk.toml"
+  } else if not script(path) { return lua/package-at(path) }
+  if not plugins/permitted(id) return :err "Invalid plugin name"
+  install(vm, file, id, declared)
+}

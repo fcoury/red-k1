@@ -12,8 +12,17 @@ ns for app {
   }
 
   fn start-plugins(*self) {
+    // A custom entry has no bundled command index. Load it at startup so
+    // its declarations and editor:ready handler are available immediately.
+    if value/field(self.explicit, "plugins") is :object entries {
+      for item in entries {
+        require self.plugin-path(item.key) is :some path else { continue }
+        if path.starts-with("builtin:") continue
+        self.load-plugin(path, false, "")
+      }
+    }
     for pkg in self.packages {
-      if not (pkg.rpc or pkg.lua) continue
+      if not (pkg.rpc or pkg.lua or pkg.husk) continue
       let events = value/elements(value/nested(pkg.manifest, "activation", "events"))
       if pkg.commands().is-empty() or events.non-empty() self.load-plugin(pkg.root, pkg.rpc, "")
     }
@@ -68,7 +77,7 @@ ns for app {
   fn invoke-plugin(*self, command: string, arg: string): bool {
     if self.run-plugin(command, arg) return true
     for pkg in self.packages {
-      if not (pkg.lua or pkg.rpc) continue
+      if not (pkg.lua or pkg.rpc or pkg.husk) continue
       for cmd in pkg.commands() {
         if value/str(cmd, "") != command continue
         let launch = if arg.is-empty() command else "$command $arg"

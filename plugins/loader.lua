@@ -91,7 +91,7 @@ local function instance(package, entry)
         loading[name] = nil
         return loaded[name]
     end
-    execute(entry)
+    if husk_plugin then husk_plugin(red, schema) else execute(entry) end
     sealed = true
     seal()
     local commands = {}

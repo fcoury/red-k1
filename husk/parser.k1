@@ -176,14 +176,31 @@ ns for parser {
       if self.eat("(") {
         while not self.eat(")") {
           let start = self.peek()
-          let key = self.ident().try
-          attr.labels.append(key)
-          if self.eat("=") {
-            if self.peek().kind is :end return :err self.error("expected attribute value")
-            let v = self.take()
-            attr.add(make(:string-literal, v, v.text))
+          if (start.kind is :text) {
+            let _ = self.take()
+            attr.labels.append("")
+            attr.add(make(:string-literal, start, start.text))
           } else {
-            attr.add(make(:name, start, key))
+            let key = self.ident().try
+            for previous in attr.labels {
+              if key == previous return :err self.error("duplicate attribute key $key")
+            }
+            attr.labels.append(key)
+            if self.eat("=") {
+              if self.peek().kind is :end return :err self.error("expected attribute value")
+              let v = self.take()
+              if v.text == "[" and v.kind is :punct {
+                let values = make(:array, v, "")
+                let _ = self.series(values, "]").try
+                attr.add(values)
+              } else if (v.kind is :text) {
+                attr.add(make(:string-literal, v, v.text))
+              } else if v.text == "true" or v.text == "false" {
+                attr.add(make(:boolean, v, v.text))
+              } else { return :err self.error("expected attribute constant") }
+            } else {
+              attr.add(make(:name, start, key))
+            }
           }
           if self.eat(")") break
           let _ = self.need(",").try
