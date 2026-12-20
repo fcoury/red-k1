@@ -223,6 +223,8 @@ ns for app {
   }
 
   fn start-prompt(*self, mode, initial: string) {
+    self.prompts.cycle.clear()
+    self.prompts.skip = false
     self.reset-keys()
     self.mode = mode
     self.prompt = self.prompt-storage.store(initial)
@@ -234,25 +236,31 @@ ns for app {
     let updated = "${self.prompt.take(from)}$value${self.prompt.drop(to)}"
     self.prompt = self.prompt-storage.store(updated)
     self.prompt-at = from + value.len()
-    if self.mode is :search and self.text().len() <= 2097152 {
-      if self.prompt.is-empty() self.moved(self.search.before) else self.find-match(self.backward, 1)
-    }
+    self.prompts.cycle.clear()
+    self.preview-prompt()
   }
 
   fn prompt-key(*self, key: string) {
     let text = self.prompt
     let at = self.prompt-at
+    if self.mode is :command or self.mode is :search {
+      if self.prompts.skip { self.prompts.skip = false; return }
+      if key == "<Up>" or key == "<Down>" { self.recall-prompt(key == "<Up>"); return }
+      if key == "<C-v>" or key == "<C-r>" or key == "<C-q>" { self.prompts.skip = true; return }
+      self.prompts.cycle.clear()
+    }
     if key is {
-      "<Esc>" or "<C-c>" -> {
+      "<Esc>" or "<C-c>" or "<C-[>" -> {
         if self.mode is :search {
           self.moved(self.search.before)
           self.backward = self.search.old-direction
         }
         self.normal()
       },
-      "<Enter>" -> {
+      "<Enter>" or "<C-j>" or "<C-m>" -> {
         let mode = self.mode
         let command = text.copied()
+        if mode is :command or mode is :search { self.record-prompt(mode is :command, command) }
         self.normal()
         if (mode is :command) self.command(command)
         else {
@@ -265,11 +273,15 @@ ns for app {
         if text.is-empty() self.normal()
         else self.prompt-edit(unicode/previous(text, at), at, "")
       },
-      "<Delete>" -> self.prompt-edit(at, unicode/next(text, at, 0, 1).end, ""),
+      "<Delete>" -> {
+        if at >= text.len() self.prompt-edit(unicode/previous(text, at), at, "")
+        else self.prompt-edit(at, unicode/next(text, at, 0, 1).end, "")
+      },
+      "<C-w>" -> self.prompt-edit(previous-word(text, at), at, ""),
       "<C-u>" -> self.prompt-edit(0, at, ""),
       "<Left>" -> { self.prompt-at = unicode/previous(text, at) },
       "<Right>" -> { self.prompt-at = unicode/next(text, at, 0, 1).end },
-      "<Home>" or "<C-a>" -> { self.prompt-at = 0 },
+      "<Home>" or "<C-b>" -> { self.prompt-at = 0 },
       "<End>" or "<C-e>" -> { self.prompt-at = text.len() },
       _ -> { if literal(key) self.prompt-edit(at, at, key) }
     }

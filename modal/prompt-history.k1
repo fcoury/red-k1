@@ -1,0 +1,173 @@
+// Retain at most 100 accepted entries per prompt. A replacement is built
+// before releasing the previous arena because every surviving line borrows it.
+ns editor
+use std/json/json
+
+let HISTORY_LIMIT: size = 100
+
+type recent = { memory: lifetime/region, lines: span[string] }
+type recall = {
+  memory: lifetime/region,
+  fragment: string,
+  suffix: string,
+  original: string,
+  cursor: size,
+  next: size,
+  start: size,
+  matches: span[string],
+  completing: bool
+}
+type prompts = {
+  persist: bool,
+  commands: recent,
+  searches: recent,
+  cycle: recall,
+  skip: bool
+}
+
+ns for recent {
+  fn replace(*self, items: span[string]) {
+    let memory = lifetime/region.0
+    let entries: list[string] = []
+    let offset = (items.len() - HISTORY_LIMIT).max(0)
+    for text in items.drop(offset) {
+      if text.len() > 4096 or text.contains('\n') or text.contains('\r') or text.contains-string("\0") continue
+      entries.append-in(memory.space(), text.copied-in(memory.space()))
+    }
+    self.memory.release()
+    self.* = .{ memory, lines = entries.as-span() }
+  }
+
+  fn load(*self, value: json) {
+    let items = value/elements(value)
+    let lines: list[string] = []
+    for entry in items.drop((items.len() - HISTORY_LIMIT).max(0)) {
+      if entry is :str s lines.append(s)
+    }
+    self.replace(lines.as-span())
+  }
+
+  fn add(*self, text: string): bool {
+    if self.lines.non-empty() and self.lines.[self.lines.len() - 1] == text return false
+    let next = list/from-span(self.lines)
+    next.append(text)
+    self.replace(next.as-span())
+    true
+  }
+}
+
+ns for recall {
+  fn clear(*self) { self.memory.release(); self.* = .0 }
+
+  fn remember(*self, text: string, caret: size, choices: span[string], complete: bool) {
+    let next = lifetime/region.0
+    let a = next.space()
+    let kept: list[string] = []
+    for choice in choices { kept.append-in(a, choice.copied-in(a)) }
+    let original = text.copied-in(a)
+    self.clear()
+    self.* = .{
+      memory     = next,
+      original,
+      cursor     = caret,
+      fragment   = original.take(caret),
+      suffix     = original.drop(caret),
+      matches    = kept.as-span(),
+      next       = kept.len,
+      completing = complete,
+      start      = 0
+    }
+  }
+}
+
+ns for prompts {
+  fn load(*self, prefs: json) {
+    self.commands.load(value/field(prefs, "command_history"))
+    self.searches.load(value/field(prefs, "search_history"))
+    self.persist = true
+  }
+
+  fn release(*self) {
+    self.commands.memory.release()
+    self.searches.memory.release()
+    self.cycle.clear()
+    self.* = .0
+  }
+}
+
+ns for app {
+  fn record-prompt(*self, command: bool, text: string) {
+    if text.is-empty() or (command and text.trim-ascii-space().is-empty()) return
+    let lines = if command self.prompts.commands.& else self.prompts.searches.&
+    if (not lines.add(text)) or not self.prompts.persist return
+    let name = if command "command_history" else "search_history"
+    let _ = preferences/append-history(name, "", text)
+  }
+
+  fn preview-prompt(*self) {
+    if self.mode is :search and self.text().len() <= 2097152 {
+      if self.prompt.is-empty() self.moved(self.search.before)
+      else self.find-match(self.backward, 1)
+    }
+  }
+
+  fn recall-prompt(*self, previous: bool) {
+    let c = self.prompts.cycle.&
+    if c.completing c.clear()
+    if c.matches.is-empty() {
+      let lines = if (self.mode is :command) self.prompts.commands.lines else self.prompts.searches.lines
+      let matches: list[string] = []
+      let prefix = self.prompt.take(self.prompt-at)
+      for text in lines { if text.starts-with(prefix) matches.append(text) }
+      if matches.len == 0 return
+      c.remember(self.prompt, self.prompt-at, matches.as-span(), false)
+    }
+    let n = c.matches.len()
+    c.next = if previous (c.next - 1).max(0) else (c.next + 1).min(n)
+    let text = if (c.next == n) c.original else c.matches.[c.next]
+    self.prompt = self.prompt-storage.store(text)
+    self.prompt-at = if (c.next == n) c.cursor else text.len()
+    self.preview-prompt()
+  }
+}
+
+fn prompt-class(text: string, start: size): size {
+  let cp = unicode/decode(text, start).value
+  if cp < 128 {
+    if text.[start].is-ascii-space() return 0
+  } else {
+    let cat = unicode/proc/category(cp)
+    if (cat >= 23 and cat <= 25) or cp == 133 return 0
+  }
+  if keyword-char(cp) 1 else 2
+}
+
+fn previous-word(text: string, caret: size): size {
+  let pos = caret
+  let kind: size = 0
+  while pos > 0 {
+    let prior = unicode/previous(text, pos)
+    let here = prompt-class(text, prior)
+    if kind != 0 and here != kind break
+    kind = here
+    pos = prior
+  }
+  pos
+}
+
+fn(test-runtime) bounded-prompt-history() {
+  let a = new()
+  defer destroy(a)
+  for i in 0.until(117) { a.record-prompt(true, "set test$i") }
+  a.record-prompt(true, "set test116")
+  assert-equals(a.prompts.commands.lines.len(), 100)
+  assert-equals(a.prompts.commands.lines.[0], "set test17")
+  a.start-prompt(:command, "set test11末")
+  a.prompt-at = a.prompt.len() - "末".len()
+  a.recall-prompt(true)
+  assert-equals(a.prompt, "set test116")
+  a.recall-prompt(false)
+  assert-equals(a.prompt, "set test11末")
+  assert-equals(a.prompt-at, "set test11".len())
+  assert-equals(previous-word("abcλ!!   ", 10), 5)
+}

@@ -253,12 +253,19 @@ ns for app {
     }
     self.splash = false
     if self.mode is {
-      :command or :search or :picker -> {
+      :command or :search -> {
+        if self.prompts.skip { self.prompts.skip = false; return }
+        // Command-line pastes are text input. A line break must neither
+        // accept the draft nor queue a second command.
+        let first = text.take-while(fn c. c != '\n' and c != '\r')
+        if not first.contains-string("\0") self.prompt-edit(self.prompt-at, self.prompt-at, first)
+      },
+      :picker -> {
         if text.contains-string("\n") or text.contains-string("\r") or text.contains-string("\0") {
           self.warn("Paste must be one line in a prompt")
         } else {
           self.prompt-edit(self.prompt-at, self.prompt-at, text)
-          if (self.mode is :picker) self.filter-picker()
+          self.filter-picker()
         }
       },
       :insert -> { if self.hx.enabled or self.multi.id != 0 self.hx-put([text], "cursor", 1) else self.type-text(text) },

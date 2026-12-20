@@ -48,6 +48,15 @@ fn publish(dir: string, data: json): result[empty, string] {
 fn save(patch: json): result[empty, string] { update(patch, "") }
 
 fn update(patch: json, lesson: string): result[empty, string] {
+  store(patch, lesson, "", "", "")
+}
+
+fn append-history(name: string, key: string, line: string): result[empty, string] {
+  if line.is-empty() return :ok
+  store(:object [], "", name, key, line)
+}
+
+fn store(patch: json, lesson: string, history: string, key: string, text: string): result[empty, string] {
   let dir = directory().try
   let lock = session/os/lock("$dir/.preferences.lock".to-c())
   if lock < 0 return :err "Preferences are busy or unavailable"
@@ -60,6 +69,16 @@ fn update(patch: json, lesson: string): result[empty, string] {
       ids.append(:str lesson)
     }
     next = value/with-field(next, "learn_completed_lessons", :array ids.as-span())
+  }
+  if history.non-empty() {
+    let origin = value/field(current, history)
+    let entries = if key.is-empty() origin else value/field(origin, key)
+    let lines = value/elements(entries)
+    if lines.non-empty() and value/str(lines.[lines.len() - 1], "") == text return :ok
+    let kept = list/from-span(lines.drop((lines.len() + 1 - editor/HISTORY_LIMIT).max(0)))
+    kept.append(:str text)
+    let updated = json:array kept.as-span()
+    next = value/with-field(next, history, if key.is-empty() updated else value/with-field(origin, key, updated))
   }
   publish(dir, next)
 }
