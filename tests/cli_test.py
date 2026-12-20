@@ -94,6 +94,40 @@ class UtilityTest(unittest.TestCase):
             self.assertIn("override #1", result.stderr)
             self.assertIn(why, result.stderr)
 
+    def test_conflicting_subcommand_never_writes(self):
+        plugin = self.root / "would-create"
+        result = self.cli("--print-config", "plugin", "new", plugin, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot be combined with a subcommand", result.stderr)
+        self.assertFalse(plugin.exists())
+        self.assertEqual(
+            self.cli("--print-config", "completions", "fish", check=False).returncode, 1
+        )
+        for args in [
+            ["--print-config", "--print-config"],
+            ["--no-typecheck", "--no-typecheck"],
+            ["--root", ".", "-r.", "--check-config"],
+            ["--detach", "--core-session=owner"],
+            ["--attach=foo", "--stop=foo"],
+            ["--resume", "-r."],
+            ["--check-config", "--config"],
+            ["keys", "--count=1", "--count=2"],
+        ]:
+            with self.subTest(args=args):
+                self.assertEqual(self.cli(*args, check=False).returncode, 2)
+
+    def test_attached_arguments_and_utility_precedence(self):
+        for flag in ("-r.", "-r=.", "--root=.", "--root=absent"):
+            result = self.cli(flag, "--print-config", "-ctabstop=4", "-c=tabstop=8")
+            self.assertIn("tabstop = 8", result.stdout)
+        self.assertIn(
+            "# effective configuration",
+            self.cli("--runtime-files", "--print-config").stdout,
+        )
+        result = self.cli("--runtime-files", "target", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertFalse((self.root / "target").exists())
+
     def test_register_prefix_requires_a_boolean(self):
         valid = self.cli("--print-config", "-c", "vim_register_prefix=true")
         self.assertIn("vim_register_prefix = true", valid.stdout)

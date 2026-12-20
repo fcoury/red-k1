@@ -118,13 +118,15 @@ fn stage(info: *candidate, dir: string, keys: span[string]): result[string, stri
 }
 
 fn available(info: candidate): string {
-  "Red K1 ${info.version} is available (installed ${release/VERSION}). Run red-k1 update."
+  let next = #if params.desktop "Install the desktop package." else "Run red-k1 update."
+  "Red K1 ${info.version} is available (installed ${release/VERSION}). $next"
 }
 
 fn current(): string { "Red K1 ${release/VERSION} is up to date." }
 
 fn check(): result[string, string] {
-  if release/latest(release/terminal-archive()).try is :some info :ok available(info)
+  let archive = #if params.desktop release/desktop-archive() else release/terminal-archive()
+  if release/latest(archive).try is :some info :ok available(info)
   else :ok current()
 }
 
@@ -176,7 +178,12 @@ fn run(args: span[string]): i32 {
     eprintln("Usage: red-k1 update [--check]")
     return 2
   }
-  let result = if args.len() == 1 and args.[0] == "--check" check() else install(args.non-empty())
+  // A desktop bundle includes more than an executable and often shares
+  // its directory with the CLI. Only the package installer may replace it.
+  let result = if args.len() == 1 and args.[0] == "--check" check()
+    else #if params.desktop {
+      if args.non-empty() check() else :err "Use the Red K1 desktop installer to update this application"
+    } else install(args.non-empty())
   if result is {
     :ok message -> { println(message); 0 },
     :err reason -> { eprintln("Error: $reason"); 1 }

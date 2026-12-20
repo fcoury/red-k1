@@ -1,5 +1,5 @@
 fn k1-usage() {
-  println("red-k1 0.1.0  ·  terminal editor")
+  println("red-k1 ${release/VERSION}  ·  terminal editor")
   println("Usage  red-k1 [--root DIR] [-c KEY=VALUE] [FILE ... | DIRECTORY]")
   println("       red-k1 --check-config | --print-config [--config-file PATH]")
   println("       red-k1 --detach[=NAME] [FILE ...] | --attach NAME | --stop NAME")
@@ -15,6 +15,7 @@ fn k1-usage() {
   println("       red-k1 completions <bash|zsh|fish|powershell|elvish>")
   println("       red-k1 language check-indent FIXTURES | trust NAME-OR-PATH | untrust NAME-OR-PATH")
   println("       red-k1 language detect [--json] [--name NAME] <FILES>...")
+  println("       red-k1 update --check")
   println("       red-k1 --self-check | --bench | --version | --help")
   println("")
   println("Press i to insert, Escape to return to Normal mode, :w to save, :q to quit.")
@@ -44,224 +45,117 @@ fn main(argc: u32, argv: ptr): i32 {
   if args.len() == 4 and args.[1] == "--plugin-author" return author/worker(args.[2], args.[3])
   if manual/topic(args.drop(1)) is :some status return status
   if args.len() > 1 and args.[1] == "husk" return husk/run(args.drop(2))
-  if args.len() > 1 and args.[1] == "keys" return terminal/keys(args)
-  let names: list[string] = []
-  let i: size = 1
-  let root: string = ""
-  let config-file: string = ""
-  let overrides: list[string] = []
-  let config-check = false
-  let agent-check = false
-  let strict = false
-  let unchecked = false
-  let replace = false
-  let self-test = false
-  let clipboard = false
-  let copy = false
-  let attach: ?string = :none
-  let stop = false
-  let config-print = false
-  let restore: string = ""
-  let detach: string = ""
-  let _detach-at: size = 0
-  let serve = false
-  let restore-workspace = ""
-  let legacy = false
-  let resume = false
-  let paths = false
-  let detect: size = -1
-  let indent-test = ""
-  let trust-command = ""
-  let grammar-path = ""
-  let eject: ?string = :none
-  let overwrite = false
-  let inventory = false
-  let gui = params.desktop
-  let _capture = ""
-  while i < args.len() {
-    let arg = args.[i]
-    i = i + 1
-    if paths { names.append(arg); continue }
-    if arg == "plugin" and names.len == 0 {
-      if i < args.len() {
-        if args.[i] is {
-          "catalog" or "install" or "list" or "update" or "remove" or "enable" or "disable" ->
-            { return packages/run(args.drop(i)) },
-          _ -> {}
-        }
+  let opts = if cli/parse(args) is {
+    :ok parsed -> parsed,
+    :err problem -> { eprintln(problem.message); return problem.code }
+  }
+  if opts.utility is {
+    :version -> { println("red-k1 ${release/VERSION}"); return 0 },
+    :preview-help -> { k1-usage(); return 0 },
+    :benchmark -> { return benchmark/run() },
+    :recovery -> {
+      for name in recovery/list-records(recovery/directory()) { println(name) }
+      return 0
+    },
+    :none -> {}
+  }
+
+  let command = opts.command
+  let sub = if command.is-empty() "" else command.[0]
+  if sub is {
+    "keys" -> { return terminal/keys(command) },
+    "completions" -> { return completions/run(command.drop(1)) },
+    "plugin" -> {
+      if command.len() < 2 return manual/show("plugin", "missing")
+      if command.[1] is {
+        "catalog" or "install" or "list" or "update" or "remove" or "enable" or "disable" ->
+          { return packages/run(command.drop(1)) },
+        _ -> { return author/run(command.drop(1)) }
       }
-      return author/run(args.drop(i))
+    },
+    "clipboard" -> {
+      if command.len() > 2 or (command.len() == 2 and command.[1] != "--test-copy") {
+        eprintln("Usage: red-k1 clipboard [--test-copy]")
+        return 2
+      }
+    },
+    "language" -> {
+      if command.len() < 2 return manual/show("language", "missing")
+      if command.[1] != "detect" and command.len() != 3 {
+        eprintln("Expected one argument for language ${command.[1]}")
+        return 2
+      }
+    },
+    "update" -> { return update/run(command.drop(1)) },
+    _ -> {}
+  }
+
+  let names = opts.files
+  let detach = opts.session
+  let serve = opts.mode is :serve
+  if (not opts.config-print) and sub.is-empty() {
+    if opts.mode is :attach or opts.mode is :stop return session/attach(detach, opts.mode is :stop)
+    if opts.replace {
+      require std/sys/env("RED_PROCESS_EDITOR_CONTENT") is :some text else {
+        eprintln("Error: RED_PROCESS_EDITOR_CONTENT is not set")
+        return 1
+      }
+      if std/files/write-entire-file(names.[0], text) is :err err { eprintln("Error: $err"); return 1 }
+      return 0
     }
-    if arg == "completions" and names.len == 0 return completions/run(args.drop(i))
-    if arg == "clipboard" and names.len == 0 {
-      clipboard = true
-      if i < args.len() and args.[i] == "--test-copy" { copy = true; i = i + 1 }
-      if i != args.len() { eprintln("Usage: red-k1 clipboard [--test-copy]"); return 2 }
-      break
-    }
-    if arg.starts-with("--config=") or arg.starts-with("--config-override=") {
-      overrides.append(arg.split-once("=").after.!)
-      continue
-    }
-    if arg.starts-with("-c") and arg.len() > 2 {
-      let pair = arg.drop(2)
-      overrides.append(if pair.starts-with("=") pair.drop(1) else pair)
-      continue
-    }
-    if arg.starts-with("--root=") { root = arg.drop(7); continue }
-    if arg == "language" and names.len == 0 and i < args.len() and (args.[i] == "trust" or args.[i] == "untrust") {
-      if i + 2 != args.len() { eprintln("Usage: red-k1 language trust|untrust NAME-OR-PATH"); return 2 }
-      trust-command = args.[i]
-      grammar-path = args.[i + 1]
-      break
-    }
-    if arg == "language" and names.len == 0 and i < args.len() and args.[i] == "check-indent" {
-      if i + 2 != args.len() { eprintln("Usage: red-k1 language check-indent FIXTURES"); return 2 }
-      indent-test = args.[i + 1]
-      break
-    }
-    if arg == "language" and names.len == 0 and i < args.len() and args.[i] == "detect" {
-      detect = i + 1
-      break
-    }
-    if arg.starts-with("--detach=") {
-      if detach.non-empty() { eprintln("Choose one session mode"); return 2 }
-      _detach-at = i - 1
-      detach = arg.drop(9)
-      if detach.is-empty() { eprintln("Session name is empty"); return 2 }
-      continue
-    }
-    if arg is {
-      "--" -> { paths = true },
-      "--gui" -> { gui = true },
-      "--desktop-test" -> {
-        if i >= args.len() return 2
-        _capture = args.[i]
-        gui = true
-        i = i + 1
-      },
-      "--runtime-files" -> { inventory = true },
-      "--eject" or "--eject-force" -> {
-        if eject.is-some() or i == args.len() { eprintln("Expected one runtime asset"); return 2 }
-        eject = :some args.[i]
-        overwrite = arg == "--eject-force"
-        i = i + 1
-      },
-      "--self-check" -> { self-test = true },
-      "--agent-check" -> { agent-check = true },
-      "--strict" -> { strict = true },
-      "--no-typecheck" -> { unchecked = true },
-      "--process-editor-replace" -> { replace = true },
-      "--bench" -> { return benchmark/run() },
-      "--version" or "-V" -> { println("red-k1 0.1.0"); return 0 },
-      "--help-k1" -> { k1-usage(); return 0 },
-      "--check-config" -> { config-check = true },
-      "--print-config" -> { config-print = true },
-      "-c" or "--config" or "--config-override" or "--config-file" -> {
-        if i == args.len() { eprintln("$arg needs a value"); return 2 }
-        if arg == "--config-file" { config-file = args.[i] } else overrides.append(args.[i])
-        i = i + 1
-      },
-      "-r" or "--root" or "--recover" -> {
-        if i == args.len() { eprintln("$arg needs a value"); return 2 }
-        if arg == "--root" or arg == "-r" { root = args.[i] } else { restore = args.[i] }
-        i = i + 1
-      },
-      "--resume" -> { resume = true },
-      "--session" or "--import-red" -> {
-        if i >= args.len() { eprintln("Missing session name or snapshot path"); return 2 }
-        restore-workspace = args.[i]
-        legacy = arg == "--import-red"
-        i = i + 1
-      },
-      "--detach" -> {
-        if detach.non-empty() { eprintln("Choose one session mode"); return 2 }
-        _detach-at = i - 1
-        detach = "default"
-      },
-      "--serve" or "--core-session" or "--attach" or "--stop" -> {
-        if i >= args.len() { eprintln("Session name required"); return 2 }
-        if attach.is-some() or serve { eprintln("Choose one session mode"); return 2 }
-        if arg == "--serve" or arg == "--core-session" {
-          if detach.non-empty() { eprintln("Choose one session mode"); return 2 }
-          serve = true
-          detach = args.[i]
-        } else {
-          attach = :some args.[i]
-          stop = arg == "--stop"
+    if opts.self-test return self-check/run()
+    if not (opts.config-check or opts.agent-check) {
+      if opts.inventory { assets/print-files(); return 0 }
+      if opts.eject is :some spec {
+        if assets/eject(spec, opts.overwrite) is {
+          :ok path -> println("Ejected $path"),
+          :err reason -> { eprintln("Error: $reason"); return 1 }
         }
-        i = i + 1
-      },
-      "--list-recovery" -> {
-        for name in recovery/list-records(recovery/directory()) { println(name) }
         return 0
-      },
-      _ -> {
-        if arg.starts-with("-") { eprintln("Unknown option. See --help."); return 2 }
-        names.append(arg)
       }
     }
   }
-  if resume and (names.len > 0 or root.non-empty() or attach.is-some() or detach.non-empty() or
-                 restore.non-empty() or restore-workspace.non-empty() or serve) {
-    eprintln("Conflicting session arguments with --resume")
-    return 2
-  }
-  if strict and not agent-check { eprintln("--strict requires --agent-check"); return 2 }
-  if replace {
-    if names.len != 1 { eprintln("Error: process editor requires exactly one target file"); return 1 }
-    require std/sys/env("RED_PROCESS_EDITOR_CONTENT") is :some text else {
-      eprintln("Error: RED_PROCESS_EDITOR_CONTENT is not set")
-      return 1
+
+  // Utility arguments describe the launch environment. Only an editor
+  // session changes directory or opens positional file names.
+  let directory = false
+  if not opts.utility-requested() {
+    #if params.windows {
+      if opts.mode is :detach return session/launch-client(args, opts.session-at, detach)
     }
-    if std/files/write-entire-file(names.[0], text) is :err err { eprintln("Error: $err"); return 1 }
-    return 0
-  }
-  if names.len > 0 and (config-print or config-check or agent-check or self-test) {
-    eprintln("Error: runtime utility flags cannot be used with files to edit")
-    return 1
-  }
-  if attach is :some name {
-    if names.len > 0 or root.non-empty() or detach.non-empty() { eprintln("Conflicting session arguments"); return 2 }
-    return session/attach(name, stop)
-  }
-  if self-test return self-check/run()
-  if inventory or eject.is-some() {
-    if names.len > 0 or root.non-empty() or (inventory and eject.is-some()) {
-      eprintln("Runtime utilities cannot be combined with files or a root")
-      return 2
+    if opts.has-root and chdir(opts.root.to-c()) != 0 { eprintln("Cannot enter project directory"); return 2 }
+    if names.len == 1 and disk/os/kind(names.[0].to-c()) == 1 {
+      if chdir(names.[0].to-c()) != 0 { eprintln("Cannot enter directory"); return 2 }
+      directory = true
+      names.clear()
     }
-    if eject is :some spec {
-      if assets/eject(spec, overwrite) is {
-        :ok path -> println("Ejected $path"),
-        :err reason -> { eprintln("Error: $reason"); return 1 }
-      }
-    } else assets/print-files()
-    return 0
   }
-  #if params.windows {
-    if detach.non-empty() and not serve return session/launch-client(args, _detach-at, detach)
-  }
-  if root.non-empty() and chdir(root.to-c()) != 0 { eprintln("Cannot enter project directory"); return 2 }
-  let directory = names.len == 1 and disk/os/kind(names.[0].to-c()) == 1
-  if directory {
-    if chdir(names.[0].to-c()) != 0 { eprintln("Cannot enter directory"); return 2 }
-    names.clear()
-  }
+
   // The editor borrows configuration values for the whole session.
   let settings = arena/init(64 * arena/kb)
   defer settings.release()
-  let result = mem/with-arena(settings, config/load(config-file, overrides.as-span()))
+  let result = mem/with-arena(settings, config/load(opts.config-file, opts.overrides.as-span()))
   let loaded = if result is {
     :ok data -> data,
-    :err reason -> { eprintln("Invalid red-k1 configuration: $reason"); return 2 }
+    :err reason -> {
+      if reason.starts-with("invalid config override") { eprintln("Error: $reason"); return 1 }
+      eprintln("Invalid red-k1 configuration: $reason")
+      return 2
+    }
   }
   let cfg = loaded.effective
+  if opts.config-print {
+    if config/render(cfg, opts.overrides.as-span()) is {
+      :ok output -> { let _ = std/fd/write-all(.{ raw = 1 }, output.span-bytes()); return 0 },
+      :err reason -> { eprintln("Error: $reason"); return 1 }
+    }
+  }
+  if sub == "clipboard" return diagnostics/clipboard-check(cfg, command.len() == 2)
   let installed: span[packages/entry] = []
   if packages/active(cfg) is {
     :ok found -> { installed = found },
     :err reason -> {
-      if config-check { eprintln("Invalid plugin installation: $reason"); return 1 }
+      if opts.config-check { eprintln("Invalid plugin installation: $reason"); return 1 }
       eprintln("Cannot read external packages: $reason")
     }
   }
@@ -271,37 +165,39 @@ fn main(argc: u32, argv: ptr): i32 {
       :err reason -> { eprintln("Invalid package languages: $reason"); return 1 }
     }
   }
-  if config-print and (detect >= 0 or clipboard) {
-    eprintln("Error: --print-config cannot be combined with a subcommand")
-    return 1
-  }
-  if clipboard return diagnostics/clipboard-check(cfg, copy)
-  if agent-check return diagnostics/agent-check(cfg, strict)
-  if trust-command.non-empty() {
-    if grammar/command(grammar-path, trust-command == "trust", cfg) is {
+  if sub == "language" and (command.[1] == "trust" or command.[1] == "untrust") {
+    if grammar/command(command.[2], command.[1] == "trust", cfg) is {
       :ok message -> { println(message); return 0 },
       :err error -> { eprintln("Error: $error"); return 1 }
     }
   }
-  if config-check or detect >= 0 or indent-test.non-empty() {
+  if opts.config-check or sub == "language" {
     if grammar/validate(cfg) is :err reason {
       eprintln("Error: $reason")
       return 1
     }
   }
-  if indent-test.non-empty() return indent/run(indent-test, cfg)
-  if detect >= 0 return language/detect(args.drop(detect), cfg)
-  if config-print {
-    if config/render(cfg, overrides.as-span()) is {
-      :ok output -> { let _ = std/fd/write-all(.{ raw = 1 }, output.span-bytes()); return 0 },
-      :err reason -> { eprintln("Error: $reason"); return 1 }
-    }
+  if sub == "language" {
+    if command.[1] == "check-indent" return indent/run(command.[2], cfg)
+    if command.[1] == "detect" return language/detect(command.drop(2), cfg)
+    return manual/show("language", "missing")
   }
-  if config-check {
+  if opts.config-check {
     if screen/resolve-theme(value/prop(cfg, "theme")) is :err reason { eprintln("Error: $reason"); return 1 }
     println("config ok")
     return 0
   }
+  if opts.agent-check return diagnostics/agent-check(cfg, opts.strict)
+
+  let restore-workspace = opts.workspace
+  let legacy = opts.legacy
+  let resume = opts.resume
+  let guard = if detach.non-empty() update/guard() else (:ok -1): result[i32, string]
+  let lock = if guard is {
+    :ok fd -> fd,
+    :err reason -> { eprintln("Error: $reason"); return 1 }
+  }
+  defer { if lock >= 0 { let _ = disk/os/close(lock) } }
   let owner: ?session/listener = :none
   if detach.non-empty() {
     if (not serve) and std/posix/isatty(0) == 0 { eprintln("--detach requires a terminal"); return 2 }
@@ -338,7 +234,7 @@ fn main(argc: u32, argv: ptr): i32 {
   let a = editor/new()
   defer editor/destroy(a)
   a.config = cfg
-  a.unchecked-husk = unchecked
+  a.unchecked-husk = opts.unchecked
   a.packages = installed
   a.explicit = if installed.is-empty() loaded.explicit else packages/keymaps(loaded.explicit, installed)
   a.copilot.enabled = value/yes(value/nested(cfg, "copilot", "enabled"), false)
@@ -357,8 +253,8 @@ fn main(argc: u32, argv: ptr): i32 {
       :err why -> { eprintln(why); return 2 }
     }
     if workspace/restore(a, file, legacy) is :err why { eprintln(why); return 2 }
-  } else if restore.non-empty() {
-    if a.recover(restore) is :err reason { eprintln(reason); return 1 }
+  } else if opts.restore.non-empty() {
+    if a.recover(opts.restore) is :err reason { eprintln(reason); return 1 }
   } else if names.len == 0 {
     let reopened = if directory false else if workspace/reopen(a) is {
       :ok loaded -> loaded,
@@ -386,8 +282,8 @@ fn main(argc: u32, argv: ptr): i32 {
     if workspace/persist(a, true) is :err error eprintln("Session checkpoint: $error")
   }
   if owner is :some endpoint return session/serve(a, endpoint)
-  if gui {
-    #if params.desktop { return desktop/run(a, _capture) }
+  if opts.gui {
+    #if params.desktop { return desktop/run(a, opts.capture) }
     else { eprintln("Use make desktop to build the desktop frontend"); return 2 }
   }
   interactive/run(a)

@@ -1,0 +1,201 @@
+// Parse every root option before dispatch. In particular a conflicting
+// --print-config must never run a plugin installer or modify a file.
+ns cli
+
+type session-mode = either(u8) { none, detach, serve, attach, stop }
+type utility = either(u8) { none, version, preview-help, recovery, benchmark }
+
+type options = {
+  files: list[string],
+  command: span[string],
+  overrides: list[string],
+  config-file: string,
+  root: string,
+  has-root: bool,
+  config-check: bool,
+  config-print: bool,
+  self-test: bool,
+  agent-check: bool,
+  strict: bool,
+  unchecked: bool,
+  inventory: bool,
+  eject: ?string,
+  overwrite: bool,
+  replace: bool,
+  resume: bool,
+  restore: string,
+  workspace: string,
+  legacy: bool,
+  gui: bool,
+  capture: string,
+  mode: session-mode,
+  session: string,
+  session-at: size,
+  utility
+}
+
+type problem = { code: i32, message: string }
+type option = { name: string, attached: ?string }
+
+fn split(raw: string): option {
+  if raw.starts-with("-c") or raw.starts-with("-r") {
+    let name = if raw.[1] == 'c' "--config" else "--root"
+    let tail = raw.drop(2)
+    let attached = if tail.starts-with("=") tail.drop(1) else tail
+    return .{ name, attached = if tail.is-empty() :none else :some attached }
+  }
+  let pair = raw.split-once("=")
+  let name = if (pair.before == "--config-override") "--config" else pair.before
+  .{ name, attached = pair.after }
+}
+
+fn label(name: string): string {
+  if name is {
+    "--root" -> "--root <ROOT>",
+    "--config" -> "--config <key=value>",
+    "--config-file" -> "--config-file <PATH>",
+    "--detach" -> "--detach[=<SESSION>]",
+    "--core-session" or "--stop" or "--attach" or "--serve" -> "$name <SESSION>",
+    "--eject" or "--eject-force" -> "$name <ASSET>",
+    "--recover" or "--session" -> "$name <NAME>",
+    "--import-red" or "--desktop-test" -> "$name <PATH>",
+    _ -> name
+  }
+}
+
+fn requires-value(name: string): bool { name != "--detach" and label(name) != name }
+
+fn syntax(message: string, usage: string): problem {
+  let hint = if usage.is-empty() "" else "\n\nUsage: red-k1 $usage"
+  .{ code = 2, message = "error: $message$hint\n\nFor more information, try '--help'." }
+}
+
+fn invalid(reason: string): problem { .{ code = 1, message = "Error: $reason" } }
+
+fn conflict(first: string, second: string): problem {
+  syntax("the argument '${label(first)}' cannot be used with '${label(second)}'", "${label(first)} [FILES]...")
+}
+
+fn incompatible(left: string, right: string): bool {
+  let pair = fn (s: string) { s == "--eject" or s == "--eject-force" }
+  if pair(left) and pair(right) return true
+  let session = fn (s: string) {
+    s == "--attach" or s == "--stop" or s == "--core-session" or s == "--serve" or
+    s == "--detach" or s == "--resume"
+  }
+  if session(left) and session(right) return true
+  let exclusive = fn (s: string) { s == "--resume" or s == "--attach" or s == "--stop" }
+  (left == "--root" and exclusive(right)) or (right == "--root" and exclusive(left))
+}
+
+ns for options {
+  fn utility-requested(*self): bool {
+    self.command.non-empty() or self.self-test or self.config-check or self.config-print or
+      self.agent-check or self.inventory or self.eject.is-some() or self.replace
+  }
+
+  fn validate(*self): result[empty, problem] {
+    if self.strict and not self.agent-check {
+      return :err syntax("the following required arguments were not provided:\n  --agent-check",
+                         "--agent-check --strict [FILES]...")
+    }
+    if self.files.non-empty() {
+      if self.resume return :err conflict("--resume", "[FILES]...")
+      if self.mode is :attach return :err conflict("--attach", "[FILES]...")
+      if self.mode is :stop return :err conflict("--stop", "[FILES]...")
+    }
+    if self.resume and (self.restore.non-empty() or self.workspace.non-empty()) {
+      return :err syntax("conflicting recovery paths with --resume", "--resume")
+    }
+    if self.replace {
+      if self.files.len != 1 return :err invalid("process editor requires exactly one target file")
+    } else if self.files.non-empty() and self.utility-requested() {
+      return :err invalid("runtime utility flags cannot be used with files to edit")
+    }
+    if self.config-print and self.command.non-empty() {
+      return :err invalid("--print-config only loads configuration and cannot be combined with a subcommand")
+    }
+    :ok
+  }
+}
+
+fn parse(args: span[string]): result[options, problem] {
+  let opts = options.0 | .{ gui = params.desktop }
+  let seen: list[string] = []
+  let i: size = 1
+  while i < args.len() {
+    let at = i
+    let raw = args.[i]
+    i = i + 1
+    if raw == "--" { opts.files.append-span(args.drop(i)); break }
+    if raw == "-" or not raw.starts-with("-") {
+      if opts.files.is-empty() and manual/has-child(value/field(manual/PAGES, ""), raw) {
+        opts.command = args.drop(at)
+        break
+      }
+      opts.files.append(raw)
+      continue
+    }
+    let part = split(raw)
+    let flag = part.name
+    for prior in seen {
+      if flag == prior {
+        return :err syntax("the argument '${label(flag)}' cannot be used multiple times",
+                           "[OPTIONS] [FILES]... [COMMAND]")
+      }
+      if incompatible(prior, flag) return :err conflict(prior, flag)
+    }
+    if flag != "--config" seen.append(flag)
+    let text = part.attached ? ""
+    if requires-value(flag) {
+      if part.attached.is-none() {
+        if i >= args.len() or (args.[i].starts-with("-") and args.[i] != "-") {
+          return :err syntax("a value is required for '${label(flag)}' but none was supplied", "")
+        }
+        text = args.[i]
+        i = i + 1
+      }
+    } else if flag != "--detach" and part.attached.is-some() {
+      return :err syntax("unexpected value '$text' for '$flag' found", "[OPTIONS] [FILES]... [COMMAND]")
+    }
+    if flag is {
+      "--root" -> { opts.root = text; opts.has-root = true },
+      "--config" -> opts.overrides.append(text),
+      "--config-file" -> { opts.config-file = text },
+      "--check-config" -> { opts.config-check = true },
+      "--print-config" -> { opts.config-print = true },
+      "--agent-check" -> { opts.agent-check = true },
+      "--strict" -> { opts.strict = true },
+      "--self-check" -> { opts.self-test = true },
+      "--no-typecheck" -> { opts.unchecked = true },
+      "--runtime-files" -> { opts.inventory = true },
+      "--eject" or "--eject-force" -> { opts.eject = :some text; opts.overwrite = flag == "--eject-force" },
+      "--process-editor-replace" -> { opts.replace = true },
+      "--resume" -> { opts.resume = true },
+      "--recover" -> { opts.restore = text },
+      "--session" or "--import-red" -> { opts.workspace = text; opts.legacy = flag == "--import-red" },
+      "--gui" -> { opts.gui = true },
+      "--desktop-test" -> { opts.gui = true; opts.capture = text },
+      "--attach" or "--stop" or "--serve" or "--core-session" or "--detach" -> {
+        opts.mode = if flag is {
+          "--attach" -> :attach,
+          "--stop" -> :stop,
+          "--detach" -> :detach,
+          _ -> :serve
+        }
+        opts.session = if flag == "--detach" part.attached ? "default" else text
+        opts.session-at = at
+        if opts.session.is-empty() {
+          return :err invalid("detach session names may contain only letters, numbers, dash, underscore, and dot")
+        }
+      },
+      "--version" or "-V" -> { opts.utility = :version; break },
+      "--help-k1" -> { opts.utility = :preview-help; break },
+      "--bench" -> { opts.utility = :benchmark },
+      "--list-recovery" -> { opts.utility = :recovery },
+      _ -> { return :err syntax("unexpected argument '$raw' found", "[OPTIONS] [FILES]... [COMMAND]") }
+    }
+  }
+  let _ = opts.validate().try
+  :ok opts
+}

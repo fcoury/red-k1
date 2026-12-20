@@ -40,13 +40,8 @@ fn topic(args: span[string]): ?i32 {
       if token == "--help" return :some show(path, "help")
       if token == "-V" or token == "--version" return :none
       if path.is-empty() and token.starts-with("-") {
-        if token is {
-          "-r" or "--root" or "-c" or "--config" or "--config-override" or
-          "--config-file" or "--attach" or "--stop" or "--core-session" or
-          "--session" or "--import-red" or "--recover" or "--serve" or
-          "--eject" or "--eject-force" or "--desktop-test" -> { i = i + 1 },
-          _ -> {}
-        }
+        let flag = cli/split(token)
+        if flag.attached.is-none() and cli/requires-value(flag.name) { i = i + 1 }
         continue
       }
       if token == "--json" and path.starts-with("plugin ") continue
@@ -56,7 +51,7 @@ fn topic(args: span[string]): ?i32 {
     if has-child(page, token) {
       if (not help) and token == "help" { help = true; continue }
       path = if path.is-empty() token else "$path $token"
-    } else if help {
+    } else if help or (path.non-empty() and has-child(page, "help") and not token.starts-with("-")) {
       let usage = value/prop(page, "help").split-once("Usage: ").after ? ""
       eprintln("error: unrecognized subcommand '$token'\n\nUsage: ${usage.split-once("\n").before}\n\nFor more information, try '--help'.")
       return :some 2

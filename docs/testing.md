@@ -129,3 +129,11 @@ For an additional compatibility check, pass `--wine wine64` in an isolated Wine 
 - With both executables in `bin/windows` and ISCC on PATH, `make package-windows` produces the terminal ZIP and the compiled installer. You can pass a compiler path with `python3 tools/package.py --windows --iscc /path/to/ISCC.exe`.
 - The [installer](../packaging/windows.iss) registers **Red K1** under **Open with** for text files in the current user's profile. It leaves the default editor up to the user. The optional desktop shortcut starts unchecked. These local builds are unsigned.
 - Test in a disposable profile. Record the existing text association, install to a path with a space, open a document with a space in its name and check the saved bytes. Reinstall before removing the app. Verify the text association and unrelated user files survived, and that the Red K1 shortcuts and registrations are gone.
+
+## Verify an update offline
+
+Use `python3 tests/parity/update.py --minisign /path/to/minisign` on a Mac or Linux build host. The test uses [Minisign 2](https://jedisct1.github.io/minisign/), tar, the local compiler and the native libraries built by `make build`. It builds two executables in a temporary directory and signs a local archive with a disposable test key. A local stand-in for curl records every request. This leaves the installed editor and normal build keys alone.
+
+The test checks the release tag, checksum, archive member type and count, version, self-check, detached session lock and final binary bytes. It checks that failures preserve the old executable and remove the staging directory.
+
+A standalone release needs a public key compiled from [release-keys.txt](../packaging/release-keys.txt) and an installer-created `.red-k1-install.toml` beside the CLI. The receipt identifies schema version 1, the standalone source and the exact build target. The CLI uses curl to fetch the stable release and Minisign to verify `SHA256SUMS.txt.minisig`. The trusted comment binds `SHA256SUMS.txt` to the release tag. Tar extracts only the expected executable from the matching archive. Neither a receipt nor release metadata can add a signing key. The desktop updater only checks availability.
