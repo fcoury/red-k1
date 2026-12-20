@@ -24,24 +24,39 @@ ns for document {
 
   fn sort-group(*self, lines: span[import-line], edits: *list[json]) {
     if lines.len() < 2 return
+    let seen: std/set[string] = .0
     let names: list[string] = []
-    for item in lines { names.append(item.text) }
+    let layout: list[{ indent: string, suffix: string }] = []
+    let first = lines.[0].start
+    let cursor = first
+    for line in lines {
+      let tail = self.text.drop(line.end)
+      let rest = tail.drop-while(fn c. c == ' ' or c == '\t')
+      let width = if rest.starts-with("\r\n") 2 else if rest.starts-with("\n") 1 else 0
+      let suffix = if width > 0 or rest.is-empty() tail.take(tail.len() - rest.len() + width) else ""
+      if seen.add(line.text) {
+        names.append(line.text)
+        layout.append(.{ indent = self.text.slice(cursor, line.start), suffix })
+      } else {
+        // A duplicate on the same line may carry the only newline.
+        let prev = layout.[layout.len - 1].&
+        if prev.suffix.is-empty() { prev.suffix = suffix }
+      }
+      cursor = line.end + suffix.len()
+    }
     names.sort()
     let result = string-builder/new()
-    let count: size = 0
     for name in names {
-      if it-index > 0 and name == names.[it-index - 1] continue
-      // Reuse the gap from this position, including CRLF and indentation.
-      // The last line's terminator, if any, stays outside the replacement.
-      if count > 0 result.write(self.text.slice(lines.[count - 1].end, lines.[count].start))
+      result.write(layout.[it-index].indent)
       result.write(name)
-      count = count + 1
+      result.write(layout.[it-index].suffix)
     }
-    let first = lines.[0].start
     let last = lines.[lines.len() - 1].end
-    let newText = result.build()
-    if newText != self.text.slice(first, last) {
-      edits.append(std/json/to-value(.{ range = self.extent(first, last), newText }))
+    let suffix = self.text.slice(last, cursor).drop-right-while(fn c. c == '\n' or c == '\r')
+    let to = last + suffix.len()
+    let newText = result.build().drop-right-while(fn c. c == '\n' or c == '\r')
+    if newText != self.text.slice(first, to) {
+      edits.append(std/json/to-value(.{ range = self.extent(first, to), newText }))
     }
   }
 

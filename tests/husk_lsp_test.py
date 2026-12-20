@@ -328,3 +328,13 @@ class ServerTest(unittest.TestCase):
         ):
             with self.subTest(source=source):
                 self.assertEqual(self.organize(source), (source, 0))
+
+    def test_duplicates_preserve_spacing_on_surviving_lines(self):
+        for source, expected in (
+            ("use a;  \r\n    use a;\t\n\tuse b;\n", "use a;  \r\n\tuse b;\n"),
+            ("use z; use z;\nuse b;\nfn keep() {}\n", "use b;\nuse z;\nfn keep() {}\n"),
+            ("use z;\t\r\nuse a;   \nuse a;", "use a;\t\r\nuse z;   "),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.organize(source), (expected, 1))
+                self.assertEqual(self.organize(expected), (expected, 0))
