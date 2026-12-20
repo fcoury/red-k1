@@ -4,8 +4,15 @@ ns editor
 // mapping drives rendering, cursor placement and mouse hit testing.
 type segment = { row: size, start: size, end: size, column: size, clipped: bool }
 type layout = {
-  gutter: size, width: size, y: size, height: size, header: bool, status: bool,
-  lines: span[segment], cursor-line: size, cursor-column: size
+  gutter: size,
+  width: size,
+  y: size,
+  height: size,
+  header: bool,
+  status: bool,
+  lines: span[segment],
+  cursor-line: size,
+  cursor-column: size
 }
 
 fn segments(t: *doc/text, row: size, width: size, tabs: size, wrap: bool, result: *list[segment]) {
@@ -23,7 +30,13 @@ fn segments(t: *doc/text, row: size, width: size, tabs: size, wrap: bool, result
   while byte < line.len() {
     let g = unicode/next(line, byte, col, tabs)
     if col > base and col + g.cells - base > width {
-      result.append(.{ row, start = first + start, end = first + byte, column = base, clipped = false })
+      result.append(.{
+        row,
+        start   = first + start,
+        end     = first + byte,
+        column  = base,
+        clipped = false
+      })
       start = byte
       base = col
     }
@@ -49,6 +62,7 @@ fn measure(a: *app, id: size): layout {
   let lines: list[segment] = []
   let cursor: size = 0
   let top: size = 0
+  // Store the line start separately so edits above the viewport can remap it.
   let view-start = w.top + w.skip
   for i in (row - height).max(0).until((row + height + 1).min(rows)) {
     segments(t, i, width, b.indentation.tabstop, a.options.wrap, lines.&)
@@ -70,9 +84,17 @@ fn measure(a: *app, id: size): layout {
     if column >= w.left + width { w.left = (column + 1 - width + pad).max(0) }
   } else { w.left = 0 }
   let offset = if current.clipped w.left else current.column
-  .{ gutter, width, y = area.y + (if header 1 else 0), height, header, status,
-     lines = lines.as-span().slice(top, (top + height).min(lines.len)),
-     cursor-line = cursor - top, cursor-column = (column - offset).max(0).min(width - 1) }
+  .{
+    gutter,
+    width,
+    y             = area.y + (if header 1 else 0),
+    height,
+    header,
+    status,
+    lines         = lines.as-span().slice(top, (top + height).min(lines.len)),
+    cursor-line   = cursor - top,
+    cursor-column = (column - offset).max(0).min(width - 1)
+  }
 }
 
 fn selected(a: *app, t: *doc/text, at: size, row: size, col: size): bool {

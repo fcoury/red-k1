@@ -1,5 +1,6 @@
 // This bridge only translates platform input and paints the core's cells.
 #if params.desktop ns desktop {
+  // Keep field order and widths in sync with the native event queue in window.m.
   type input = { kind: size, x: size, y: size, button: size, release: size, data: ptr, len: size }
   #static types/assert-layout[input](56, 8, [0, 8, 16, 24, 32, 40, 48])
 
@@ -8,8 +9,23 @@
     fn(extern("rk_gui_end")) end()
     fn(extern("rk_gui_event")) event(input: *input, ms: i32): i32
     fn(extern("rk_gui_size")) dimensions(width: *size, height: *size)
-    fn(extern("rk_gui_frame")) frame(rows: size, background: u32, accent: u32, light: i32, title: *u8)
-    fn(extern("rk_gui_run")) draw(x: size, y: size, width: size, fg: u32, bg: u32, bold: i32, data: ptr, n: size)
+    fn(extern("rk_gui_frame")) frame(
+      rows: size,
+      background: u32,
+      accent: u32,
+      light: i32,
+      title: *u8
+    )
+    fn(extern("rk_gui_run")) draw(
+      x: size,
+      y: size,
+      width: size,
+      fg: u32,
+      bg: u32,
+      bold: i32,
+      data: ptr,
+      n: size
+    )
     fn(extern("rk_gui_cursor")) cursor(x: size, y: size, bar: i32, visible: i32)
     fn(extern("rk_gui_destination")) destination(suggested: *u8): ?*u8
     fn(extern("rk_gui_copy")) copy(bytes: ptr, n: size)
@@ -42,8 +58,16 @@
         }
       }
       let text = out.build()
-      os/draw(start, y, x - start, color(f, c.fg), color(f, c.bg),
-              if c.bold 1 else 0, text.data-ptr(), text.len())
+      os/draw(
+        start,
+        y,
+        x - start,
+        color(f, c.fg),
+        color(f, c.bg),
+        if c.bold 1 else 0,
+        text.data-ptr(),
+        text.len()
+      )
     }
   }
 
@@ -114,7 +138,10 @@
       return
     }
     if cmd == "quit" or cmd == "close" { close(a); return }
-    if cmd == "save" or cmd == "saveas" { let _ = save(a, a.active(), cmd == "saveas"); return }
+    if cmd == "save" or cmd == "saveas" {
+      let _ = save(a, a.active(), cmd == "saveas")
+      return
+    }
     finish-mode(a)
     if cmd is {
       "select" -> { a.leader("a") },
@@ -159,7 +186,10 @@
     os/test-key("i".to-c())
     os/test-key("K".to-c())
     while os/event(e.&, 0) != 0 { handle(a, e) }
-    if (not a.mode is :insert) or (not a.active().data.dirty) { eprintln("Native key input failed"); return 1 }
+    if (not a.mode is :insert) or (not a.active().data.dirty) {
+      eprintln("Native key input failed")
+      return 1
+    }
     a.key("<Esc>")
     a.key("u")
     if not a.text().matches(initial) return 1

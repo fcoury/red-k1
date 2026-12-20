@@ -1,6 +1,6 @@
 ns editor
 
-fn overlay(f: *screen/frame, rect: rect, label: string, footer: string) {
+fn overlay(f: *screen/frame, rect, label: string, footer: string) {
   let x = rect.x
   let y = rect.y
   let w = rect.width
@@ -23,6 +23,7 @@ fn overlay(f: *screen/frame, rect: rect, label: string, footer: string) {
 
 fn preview-for(a: *app, entry: picker/choice): string {
   let p = a.chooser.&
+  // Live buffers may have unsaved edits, so prefer them over cached disk text.
   if entry.id != 0 and a.lookup(entry.id) is :some b {
     return b.data.text.slice(0, b.data.text.len().min(131072))
   }
@@ -38,7 +39,7 @@ fn preview-for(a: *app, entry: picker/choice): string {
   p.preview
 }
 
-fn draw-preview(a: *app, f: *screen/frame, rect: rect, item: picker/choice) {
+fn draw-preview(a: *app, f: *screen/frame, rect, item: picker/choice) {
   let source = preview-for(a, item)
   let first = (item.row - rect.height / 2).max(1)
   for raw in source.split("\n") {
@@ -104,15 +105,36 @@ fn draw-picker(a: *app, f: *screen/frame) {
     f.fill(x + 1, line, listing, bg)
     if selected f.put(x + 2, line, "›", 1, :accent, bg, true)
     let room = listing - 5
-    let shown = f.label(x + 4, line, room, item.title, if selected :bright else :text, bg, selected)
+    let shown = f.label(
+      x + 4,
+      line,
+      room,
+      item.title,
+      if selected :bright else :text,
+      bg,
+      selected
+    )
     if item.detail.non-empty() and shown + 3 < room {
       let offset = if (p.kind is :commands) (shown + 2).max((room / 3).min(23)) else shown + 2
-      let _ = f.label(x + 4 + offset, line, room - offset, item.detail, if selected :text else :dim, bg, false)
+      let _ = f.label(
+        x + 4 + offset,
+        line,
+        room - offset,
+        item.detail,
+        if selected :text else :dim,
+        bg,
+        false
+      )
     }
   }
   if preview {
     let border = x + 1 + listing
     for r in 0.until(rows) { f.put(border, y + 3 + r, "│", 1, :edge, :active, false) }
-    draw-preview(a, f, .{ x = border + 1, y = y + 3, width = w - listing - 4, height = rows }, p.current().!)
+    draw-preview(
+      a,
+      f,
+      .{ x = border + 1, y = y + 3, width = w - listing - 4, height = rows },
+      p.current().!
+    )
   }
 }

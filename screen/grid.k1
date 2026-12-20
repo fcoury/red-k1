@@ -3,17 +3,41 @@
 ns screen
 
 type role = either(u8) {
-  paper, text, active, panel, dim, edge, accent, bright, cyan, blue,
-  green, amber, violet, selection, match, ink
+  paper,
+  text,
+  active,
+  panel,
+  dim,
+  edge,
+  accent,
+  bright,
+  cyan,
+  blue,
+  green,
+  amber,
+  violet,
+  selection,
+  match,
+  ink
 }
+
 type cell = { text: string, fg: role, bg: role, wide: bool, tail: bool, bold: bool }
+
 type frame = {
-  palette: ?*palette, cols: size, rows: size, cells: buffer[cell], light: bool,
-  cursor-x: size, cursor-y: size, bar: bool, hide: bool
+  palette: ?*palette,
+  cols: size,
+  rows: size,
+  cells: buffer[cell],
+  light: bool,
+  cursor-x: size,
+  cursor-y: size,
+  bar: bool,
+  hide: bool
 }
+
 type cache = { lines: list[string], cols: size }
 
-fn color(role: role, light: bool): string {
+fn color(role, light: bool): string {
   if light {
     return if role is {
       :paper -> "250;248;247", :text -> "43;42;48", :active -> "242;239;238",
@@ -91,7 +115,7 @@ ns for frame {
       let c = self.cells.[y * self.cols + x]
       if c.tail continue
       if x == 0 or c.fg != previous.fg or c.bg != previous.bg or c.bold != previous.bold {
-        out.write(terminal/esc)
+        out.write(terminal/ESC)
         out.write(if c.bold "[0;1;38;2;" else "[0;38;2;")
         out.write(self.rgb(c.fg))
         out.write(";48;2;")
@@ -118,7 +142,7 @@ ns for cache {
   }
 
   fn present(*self, f: *frame, reset: bool): string {
-    let esc = terminal/esc
+    let esc = terminal/ESC
     if reset or self.cols != f.cols or self.lines.len != f.rows {
       self.clear()
       for 0.until(f.rows) { self.lines.append-in(heap, "") }
@@ -148,9 +172,9 @@ fn(test-runtime) wide-overwrite-and-control-safety() {
   let f = frame/new(8, 1, false)
   let _ = f.label(0, 0, 8, "界👨‍👩‍👧‍👦", :text, :paper, false)
   assert(f.cells.[3].tail)
-  let _ = f.label(1, 0, 7, "é${terminal/esc}", :text, :paper, false)
+  let _ = f.label(1, 0, 7, "é${terminal/ESC}", :text, :paper, false)
   assert-equals(f.row-text(0), " é·     ")
-  assert(not f.row-text(0).contains-string(terminal/esc))
+  assert(not f.row-text(0).contains-string(terminal/ESC))
   let c = cache.0
   defer c.destroy()
   let full = c.present(f.&, true)

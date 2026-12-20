@@ -1,10 +1,26 @@
 ns terminal
 
 type mouse = { button: size, x: size, y: size, release: bool }
-type event = either { key(string), repeat(string), release(string), protocol(string), paste(string), mouse(mouse), focus(bool), ignore, problem(string) }
+
+type event = either {
+  key(string),
+  repeat(string),
+  release(string),
+  protocol(string),
+  paste(string),
+  mouse(mouse),
+  focus(bool),
+  ignore,
+  problem(string)
+}
+
 type decoder = {
-  bytes: list[u8], head: size, pasting: bool, scanned: size,
-  discard: bool, string-control: bool
+  bytes: list[u8],
+  head: size,
+  pasting: bool,
+  scanned: size,
+  discard: bool,
+  string-control: bool
 }
 let MAX_PASTE: size = 16 * 1024 * 1024
 
@@ -67,7 +83,12 @@ fn csi(args: string, last: char): event {
   let kind = number(flags.after ? "", 1)
   let mod = (number(flags.before, 1) - 1).max(0)
   if mouse-event and parts.len == 3 and (last == 'M' or last == 'm') {
-    return :mouse .{ button = first, x = mod, y = (number(parts.[2], 1) - 1).max(0), release = last == 'm' }
+    return :mouse .{
+      button  = first,
+      x       = mod,
+      y       = (number(parts.[2], 1) - 1).max(0),
+      release = last == 'm'
+    }
   }
   if last == 'u' return lifecycle(encoded-key(first, mod), kind)
   if last == '~' and first == 27 and parts.len >= 3 return encoded-key(number(parts.[2], -1), mod)
@@ -122,7 +143,7 @@ ns for decoder {
     if n == 0 return :none
     if self.pasting {
       let offset = self.scanned.min(n)
-      if data.drop(offset).index-of-string("${esc}[201~") is :some idx {
+      if data.drop(offset).index-of-string("${ESC}[201~") is :some idx {
         let length = idx + offset
         self.pasting = false
         self.scanned = 0
@@ -202,10 +223,10 @@ fn(test-runtime) split-utf8-and-escape() {
   assert(d.take(true) is :none)
   d.feed("界".drop(2))
   assert(d.take(false).! is :key "界")
-  d.feed(esc)
+  d.feed(ESC)
   assert(d.take(false) is :none)
   assert(d.take(true).! is :key "<Esc>")
-  d.feed("${esc}[13;")
+  d.feed("${ESC}[13;")
   assert(d.take(true) is :none)
   d.feed("3u")
   assert(d.take(false).! is :key "<A-Enter>")
@@ -214,10 +235,10 @@ fn(test-runtime) split-utf8-and-escape() {
 fn(test-runtime) fragmented-paste-and-terminal-reply() {
   let d = decoder.0
   defer d.destroy()
-  d.feed("${esc}[200~:q!${esc}[20")
+  d.feed("${ESC}[200~:q!${ESC}[20")
   assert(d.take(false).! is :ignore)
   assert(d.take(false) is :none)
-  d.feed("1~${esc}]11;rgb:12/34/56${esc}")
+  d.feed("1~${ESC}]11;rgb:12/34/56${ESC}")
   assert(d.take(false).! is :paste ":q!")
   assert(d.take(false).! is :ignore)
   assert(d.take(false) is :none)

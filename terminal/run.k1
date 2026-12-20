@@ -24,6 +24,7 @@ fn run(a: *editor/app): i32 {
   let timeout = false
   let queued = false
   while not a.quit {
+    // Input text and painted cells expire here. Only copied state can cross ticks.
     scratch.reset()
     mem/tmp().pop-to-mark(temp)
     let signal = terminal/os/take-signal()
@@ -73,9 +74,13 @@ fn run(a: *editor/app): i32 {
     }
     queued = false
     for i in 0.until(128) {
-      scratch.reset()
+      // Input text and painted cells expire here. Only copied state can cross ticks.
+    scratch.reset()
       require decoder.take(timeout) is :some event else { break }
-      if event is :protocol answer { terminal/update-protocol(device.&, answer); continue }
+      if event is :protocol answer {
+        terminal/update-protocol(device.&, answer)
+        continue
+      }
       if not event is :ignore {
         a.event(event)
         redraw = true
