@@ -189,10 +189,11 @@ fn main(argc: u32, argv: ptr): i32 {
   let settings = arena/init(64 * arena/kb)
   defer settings.release()
   let result = mem/with-arena(settings, config/load(config-file, overrides.as-span()))
-  let cfg = if result is {
+  let loaded = if result is {
     :ok data -> data,
     :err reason -> { eprintln("Invalid red-k1 configuration: $reason"); return 2 }
   }
+  let cfg = loaded.effective
   if config-print and (detect >= 0 or clipboard) {
     eprintln("Error: --print-config cannot be combined with a subcommand")
     return 1
@@ -200,8 +201,17 @@ fn main(argc: u32, argv: ptr): i32 {
   if clipboard return diagnostics/clipboard-check(cfg, copy)
   if agent-check return diagnostics/agent-check(cfg, strict)
   if detect >= 0 return language/detect(args.drop(detect), cfg)
-  if config-print { println(std/json/to-string-pretty(cfg, 2)); return 0 }
-  if config-check { println("Configuration OK"); return 0 }
+  if config-print {
+    if config/render(cfg, overrides.as-span()) is {
+      :ok output -> { let _ = std/fd/write-all(.{ raw = 1 }, output.span-bytes()); return 0 },
+      :err reason -> { eprintln("Error: $reason"); return 1 }
+    }
+  }
+  if config-check {
+    if screen/resolve-theme(value/prop(cfg, "theme")) is :err reason { eprintln("Error: $reason"); return 1 }
+    println("config ok")
+    return 0
+  }
   let owner: ?session/listener = :none
   if detach.non-empty() {
     if (not serve) and std/posix/isatty(0) == 0 { eprintln("--detach requires a terminal"); return 2 }
@@ -224,6 +234,7 @@ fn main(argc: u32, argv: ptr): i32 {
   let a = editor/new()
   defer editor/destroy(a)
   a.config = cfg
+  a.explicit = loaded.explicit
   a.copilot.enabled = value/yes(value/nested(cfg, "copilot", "enabled"), false)
   a.hx.enabled = value/prop(cfg, "editing_model") == "helix"
   a.options = config/settings(cfg)

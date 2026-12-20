@@ -1,0 +1,44 @@
+ns screen
+use std/json/json
+
+fn resolve-theme(name: string): result[json, string] {
+  let file = if name.ends-with(".json") name else "$name.json"
+  if file.contains('/') {
+    let path = disk/canonical(file).try
+    return decode-theme(file, disk/read(path, 2097152).try.content, [])
+  }
+  require assets/resolve("themes", file, true) is :some src else { return :err "Theme file $name not found" }
+  decode-theme(file, src.read().try, [])
+}
+
+fn decode-theme(name: string, data: string, chain: span[string]): result[json, string] {
+  if data.len() > 2097152 or not std/utf8/is-valid(data.span-bytes()) return :err "Invalid UTF-8 theme"
+  if chain.len() > 16 return :err "Theme inheritance is too deep"
+  if chain.find-index(fn[name] item. item == name).is-some() return :err "Theme inheritance cycle at $name"
+  let source = if data.contains-string("/") strip-comments(data) else data
+  require std/json/parse[json](source) is :ok doc and doc is :object fields else {
+    return :err "Invalid theme JSON"
+  }
+  let base: json = :object []
+  if doc.get("extends") is :some parent {
+    require parent is :str file and file.trim-ascii-space().non-empty() else {
+      return :err "Theme extends must name a theme"
+    }
+    let from = file.trim-ascii-space()
+    require assets/resolve("themes", from, true) is :some src else { return :err "Theme $from not found" }
+    let next = list/from-span(chain)
+    next.append(name)
+    base = decode-theme(from, src.read().try, next.as-span()).try
+  }
+  let values: list[{ key: string, value: json }] = []
+  for field in fields {
+    if field.key == "extends" continue
+    if field.key == "tokenColors" {
+      require field.value is :array tokens else { return :err "Theme tokenColors must be an array" }
+      let combined = list/from-span(value/elements(value/field(base, "tokenColors")))
+      combined.append-span(tokens)
+      values.append(.{ key = field.key, value = :array combined.as-span() })
+    } else values.append(field)
+  }
+  :ok base.merge(:object values.as-span())
+}

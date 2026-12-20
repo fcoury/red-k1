@@ -105,7 +105,7 @@ class WorkspaceTest(unittest.TestCase):
             capture_output=True,
             check=True,
         )
-        self.assertEqual(json.loads(cmd.stdout)["tabstop"], 8)
+        self.assertIn(b"tabstop = 8\n", cmd.stdout)
         e.send(" ?wrap\r")
         e.send(":set wrap?\r")
         e.sees("wrap=true")
@@ -255,7 +255,13 @@ class WorkspaceTest(unittest.TestCase):
         e.quit()
 
     def test_explicit_osc52_clipboard(self):
-        e = self.start("-c", "clipboard.backend=osc52", "a.txt")
+        e = self.start(
+            "-c",
+            "clipboard.backend=osc52",
+            "-c",
+            "clipboard.sync_on_yank=false",
+            "a.txt",
+        )
         e.send("yy")
         self.assertNotIn(b"\x1b]52;", e.raw)
         e.send('"+yy')

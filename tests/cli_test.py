@@ -31,6 +31,60 @@ class UtilityTest(unittest.TestCase):
             timeout=8,
         )
 
+    def test_effective_toml_and_cli_precedence(self):
+        (self.home / "config.toml").write_text("scrolloff=9\n")
+        report = self.cli(
+            "--print-config",
+            "-c",
+            "theme=onedark.json",
+            "--config",
+            "languages.rust.indent_width=2",
+            "-cscrolloff=8",
+            "--config-override",
+            "scrolloff=4",
+            "-c",
+            'disabled_plugins=["fidget"]',
+        )
+        self.assertIn(
+            "precedence: embedded defaults < config.toml < -c/--config", report.stdout
+        )
+        self.assertIn('theme = "onedark.json"', report.stdout)
+        self.assertIn('disabled_plugins = ["fidget"]', report.stdout)
+        self.assertIn("indent_width = 2", report.stdout)
+        self.assertIn("scrolloff = 4", report.stdout)
+        self.assertIn("# resolved theme onedark.json", report.stdout)
+
+    def test_errors_include_override_position_and_suggestion(self):
+        for raw, why in (
+            ("themee=unknown", "did you mean 'theme'"),
+            ("nope", "key=value"),
+        ):
+            result = self.cli("--print-config", "-c", raw, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(f"-c/--config '{raw}'", result.stderr)
+            self.assertIn("override #1", result.stderr)
+            self.assertIn(why, result.stderr)
+
+    def test_theme_extends_resolves_parent_and_rejects_cycles(self):
+        themes = self.home / "themes"
+        themes.mkdir()
+        path = themes / "mine.json"
+        path.write_text(
+            '{"extends":"red.json","type":"light","colors":{"editor.background":"#FFFFFF"}}'
+        )
+        result = self.cli("--print-config", "-c", "theme=mine.json")
+        data = result.stdout.split("# resolved theme mine.json\n")[1]
+        theme = json.loads(
+            "\n".join(line.removeprefix("# ") for line in data.splitlines())
+        )
+        self.assertEqual(theme["colors"]["editor.background"], "#FFFFFF")
+        self.assertIn("editor.foreground", theme["colors"])
+        self.assertNotIn("extends", theme)
+        path.write_text('{"extends":"mine.json"}')
+        result = self.cli("--check-config", "-c", "theme=mine.json", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cycle", result.stderr)
+
     def test_offline_agent_check(self):
         provider = self.root / "provider"
         option = "agent.command=" + json.dumps(str(provider))

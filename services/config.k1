@@ -56,7 +56,14 @@ fn directory(): string {
   if home.starts-with("/") "$home/.config/red-k1" else ""
 }
 
-let DEFAULTS: string = "theme = \"red.json\"\nediting_model = \"vim\"\nwrap = true\nline_numbers = true\nrelative_line_numbers = false\nscrolloff = 3\ntabstop = 4\nshiftwidth = 4\nexpandtab = true\nautoindent = true\nsplash = true\n"
+// Include Rust-provided field defaults as well as the shipped TOML file.
+// tools/settings.py refreshes this normalized snapshot from an isolated Red.
+let DEFAULTS: string = std/files/read-to-string("${k1/module-dir()}/runtime/default_config.toml").!
+let BUILTIN: json = std/json/parse[json](
+  std/files/read-to-string("${k1/module-dir()}/runtime/settings.json").!
+).!
+
+type loaded = { effective: json, explicit: json }
 
 fn validate(j: json): result[empty, string] {
   for key in [
@@ -106,7 +113,7 @@ fn settings(j: json): editor/settings {
 
 // The tree is allocated once, in a dedicated arena. Overrides follow TOML
 // dotted keys. Bare strings on the command line are accepted as in Red.
-fn load(file: string, overrides: span[string]): result[json, string] {
+fn load(file: string, overrides: span[string]): result[loaded, string] {
   let cfg = json:null
   let dir = directory()
   let path = if file.non-empty() file else "$dir/config.toml"
@@ -117,21 +124,19 @@ fn load(file: string, overrides: span[string]): result[json, string] {
     cfg = patch
   }
   for opt in overrides {
-    let pair = opt.split-once("=")
-    require pair.after is :some v else { return :err "Expected -c key=value" }
-    let patch = if parse(opt) is {
-      :ok p -> p,
-      :err _ -> parse("${pair.before}=${value/quote(v)}").try
+    let patch = if override(opt) is {
+      :ok doc -> doc,
+      :err why -> { return :err "invalid config override #${it-index + 1} (-c/--config '$opt'): $why" }
     }
     cfg = cfg.merge(patch)
   }
-  let base = parse(DEFAULTS).!
+  let base = BUILTIN
   if value/prop(cfg, "editing_model") == "helix" {
     base = base.merge(parse("scrolloff=5\nwrap=false").!)
   }
-  cfg = if (cfg is :null) base else base.merge(cfg)
-  let _ = validate(cfg).try
-  :ok cfg
+  let effective = if (cfg is :null) base else base.merge(cfg)
+  let _ = validate(effective).try
+  :ok .{ effective, explicit = cfg }
 }
 
 fn(test-runtime) layered-settings() {

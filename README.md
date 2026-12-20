@@ -71,9 +71,11 @@ Start with [examples/config.toml](examples/config.toml). Options load in order f
 ./bin/red-k1 --print-config -c theme=red-light.json
 ```
 
+`--print-config` emits the effective TOML and a commented copy of the resolved theme. `--check-config` validates it. Helix defaults to no wrapping and five rows of scrolloff. In Vim mode ordinary yanks sync to the clipboard by default. To keep them local, set `clipboard.sync_on_yank = false`.
+
 ## Coding tools
 
-- **Language servers.** Use `:LspStart` for the current language or configure a trusted command under `[lsp.servers.rust]`, `[lsp.servers.k1]`, or another language. Try **gd**, **K**, **D**, **Ctrl-Space** in Insert mode and `:format`. Configured language servers can run project code.
+- **Language servers.** Installed servers can start when you open a supported document. Use `:LspStart` for the current language or configure a trusted command under `[lsp.servers.rust]`, `[lsp.servers.k1]`, or another language. Try **gd**, **K**, **D**, **Ctrl-Space** in Insert mode and `:format`. Configured language servers can run project code.
 - **Inline assistance.** Press **Space i** to inspect the selected text, enclosing function or current line. **Space A** opens a question. **Ctrl-S** sends the displayed context and instruction using the configured local provider. **Ctrl-C** stops it. Review **a** to apply unsaved, **s** to apply and save, or **d** to decline. **Esc** hides a running request. Reopen it with `:AgentResult`.
 - **Copilot.** Disabled by default. `:Copilot enable` enables requests for this session. **Alt-\\** sends the current file to an installed, authenticated language server. **F4** shows the whole suggestion, **Ctrl-L** accepts it, and **Esc** dismisses it. `:Copilot disable` stops the server.
 - **Plugins.** Try `:BufferPicker` and `:ThemeBrowser` to run the bundled Lua commands. `:PluginLoad path.lua` loads a Lua script in a restricted worker. `:RpcLoad directory` runs a native process with your user permissions. Only load packages you trust. `:plugins` shows loaded commands.

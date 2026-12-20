@@ -76,12 +76,18 @@ class LanguageTest(unittest.TestCase):
         return e, log
 
     def test_format_on_save_and_wait_before_quit(self):
-        e, log = self.fixture("-c", "formatting.on_save=true")
+        e, log = self.fixture()
         e.quit(":wq\r")
         self.assertEqual(self.file.read_bytes(), "👋abc\r\n".encode())
         messages = [json.loads(s) for s in log.read_text().splitlines()]
         saved = [m for m in messages if m.get("method") == "textDocument/didSave"]
         self.assertEqual([m["params"]["text"] for m in saved], ["👋abc\r\n"])
+
+    def test_forced_save_bypasses_automatic_formatting(self):
+        editor, log = self.fixture()
+        editor.quit(":wq!\r")
+        self.assertNotIn("textDocument/formatting", log.read_text())
+        self.assertEqual(self.file.read_bytes(), "👋xyz\r\n".encode())
 
     def test_format_on_save_never_writes_a_stale_result(self):
         e, log = self.fixture("-c", "formatting.on_save=true")
@@ -146,7 +152,8 @@ class LanguageTest(unittest.TestCase):
         self.assertEqual(saves[0]["params"]["text"], "👋abc\r\n")
 
     def test_reject_stale_and_cross_file_edits(self):
-        e, log = self.fixture()
+        # Only the explicit :format request should run in the stale-response test.
+        e, log = self.fixture("-c", "formatting.on_save=false")
         e.send(":rename z\r")
         e.sees("crosses documents")
         e.send(":format\r")

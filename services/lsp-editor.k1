@@ -22,7 +22,12 @@ ns for app {
         return
       }
     }
-    if (not explicit) and value/prop(spec, "command").is-empty() return
+    if not explicit {
+      let configured = value/prop(value/nested(value/field(self.explicit, "lsp"), "servers", lang), "command")
+      // Imported defaults refer to optional tools. Do not start a missing
+      // server or recursively invoke our own editor as a language server.
+      if configured.is-empty() and (lang == "husk" or diagnostics/executable(value/prop(spec, "command")).is-none()) return
+    }
     if self.servers.len >= 32 {
       self.warn("Server limit reached. Use :LspStop")
       return
@@ -185,7 +190,7 @@ ns for app {
     let b = self.active()
     let cfg = value/field(self.config, "formatting")
     let fallback = value/yes(value/nested(self.config, "lsp", "format_on_save"), false)
-    if b.readonly or (not value/yes(value/field(cfg, "on_save"), fallback)) return false
+    if force or b.readonly or (not value/yes(value/field(cfg, "on_save"), fallback)) return false
     require b.language.server is :some srv else { return false }
     if srv.failed or (not srv.ready) or not srv.formatting return false
     if self.vim.depth > 0 {

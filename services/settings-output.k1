@@ -1,0 +1,128 @@
+ns config
+use std/json/json
+
+fn toml-key(name: string): string {
+  for c in name {
+    if not (c.is-ascii-letter() or (c >= '0' and c <= '9') or c == '_' or c == '-') return value/quote(name)
+  }
+  if name.is-empty() "\"\"" else name
+}
+
+// Inline tables are required for action objects inside ordered key sequences.
+// A regular table following a scalar would change the meaning of later keys.
+fn toml-value(v: json, out: *string-builder) {
+  if v is {
+    :array items -> {
+      out.write("[")
+      for item in items {
+        if it-index > 0 out.write(", ")
+        toml-value(item, out)
+      }
+      out.write("]")
+    },
+    :object fields -> {
+      out.write("{")
+      for field in fields {
+        if it-index > 0 out.write(", ")
+        out.write("${toml-key(field.key)} = ")
+        toml-value(field.value, out)
+      }
+      out.write("}")
+    },
+    :null -> out.write("\"\""),
+    _ -> out.write(std/json/to-string(v))
+  }
+}
+
+fn emit-table(v: json, path: string, out: *string-builder) {
+  require v is :object fields else { return }
+  if path.non-empty() out.write("\n[$path]\n")
+  for field in fields {
+    if field.value is :object _ continue
+    out.write("${toml-key(field.key)} = ")
+    toml-value(field.value, out)
+    out.write("\n")
+  }
+  for field in fields {
+    if field.value is :object _ {
+      let label = toml-key(field.key)
+      emit-table(field.value, if path.is-empty() label else "${path}.$label", out)
+    }
+  }
+}
+
+fn render(cfg: json, overrides: span[string]): result[string, string] {
+  let out = string-builder/new()
+  out.write("# effective configuration\n# precedence: embedded defaults < config.toml < -c/--config\n")
+  if overrides.is-empty() out.write("# cli overrides: none\n")
+  else {
+    out.write("# cli overrides (later flags win):\n")
+    for raw in overrides {
+      let fragment = raw.map(fn c. if (c == '\n' or c == '\r') ' ' else c)
+      out.write("#   -c $fragment\n")
+    }
+  }
+  out.write("\n")
+  emit-table(cfg, "", out.&)
+  let name = value/prop(cfg, "theme")
+  let theme = screen/resolve-theme(name).try
+  out.write("# resolved theme $name\n")
+  for line in std/json/to-string-pretty(theme, 2).split("\n") {
+    out.write("# $line\n")
+  }
+  :ok out.build()
+}
+
+fn distance(a: string, b: string): size {
+  let previous: array[size, 65] = .0
+  if a.len() > 64 or b.len() > 64 return 65
+  for i in 0.until(b.len() + 1) { previous.[i] = i }
+  for i in 1.until(a.len() + 1) {
+    let diagonal = previous.[0]
+    previous.[0] = i
+    for j in 1.until(b.len() + 1) {
+      let old = previous.[j]
+      let substitution = diagonal + (if a.[i - 1] == b.[j - 1] 0 else 1)
+      previous.[j] = substitution.min(old.min(previous.[j - 1]) + 1)
+      diagonal = old
+    }
+  }
+  previous.[b.len()]
+}
+
+fn check-option(name: string): result[empty, string] {
+  if BUILTIN.get(name).is-some() return :ok
+  if name is {
+    "indent_width" or "shiftwidth" or "tabstop" or "softtabstop" or "expandtab" or "smarttab" or
+    "autoindent" or "copyindent" or "preserveindent" or "vartabstop" or "varsofttabstop" or
+    "line_numbers" or "smartcase" or "ignorecase" or "desktop" or "revide" -> { return :ok },
+    _ -> {}
+  }
+  let best: size = 3
+  let hint = ""
+  if BUILTIN is :object fields {
+    for field in fields {
+      let d = distance(field.key, name)
+      if d < best { best = d; hint = field.key }
+    }
+  }
+  if hint.non-empty() return :err "unknown key '$name', did you mean '$hint'?"
+  :err "unknown key '$name'"
+}
+
+fn override(raw: string): result[json, string] {
+  let opt = raw.trim-ascii-space()
+  let patch = if parse(opt) is {
+    :ok doc -> doc,
+    :err _ -> {
+      let pair = opt.split-once("=")
+      require pair.after is :some value else { return :err "expected key=value" }
+      let v = value.trim-ascii-space()
+      if v.is-empty() return :err "expected a value after '='"
+      parse("${pair.before}=${value/quote(v)}").try
+    }
+  }
+  require patch is :object fields and fields.non-empty() else { return :err "expected key=value" }
+  for field in fields { let _ = check-option(field.key).try }
+  :ok patch
+}
