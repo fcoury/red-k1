@@ -11,10 +11,13 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ROOT / "tests/reference.json"
+ADDITIONAL = Path(__file__).with_name("editing.json")
 
 
 def reference(oracle, cases, temp):
     output = temp / "rust.json"
+    inputs = temp / "keys.json"
+    inputs.write_text(json.dumps(cases))
     env = dict(
         os.environ,
         HOME=str(temp),
@@ -22,17 +25,27 @@ def reference(oracle, cases, temp):
         XDG_STATE_HOME=str(temp / "state"),
     )
     subprocess.run(
-        [oracle, CASES, output, "--observe"], cwd=temp, env=env, check=True, timeout=180
+        [oracle, inputs, output, "--observe"],
+        cwd=temp,
+        env=env,
+        check=True,
+        timeout=180,
     )
     records = json.loads(output.read_bytes())
     observations = [record.pop("observed") for record in records]
-    if cases != records:
-        raise ValueError("The Rust observations changed the original key checkpoints")
-    return observations
+    for case, record in zip(cases, records, strict=True):
+        if "states" not in case:
+            case["states"] = record["states"]
+        if case != record:
+            raise ValueError(
+                f"The Rust observations changed the original checkpoints for {case['id']}"
+            )
+    output.write_text(json.dumps(records, ensure_ascii=False))
+    return observations, output
 
 
-def port(cases):
-    env = dict(os.environ, RED_K1_REFERENCE=str(CASES), RED_K1_TRACE_STATE="1")
+def port(cases, reference_file):
+    env = dict(os.environ, RED_K1_REFERENCE=str(reference_file), RED_K1_TRACE_STATE="1")
     result = subprocess.run(
         [
             ROOT / "tools/k1",
@@ -127,10 +140,15 @@ def differences(red, k1, path=()):
 
 
 def compare(oracle, report):
-    cases = json.loads(CASES.read_bytes())
+    original = json.loads(CASES.read_bytes())
+    if any("states" not in case for case in original):
+        raise ValueError("Missing original key checkpoints")
+    cases = original + json.loads(ADDITIONAL.read_bytes())
+    if len(set(case["id"] for case in cases)) != len(cases):
+        raise ValueError("Duplicate editor scenario name")
     with tempfile.TemporaryDirectory(prefix="red-states-") as tmp:
-        observations = reference(oracle, cases, Path(tmp).resolve())
-    found = port(cases)
+        observations, reference_file = reference(oracle, cases, Path(tmp).resolve())
+        found = port(cases, reference_file)
     failures = []
     counts = collections.Counter()
     for case, expected in zip(cases, observations, strict=True):
