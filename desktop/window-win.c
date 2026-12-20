@@ -5,6 +5,7 @@
 #define _UNICODE
 #include "../native/windows/win.h"
 #include "window.h"
+#include "font-win.h"
 #include <commdlg.h>
 #include <imm.h>
 #include <shellapi.h>
@@ -81,6 +82,7 @@ static void release_surface(void) {
 }
 
 static void resize_font(int size, int dpi) {
+    rk_release_fonts();
     if (gui.regular) DeleteObject(gui.regular);
     if (gui.bold) DeleteObject(gui.bold);
     gui.size = size < 9 ? 9 : size > 44 ? 44 : size;
@@ -187,7 +189,8 @@ void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
     HGDIOBJ old = SelectObject(dc, bold ? gui.bold : gui.regular);
     SetTextColor(dc, color(fg));
     SetBkMode(dc, TRANSPARENT);
-    ExtTextOutW(dc, left, top + 1, ETO_CLIPPED, &area, text, length, NULL);
+    if (!rk_draw_scalar(dc, &area, text, length, bold))
+        ExtTextOutW(dc, left, top + 1, ETO_CLIPPED, &area, text, length, NULL);
     SelectObject(dc, old);
     if (text != buf) free(text);
 }
@@ -548,6 +551,7 @@ done:
 void rk_gui_end(void) {
     DestroyWindow(gui.hwnd);
     release_surface();
+    rk_release_fonts();
     DeleteObject(gui.regular);
     DeleteObject(gui.bold);
     free((void *)gui.last.text);

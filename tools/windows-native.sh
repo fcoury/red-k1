@@ -14,7 +14,8 @@ frontend=$1
 set -- libs/utf8proc.o libs/toml.o
 if [ "$frontend" = desktop ]; then
     "$CC" -O2 -std=c17 -Wall -Wextra -Werror -D_WIN32_WINNT=0x0A00 -c desktop/window-win.c -o libs/window.o
-    set -- "$@" libs/window.o
+    "$CC" -O2 -std=c17 -Wall -Wextra -Werror -D_WIN32_WINNT=0x0A00 -c desktop/font-win.c -o libs/font.o
+    set -- "$@" libs/window.o libs/font.o
 fi
 for file in native/config.c native/lua_vm.c native/windows/*.c; do
     if [ "$file" = native/windows/runtime.c ]; then continue; fi

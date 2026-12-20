@@ -72,7 +72,8 @@ def smoke(binaries, wine=None, capture=None):
             raise AssertionError("Console changed Unicode input or CRLF")
         print("Private console input, write and exit passed", flush=True)
         draft = root / "draft.txt"
-        draft.write_bytes(b"seed\r\n")
+        contents = "seed\r\nλ + 💡 + ☆ = 💡\r\n".encode()
+        draft.write_bytes(contents)
         owner = subprocess.Popen(
             command("red-k1.exe", "--core-session", "smoke", draft.name),
             env=env,
@@ -99,7 +100,7 @@ def smoke(binaries, wine=None, capture=None):
         frame = root / "window.png"
         if not frame.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
             raise AssertionError("Missing native desktop capture")
-        if draft.read_bytes() != b"seed\r\n":
+        if draft.read_bytes() != contents:
             raise AssertionError("A test changed the saved document")
         if capture:
             shutil.copyfile(frame, capture)
