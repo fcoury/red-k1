@@ -16,12 +16,17 @@ fn age(ms: size): string {
 }
 
 fn origin(tx: *doc/transaction): json {
+  if tx.attribution.non-empty() and std/json/parse[json](tx.attribution) is :ok data return data
   let kind = if tx.origin is {
     :user -> "user", :plugin -> "plugin", :lsp -> "lsp", :formatter -> "formatter",
-    :copilot or :agent -> "agent", :restore -> "restore", :disk -> "disk"
+    :copilot or :agent -> "agent", :restore or :disk -> "user"
   }
-  if tx.author.non-empty() std/json/to-value(.{ kind, name = tx.author })
-  else std/json/to-value(.{ kind })
+  if kind is {
+    "plugin" or "formatter" -> std/json/to-value(.{ kind, name = tx.author }),
+    "lsp" -> std/json/to-value(.{ kind, server = tx.author }),
+    "agent" -> std/json/to-value(.{ kind, session_id = tx.author, turn_id = tx.id }),
+    _ -> std/json/to-value(.{ kind })
+  }
 }
 
 fn entry(d: *doc/document, index: size): json {

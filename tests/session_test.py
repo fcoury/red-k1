@@ -176,6 +176,35 @@ class DetachTest(unittest.TestCase):
         e.sees("without a disk path")
         e.quit()
 
+    def test_imported_undo_tree_preserves_redo_and_rejects_bad_offsets(self):
+        path = self.root / "history.json"
+        doc = json.loads(Path(__file__).with_name("schema2.json").read_text())
+        doc["cwd"] = str(self.root)
+        doc["buffers"][0]["path"] = str(self.file)
+        self.file.write_text("red\n")
+        path.write_text(json.dumps(doc))
+        e = Editor(self.root, ["--import-red", path.name])
+        self.addCleanup(e.close)
+        e.sees("2 windows")
+        e.send("\x12")
+        e.sees("K1 red")
+        e.send("u")
+        e.wait(lambda: "K1 red" not in e.screen)
+        e.quit()
+        tree = doc["buffers"][0]["undo_history"]
+        tree["nodes"][0]["transaction"]["edits"][0]["start_char"] = 500
+        path.write_text(json.dumps(doc))
+        failed = subprocess.run(
+            [BINARY, "--import-red", path.name],
+            cwd=self.root,
+            capture_output=True,
+            env=self.env,
+            timeout=4,
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn(b"undo offset", failed.stderr)
+        self.assertEqual(self.file.read_text(), "red\n")
+
     def test_chunked_paste_and_control_stop(self):
         p = self.owner()
         s, _ = self.connect()

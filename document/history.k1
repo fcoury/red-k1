@@ -8,6 +8,9 @@ type transaction = {
   timestamp-ms: size,
   author: string,
   label: string,
+  attribution: string,
+  before-location: caret,
+  after-location: caret,
   selections-before: selections,
   selections-after: selections,
   origin,
@@ -29,6 +32,7 @@ type document = {
   dirty: bool,
   nodes: list[transaction],
   current: size,
+  saved-index: size,
   recording: bool,
   pending: transaction,
   history-bytes: size
@@ -58,6 +62,7 @@ fn destroy-step(t: transaction) {
   owned/free(t.id)
   owned/free(t.author)
   owned/free(t.label)
+  owned/free(t.attribution)
   t.selections-before.ranges.inner-buffer().free-in(heap)
   t.selections-after.ranges.inner-buffer().free-in(heap)
   for edit in t.changes {
@@ -86,12 +91,13 @@ ns for document {
   fn mark-saved(*self, snapshot: string) {
     owned/set(self.saved.&, snapshot)
     self.dirty = not self.text.matches(self.saved)
+    self.saved-index = if self.dirty -1 else self.current
   }
 
   fn begin(*self, cursor: size, source: origin) {
     if self.recording return
     self.recording = true
-    self.pending = .0 | .{ before = cursor, origin = source }
+    self.pending = .0 | .{ before = cursor, before-location = self.text.caret-at(cursor), origin = source }
   }
 
   // All edits go through this checked boundary, including service results.
@@ -164,6 +170,7 @@ ns for document {
       self.nodes.clear()
       self.nodes.append-in(heap, transaction.0)
       self.current = 0
+      self.saved-index = -1
       self.history-bytes = 0
     }
     self.history-bytes = self.history-bytes + cost
@@ -174,6 +181,7 @@ ns for document {
     self.pending.parent = self.current
     self.pending.prev = prev
     self.pending.after = cursor
+    self.pending.after-location = self.text.caret-at(cursor)
     if prev != 0 { self.nodes.[prev].next = index }
     self.nodes.[self.current].selected = index
     self.nodes.[self.current].last-child = index

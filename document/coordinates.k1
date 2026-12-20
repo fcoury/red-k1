@@ -1,0 +1,50 @@
+ns doc
+
+// Session cursors count graphemes within a line. Edits and marks count
+// Unicode scalars across the entire document, including line endings.
+type caret = { x: size, y: size, vtop: size }
+
+ns for text {
+  fn caret-at(*self, byte: size): caret {
+    let offset = byte.max(0).min(self.len())
+    let row = self.row(offset)
+    let line = self.line(row)
+    let end = (offset - self.start(row)).min(line.len())
+    let x: size = 0
+    let i: size = 0
+    while i < end {
+      i = unicode/next(line, i, 0, 1).end
+      x = x + 1
+    }
+    .{ x, y = row, vtop = 0 }
+  }
+
+  fn scalar-byte(*self, index: size): ?size {
+    if index < 0 return :none
+    let low: size = 0
+    let high = self.starts.len
+    while low + 1 < high {
+      let mid = (low + high) / 2
+      if self.line-offset(mid).scalar <= index { low = mid } else { high = mid }
+    }
+    let row = self.line-offset(low)
+    let line = self.slice(row.byte, self.after(low))
+    let at: size = 0
+    for 0.until(index - row.scalar) {
+      if at >= line.len() return :none
+      at = unicode/decode(line, at).end
+    }
+    :some(row.byte + at)
+  }
+}
+
+fn(test-runtime) session-units() {
+  let t = text/new("é👩‍💻\r\n雪")
+  defer t.destroy()
+  let before = "é👩‍💻".len()
+  assert-equals(t.caret-at(before).x, 2)
+  assert-equals(t.scalar-byte(5).!, before)
+  assert-equals(t.scalar-byte(7).!, before + 2)
+  assert-equals(t.scalar-byte(8).!, t.len())
+  assert(t.scalar-byte(9).is-none())
+}

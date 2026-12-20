@@ -1,0 +1,173 @@
+// Rust numbers nodes from zero and represents the root as null. K1 owns a
+// sentinel transaction at index zero. Convert at this boundary only.
+ns workspace
+use std/json/json
+
+let ROOT_KEY: string = "18446744073709551615"
+
+fn index(j: json, length: size): result[size, string] {
+  if j is :null return :ok 0
+  let i = value/number(j, -1)
+  if i < 0 or i >= length return :err "Invalid undo index"
+  :ok(i + 1)
+}
+
+fn position(data: json): doc/caret {
+  .{ x = num(data, "x"), y = num(data, "y"), vtop = num(data, "vtop") }
+}
+
+fn tx-origin(data: json): doc/origin {
+  if value/prop(data, "kind") is {
+    "plugin" -> :plugin, "agent" -> :agent, "lsp" -> :lsp, "formatter" -> :formatter, _ -> :user
+  }
+}
+
+fn read-transaction(d: *doc/document, tx: json, parent: size): result[empty, string] {
+  let origin = value/field(tx, "origin")
+  let label = value/prop(tx, "label")
+  let id = value/prop(tx, "id")
+  if id.is-empty() or id.len() > 512 or label.len() > 65536 return :err "Invalid transaction metadata"
+  let data = std/json/to-string(origin)
+  let n = d.nodes.len
+  let prior = d.nodes.[parent].last-child
+  if prior != 0 { d.nodes.[prior].next = n }
+  d.nodes.[parent].last-child = n
+  d.nodes.[parent].selected = n
+  let record = doc/transaction.0 | .{
+    id              = owned/copy(id),
+    timestamp-ms    = value/number(value/field(tx, "timestamp_ms"), 0),
+    label           = owned/copy(label),
+    origin          = tx-origin(origin),
+    attribution     = owned/copy(data),
+    before-location = position(value/field(tx, "before_cursor")),
+    after-location  = position(value/field(tx, "after_cursor")),
+    parent,
+    prev            = prior
+  }
+  d.nodes.append-in(heap, record)
+  d.history-bytes = d.history-bytes + types/size[doc/transaction] + data.len() + id.len() + label.len()
+  let edits = value/elements(value/field(tx, "edits"))
+  if edits.is-empty() return :err "Empty saved transaction"
+  for edit in edits {
+    let start = value/number(value/field(edit, "start_char"), -1)
+    if start < 0 or start > disk/LIMIT or value/prop(edit, "kind") != "replace" {
+      return :err "Invalid undo edit"
+    }
+    require value/field(edit, "old_text") is :str old and value/field(edit, "new_text") is :str replacement else {
+      return :err "Missing undo edit text"
+    }
+    d.history-bytes = d.history-bytes + types/size[doc/change] + old.len() + replacement.len()
+    if d.history-bytes > doc/MAX_HISTORY_BYTES return :err "Undo history too large"
+    d.nodes.[n].changes.append-in(heap, .{
+      at          = 0,
+      scalar      = start,
+      range       = .0,
+      old         = owned/copy(old),
+      replacement = owned/copy(replacement)
+    })
+  }
+  :ok
+}
+
+fn traverse(t: *doc/text, tx: *doc/transaction, forward: bool): result[empty, string] {
+  if forward { tx.before = byte-for(t, tx.before-location.y, tx.before-location.x) }
+  for n in 0.until(tx.changes.len) {
+    let step = tx.changes.[if forward n else tx.changes.len - n - 1].&
+    let cut = if forward step.old else step.replacement
+    let put = if forward step.replacement else step.old
+    require t.scalar-byte(step.scalar) is :some start else { return :err "Invalid saved undo offset" }
+    let end = start + cut.len()
+    if end > t.len() or t.slice(start, end) != cut return :err "Undo history does not match saved text"
+    if t.len() + put.len() - cut.len() > disk/LIMIT return :err "Undo would exceed buffer size limit"
+    if forward {
+      step.at = start
+      step.range = .{ start = t.position(start), end = t.position(end) }
+    }
+    t.replace-raw(start, end, put, step.scalar, std/utf8/count-code-points(cut))
+  }
+  if forward { tx.after = byte-for(t, tx.after-location.y, tx.after-location.x) }
+  :ok
+}
+
+fn check-links(d: *doc/document, tree: json, nodes: span[json]): result[empty, string] {
+  let selection = value/field(tree, "branch_selection")
+  let seen = buffer/filled(nodes.len() + 1, false)
+  for parent in 0.until(nodes.len() + 1) {
+    let child-ids = if parent == 0 value/field(tree, "root_children") else value/field(nodes.[parent - 1], "children")
+    let children = value/elements(child-ids)
+    let key = if parent == 0 ROOT_KEY else "${parent - 1}"
+    let chosen = value/number(value/field(selection, key), children.len() - 1)
+    if chosen >= children.len() or (chosen < 0 and children.non-empty()) return :err "Invalid undo branch"
+    for child in children {
+      let n = index(child, nodes.len()).try
+      if n == 0 or seen.[n] or d.nodes.[n].parent != parent return :err "Invalid undo child link"
+      seen.[n] = true
+      if it-index == chosen { d.nodes.[parent].selected = n }
+    }
+  }
+  for i in 1.until(seen.len) { if not seen.[i] return :err "Unreachable undo node" }
+  :ok
+}
+
+fn restore-history(d: *doc/document, tree: json, contents: string): result[bool, string] {
+  let nodes = value/elements(value/field(tree, "nodes"))
+  let active = value/field(tree, "active_transaction")
+  let pending = value/elements(value/field(active, "edits")).non-empty()
+  if nodes.is-empty() and not pending return :ok false
+  if nodes.len() + (if pending 1 else 0) > doc/MAX_NODES return :err "Too many undo nodes"
+  let root = value/number(value/field(tree, "root_revision"), 0)
+  let saved = value/number(value/field(tree, "saved_revision"), -1)
+  let current = index(value/field(tree, "current"), nodes.len()).try
+  let revisions: list[size] = [root]
+  let ids: list[string] = []
+  d.saved-index = if root == saved 0 else -1
+  for node in nodes {
+    let parent = index(value/field(node, "parent"), it-index).try
+    let tx = value/field(node, "transaction")
+    let before = value/number(value/field(tx, "before_revision"), -1)
+    let after = value/number(value/field(tx, "after_revision"), -1)
+    if before != revisions.[parent] or after <= revisions.[it-index] return :err "Invalid undo revisions"
+    let _ = read-transaction(d, tx, parent).try
+    if after == saved { d.saved-index = it-index + 1 }
+    ids.append(value/prop(tx, "id"))
+    revisions.append(after)
+  }
+  let _ = check-links(d, tree, nodes).try
+  if value/number(value/field(tree, "current_revision"), -1) != revisions.[current] {
+    return :err "Inconsistent current undo revision"
+  }
+  if pending {
+    let _ = read-transaction(d, active, current).try
+    current = d.nodes.len - 1
+    ids.append(value/prop(active, "id"))
+  }
+  ids.sort()
+  for i in 1.until(ids.len) {
+    if ids.[i - 1] == ids.[i] return :err "Duplicate undo transaction"
+  }
+
+  // Undo to the shared root, then visit every branch without recursion.
+  // No byte offset from disk is trusted. Compute each one on its own text.
+  let t = doc/text/new(contents)
+  defer t.destroy()
+  let at = current
+  while at != 0 {
+    let _ = traverse(t.&, d.nodes.[at].&, false).try
+    at = d.nodes.[at].parent
+  }
+  let step = d.nodes.[0].last-child
+  while step != 0 {
+    let _ = traverse(t.&, d.nodes.[step].&, true).try
+    if d.nodes.[step].last-child != 0 { step = d.nodes.[step].last-child; continue }
+    while step != 0 {
+      let _ = traverse(t.&, d.nodes.[step].&, false).try
+      if d.nodes.[step].prev != 0 { step = d.nodes.[step].prev; break }
+      step = d.nodes.[step].parent
+    }
+  }
+  d.current = current
+  d.text.destroy()
+  d.text = doc/text/new(contents)
+  d.dirty = not d.text.matches(d.saved)
+  :ok true
+}

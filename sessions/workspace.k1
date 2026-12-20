@@ -160,7 +160,10 @@ fn restore(a: *editor/app, file: string, red: bool): result[empty, string] {
     }
     if path.non-empty() and not associate { detached = detached + 1 }
     let item = a.install(if associate path else "", base, meta)
-    if text != base {
+    let history = value/field(b, "undo_history")
+    let restored = restore-history(item.data.&, history, text).try
+    if restored { item.data.revision = value/number(value/field(b, "revision"), 0).max(0).min(1000000000) }
+    if text != base and not restored {
       a.begin(:restore)
       let _ = a.edit(0, base.len(), text)
       let _ = item.data.commit(0)
