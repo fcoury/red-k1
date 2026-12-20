@@ -44,7 +44,7 @@ def main():
         if method == "initialize":
             result = {
                 "capabilities": {
-                    "textDocumentSync": {"change": 2, "save": {"includeText": True}}
+                    "documentFormattingProvider": True, "textDocumentSync": {"change": 2, "save": {"includeText": True}}
                 }
             }
         elif method == "textDocument/didOpen":
@@ -75,10 +75,13 @@ def main():
             time.sleep(0.25)
             result = [change(2, 5, "abc")]
         elif method == "textDocument/rename":
+            other = "file:///other.rs"
+            if msg["params"]["newName"] == "group":
+                other = Path("second.rs").resolve().as_uri()
             result = {
                 "changes": {
-                    uri: [change(2, 5, "z")],
-                    "file:///other.rs": [change(0, 1, "x")],
+                    doc["uri"]: [change(2, 5, "z")],
+                    other: [change(0, 1, "x")],
                 }
             }
         elif method == "textDocument/hover":

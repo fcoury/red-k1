@@ -1,0 +1,65 @@
+// Validate all documents before touching any one of them. A code action can
+// affect multiple open files without saving them or switching the active view.
+ns editor
+use std/json/json
+
+type patch-plan = { buffer-id: size, changes: list[lsp/patch] }
+
+ns for app {
+  fn plan-document(*self, s: *lsp/server, plans: *list[patch-plan], uri: string,
+                   version: json, edits: json): result[empty, string] {
+    if uri.is-empty() return :err "Missing document URI"
+    require edits is :array _ else { return :err "Malformed workspace edit" }
+    for v in s.versions {
+      require self.lookup(v.id) is :some b else { continue }
+      if b.language.uri != uri continue
+      if b.data.revision != v.revision or b.generation != v.generation or
+         (not version is :null) and value/number(version, -1) != b.data.revision + 1 {
+        return :err "Stale workspace edit"
+      }
+      if b.data.recording or b.readonly or b.conflict return :err "A target document is busy or read-only"
+      if (not b.file.path.starts-with("${self.root}/")) or agent/sensitive(b.file.path) or
+          b.file.path.contains-string("/.git/") return :err "Protected workspace path"
+      for plan in plans.* { if plan.buffer-id == v.id return :err "Duplicate workspace edit target" }
+      let patch: patch-plan = .{ buffer-id = b.data.id, changes = [] }
+      let _ = lsp/edits(b.data.text.&, edits, patch.changes.&).try
+      let _ = lsp/validate(b.data.text.&, patch.changes.&).try
+      plans.append(patch)
+      return :ok
+    }
+    :err "Edit crosses documents unavailable at request time. No changes applied"
+  }
+
+  fn apply-workspace(*self, from: *item, result: json): result[empty, string] {
+    require from.language.server is :some srv else { return :err "Server disconnected" }
+    let plans: list[patch-plan] = []
+    if result.get("changes") is :some changes {
+      require changes is :object files else { return :err "Malformed changes" }
+      for entry in files { let _ = self.plan-document(srv, plans.&, entry.key, :null, entry.value).try }
+    }
+    if result.get("documentChanges") is :some changes {
+      require changes is :array files else { return :err "Malformed documentChanges" }
+      for f in files {
+        if f.get("kind").is-some() return :err "Filesystem operations are not allowed"
+        let d = value/field(f, "textDocument")
+        let _ = self.plan-document(srv, plans.&, value/prop(d, "uri"), value/field(d, "version"), value/field(f, "edits")).try
+      }
+    }
+    let total: size = 0
+    for plan in plans { total = total + plan.changes.len }
+    if total > 10000 return :err "Too many workspace edits"
+    for plan in plans {
+      let b = self.lookup(plan.buffer-id).!
+      let active = b.data.id == self.view().buffer-id
+      b.data.begin(if active self.view().cursor else b.cursor, :lsp)
+      for i in 0.until(plan.changes.len) {
+        let patch = plan.changes.[plan.changes.len - 1 - i]
+        let _ = self.change(b, b.data.revision, patch.start, patch.stop, patch.text)
+      }
+      if active self.clamp(false)
+      let _ = b.data.commit(if active self.view().cursor else b.cursor)
+    }
+    self.say("$total edits in ${plans.len} buffers. Review before :wa")
+    :ok
+  }
+}

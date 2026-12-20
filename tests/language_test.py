@@ -61,7 +61,7 @@ class LanguageTest(unittest.TestCase):
         e.quit(":wq\r")
         self.assertEqual(self.file.read_bytes(), (text[:-2] + "💡\r\n").encode())
 
-    def fixture(self):
+    def fixture(self, *options):
         self.file.write_bytes("👋xyz\r\n".encode())
         log = self.root / "events"
         args = [str(SERVER.with_name("service_fixture.py")), str(log)]
@@ -70,10 +70,44 @@ class LanguageTest(unittest.TestCase):
         cfg.write_text(
             f"[lsp.servers.rust]\ncommand={json.dumps(sys.executable)}\nargs={json.dumps(args)}\n"
         )
-        e = Editor(self.root, [self.file.name])
+        e = Editor(self.root, [*options, self.file.name])
         self.addCleanup(e.close)
         e.wait(lambda: log.exists() and "didOpen" in log.read_text())
         return e, log
+
+    def test_format_on_save_and_wait_before_quit(self):
+        e, log = self.fixture("-c", "formatting.on_save=true")
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_bytes(), "👋abc\r\n".encode())
+        messages = [json.loads(s) for s in log.read_text().splitlines()]
+        saved = [m for m in messages if m.get("method") == "textDocument/didSave"]
+        self.assertEqual([m["params"]["text"] for m in saved], ["👋abc\r\n"])
+
+    def test_format_on_save_never_writes_a_stale_result(self):
+        e, log = self.fixture("-c", "formatting.on_save=true")
+        e.send(":wq\r")
+        e.wait(lambda: "formatting" in log.read_text())
+        e.send("iZ")
+        e.sees("Save cancelled")
+        self.assertEqual(self.file.read_bytes(), "👋xyz\r\n".encode())
+        self.assertFalse(any(json.loads(s).get("method") == "textDocument/didSave"
+                             for s in log.read_text().splitlines()))
+        e.send("\x1b")
+        e.quit()
+
+    def test_rename_open_files_is_unsaved_and_independently_undoable(self):
+        second = self.root / "second.rs"
+        second.write_text("old\n")
+        e, _ = self.fixture()
+        e.send(":e second.rs\r:bp\r:rename group\r")
+        e.sees("2 edits in 2 buffers")
+        e.sees("👋z")
+        self.assertEqual(second.read_text(), "old\n")
+        self.assertEqual(self.file.read_bytes(), "👋xyz\r\n".encode())
+        e.send("u:bn\r")
+        e.sees("xld")
+        e.send("u")
+        e.quit(":qa\r")
 
     def test_diagnostics_hover_and_definition(self):
         e, _ = self.fixture()
@@ -156,6 +190,31 @@ class LanguageTest(unittest.TestCase):
 
     def test_full(self):
         self.exercise("full")
+
+    def test_mirrored_snippet_fields(self):
+        e = self.start("", "incremental", "--completion")
+        e.send("iM\x00")
+        e.sees("MirrorCandidate")
+        e.send("\r")
+        e.sees("one=one two")
+        e.send("abc\t👋\t!")
+        e.sees("abc=abc 👋!")
+        e.send("\x1b")
+        self.synced(e, "abc=abc 👋!")
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_text(), "abc=abc 👋!")
+
+    def test_replacing_outer_field_skips_removed_nested_stop(self):
+        e = self.start("", "incremental", "--completion")
+        e.send("iN\x00")
+        e.sees("NestedCandidate")
+        e.send("\r")
+        e.sees("outer inner:end")
+        e.send("word\tlast\t")
+        e.send("\x1b")
+        self.synced(e, "word:last")
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_text(), "word:last")
 
     def test_completion(self):
         e = self.start("", "incremental", "--completion")

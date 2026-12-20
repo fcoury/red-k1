@@ -49,22 +49,6 @@ fn edits(t: *doc/text, items: json, patches: *list[patch]): result[empty, string
   :ok
 }
 
-fn workspace(t: *doc/text, scope: string, version: size, reply: json, changes: *list[patch]): result[empty, string] {
-  if value/field(reply, "changes") is :object files {
-    for f in files {
-      if f.key != scope return :err "Edit crosses documents. No changes applied"
-      let _ = edits(t, f.value, changes).try
-    }
-  }
-  for f in value/elements(value/field(reply, "documentChanges")) {
-    let doc = value/field(f, "textDocument")
-    if value/prop(doc, "uri") != scope or f.get("kind").is-some() return :err "Unsupported file operation"
-    if value/number(value/field(doc, "version"), version) != version return :err "Stale document version"
-    let _ = edits(t, value/field(f, "edits"), changes).try
-  }
-  :ok
-}
-
 fn(test-runtime) reject-partial-surrogate-and-overlap() {
   let t = doc/text/new("a👋b\n")
   defer t.destroy()

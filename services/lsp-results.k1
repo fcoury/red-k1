@@ -35,11 +35,8 @@ ns for app {
 
   fn apply-response(*self, b: *item, result: json, workspace: bool): result[empty, string] {
     let patches: list[lsp/patch] = []
-    if workspace {
-      let _ = lsp/workspace(b.data.text.&, b.language.uri, b.data.revision + 1, result, patches.&).try
-    } else {
-      let _ = lsp/edits(b.data.text.&, result, patches.&).try
-    }
+    if workspace return self.apply-workspace(b, result)
+    let _ = lsp/edits(b.data.text.&, result, patches.&).try
     let _ = self.apply-patches(patches.&, :lsp).try
     self.say("${patches.len} language server edits")
     :ok
@@ -104,7 +101,7 @@ ns for app {
   }
 
   fn complete-item(*self, item: json): result[empty, string] {
-    if value/number(value/field(item, "insertTextFormat"), 1) == 2 return :err "Snippet completions are not enabled"
+    let snip = value/number(value/field(item, "insertTextFormat"), 1) == 2
     let patches: list[lsp/patch] = []
     let at = self.view().cursor
     let t = self.text()
@@ -113,6 +110,11 @@ ns for app {
       let start = at
       while start > 0 and class(t, prev-byte(t, start), false) == 1 { start = prev-byte(t, start) }
       .{ start, stop = at, text = value/str(value/field(item, "insertText"), value/prop(item, "label")) }
+    }
+    let expansion = snippet/expansion.0
+    if snip {
+      expansion = snippet/parse(primary.text).try
+      primary.text = expansion.text
     }
     if primary.start > at or primary.stop < at return :err "Completion does not cover the cursor"
     let _ = lsp/edits(t, value/field(item, "additionalTextEdits"), patches.&).try
@@ -123,6 +125,7 @@ ns for app {
     patches.append(primary)
     let _ = self.apply-patches(patches.&, :lsp).try
     self.moved(dest)
+    if snip and (self.mode is :insert) self.start-snippet(expansion, dest - primary.text.len())
     :ok
   }
 
@@ -139,6 +142,6 @@ ns for app {
       if self.complete-item(entry) is :err err self.warn(err)
     } else if entry.get("edit") is :some edit and entry.get("command") is :none {
       if self.apply-response(b, edit, true) is :err err self.warn(err)
-    } else self.warn("Only current-document edit actions are supported")
+    } else self.warn("Only edit actions for open documents are supported")
   }
 }

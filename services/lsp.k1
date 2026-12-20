@@ -2,11 +2,13 @@ ns lsp
 use std/json/json
 
 type action = either(u8) { none, definition, references, hover, completion, format, rename, symbols, code-actions }
-type request = { id: size, doc-id: size, revision: size, cursor: size, action, started: u64 }
+type request = { id: size, doc-id: size, generation: size, window: size, revision: size, cursor: size, action, started: u64 }
+type version = { id: size, generation: size, revision: size }
 type server = {
+  versions: list[version],
   lang: string, language-id: string, command: string, child: child/process,
   ready: bool, failed: bool, started: u64, serial: size,
-  sync: size, save-text: bool, pending: request
+  sync: size, save-text: bool, formatting: bool, saving: bool, save-close: bool, save-force: bool, pending: request
 }
 type diagnostic = { line: size, column: size, severity: size, message: string }
 type attachment = {
@@ -52,7 +54,7 @@ fn spawn(lang: string, config: json, root: string): result[*server, string] {
       workspace = .{ applyEdit = false, workspaceFolders = true },
       textDocument = .{ publishDiagnostics = .{ versionSupport = true },
                         synchronization = .{ didSave = true },
-                        completion = .{ completionItem = .{ snippetSupport = false } } }
+                        completion = .{ completionItem = .{ snippetSupport = true } } }
     }
   }
   let _ = srv.request("initialize", std/json/to-string(params))
@@ -75,6 +77,7 @@ ns for server {
   }
 
   fn cancel(*self) {
+    self.saving = false
     if self.pending.id == 0 return
     self.notify("\$/cancelRequest", std/json/to-string(.{ id = self.pending.id }))
     self.pending = .0
@@ -88,6 +91,8 @@ ns for server {
     let sync = value/field(capabilities, "textDocumentSync")
     self.sync = value/number(sync, value/number(value/field(sync, "change"), 0))
     self.save-text = value/yes(value/nested(sync, "save", "includeText"), false)
+    let fmt = value/field(capabilities, "documentFormattingProvider")
+    self.formatting = fmt is :object _ or fmt is :bool true
     self.ready = true
     self.notify("initialized", "{}")
     true
@@ -117,6 +122,7 @@ ns for server {
       }
     }
     self.child.destroy()
+    self.versions.inner-buffer().free-in(heap)
     owned/free(self.lang)
     owned/free(self.language-id)
     owned/free(self.command)

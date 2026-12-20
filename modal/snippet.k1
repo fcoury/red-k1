@@ -1,0 +1,60 @@
+ns editor
+
+ns for app {
+  fn start-snippet(*self, expansion: snippet/expansion, base: size) {
+    let snip = self.snippet.&
+    snip.close()
+    snip.id = self.view().buffer-id
+    snip.revision = self.active().data.revision
+    snip.current = -1
+    for s in expansion.stops {
+      snip.stops.append-in(heap, .{ index = s.index, from = base + s.from, to = base + s.to })
+    }
+    self.select-stop(true)
+  }
+
+  fn select-stop(*self, forward: bool) {
+    let snip = self.snippet.&
+    if snip.select(forward) is :some s {
+      self.moved(s.from)
+      if s.index == 0 snip.close()
+      else self.say("Field ${s.index} · Tab next   Shift-Tab previous")
+    }
+  }
+
+  fn snippet-input(*self, key: string, paste: bool): bool {
+    let snip = self.snippet.&
+    if snip.id == 0 return false
+    let b = self.active()
+    if (not self.mode is :insert) or b.data.id != snip.id or b.data.revision != snip.revision {
+      snip.close()
+      return false
+    }
+    if (not paste) and (key == "<Tab>" or key == "<S-Tab>") {
+      self.select-stop(key == "<Tab>")
+      return true
+    }
+    let back = (not paste) and (key == "<BS>" or key == "<C-h>")
+    if (not paste) and (not back) and (not literal(key)) { snip.close(); return false }
+    let active = snip.stops.[snip.current]
+    let t = self.text()
+    let previous = if snip.replace "" else t.slice(active.from, active.to)
+    let new = if back previous.take(unicode/previous(previous, previous.len())).copied() else previous.concat(key)
+    if new.len() > 131072 { self.warn("Snippet field exceeds limit"); return true }
+    let projected = t.len()
+    for s in snip.stops {
+      if s.index == active.index { projected = projected + (new.len() - s.to + s.from).max(0) }
+    }
+    if projected > disk/LIMIT { self.warn("Snippet exceeds document limit"); return true }
+    for n in 0.until(snip.stops.len) {
+      let i = snip.stops.len - 1 - n
+      let s = snip.stops.[i]
+      if s.index != active.index continue
+      if self.edit(s.from, s.to, new) snip.adjusted(i, new.len())
+    }
+    snip.revision = b.data.revision
+    snip.replace = false
+    self.moved(snip.stops.[snip.current].to)
+    true
+  }
+}

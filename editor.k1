@@ -4,7 +4,7 @@ ns editor
 
 type mode = either(u8) { normal, insert, visual, lines, block, command, search, picker, help, confirm, agent, select-query }
 type item = {
-  indentation, selected: doc/selections, language: lsp/attachment, marks: array[?size, 26], syntax: syntax/state, data: doc/document, file: disk/backing, record: recovery/record,
+  generation: size, indentation, selected: doc/selections, language: lsp/attachment, marks: array[?size, 26], syntax: syntax/state, data: doc/document, file: disk/backing, record: recovery/record,
   restored: string, conflict: bool, missing: bool, readonly: bool, cursor: size
 }
 type rect = { x: size, y: size, width: size, height: size }
@@ -22,7 +22,7 @@ type settings = {
 type app = {
   buffers: list[*item], next-id: size,
   panes: list[pane], focus: size, last-focus: size,
-  copilot, mapping, clip: clipboard/state, clock, hx: helix, assist: agent/request, git-job, tree: tree/state, workers: list[*plugins/worker], servers: list[*lsp/server], info: panel, config: std/json/json, chooser: picker/state, vim, mode, options: settings, cols: size, rows: size,
+  snippet: snippet/state, copilot, mapping, clip: clipboard/state, clock, hx: helix, assist: agent/request, git-job, tree: tree/state, workers: list[*plugins/worker], servers: list[*lsp/server], info: panel, config: std/json/json, chooser: picker/state, vim, mode, options: settings, cols: size, rows: size,
   msg: string, error: bool, prompt: string, prompt-at: size,
   confirm: confirmation, search: search-state, pattern: string, backward: bool, state-dir: string, root: string,
   pending: string, op: string, count: size, op-count: size,
@@ -59,6 +59,7 @@ fn destroy-item(b: *item) {
 
 fn destroy(a: *app) {
   owned/free(a.mapping.prefix)
+  a.snippet.close()
   a.copilot.close()
   a.clip.free()
   a.hx.destroy()

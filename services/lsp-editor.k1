@@ -95,16 +95,25 @@ ns for app {
     }
     if id == 0 or id != s.pending.id return
     let request = s.pending
+    let saving = s.saving
+    s.saving = false
     s.pending = .0
     let b = self.active()
-    if b.data.id != request.doc-id or b.data.revision != request.revision or
+    if b.data.id != request.doc-id or request.generation != b.generation or self.focus != request.window or
+       b.data.revision != request.revision or
        (not (self.mode is :normal or self.mode is :insert)) or self.view().cursor != request.cursor {
-      self.say("Ignored stale language server reply")
+      if saving self.warn("Save cancelled. Document or cursor changed while formatting")
+      else self.say("Ignored stale language server reply")
       return
     }
     if msg.get("error") is :some err { self.warn(value/prop(err, "message")); return }
     self.say("")
-    self.language-result(b, request, value/field(msg, "result"))
+    let result = value/field(msg, "result")
+    if saving {
+      if self.apply-response(b, result, false) is :err err { self.warn("Save cancelled. $err"); return }
+      if self.save(b, "", s.save-force) is :err err { self.warn(err); return }
+      if s.save-close self.close-view(false)
+    } else self.language-result(b, request, result)
   }
 
   fn poll-languages(*self): bool {
@@ -116,7 +125,8 @@ ns for app {
         else b.language.publish(b.data.&, b.file.path)
       }
     }
-    for s in self.servers {
+    for index in 0.until(self.servers.len) {
+      let s = self.servers.[index]
       if s.child.pid == 0 continue
       s.child.pump()
       for 0.until(24) {
@@ -150,6 +160,22 @@ ns for app {
     update
   }
 
+  fn schedule-save(*self, close: bool, force: bool): bool {
+    let b = self.active()
+    let cfg = value/field(self.config, "formatting")
+    let fallback = value/yes(value/nested(self.config, "lsp", "format_on_save"), false)
+    if b.readonly or (not value/yes(value/field(cfg, "on_save"), fallback)) return false
+    require b.language.server is :some srv else { return false }
+    if srv.failed or (not srv.ready) or not srv.formatting return false
+    if self.vim.depth > 0 { self.warn("Use :w directly to format and save"); return true }
+    self.request-language(:format, "")
+    srv.saving = true
+    srv.save-close = close
+    srv.save-force = force
+    self.say("Formatting before save…")
+    true
+  }
+
   fn request-language(*self, action: lsp/action, arg: string) {
     let b = self.active()
     let a = b.language.&
@@ -173,8 +199,19 @@ ns for app {
       :code-actions -> "{\"textDocument\":$doc,\"range\":{\"start\":$pos,\"end\":$pos},\"context\":{\"diagnostics\":[]}}",
       _ -> std/json/to-string(base)
     }
+    s.versions.clear()
+    if action is :rename or action is :code-actions {
+      for open in self.buffers {
+        if open.language.server is :some attached and attached.as[ptr] == s.as[ptr] {
+          open.language.publish(open.data.&, open.file.path)
+          s.versions.append-in(heap, .{ id = open.data.id, generation = open.generation,
+                                       revision = open.data.revision })
+        }
+      }
+    }
     let id = s.request("textDocument/$method", params)
     s.pending = .{ id, action, doc-id = b.data.id, revision = b.data.revision,
+                   generation = b.generation, window = self.focus,
                    cursor = self.view().cursor, started = std/time/read-cpu-counter() }
     self.say("Requesting $method…")
   }

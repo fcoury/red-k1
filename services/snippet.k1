@@ -1,0 +1,129 @@
+// A bounded subset of LSP snippets. Stop offsets are bytes in the expanded
+// text. Variables and transforms fail explicitly instead of inserting syntax.
+ns snippet
+
+type stop = { index: size, from: size, to: size }
+type expansion = { text: string, stops: list[stop] }
+type parser = { text: string, at: size, out: string-builder, stops: list[stop] }
+type state = {
+  id: size, revision: size, stops: list[stop], current: size, replace: bool
+}
+
+ns for parser {
+  fn next(*self): u8 {
+    if self.at < self.text.len() self.text.[self.at].as-u8() else 0
+  }
+
+  fn read(*self, depth: size): bool {
+    if depth > 12 return false
+    while self.at < self.text.len() {
+      if self.out.peek().len() > 262144 return false
+      let c = self.next()
+      self.at = self.at + 1
+      if c == 125 and depth > 0 return true
+      if c == 92 and (self.next() == 36 or self.next() == 92 or self.next() == 125) {
+        self.out.write-byte(self.next())
+        self.at = self.at + 1
+        continue
+      }
+      if c != 36 { self.out.write-byte(c); continue }
+      let braced = self.next() == 123
+      if braced { self.at = self.at + 1 }
+      let begin = self.at
+      while self.next() >= 48 and self.next() <= 57 { self.at = self.at + 1 }
+      let index = terminal/number(self.text.slice(begin, self.at), -1)
+      if index < 0 or index >= 10000 or self.stops.len >= 256 return false
+      let from = self.out.peek().len()
+      let idx = self.stops.len
+      self.stops.append(.{ index, from, to = -1 })
+      if braced and self.next() == 58 {
+        self.at = self.at + 1
+        if not self.read(depth + 1) return false
+      } else if braced and self.next() == 124 {
+        self.at = self.at + 1
+        let values = self.text.drop(self.at)
+        require values.index-of-string("|}") is :some end else { return false }
+        self.out.write(values.take(end).split-once(",").before)
+        self.at = self.at + end + 2
+      } else {
+        if braced {
+          if self.next() != 125 return false
+          self.at = self.at + 1
+        }
+        if index > 0 {
+          for j in 0.until(idx) {
+            let prev = self.stops.[j]
+            if prev.index != index continue
+            if prev.to < 0 return false
+            self.out.write(self.out.peek().slice(prev.from, prev.to).copied())
+            break
+          }
+        }
+      }
+      self.stops.[idx].to = self.out.peek().len()
+    }
+    depth == 0
+  }
+}
+
+fn parse(text: string): result[expansion, string] {
+  if text.len() > 131072 return :err "Snippet exceeds limit"
+  let p = parser.0 | .{ text }
+  if not p.read(0) return :err "Unsupported snippet syntax"
+  let result = p.out.build()
+  if result.len() > 262144 return :err "Expanded snippet exceeds limit"
+  let final = false
+  for s in p.stops { if s.index == 0 { final = true } }
+  if not final p.stops.append(.{ index = 0, from = result.len(), to = result.len() })
+  :ok .{ text = result, stops = p.stops }
+}
+
+ns for state {
+  fn close(*self) { self.stops.inner-buffer().free-in(heap); self.* = .0 }
+
+  fn select(*self, forward: bool): ?stop {
+    let pick: size = -1
+    let best = if forward 10001 else -1
+    let current = if self.current < 0 0 else self.stops.[self.current].index
+    for s in self.stops {
+      if s.index < 0 continue
+      let n = if s.index == 0 10000 else s.index
+      if (forward and n > current and n < best) or ((not forward) and n < current and n > best) {
+        pick = it-index
+        best = n
+      }
+    }
+    if pick < 0 return :none
+    self.current = pick
+    self.replace = true
+    :some self.stops.[pick]
+  }
+
+  fn adjusted(*self, i: size, width: size) {
+    let old = self.stops.[i]
+    let delta = width - (old.to - old.from)
+    for j in 0.until(self.stops.len) {
+      let s = self.stops.[j].&
+      if s.index < 0 continue
+      if i == j { s.to = s.from + width; continue }
+      if s.from >= old.to and (s.from > old.from or j > i) {
+        s.from = s.from + delta
+        s.to = s.to + delta
+      } else if s.from >= old.from and s.to <= old.to and j > i {
+        // Replacing an outer placeholder removes its nested placeholders.
+        s.index = -1
+      } else if s.from <= old.from and s.to >= old.to and j < i {
+        s.to = s.to + delta
+      }
+    }
+  }
+}
+
+fn(test-runtime) nested-and-mirrored-stops() {
+  let e = parse("\${1:outer \${2:inner}}=\$1 \$0").!
+  assert-equals(e.text, "outer inner=outer inner ")
+  assert-equals(e.stops.len, 4)
+  assert-equals(e.stops.[1].from, 6)
+  assert-equals(e.stops.[2].to, 23)
+  assert(parse("\${ENV}") is :err _)
+}
