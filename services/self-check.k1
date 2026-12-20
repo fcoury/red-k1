@@ -2,7 +2,7 @@
 // persistent storage, system clipboard or external tools are involved.
 ns self-check
 
-fn run(): i32 {
+fn core(): i32 {
   let a = editor/new()
   defer editor/destroy(a)
   let b = a.install("", "hello\n", :none)
@@ -19,11 +19,76 @@ fn run(): i32 {
     if p.parser == ptr/null { eprintln("Missing grammar: $lang"); return 1 }
     p.destroy()
   }
+  0
+}
+
+fn themes(): result[empty, string] {
+  let expected = value/prop(config/BUILTIN, "theme")
+  let found = false
+  let scratch = mem/current-arena()
+  let start = scratch.mark()
+  for item in assets/BUNDLE {
+    if not item.path.starts-with("themes/") continue
+    let name = item.path.drop(7)
+    if name == expected { found = true }
+    if screen/read-theme(name, item.contents, [], true) is :err reason {
+      return :err "failed to parse bundled theme $name: $reason"
+    }
+    scratch.pop-to-mark(start)
+  }
+  if not found return :err "default theme is not bundled: $expected"
+  :ok
+}
+
+fn activate(name: string, unchecked: bool): result[empty, string] {
+  let file = value/str(value/nested(config/BUILTIN, "plugins", name), "")
+  if not (assets/accepts("plugins", file) and file.ends-with(".lua")) {
+    return :err "default plugin is not bundled: $file"
+  }
   let vm = lua/vm/create()
-  if vm == ptr/null return 1
+  if vm == ptr/null return :err "could not initialize Lua"
   defer lua/vm/close(vm)
-  if lua/start(vm, "builtin:buffer_picker", false) is :err _ return 1
-  if lua/invoke(vm, "step_runtime", "{\"activate\":true}") is :err _ return 1
-  println("red-k1 ${release/VERSION} · editing, Unicode, frame, regex, TOML, ${syntax/LANGUAGES.len()} grammars and Lua OK")
+  let _ = lua/start(vm, "builtin:${file.drop-right(4)}", unchecked).try
+  // An activation hook can yield multiple requests. Drive each one with
+  // the same editor snapshots and isolated host used by plugin tests.
+  let input = std/json/to-value(.{ processes = ["git"]: span[string] })
+  let report = author/run-fixture(vm, name, input).try
+  // The driver's "finished" flag belongs to a user command. Here the
+  // activation queue must have drained without waiting for a host reply.
+  if value/field(report, "pending") is :object requests and requests.non-empty() {
+    return :err "activation is waiting for a reply"
+  }
+  if value/yes(value/field(report, "dialog"), false) return :err "activation opened a dialog"
+  :ok
+}
+
+fn plugins(): result[list[string], string] {
+  require value/field(config/BUILTIN, "plugins") is :object entries and entries.non-empty() else {
+    return :err "no bundled plugins were found"
+  }
+  let names: list[string] = []
+  for entry in entries { names.append(entry.key) }
+  names.sort()
+  :ok names
+}
+
+fn run(unchecked: bool): i32 {
+  if core() != 0 { eprintln("Error: editor self-check failed"); return 1 }
+  if themes() is :err reason { eprintln("Error: $reason"); return 1 }
+  let names = if plugins() is {
+    :ok found -> found,
+    :err reason -> { eprintln("Error: $reason"); return 1 }
+  }
+  let scratch = mem/current-arena()
+  let mark = scratch.mark()
+  for name in names {
+    if activate(name, unchecked) is :err reason {
+      eprintln("Error: bundled plugins failed activation: $name ($reason)")
+      return 1
+    }
+    scratch.pop-to-mark(mark)
+  }
+  for name in names { println("plugin $name: active") }
+  println("red-k1 self-check ok")
   0
 }

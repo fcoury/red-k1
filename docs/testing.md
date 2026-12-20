@@ -6,6 +6,7 @@ Run `make verify` to build the optimized terminal binary and run both K1 test co
 
 | Check | Evidence |
 |---|---|
+| [Offline self-check](../services/self-check.k1) | Editing, text, regex, TOML, 14 grammars, 134 embedded themes and the activation hooks of all 13 bundled plugins. Tests place broken overrides in both user and runtime paths. |
 | [Keyboard protocols](../tests/key_protocol.py) | 22 Red cases for legacy input, Kitty and xterm negotiation, fragmented CSI and OSC, repeats and releases |
 | [18 editor replays](../tests/red-k1-pty.json), [21 indentation replays](../tests/indent-pty.json) and [12 tab replays](../tests/tabs-pty.json) | Real key bytes, process exit, exact saved content and restored terminal modes for Red 0.16.3 and red-k1 |
 | [Indentation queries](../tests/indent.json) | 20 fixture decisions using the same Tree-sitter and Python rules as interactive editing |
@@ -132,8 +133,8 @@ For an additional compatibility check, pass `--wine wine64` in an isolated Wine 
 
 ## Verify an update offline
 
-Use `python3 tests/parity/update.py --minisign /path/to/minisign` on a Mac or Linux build host. The test uses [Minisign 2](https://jedisct1.github.io/minisign/), tar, the local compiler and the native libraries built by `make build`. It builds two executables in a temporary directory and signs a local archive with a disposable test key. A local stand-in for curl records every request. This leaves the installed editor and normal build keys alone.
+Use `python3 tests/parity/update.py --minisign /path/to/minisign` on a Mac or Linux build host. The test uses [Minisign 2](https://jedisct1.github.io/minisign/), tar, the local compiler and the native libraries built by `make build`. It builds two versions in a temporary directory and signs a local archive with a disposable test key. A local stand-in for curl records every request. This leaves the installed editor and normal build keys alone.
 
-The test checks the release tag, checksum, archive member type and count, version, self-check, detached session lock and final binary bytes. It checks that failures preserve the old executable and remove the staging directory.
+The test checks the release tag, checksum, archive member type and count, version, self-check, detached session lock and final binary bytes. It builds two more candidates with a broken theme and a failing plugin activation. It checks that failures preserve the old executable and remove the staging directory.
 
 A standalone release needs a public key compiled from [release-keys.txt](../packaging/release-keys.txt) and an installer-created `.red-k1-install.toml` beside the CLI. The receipt identifies schema version 1, the standalone source and the exact build target. The CLI uses curl to fetch the stable release and Minisign to verify `SHA256SUMS.txt.minisig`. The trusted comment binds `SHA256SUMS.txt` to the release tag. Tar extracts only the expected executable from the matching archive. Neither a receipt nor release metadata can add a signing key. The desktop updater only checks availability.

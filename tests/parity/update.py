@@ -1,4 +1,4 @@
-"""Exercise a signed update in a disposable installation with two real builds."""
+"""Exercise a signed update with a disposable installation and real release candidates."""
 
 import argparse
 import hashlib
@@ -185,17 +185,30 @@ sys.stdout.buffer.write(payload.read_bytes())
     sign()
     publish()
     reject("Unexpected executable version")
+    # A valid signature and version are insufficient when an embedded
+    # asset is damaged. Build both failure cases from the staged sources.
     broken = root / "broken"
-    broken.write_text(
-        "#!/bin/sh\n"
-        'if [ "$1" = --version ]; then echo red-k1 0.1.1; exit 0; fi\n'
-        "echo 'failed self-check' >&2; exit 1\n"
-    )
-    broken.chmod(0o755)
+    theme = source / "runtime/themes/red-light.json"
+    original = theme.read_bytes()
+    theme.write_text("{")
+    build(source, broken)
+    theme.write_bytes(original)
     bundle(broken)
     sign()
     publish()
-    reject("failed self-check")
+    reject("failed to parse bundled theme red-light.json")
+    plugin = source / "runtime/plugins/indent_guides.lua"
+    plugin.write_text(
+        plugin.read_text().replace(
+            "function M.initialize_guides()",
+            'function M.initialize_guides()\n    error("activation failed")',
+        )
+    )
+    build(source, broken)
+    bundle(broken)
+    sign()
+    publish()
+    reject("activation failed")
     bundle(fresh)
     sign()
     publish()

@@ -12,6 +12,10 @@ fn resolve-theme(name: string): result[json, string] {
 }
 
 fn decode-theme(name: string, data: string, chain: span[string]): result[json, string] {
+  read-theme(name, data, chain, false)
+}
+
+fn read-theme(name: string, data: string, chain: span[string], embedded: bool): result[json, string] {
   if data.len() > 2097152 or not std/utf8/is-valid(data.span-bytes()) return :err "Invalid UTF-8 theme"
   if chain.len() > 16 return :err "Theme inheritance is too deep"
   if chain.find-index(fn[name] item. item == name).is-some() return :err "Theme inheritance cycle at $name"
@@ -25,10 +29,16 @@ fn decode-theme(name: string, data: string, chain: span[string]): result[json, s
       return :err "Theme extends must name a theme"
     }
     let from = file.trim-ascii-space()
-    require assets/resolve("themes", from, true) is :some src else { return :err "Theme $from not found" }
+    let contents = if embedded {
+      require assets/bundled("themes/$from") is :some text else { return :err "Missing embedded theme $from" }
+      text
+    } else {
+      require assets/resolve("themes", from, true) is :some src else { return :err "Theme $from not found" }
+      src.read().try
+    }
     let next = list/from-span(chain)
     next.append(name)
-    base = decode-theme(from, src.read().try, next.as-span()).try
+    base = read-theme(from, contents, next.as-span(), embedded).try
   }
   let values: list[{ key: string, value: json }] = []
   for field in fields {

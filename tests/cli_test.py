@@ -202,3 +202,27 @@ class UtilityTest(unittest.TestCase):
         self.env["RED_PROCESS_EDITOR_CONTENT"] = "α staged\n"
         self.cli("--process-editor-replace", "msg")
         self.assertEqual(target.read_text(), "α staged\n")
+
+    def test_self_check_uses_only_the_embedded_themes_and_plugins(self):
+        plugins = self.home / "plugins"
+        themes = self.home / "themes"
+        plugins.mkdir()
+        themes.mkdir()
+        (self.home / "config.toml").write_text("invalid = [\n")
+        (themes / "red.json").write_text("{")
+        (plugins / "agent.lua").write_text('error("loaded user plugin")')
+        self.env["RED_RUNTIME"] = str(self.home)
+        assets = Path(__file__).resolve().parents[1] / "runtime/plugins"
+        expected = sorted(path.stem for path in assets.glob("*.lua"))
+        self.assertEqual(len(expected), 13)
+        for flags in ((), ("--no-typecheck",)):
+            result = self.cli("--self-check", *flags)
+            self.assertEqual(
+                result.stdout.splitlines(),
+                [f"plugin {name}: active" for name in expected] + ["red-k1 self-check ok"],
+            )
+            self.assertEqual(result.stderr, "")
+        self.assertEqual(
+            sorted(path.name for path in self.home.iterdir()),
+            ["config.toml", "plugins", "themes"],
+        )
