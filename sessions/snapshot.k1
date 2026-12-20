@@ -5,6 +5,9 @@ ns workspace
 use std/json/json
 
 type state = {
+  paths: lifetime/region,
+  metadata: lifetime/bytes,
+  checkpoint: lifetime/bytes,
   enabled: bool,
   lock: i32,
   project-lock: i32,
@@ -21,10 +24,9 @@ ns for state {
   fn destroy(*self) {
     if self.lock > 0 { let _ = disk/os/close(self.lock) }
     if self.project-lock > 0 { let _ = disk/os/close(self.project-lock) }
-    owned/free(self.project)
-    owned/free(self.preserved)
-    owned/free(self.directory)
-    owned/free(self.signature)
+    self.paths.release()
+    self.metadata.release()
+    self.checkpoint.release()
     self.* = .0
   }
 
@@ -44,7 +46,7 @@ ns for state {
         }
       }
     }
-    owned/set(self.preserved.&, std/json/to-string(json:object extras.as-span()))
+    self.preserved = self.metadata.store(std/json/to-string(json:object extras.as-span()))
     self.generation = value/number(value/field(data, "generation"), 0).max(0).min(1000000000000)
     self.resumed = true
   }

@@ -144,12 +144,12 @@ fn persist(a: *editor/app, force: bool): result[empty, string] {
     let lock = session/os/lock("$dir/owner.lock".to-c())
     if lock < 0 return :err "Cannot claim session checkpoint"
     state.lock = lock
-    owned/set(state.directory.&, dir)
+    state.directory = dir.copied-in(state.paths.space())
   }
   let data = snapshot(a).try
   let _ = rotate(state.directory, data).try
   state.generation = state.generation + 1
-  owned/set(state.signature.&, current)
+  state.signature = state.checkpoint.store(current)
   :ok
 }
 
@@ -166,6 +166,6 @@ fn enable(a: *editor/app, resumed: string) {
   let lock = session/os/lock("$dir/owner.lock".to-c())
   if lock >= 0 {
     state.lock = lock
-    owned/set(state.directory.&, dir)
+    state.directory = dir.copied-in(state.paths.space())
   }
 }

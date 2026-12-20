@@ -436,3 +436,26 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) session-keeps-one-generation-of-extension-data() {
+    let before = lifetime/census/live
+    let state = workspace/state.0
+    for i in 0.until(512) {
+      let mark = mem/current-arena().mark()
+      state.keep(std/json/to-value(.{
+        version = 2, generation = i, plugin_extensions = .{ custom = "value $i" }
+      }))
+      state.signature = state.checkpoint.store("document $i")
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(state.generation, i)
+      assert-equals(state.signature, "document $i")
+      let extras = state.fields()
+      assert-equals(value/prop(value/field(extras, "plugin_extensions"), "custom"), "value $i")
+      assert(extras.get("version").is-none())
+      assert-equals(lifetime/census/live, before + 2)
+    }
+    state.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+}

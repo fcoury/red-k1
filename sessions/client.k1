@@ -54,7 +54,8 @@ fn attached(s: *stream, token: string): result[empty, string] {
   let seq: size = 0
   let connected = false
   let clipboard-policy = ""
-  defer owned/free(clipboard-policy)
+  let policy = lifetime/bytes.0
+  defer policy.release()
   let local = clipboard/state.0
   defer local.free()
   let paste = child/queue.0
@@ -86,10 +87,7 @@ fn attached(s: *stream, token: string): result[empty, string] {
       }
       let delta = if kind == "connected" {
         if value/number(value/field(msg, "protocol_version"), 0) != VERSION return :err "Unexpected protocol version"
-        owned/set(
-          clipboard-policy.&,
-          std/json/to-string(.{ clipboard = value/field(msg, "clipboard") })
-        )
+        clipboard-policy = policy.store(std/json/to-string(.{ clipboard = value/field(msg, "clipboard") }))
         connected = true
         value/field(msg, "render")
       } else if kind == "render" value/field(msg, "delta") else continue
