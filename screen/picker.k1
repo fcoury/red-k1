@@ -1,0 +1,118 @@
+ns editor
+
+fn overlay(f: *screen/frame, rect: rect, label: string, footer: string) {
+  let x = rect.x
+  let y = rect.y
+  let w = rect.width
+  let h = rect.height
+  for row in 0.until(h) {
+    let line = y + row
+    f.fill(x, line, w, :active)
+    if row == 0 or row == h - 1 {
+      for i in 1.until(w - 1) { f.put(x + i, line, "─", 1, :edge, :active, false) }
+      f.put(x, line, if row == 0 "╭" else "╰", 1, :edge, :active, false)
+      f.put(x + w - 1, line, if row == 0 "╮" else "╯", 1, :edge, :active, false)
+    } else {
+      f.put(x, line, "│", 1, :edge, :active, false)
+      f.put(x + w - 1, line, "│", 1, :edge, :active, false)
+    }
+  }
+  let _ = f.label(x + 2, y, w - 4, " $label ", :accent, :active, true)
+  let _ = f.label(x + 2, y + h - 1, w - 4, " $footer ", :dim, :active, false)
+}
+
+fn preview-for(a: *app, entry: picker/choice): string {
+  let p = a.chooser.&
+  if entry.id != 0 and a.lookup(entry.id) is :some b {
+    return b.data.text.slice(0, b.data.text.len().min(131072))
+  }
+  if entry.path != p.preview-key {
+    owned/set(p.preview-key.&, entry.path)
+    owned/set(p.preview.&, "")
+    if disk/read(entry.path, 2 * 1024 * 1024) is :ok img {
+      if std/utf8/is-valid(img.content.span-bytes()) and not img.content.contains-string("\0") {
+        owned/set(p.preview.&, img.content)
+      }
+    }
+  }
+  p.preview
+}
+
+fn draw-preview(a: *app, f: *screen/frame, rect: rect, item: picker/choice) {
+  let source = preview-for(a, item)
+  let first = (item.row - rect.height / 2).max(1)
+  for raw in source.split("\n") {
+    let row = it-index + 1
+    if row < first continue
+    if row >= first + rect.height break
+    let y = rect.y + row - first
+    let bg: screen/role = if row == item.row :selection else :active
+    f.fill(rect.x, y, rect.width, bg)
+    let num = "$row"
+    let n = num.len().max(3)
+    let _ = f.label(rect.x + n - num.len(), y, n, num, :dim, bg, false)
+    let text = if raw.ends-with("\r") raw.drop-right(1) else raw
+    let _ = f.label(rect.x + n + 1, y, rect.width - n - 1, text, :text, bg, false)
+  }
+}
+
+fn draw-picker(a: *app, f: *screen/frame) {
+  let p = a.chooser.&
+  if f.rows < 6 or f.cols < 18 {
+    f.fill(0, 0, f.cols, :active)
+    let _ = f.label(0, 0, f.cols, "> ${a.prompt}", :bright, :active, true)
+    if p.current() is :some c { let _ = f.label(0, 1, f.cols, c.title, :cyan, :panel, false) }
+    f.cursor-x = (a.prompt-at + 2).min(f.cols - 1)
+    f.cursor-y = 0
+    return
+  }
+  let w = (f.cols - (f.cols / 8).min(16)).min(140)
+  let h = (f.rows * 3 / 4).min(36).max(6)
+  let x = (f.cols - w) / 2
+  let y = (f.rows - h) / 2
+  let preview = w >= 80 and (p.kind is :files or p.kind is :buffers or p.kind is :grep or p.kind is :locations)
+  let area: rect = .{ x, y, width = w, height = h }
+  let hint = if preview "↑↓ select   ↵ open   Ctrl-V split   Esc close" else "↑↓ select   ↵ confirm   Esc close"
+  overlay(f, area, picker/title(p.kind), hint)
+  let counter = if p.job.pid > 0 "…" else if p.total == 0 "0" else "${p.index + 1}/${p.total}"
+  let room = w - counter.len() - 8
+  f.put(x + 2, y + 1, "›", 1, :accent, :active, true)
+  let col = unicode/column(a.prompt, a.prompt-at, 1)
+  let start = unicode/at-column(a.prompt, (col + 2 - room).max(0), 1)
+  let _ = f.label(x + 4, y + 1, room, a.prompt.drop(start), :bright, :active, false)
+  let _ = f.label(x + w - counter.len() - 2, y + 1, counter.len(), counter, :dim, :active, false)
+  for i in 1.until(w - 1) { f.put(x + i, y + 2, "─", 1, :edge, :active, false) }
+  f.cursor-x = x + 4 + col - unicode/column(a.prompt, start, 1)
+  f.cursor-y = y + 1
+  f.bar = true
+  let rows = h - 4
+  p.display-rows = rows
+  p.first = p.first.min(p.index).max(p.index + 1 - rows).max(0)
+  let listing = if preview (w - 2) / 2 else w - 2
+  if p.hits.len == 0 {
+    let msg = if p.issue.non-empty() p.issue
+              else if p.kind is :grep and a.prompt.is-empty() "Type a pattern to search"
+              else if p.pending or p.job.pid > 0 "Searching…" else "No results"
+    let _ = f.label(x + 3, y + 3, w - 6, msg, :dim, :active, false)
+    return
+  }
+  for i in p.first.until((p.first + rows).min(p.hits.len)) {
+    let item = p.entries.[p.hits.[i].index]
+    let line = y + 3 + i - p.first
+    let selected = p.index == i
+    let bg: screen/role = if selected :selection else :active
+    f.fill(x + 1, line, listing, bg)
+    if selected f.put(x + 2, line, "›", 1, :accent, bg, true)
+    let room = listing - 5
+    let shown = f.label(x + 4, line, room, item.title, if selected :bright else :text, bg, selected)
+    if item.detail.non-empty() and shown + 3 < room {
+      let offset = if (p.kind is :commands) (shown + 2).max((room / 3).min(23)) else shown + 2
+      let _ = f.label(x + 4 + offset, line, room - offset, item.detail, if selected :text else :dim, bg, false)
+    }
+  }
+  if preview {
+    let border = x + 1 + listing
+    for r in 0.until(rows) { f.put(border, y + 3 + r, "│", 1, :edge, :active, false) }
+    draw-preview(a, f, .{ x = border + 1, y = y + 3, width = w - listing - 4, height = rows }, p.current().!)
+  }
+}

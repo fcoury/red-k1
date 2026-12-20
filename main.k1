@@ -14,6 +14,10 @@ fn main(argc: u32, argv: ptr): i32 {
   let names: list[string] = []
   let i: size = 1
   let root: string = ""
+  let config-file: string = ""
+  let overrides: list[string] = []
+  let config-check = false
+  let config-print = false
   let restore: string = ""
   let paths = false
   while i < args.len() {
@@ -25,6 +29,13 @@ fn main(argc: u32, argv: ptr): i32 {
       "--bench" -> { return benchmark/run() },
       "--version" or "-V" -> { println("red-k1 0.1.0"); return 0 },
       "--help" or "-h" -> { usage(); return 0 },
+      "--check-config" -> { config-check = true },
+      "--print-config" -> { config-print = true },
+      "-c" or "--config" or "--config-file" -> {
+        if i == args.len() { eprintln("$arg needs a value"); return 2 }
+        if arg == "--config-file" { config-file = args.[i] } else overrides.append(args.[i])
+        i = i + 1
+      },
       "--root" or "--recover" -> {
         if i == args.len() { eprintln("$arg needs a value"); return 2 }
         if arg == "--root" { root = args.[i] } else { restore = args.[i] }
@@ -41,8 +52,19 @@ fn main(argc: u32, argv: ptr): i32 {
     }
   }
   if root.non-empty() and chdir(root.to-c()) != 0 { eprintln("Cannot enter project directory"); return 2 }
+  let settings = arena/init(64 * arena/kb)
+  defer settings.release()
+  let result = mem/with-arena(settings, config/load(config-file, overrides.as-span()))
+  let cfg = if result is {
+    :ok data -> data,
+    :err reason -> { eprintln("Invalid red-k1 configuration: $reason"); return 2 }
+  }
+  if config-print { println(std/json/to-string-pretty(cfg, 2)); return 0 }
+  if config-check { println("Configuration OK"); return 0 }
   let a = editor/new()
   defer editor/destroy(a)
+  a.config = cfg
+  a.options = config/settings(cfg)
   let tmp = mem/tmp().mark()
   for path in names {
     if a.open(path) is :err reason { eprintln("Cannot open file: $reason"); return 1 }
@@ -52,7 +74,7 @@ fn main(argc: u32, argv: ptr): i32 {
     if a.recover(restore) is :err reason { eprintln(reason); return 1 }
   } else if names.len == 0 {
     let _ = a.install("", "\n", :none)
-    a.splash = true
+    a.splash = value/yes(value/field(cfg, "splash"), true)
     if recovery/list-records(a.state-dir).len > 0 a.say("Unsaved work available. Run red-k1 --list-recovery")
   } else { a.switch-to(a.buffers.[0]) }
   mem/tmp().pop-to-mark(tmp)

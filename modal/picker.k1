@@ -1,0 +1,131 @@
+ns editor
+
+type command-info = { name: string, description: string }
+let catalog: span[command-info] = [
+  .{ name = "files", description = "Find a file   Ctrl-P" },
+  .{ name = "buffers", description = "Switch buffer   Space b" },
+  .{ name = "grep", description = "Search the project   Space g" },
+  .{ name = "themes", description = "Choose a theme   Space t" },
+  .{ name = "w", description = "Save changes" },
+  .{ name = "wa", description = "Write modified buffers" },
+  .{ name = "wq", description = "Save and close" },
+  .{ name = "recover", description = "Restore unsaved work" },
+  .{ name = "new", description = "New split and buffer" },
+  .{ name = "vsplit", description = "Split right   Ctrl-W v" },
+  .{ name = "split", description = "Split below   Ctrl-W s" },
+  .{ name = "only", description = "Keep only this window" },
+  .{ name = "bd", description = "Close this buffer" },
+  .{ name = "undo", description = "Undo a change   u" },
+  .{ name = "redo", description = "Redo a change   Ctrl-R" },
+  .{ name = "undoprev", description = "Select previous redo branch" },
+  .{ name = "undonext", description = "Select next redo branch" },
+  .{ name = "set wrap!", description = "Toggle line wrapping" },
+  .{ name = "set relativenumber!", description = "Toggle relative line numbers" },
+  .{ name = "help", description = "Keyboard shortcuts   F1" },
+  .{ name = "quit", description = "Close this window" }
+]
+
+ns for app {
+  fn begin-picker(*self, kind: picker/kind, query: string) {
+    let p = self.chooser.&
+    p.begin(kind)
+    self.start-prompt(:picker, query)
+    if kind is {
+      :files -> p.find-files(),
+      :grep -> p.queue-search(),
+      :buffers -> {
+        for b in self.buffers {
+          let mark = if b.data.dirty " [+]" else ""
+          p.add(.0 | .{ title = "${display-name(self.root, b.file.path)}$mark", id = b.data.id,
+                         detail = "${b.data.id}", path = b.file.path })
+        }
+      },
+      :themes -> {
+        p.add(.0 | .{ title = "Red Dark", path = "red.json", detail = if self.options.light "" else "active" })
+        p.add(.0 | .{ title = "Red Light", path = "red-light.json", detail = if self.options.light "active" else "" })
+      },
+      :commands -> {
+        for c in catalog { p.add(.0 | .{ title = c.name, detail = c.description }) }
+      },
+      :recovery -> {
+        for name in recovery/list-records(self.state-dir) {
+          let mark = mem/current-arena().mark()
+          if recovery/load(self.state-dir, name) is :ok s {
+            p.add(.0 | .{ title = display-name(self.root, s.path), path = name, detail = name })
+          }
+          mem/current-arena().pop-to-mark(mark)
+        }
+      },
+      _ -> {}
+    }
+    p.rank(self.prompt, true)
+  }
+
+  fn choose(*self, split: string) {
+    let p = self.chooser.&
+    let kind = p.kind
+    require p.current() is :some entry else { return }
+    let path = entry.path.copied()
+    let title = entry.title.copied()
+    p.close()
+    self.normal()
+    if kind is {
+      :themes -> { self.options.light = path == "red-light.json"; self.say(title) },
+      :commands -> self.command(title),
+      :recovery -> { if self.recover(path) is :err err self.warn(err) },
+      _ -> {
+        if split.non-empty() and not self.split(split == "v") return
+        if entry.id != 0 and self.lookup(entry.id) is :some b self.switch-to(b)
+        else if self.open(path) is :err err { self.warn(err); return }
+        if entry.row > 0 {
+          let t = self.text()
+          let row = (entry.row - 1).min(t.rows() - 1)
+          self.moved(t.start(row) + entry.column.max(0).min(t.end(row) - t.start(row)))
+        }
+      }
+    }
+  }
+
+  fn filter-picker(*self) {
+    if (self.chooser.kind is :grep) self.chooser.queue-search()
+    else self.chooser.rank(self.prompt, true)
+  }
+
+  fn picker-key(*self, key: string) {
+    let p = self.chooser.&
+    if key is {
+      "<Esc>" or "<C-c>" -> { p.close(); self.normal() },
+      "<Enter>" -> self.choose(""),
+      "<C-v>" -> self.choose("v"),
+      "<C-s>" -> self.choose("s"),
+      "<Up>" or "<C-p>" or "<C-k>" or "<S-Tab>" -> p.move(-1),
+      "<Down>" or "<C-n>" or "<C-j>" or "<Tab>" -> p.move(1),
+      "<PageUp>" or "<C-u>" -> p.move(0 - p.display-rows.max(1)),
+      "<PageDown>" or "<C-d>" -> p.move(p.display-rows.max(1)),
+      _ -> {
+        let old = self.prompt.copied()
+        if self.prompt.is-empty() and (key == "<BS>" or key == "<C-h>") return
+        self.prompt-key(key)
+        if old != self.prompt self.filter-picker()
+      }
+    }
+  }
+
+  fn leader(*self, key: string) {
+    if key is {
+      "?" -> self.begin-picker(:commands, ""),
+      "b" -> self.begin-picker(:buffers, ""),
+      "t" -> self.begin-picker(:themes, ""),
+      "g" -> self.begin-picker(:grep, ""),
+      "n" -> self.switch-relative(1),
+      "p" -> self.switch-relative(-1),
+      " " -> self.alternate(),
+      "a" -> {
+        self.moved(0)
+        self.toggle-visual(:lines)
+        self.moved(self.text().start(self.text().rows() - 1))
+      },
+      _ -> self.say("Space ? opens commands")
+    }
+  }
+}

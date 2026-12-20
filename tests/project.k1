@@ -1,0 +1,55 @@
+#if k1/test ns test-project {
+  fn(test-runtime) incremental-syntax-survives-undo() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("src/sample.rs", "fn one() { let x = 2; }\n", :none)
+    b.syntax.sync(b.data.&)
+    test-editor/keys(a, ["w", "c", "w", "t", "w", "o", "<Esc>"])
+    b.syntax.sync(b.data.&)
+    let n = syntax/enclosing(b.syntax.&, 4, "f").!
+    assert-equals(syntax/name-of(a.text(), n), "two")
+    a.undo(false)
+    b.syntax.sync(b.data.&)
+    let n = syntax/enclosing(b.syntax.&, 4, "f").!
+    assert-equals(syntax/name-of(a.text(), n), "one")
+    let frame = editor/paint(a)
+    assert(frame.row-text(0).contains-string("one"))
+    assert(frame.encode(1).contains-string(screen/color(:violet, false)))
+  }
+
+  fn(test-runtime) switch-buffers-and-protect-unsaved-text() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "abc", :none)
+    test-editor/keys(a, ["i", "X", "<Esc>"])
+    a.command("bd")
+    assert(a.error)
+    assert(a.active().data.id == b.data.id)
+    let c = a.install("", "other", :none)
+    a.command("buffers")
+    assert(a.mode is :picker)
+    a.key("<Enter>")
+    assert(a.active().data.id == b.data.id)
+    assert(b.data.dirty)
+    a.command("bd!")
+    assert(a.active().data.id == c.data.id)
+    a.command("bd")
+    assert(a.active().file.path.is-empty())
+    assert-equals(a.buffers.len, 1)
+  }
+
+  fn(test-runtime) open-close-100-buffers() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let first = a.install("", "base", :none)
+    for 0.until(100) {
+      let mark = mem/current-arena().mark()
+      let _ = a.install("f.rs", "fn foo() {}", :none)
+      let _ = editor/paint(a)
+      a.command("bd")
+      assert-equals(a.active().data.id, first.data.id)
+      assert-equals(a.buffers.len, 1)
+      mem/current-arena().pop-to-mark(mark)
+    }
+  }
+}

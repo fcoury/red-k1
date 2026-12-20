@@ -55,7 +55,25 @@ ns for app {
         if self.split(cmd.starts-with("v")) and arg.non-empty() self.open-path(arg)
       },
       "only" -> self.window-command("o"),
-      "new" or "enew" -> { let _ = self.install("", "\n", :none) },
+      "new" or "vnew" -> {
+        if self.split(cmd == "vnew") {
+          if arg.non-empty() self.open-path(arg) else { let _ = self.install("", "\n", :none) }
+        }
+      },
+      "enew" -> { let _ = self.install("", "\n", :none) },
+      "bd" or "bdelete" or "bwipeout" -> self.delete-buffer(force),
+      "set" -> self.set-option(arg),
+      "themes" or "ThemeBrowser" -> self.begin-picker(:themes, arg),
+      "theme" or "colorscheme" -> {
+        if arg.is-empty() self.begin-picker(:themes, "")
+        else if arg == "red" or arg == "red-light" or arg == "red.json" or arg == "red-light.json" {
+          self.options.light = arg.contains-string("light")
+        } else self.warn("Unknown theme. Use :themes")
+      },
+      "find" or "files" or "FilePicker" -> self.begin-picker(:files, arg),
+      "buffers" or "ls" or "BufferPicker" -> self.begin-picker(:buffers, arg),
+      "grep" or "ProjectSearch" -> self.begin-picker(:grep, arg),
+      "commands" -> self.begin-picker(:commands, arg),
       "e" or "edit" -> {
         if arg.non-empty() self.open-path(arg)
         else if self.active().file.path.non-empty() {
@@ -90,7 +108,8 @@ ns for app {
         else self.say("No sibling branch here")
       },
       "recover" -> {
-        if self.recover(arg) is :err reason self.warn(reason)
+        if arg.is-empty() self.begin-picker(:recovery, "")
+        else if self.recover(arg) is :err reason self.warn(reason)
       },
       "noh" or "nohlsearch" -> owned/set(self.pattern.&, ""),
       "version" -> self.say("red-k1 0.1.0"),

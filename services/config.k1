@@ -1,0 +1,129 @@
+ns config
+use std/json/json
+
+ns(lib("rk")) toml {
+  fn(extern("rk_parse")) parse(input: *u8, len: i32, err: ptr): ptr
+  fn(extern("rk_toml_free")) free(p: ptr)
+  fn(extern("rk_toml_root")) root(p: ptr): ptr
+  fn(extern("rk_toml_type")) tag(p: ptr): i32
+  fn(extern("rk_toml_int")) integer(p: ptr): i64
+  fn(extern("rk_toml_float")) float(p: ptr): f64
+  fn(extern("rk_toml_bool")) boolean(p: ptr): i32
+  fn(extern("rk_toml_str")) string-data(p: ptr): ptr
+  fn(extern("rk_toml_size")) len(p: ptr): i32
+  fn(extern("rk_toml_child")) child(p: ptr, i: i32): ptr
+  fn(extern("rk_toml_key")) key(p: ptr, i: i32): *u8
+}
+
+fn convert(p: ptr, depth: size): json {
+  if depth > 32 return :null
+  if toml/tag(p) is {
+    1 -> :str string/wrap-raw(toml/string-data(p), toml/len(p).as-size()).copied(),
+    2 -> :int toml/integer(p),
+    3 -> :float toml/float(p),
+    4 -> :bool(toml/boolean(p) != 0),
+    9 -> {
+      let entries: list[json] = []
+      for i in 0i32.until(toml/len(p)) { entries.append(convert(toml/child(p, i), depth + 1)) }
+      :array entries.as-span()
+    },
+    10 -> {
+      let fields: list[{ key: string, value: json }] = []
+      for i in 0i32.until(toml/len(p)) {
+        let key = string/from-c(toml/key(p, i))
+        fields.append(.{ key, value = convert(toml/child(p, i), depth + 1) })
+      }
+      :object fields.as-span()
+    },
+    _ -> :null
+  }
+}
+
+fn parse(input: string): result[json, string] {
+  if input.len() > 1024 * 1024 or input.contains-string("\0") return :err "Invalid settings file"
+  let err: array[u8, 200] = .0
+  let p = toml/parse(input.to-c(), input.len().low[i32], err.data-ptr())
+  if p == ptr/null return :err string/from-c(err.data-ref())
+  defer toml/free(p)
+  :ok convert(toml/root(p), 0)
+}
+
+fn directory(): string {
+  let xdg = std/sys/env("XDG_CONFIG_HOME") ? ""
+  if xdg.starts-with("/") return "$xdg/red-k1"
+  let home = std/sys/env("HOME") ? ""
+  if home.starts-with("/") "$home/.config/red-k1" else ""
+}
+
+let defaults: string = "theme = \"red.json\"\nediting_model = \"vim\"\nwrap = true\nline_numbers = true\nrelative_line_numbers = false\nscrolloff = 3\ntabstop = 4\nshiftwidth = 4\nexpandtab = true\nautoindent = true\nsplash = true\n"
+
+fn validate(j: json): result[empty, string] {
+  for key in ["wrap", "line_numbers", "relative_line_numbers", "expandtab", "autoindent", "splash", "disable_ai", "ignorecase", "smartcase"]: span[string] {
+    if j.get(key) is :some v and not v is :bool _ return :err "$key must be true or false"
+  }
+  for key in ["tabstop", "shiftwidth", "scrolloff"]: span[string] {
+    if j.get(key) is :some v {
+      let n = value/number(v, -1)
+      let min = if key == "tabstop" 1 else 0
+      let max = if key == "scrolloff" 512 else 32
+      if n < min or n > max return :err "$key must be an integer in $min..$max"
+    }
+  }
+  if j.get("theme") is :some theme and not theme is :str _ return :err "theme must be a string"
+  let model = value/prop(j, "editing_model")
+  if model != "vim" and model != "helix" return :err "editing_model must be vim or helix"
+  :ok
+}
+
+fn settings(j: json): editor/settings {
+  let tab = value/number(value/field(j, "tabstop"), 4).max(1).min(32)
+  let shift = value/number(value/field(j, "shiftwidth"), 4).min(32)
+  .{
+    tabstop = tab, shiftwidth = if shift < 1 tab else shift,
+    expandtab = value/yes(value/field(j, "expandtab"), true),
+    autoindent = value/yes(value/field(j, "autoindent"), true),
+    scrolloff = value/number(value/field(j, "scrolloff"), 3).max(0).min(512),
+    number = value/yes(value/field(j, "line_numbers"), true),
+    relative = value/yes(value/field(j, "relative_line_numbers"), false),
+    wrap = value/yes(value/field(j, "wrap"), true),
+    light = value/prop(j, "theme").contains-string("light")
+  }
+}
+
+// The tree is allocated once, in a dedicated arena. Overrides follow TOML
+// dotted keys. Bare strings on the command line are accepted as in Red.
+fn load(file: string, overrides: span[string]): result[json, string] {
+  let cfg = parse(defaults).!
+  let dir = directory()
+  let path = if file.non-empty() file else "$dir/config.toml"
+  if file.non-empty() or (dir.non-empty() and disk/os/kind(path.to-c()) != -2) {
+    let resolved = disk/canonical(path).try
+    let data = disk/read(resolved, 1024 * 1024).try
+    let patch = parse(data.content).try
+    cfg = cfg.merge(patch)
+  }
+  for opt in overrides {
+    let pair = opt.split-once("=")
+    require pair.after is :some v else { return :err "Expected -c key=value" }
+    let patch = if parse(opt) is {
+      :ok p -> p,
+      :err _ -> parse("${pair.before}=${value/quote(v)}").try
+    }
+    cfg = cfg.merge(patch)
+  }
+  let _ = validate(cfg).try
+  :ok cfg
+}
+
+fn(test-runtime) layered-settings() {
+  let base = parse(defaults).!
+  let patch = parse("tabstop=2\nshiftwidth=0\ntheme='red-light.json'\n[lsp]\nenabled=false\n").!
+  let cfg = base.merge(patch)
+  assert(validate(cfg).is-ok())
+  let s = settings(cfg)
+  assert-equals(s.tabstop, 2)
+  assert-equals(s.shiftwidth, 2)
+  assert(s.light)
+  assert(not value/yes(value/nested(cfg, "lsp", "enabled"), true))
+  assert(validate(cfg.merge(parse("wrap='no'").!)) is :err _)
+}

@@ -50,7 +50,14 @@ fn draw-header(a: *app, f: *frame, w: *window, b: *item, active: bool) {
   let dir = path.drop-right(base.len())
   let room = (area.width - 4).max(0)
   let x = f.label(area.x + 3, area.y, (room - base.len()).max(0), dir, :dim, :active, false)
-  let _ = f.label(area.x + 3 + x, area.y, room - x, base, :bright, :active, active)
+  let name-width = f.label(area.x + 3 + x, area.y, room - x, base, :bright, :active, active)
+  let rest = room - x - name-width
+  if rest > 6 and syntax/enclosing(b.syntax.&, w.cursor, "f") is :some node {
+    let symbol = syntax/name-of(b.data.text.&, node)
+    if symbol.non-empty() {
+      let _ = f.label(area.x + 3 + x + name-width, area.y, rest, "  ›  $symbol", :blue, :active, false)
+    }
+  }
 }
 
 fn draw-source(a: *app, f: *frame, w: *window, b: *item, l: layout, part: segment, y: size, focus: bool) {
@@ -70,6 +77,7 @@ fn draw-source(a: *app, f: *frame, w: *window, b: *item, l: layout, part: segmen
   let col = part.column
   let text = t.slice(part.start, part.end)
   let at: size = 0
+  let token = highlight/token.0
   let match-end: size = 0
   let pattern = if (a.mode is :search) a.prompt else a.pattern
   while at < text.len() and col < left + l.width {
@@ -77,6 +85,7 @@ fn draw-source(a: *app, f: *frame, w: *window, b: *item, l: layout, part: segmen
     let end = col + g.cells
     if pattern.non-empty() and text.drop(at).starts-with(pattern) { match-end = at + pattern.len() }
     if end > left {
+      if at >= token.end { token = highlight/classify(b.syntax.&, text, part.start, at) }
       let sel = focus and selected(a, t, part.start + at, part.row, col)
       let bg: role = if sel :selection else if at < match-end :match else paper
       let x = area.x + l.gutter + (col - left).max(0)
@@ -85,7 +94,7 @@ fn draw-source(a: *app, f: *frame, w: *window, b: *item, l: layout, part: segmen
         f.fill(x, y, cells, bg)
       } else if not g.printable {
         f.put(x, y, "·", 1, :dim, bg, false)
-      } else { f.put(x, y, text.slice(at, g.end), g.cells, :text, bg, false) }
+      } else { f.put(x, y, text.slice(at, g.end), g.cells, token.color, bg, false) }
     }
     col = end
     at = g.end
@@ -112,6 +121,7 @@ fn draw-pane(a: *app, f: *frame, id: size) {
     return
   }
   let b = a.lookup(w.buffer-id).!
+  b.syntax.sync(b.data.&)
   let focus = id == a.focus
   let l = measure(a, id)
   if l.header draw-header(a, f, w, b, focus)
@@ -164,8 +174,8 @@ fn intro(a: *app, f: *frame) {
   }
   f.put(f.cols / 2 + 10, y + 3, "●", 1, :accent, :paper, true)
   centered(f, y + 5, "red-k1   /   0.1.0", :dim)
-  let keys: span[string] = ["i", ":e path", ":help", ":q"]
-  let actions: span[string] = ["Start writing", "Open a file", "See shortcuts", "Quit"]
+  let keys: span[string] = ["Ctrl-P", "Space ?", "i", ":q"]
+  let actions: span[string] = ["Find a file", "Browse commands", "Start writing", "Quit"]
   for key in keys {
     let _ = f.label(f.cols / 2 - 13, y + 7 + it-index, 10, key, :accent, :paper, true)
     let _ = f.label(f.cols / 2 - 1, y + 7 + it-index, 15, actions.[it-index], :text, :paper, false)
@@ -178,6 +188,7 @@ fn paint(a: *app): frame {
   let f = frame/new(a.cols, a.rows, a.options.light)
   draw-pane(a, f.&, 0)
   footer(a, f.&)
+  if (a.mode is :picker) draw-picker(a, f.&)
   if a.splash or a.mode is :help { intro(a, f.&) }
   f
 }

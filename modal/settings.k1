@@ -1,0 +1,88 @@
+ns editor
+
+fn bool-option(key: string, out: *bool): bool {
+  if key.ends-with("?") return false
+  out.* = if key.ends-with("!") or key.starts-with("inv") not out.* else not key.starts-with("no")
+  true
+}
+
+ns for app {
+  fn set-option(*self, arg: string) {
+    let s = self.options.&
+    if arg.is-empty() {
+      self.say("tabstop=${s.tabstop}  shiftwidth=${s.shiftwidth}  wrap=${s.wrap}  number=${s.number}")
+      return
+    }
+    for text in arg.split-by-ascii-space() {
+      let pair = text.split-once("=")
+      let name = pair.before
+      let key = if name.starts-with("no") name.drop(2) else if name.starts-with("inv") name.drop(3) else name
+      if key.ends-with("!") or key.ends-with("?") { key = key.drop-right(1) }
+      let option: ?*bool = if key is {
+        "nu" or "number" -> :some s.number.&,
+        "rnu" or "relativenumber" -> :some s.relative.&,
+        "wrap" -> :some s.wrap.&,
+        "et" or "expandtab" -> :some s.expandtab.&,
+        "ai" or "autoindent" -> :some s.autoindent.&,
+        "ro" or "readonly" -> :some self.active().readonly.&,
+        _ -> :none
+      }
+      if option is :some flag {
+        if not bool-option(name, flag) self.say("$key=${flag.*}")
+        continue
+      }
+      let v = pair.after ? ""
+      if key == "background" or key == "bg" {
+        if v == "light" or v == "dark" { s.light = v == "light" }
+        else self.say(if s.light "light" else "dark")
+        continue
+      }
+      let number: ?*size = if key is {
+        "ts" or "tabstop" -> :some s.tabstop.&,
+        "sw" or "shiftwidth" -> :some s.shiftwidth.&,
+        "so" or "scrolloff" -> :some s.scrolloff.&,
+        _ -> :none
+      }
+      if number is :some dest {
+        if v.is-empty() { self.say("$key=${dest.*}"); continue }
+        let n = terminal/number(v, -1)
+        if n < 0 or (dest == s.tabstop.& and n == 0) or n > (if dest == s.scrolloff.& 512 else 32) {
+          self.warn("Invalid $key value")
+          return
+        }
+        dest.* = if n == 0 and dest == s.shiftwidth.& s.tabstop else n
+      } else { self.warn("Unknown option: $key"); return }
+    }
+  }
+
+  fn delete-buffer(*self, force: bool) {
+    let b = self.active()
+    if b.data.dirty and not force { self.warn("Unsaved changes. Use :bd! to discard"); return }
+    let id = b.data.id
+    let next = self.lookup(self.view().alternate)
+    if next is :none {
+      for other in self.buffers {
+        if other.data.id != id { next = :some other; break }
+      }
+    }
+    let target = if next is :some other other else self.install("", "\n", :none)
+    for p in self.windows() {
+      let w = self.panes.[p].view.&
+      if w.buffer-id == id {
+        w.* = window.0 | .{ buffer-id = target.data.id, cursor = target.cursor.min(target.data.text.len()),
+                             preferred = -1, area = w.area }
+      }
+      if w.alternate == id { w.alternate = 0 }
+    }
+    let i: size = 0
+    while self.buffers.[i].data.id != id { i = i + 1 }
+    while i + 1 < self.buffers.len {
+      self.buffers.[i] = self.buffers.[i + 1]
+      i = i + 1
+    }
+    let _ = self.buffers.pop()
+    recovery/clear(b.record.&)
+    destroy-item(b)
+    self.normal()
+  }
+}

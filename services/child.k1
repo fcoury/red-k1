@@ -1,0 +1,131 @@
+// The editor polls owned, nonblocking queues. A slow subprocess never reads
+// from the terminal or writes diagnostic text over a frame.
+ns child
+
+ns(lib("rk")) os {
+  fn(extern("rk_spawn")) spawn(argv: ptr, fds: ptr): i32
+  fn(extern("rk_pipe_read")) read(fd: i32, dst: ptr, n: i32): i32
+  fn(extern("rk_pipe_write")) write(fd: i32, src: ptr, n: i32): i32
+  fn(extern("rk_wait")) wait(pid: i32, block: i32): i32
+  fn(extern("rk_stop_group")) stop(pid: i32, force: i32)
+}
+
+type queue = { data: list[u8], head: size }
+let LIMIT: size = 32 * 1024 * 1024
+
+ns for queue {
+  fn view(*self): string { string/wrap-bytes(self.data.as-span()).drop(self.head) }
+  fn consume(*self, n: size) { self.head = self.head + n }
+
+  fn append(*self, data: string): bool {
+    let remain = self.data.len - self.head
+    if remain + data.len() > LIMIT return false
+    if self.head > 0 and (remain == 0 or self.head > self.data.len / 2) {
+      if remain > 0 mem/move(self.data.data-ptr(), self.data.data-ptr().add-bytes(self.head), remain)
+      self.data.len = remain
+      self.head = 0
+    }
+    self.data.append-span-in(heap, data.span-bytes())
+    true
+  }
+
+  fn take-line(*self, separator: string): ?string {
+    let v = self.view()
+    let n = v.index-of-string(separator).try
+    self.consume(n + separator.len())
+    :some v.take(n)
+  }
+
+  fn destroy(*self) { self.data.inner-buffer().free-in(heap); self.* = .0 }
+}
+
+type process = {
+  pid: i32, fds: array[i32, 3], outgoing: queue, incoming: queue,
+  errors: list[u8], ended: bool, status: i32, failed: bool, close-after-write: bool
+}
+
+fn start(args: span[string]): result[process, string] {
+  if args.len() == 0 or args.[0].is-empty() return :err "Empty command"
+  let argv: list[ptr] = []
+  for arg in args {
+    if arg.contains-string("\0") return :err "Invalid command argument"
+    argv.append(arg.to-c().as[ptr])
+  }
+  argv.append(ptr/null)
+  let p = process.0
+  p.pid = os/spawn(argv.data-ptr(), p.fds.data-ptr())
+  if p.pid < 0 :err "${args.[0]}: ${disk/message(p.pid)}" else :ok p
+}
+
+ns for process {
+  fn close-fd(*self, i: size) {
+    if self.fds.[i] >= 0 { let _ = disk/os/close(self.fds.[i]); self.fds.[i] = -1 }
+  }
+
+  fn destroy(*self) {
+    if self.pid <= 0 return
+    for i in 0.until(3) { self.close-fd(i) }
+    if not self.ended {
+      os/stop(self.pid, 1)
+      let _ = os/wait(self.pid, 1)
+    }
+    self.outgoing.destroy()
+    self.incoming.destroy()
+    self.errors.inner-buffer().free-in(heap)
+    self.* = .0
+  }
+
+  fn send(*self, text: string): bool {
+    self.pid > 0 and self.fds.[0] >= 0 and self.outgoing.append(text)
+  }
+
+  fn stderr(*self): string {
+    let text = string/wrap-bytes(self.errors.as-span())
+    if std/utf8/is-valid(text.span-bytes()) text.trim-ascii-space() else "Non-UTF-8 error"
+  }
+
+  fn done(*self): bool { self.ended and self.fds.[1] == -1 and self.fds.[2] == -1 }
+
+  fn pump(*self) {
+    if self.pid <= 0 return
+    let out = self.outgoing.view()
+    if self.fds.[0] >= 0 {
+      if out.non-empty() {
+        let n = os/write(self.fds.[0], out.data-ptr(), out.len().min(65536).low[i32])
+        if n > 0 self.outgoing.consume(n.as-size())
+        else if n == -2 { self.failed = true; self.close-fd(0) }
+      } else if self.close-after-write self.close-fd(0)
+    }
+    let buf: array[u8, 8192] = .0
+    for i in 1.until(3) {
+      if self.fds.[i] < 0 continue
+      for 0.until(8) {
+        let n = os/read(self.fds.[i], buf.data-ptr(), 8192)
+        if n == -1 break
+        if n <= 0 { self.close-fd(i); break }
+        let chunk = string/wrap-raw(buf.data-ptr(), n.as-size())
+        if i == 1 {
+          if not self.incoming.append(chunk) { self.failed = true; break }
+        } else if self.errors.len < 8192 {
+          self.errors.append-span-in(heap, chunk.take(8192 - self.errors.len).span-bytes())
+        }
+      }
+    }
+    if not self.ended {
+      self.status = os/wait(self.pid, 0)
+      self.ended = self.status >= 0
+    }
+  }
+}
+
+fn(test-runtime) pipes() {
+  let p = start(["cat"]).!
+  defer p.destroy()
+  assert(p.send("界\n"))
+  p.close-after-write = true
+  let start = std/time/read-cpu-counter()
+  while (not p.done()) and std/time/elapsed-ms(start) < 2000 { p.pump() }
+  assert(p.done())
+  assert-equals(p.status, 0)
+  assert-equals(p.incoming.take-line("\n").!, "界")
+}

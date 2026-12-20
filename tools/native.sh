@@ -3,7 +3,11 @@ set -eu
 mkdir -p libs
 : "${CC:=cc}"
 if [ "$(uname -s)" = Darwin ]; then export MACOSX_DEPLOYMENT_TARGET=15.0; fi
+python3 tools/sources.py
 "$CC" -O2 -std=c11 -DUTF8PROC_STATIC -c vendor/utf8proc/utf8proc.c -o libs/utf8proc.o
 "$CC" -O2 -std=c11 -Wall -Wextra -Werror -c native/posix.c -o libs/posix.o
 "$CC" -O2 -std=c11 -Wall -Wextra -Werror -c native/files.c -o libs/files.o
-ar rcs libs/librk.a libs/utf8proc.o libs/posix.o libs/files.o
+"$CC" -O2 -std=c17 -c vendor/tomlc17/src/tomlc17.c -o libs/toml.o
+"$CC" -O2 -std=c17 -Wall -Wextra -Werror -c native/config.c -o libs/config.o
+"$CC" -O2 -std=c11 -Wall -Wextra -Werror -c native/child.c -o libs/child.o
+ar rcs libs/librk.a libs/utf8proc.o libs/posix.o libs/files.o libs/toml.o libs/config.o libs/child.o

@@ -1,0 +1,167 @@
+ns syntax
+
+type node = { coordinates: array[u32, 4], id: ptr, tree: ptr }
+type point = { row: u32, column: u32 }
+type edit = { start: u32, before: u32, after: u32, first: point, old: point, new: point }
+#static types/assert-layout[node](32, 8, [0, 16, 24])
+#static types/assert-layout[edit](36, 4, [0, 4, 8, 12, 20, 28])
+
+ns(lib("trees")) ts {
+  fn(extern("ts_parser_new")) parser(): ptr
+  fn(extern("ts_parser_delete")) destroy-parser(p: ptr)
+  fn(extern("ts_parser_set_language")) select(p: ptr, lang: ptr): bool
+  fn(extern("ts_parser_set_timeout_micros")) timeout(p: ptr, micros: u64)
+  fn(extern("ts_parser_reset")) reset(p: ptr)
+  fn(extern("ts_parser_parse_string")) parse(p: ptr, old: ptr, data: ptr, n: u32): ptr
+  fn(extern("ts_tree_delete")) destroy-tree(tree: ptr)
+  fn(extern("ts_tree_edit")) update(tree: ptr, e: *edit)
+  fn(extern("ts_tree_root_node")) root(tree: ptr): node
+  fn(extern("ts_node_descendant_for_byte_range")) at(root: node, start: u32, end: u32): node
+  fn(extern("ts_node_type")) kind(n: node): *u8
+  fn(extern("ts_node_start_byte")) start(n: node): u32
+  fn(extern("ts_node_end_byte")) end(n: node): u32
+  fn(extern("ts_node_parent")) parent(n: node): node
+  fn(extern("ts_node_named_child_count")) count(n: node): u32
+  fn(extern("ts_node_named_child")) child(n: node, i: u32): node
+  fn(extern("ts_node_child_by_field_name")) field(n: node, name: ptr, len: u32): node
+
+  fn(extern("tree_sitter_rust")) rust(): ptr
+  fn(extern("tree_sitter_json")) json(): ptr
+  fn(extern("tree_sitter_python")) python(): ptr
+  fn(extern("tree_sitter_fish")) fish(): ptr
+  fn(extern("tree_sitter_bash")) bash(): ptr
+  fn(extern("tree_sitter_html")) html(): ptr
+  fn(extern("tree_sitter_javascript")) javascript(): ptr
+  fn(extern("tree_sitter_typescript")) typescript(): ptr
+  fn(extern("tree_sitter_tsx")) tsx(): ptr
+  fn(extern("tree_sitter_toml")) toml(): ptr
+  fn(extern("tree_sitter_yaml")) yaml(): ptr
+  fn(extern("tree_sitter_markdown")) markdown(): ptr
+  fn(extern("tree_sitter_powershell")) powershell(): ptr
+  fn(extern("tree_sitter_lua")) lua(): ptr
+}
+
+fn grammar(lang: string): ptr {
+  if lang is {
+    "rust" -> ts/rust(), "json" -> ts/json(), "toml" -> ts/toml(), "yaml" -> ts/yaml(),
+    "python" -> ts/python(), "fish" -> ts/fish(), "bash" -> ts/bash(), "html" -> ts/html(),
+    "javascript" -> ts/javascript(), "typescript" -> ts/typescript(), "tsx" -> ts/tsx(),
+    "markdown" -> ts/markdown(), "lua" -> ts/lua(), "powershell" -> ts/powershell(),
+    _ -> ptr/null
+  }
+}
+
+fn location(t: *doc/text, byte: size): point {
+  let row = t.row(byte)
+  .{ row = row.low[u32], column = (byte - t.start(row)).low[u32] }
+}
+
+// Indexed by buffer identity via its owner. An untracked change (undo or
+// reload) invalidates the tree. Reuse requires a complete revision chain.
+type state = { lang: string, parser: ptr, tree: ptr, revision: size, tracked: size }
+
+ns for state {
+  fn create(lang: string): state {
+    let s = state.0 | .{ lang, revision = -1, tracked = -1 }
+    let grammar = grammar(lang)
+    if grammar != ptr/null {
+      let parser = ts/parser()
+      if ts/select(parser, grammar) {
+        s.parser = parser
+        ts/timeout(parser, 10000)
+      } else ts/destroy-parser(parser)
+    }
+    s
+  }
+
+  fn invalidate(*self) {
+    if self.tree != ptr/null ts/destroy-tree(self.tree)
+    self.tree = ptr/null
+    self.revision = -1
+    self.tracked = -1
+  }
+
+  fn destroy(*self) {
+    self.invalidate()
+    if self.parser != ptr/null ts/destroy-parser(self.parser)
+    self.* = .0
+  }
+
+  fn update(*self, before: size, change: edit) {
+    if self.tree == ptr/null or before != self.tracked return
+    let copy = change
+    ts/update(self.tree, copy.&)
+    self.tracked = before + 1
+  }
+
+  fn sync(*self, d: *doc/document) {
+    if self.parser == ptr/null or self.revision == d.revision return
+    if self.tracked != d.revision self.invalidate()
+    if d.text.len() > 2 * 1024 * 1024 {
+      self.invalidate()
+      self.revision = d.revision
+      return
+    }
+    let contents = d.text.contents()
+    let tree = ts/parse(self.parser, self.tree, contents.data-ptr(), contents.len().low[u32])
+    if tree == ptr/null ts/reset(self.parser)
+    self.invalidate()
+    self.tree = tree
+    self.revision = d.revision
+    self.tracked = d.revision
+  }
+
+  fn at(*self, byte: size): node {
+    if self.tree == ptr/null return .0
+    ts/at(ts/root(self.tree), byte.low[u32], (byte + 1).low[u32])
+  }
+}
+
+fn kind(n: node): string { if n.id == ptr/null "" else string/wrap-c(ts/kind(n)) }
+fn field(n: node, name: string): node { ts/field(n, name.data-ptr(), name.len().low[u32]) }
+
+fn family(n: node): string {
+  if kind(n) is {
+    "function_item" or "function_definition" or "function_declaration" or
+    "method_definition" or "arrow_function" -> "f",
+    "call_expression" or "call" or "function_call" -> "m",
+    "class_declaration" or "class_definition" or "impl_item" or "struct_item" or "enum_item" -> "c",
+    "line_comment" or "block_comment" or "comment" -> "k",
+    _ -> ""
+  }
+}
+
+fn enclosing(s: *state, byte: size, object: string): ?node {
+  let n = s.at(byte)
+  while n.id != ptr/null {
+    if family(n) == object return :some n
+    n = ts/parent(n)
+  }
+  :none
+}
+
+fn name-of(t: *doc/text, n: node): string {
+  let f = field(n, "name")
+  if f.id == ptr/null return ""
+  t.slice(ts/start(f).as-size(), ts/end(f).as-size())
+}
+
+fn(test-runtime) all-grammars-load() {
+  for lang in ["rust", "json", "toml", "yaml", "python", "fish", "bash", "html", "javascript",
+               "typescript", "tsx", "markdown", "lua", "powershell"]: span[string] {
+    let s = state/create(lang)
+    assert(s.parser != ptr/null)
+    s.destroy()
+  }
+}
+
+fn(test-runtime) rust-function() {
+  let d = doc/document/new(1, "fn main() { println!(\"ok\"); }\n")
+  defer d.destroy()
+  let s = state/create("rust")
+  defer s.destroy()
+  s.sync(d.&)
+  assert-equals(kind(s.at(4)), "identifier")
+  let func = enclosing(s.&, 19, "f").!
+  assert-equals(name-of(d.text.&, func), "main")
+}

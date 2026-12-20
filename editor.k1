@@ -4,7 +4,7 @@ ns editor
 
 type mode = either(u8) { normal, insert, visual, lines, block, command, search, picker, help }
 type item = {
-  data: doc/document, file: disk/backing, record: recovery/record,
+  syntax: syntax/state, data: doc/document, file: disk/backing, record: recovery/record,
   restored: string, conflict: bool, missing: bool, readonly: bool, cursor: size
 }
 type rect = { x: size, y: size, width: size, height: size }
@@ -22,7 +22,7 @@ type settings = {
 type app = {
   buffers: list[*item], next-id: size,
   panes: list[pane], focus: size, last-focus: size,
-  vim, mode, options: settings, cols: size, rows: size,
+  config: std/json/json, chooser: picker/state, vim, mode, options: settings, cols: size, rows: size,
   msg: string, error: bool, prompt: string, prompt-at: size,
   pattern: string, backward: bool, state-dir: string, root: string,
   pending: string, op: string, count: size, op-count: size,
@@ -47,6 +47,7 @@ fn new(): *app {
 }
 
 fn destroy-item(b: *item) {
+  b.syntax.destroy()
   b.data.destroy()
   owned/free(b.file.path)
   owned/free(b.record.location)
@@ -58,6 +59,7 @@ fn destroy(a: *app) {
   for b in a.buffers { destroy-item(b) }
   a.buffers.inner-buffer().free-in(heap)
   a.panes.inner-buffer().free-in(heap)
+  a.chooser.close()
   free-vim(a.vim.&)
   owned/free(a.msg)
   owned/free(a.prompt)
@@ -141,7 +143,15 @@ ns for app {
       self.warn("Edit exceeds the 64 MiB document limit")
       return false
     }
+    let t = b.data.text.&
+    if from < 0 or from > to or to > t.len() return false
+    let change: syntax/edit = .0 | .{
+      start = from.low[u32], before = to.low[u32], after = (from + insert.len()).low[u32],
+      first = syntax/location(t, from), old = syntax/location(t, to)
+    }
     require b.data.replace(revision, from, to, insert) is :some d else { return false }
+    change.new = syntax/location(t, from + d.inserted)
+    b.syntax.update(revision, change)
     self.track(b.data.id, d)
     true
   }
@@ -174,6 +184,7 @@ ns for app {
     self.next-id = self.next-id + 1
     let b: *item = heap.new(item.0)
     b.data = doc/document/new(self.next-id, contents)
+    b.syntax = syntax/state/create(filetype/detect(path))
     b.file.path = owned/copy(path)
     if metadata is :some info { b.file.present = true; b.file.info = info }
     self.buffers.append-in(heap, b)

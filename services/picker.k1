@@ -1,0 +1,195 @@
+ns picker
+
+type kind = either(u8) { files, buffers, commands, themes, recovery, grep, locations }
+type choice = { title: string, detail: string, path: string, id: size, row: size, column: size }
+type hit = { index: size, score: size }
+type state = {
+  kind, memory: ?*arena, entries: list[choice], hits: list[hit],
+  index: size, total: size, first: size, display-rows: size,
+  job: child/process, outside-git: bool, pending: bool, touched: u64,
+  preview: string, preview-key: string, issue: string
+}
+let MAX_ENTRIES: size = 50000
+let MAX_HITS: size = 500
+
+fn title(k: kind): string {
+  if k is {
+    :files -> "Find files", :buffers -> "Open buffers", :commands -> "Commands",
+    :themes -> "Themes", :recovery -> "Recover edits", :grep -> "Search project",
+    :locations -> "Locations"
+  }
+}
+
+// Favor adjacent letters, the start of a word and the filename. Preserve the
+// original directory order for ties so selection stays stable as files arrive.
+fn score(text: string, query: string): ?size {
+  if query.is-empty() return :some 0
+  let matched: size = 0
+  let points: size = 0
+  let previous: size = -2
+  let base = text.len() - disk/basename(text).len()
+  for i in 0.until(text.len()) {
+    if text.[i].to-ascii-lower() != query.[matched].to-ascii-lower() continue
+    if i == previous + 1 { points = points + 9 }
+    if i == 0 or text.[i - 1] == '/' or text.[i - 1] == '_' or text.[i - 1] == '-' { points = points + 8 }
+    if i >= base { points = points + 5 }
+    points = points + 2
+    matched = matched + 1
+    previous = i
+    if matched == query.len() {
+      if text.len() == query.len() { points = points + 1000 }
+      return :some(points * 1000 - text.len().min(999))
+    }
+  }
+  :none
+}
+
+ns for state {
+  fn begin(*self, k: kind) {
+    self.close()
+    self.kind = k
+    self.memory = :some arena/init(64 * arena/kb)
+  }
+
+  fn close(*self) {
+    self.job.destroy()
+    if self.memory is :some a { a.release() }
+    self.entries.inner-buffer().free-in(heap)
+    self.hits.inner-buffer().free-in(heap)
+    owned/free(self.preview)
+    owned/free(self.preview-key)
+    owned/free(self.issue)
+    self.* = .0
+  }
+
+  fn add(*self, c: choice) {
+    if self.entries.len >= MAX_ENTRIES return
+    let a = self.memory.!
+    self.entries.append-in(heap, c | .{
+      title = c.title.copied-in(a), detail = c.detail.copied-in(a), path = c.path.copied-in(a)
+    })
+  }
+
+  fn rank(*self, query: string, reset: bool) {
+    self.hits.clear()
+    self.total = 0
+    for i in 0.until(self.entries.len) {
+      let c = self.entries.[i]
+      let s: size = if (self.kind is :grep) 0
+                    else if score(c.title, query) is :some n n else continue
+      self.total = self.total + 1
+      if self.hits.len >= MAX_HITS and self.hits.[MAX_HITS - 1].score >= s continue
+      if self.hits.len < MAX_HITS self.hits.append-in(heap, hit.0)
+      let j = self.hits.len - 1
+      while j > 0 and self.hits.[j - 1].score < s {
+        self.hits.[j] = self.hits.[j - 1]
+        j = j - 1
+      }
+      self.hits.[j] = .{ index = i, score = s }
+    }
+    if reset { self.index = 0; self.first = 0 }
+    self.index = self.index.min((self.hits.len - 1).max(0))
+  }
+
+  fn current(*self): ?choice {
+    if self.hits.len == 0 :none else :some self.entries.[self.hits.[self.index].index]
+  }
+
+  fn move(*self, amount: size) {
+    if self.hits.len > 0 {
+      self.index = (self.index + amount % self.hits.len + self.hits.len) % self.hits.len
+    }
+  }
+
+  fn spawn(*self, args: span[string]): bool {
+    self.job.destroy()
+    owned/set(self.issue.&, "")
+    if child/start(args) is {
+      :ok p -> { self.job = p; self.job.close-after-write = true; true },
+      :err reason -> { owned/set(self.issue.&, reason); false }
+    }
+  }
+
+  fn local-files(*self) {
+    self.outside-git = true
+    let _ = self.spawn(["find", ".", "(", "-name", ".git", "-o", "-name", "node_modules",
+      "-o", "-name", ".k1-out", "-o", "-name", ".toolchain", "-o", "-name", "target",
+      "-o", "-name", ".cache", ")", "-prune", "-o", "-type", "f", "-print0"])
+  }
+
+  fn find-files(*self) {
+    if not self.spawn(["git", "-c", "core.fsmonitor=false", "ls-files", "--cached",
+                       "--others", "--exclude-standard", "-z", "--", "."]) self.local-files()
+  }
+
+  fn queue-search(*self) {
+    self.begin(:grep)
+    self.pending = true
+    self.touched = std/time/read-cpu-counter()
+  }
+
+  fn add-match(*self, line: string) {
+    if line.len() > 262144 return
+    require std/json/parse[std/json/json](line) is :ok msg else { return }
+    if value/prop(msg, "type") != "match" return
+    let data = value/field(msg, "data")
+    let file = value/prop(value/field(data, "path"), "text")
+    if file.is-empty() return
+    let path = if file.starts-with("./") file.drop(2) else file
+    let row = value/number(value/field(data, "line_number"), 1)
+    let text = value/prop(value/field(data, "lines"), "text").trim-ascii-space()
+    let matches = value/elements(value/field(data, "submatches"))
+    let col = if matches.len() > 0 value/number(value/field(matches.[0], "start"), 0) else 0
+    self.add(.0 | .{ path, title = "$path:$row", detail = text.take(512), row, column = col })
+  }
+
+  fn poll(*self, query: string): bool {
+    if self.pending and std/time/elapsed-ms(self.touched) >= 150 {
+      self.pending = false
+      if query.is-empty() return true
+      if not self.spawn(["rg", "--no-config", "--json", "--smart-case", "--max-count", "100",
+                         "--max-filesize", "2M", "--", query, "."]) {
+        owned/set(self.issue.&, "Project search requires ripgrep (rg)")
+        return true
+      }
+    }
+    if self.job.pid <= 0 return false
+    self.job.pump()
+    let started = self.entries.len
+    let grep = self.kind is :grep
+    let separator = if grep "\n" else "\0"
+    let processed: size = 0
+    while processed < 1024 {
+      require self.job.incoming.take-line(separator) is :some row else { break }
+      processed = processed + 1
+      if not std/utf8/is-valid(row.span-bytes()) continue
+      if grep self.add-match(row)
+      else {
+        let path = if row.starts-with("./") row.drop(2) else row
+        if path.non-empty() self.add(.0 | .{ path, title = path })
+      }
+      if self.entries.len >= (if grep 3000 else MAX_ENTRIES) {
+        self.job.destroy()
+        self.rank(query, false)
+        return true
+      }
+    }
+    let dirty = self.entries.len != started
+    if dirty self.rank(query, false)
+    if self.job.failed or (self.job.done() and processed < 1024) {
+      if self.job.failed or (self.job.status != 0 and ((not grep) or self.job.status != 1)) {
+        if (not grep) and not self.outside-git { self.local-files(); return true }
+        owned/set(self.issue.&, self.job.stderr().split-once("\n").before)
+      }
+      self.job.destroy()
+      return true
+    }
+    dirty
+  }
+}
+
+fn(test) filename-ranking() {
+  assert(score("src/main.k1", "mk").is-some())
+  assert(score("src/parse.k1", "ms") is :none)
+  assert(score("src/map.k1", "map").! > score("map/code.k1", "map").!)
+}

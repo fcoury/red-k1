@@ -1,0 +1,100 @@
+ns highlight
+use screen/role
+
+type token = { end: size, color: role }
+
+fn word(c: char, k1-name: bool): bool {
+  let n = c.as-u8()
+  c == '_' or (k1-name and c == '-') or (n >= 48 and n <= 57) or
+    (n >= 65 and n <= 90) or (n >= 97 and n <= 122) or n >= 128
+}
+
+fn name-color(s: string, next: char): role {
+  if s is {
+    "true" or "false" or "null" or "nil" or "None" or "True" or "False" or "undefined" -> :amber,
+    "self" or "this" or "super" -> :accent,
+    "string" or "bool" or "int" or "str" or "uint" or "size" or "usize" or "isize" or "char" or
+    "float" or "ptr" or "empty" or "never" or "span" or "list" or "result" or "i32" or "i64" or
+    "u8" or "u16" or "u32" or "u64" or "f32" or "f64" or "void" -> :amber,
+    "fn" or "function" or "def" or "func" or "let" or "const" or "static" or "struct" or "enum" or
+    "ns" or "type" or "trait" or "interface" or "use" or "import" or "from" or "include" or
+    "as" or "class" or "impl" or "mod" or "pub" or "mut" or "export" or "return" or "if" or
+    "else" or "elif" or "in" or "for" or "while" or "loop" or "match" or "case" or "is" or
+    "break" or "continue" or "then" or "end" or "local" or "and" or "or" or "not" or "do" or
+    "async" or "await" or "unsafe" or "extern" or "move" or "where" or "yield" or "require" or
+    "ability" or "either" or "defer" or "var" or "switch" or "try" or "catch" or "throw" or
+    "set" or "begin" or "echo" or "package" -> :violet,
+    _ -> {
+      if s.is-empty() return :text
+      if s.[0] >= '0' and s.[0] <= '9' return :amber
+      if s.[0].is-ascii-upper() return :amber
+      if next == '(' or next == '!' return :blue
+      :text
+    }
+  }
+}
+
+fn classify(s: *syntax/state, text: string, base: size, start: size): token {
+  let lang = s.lang
+  let end = text.len()
+  if lang.is-empty() or lang == "text" return .{ end, color = :text }
+  if lang == "diff" {
+    let color: role = if text.starts-with("+") :green else if text.starts-with("-") :accent
+                      else if text.starts-with("@") :blue else :text
+    return .{ end, color }
+  }
+  if lang == "markdown" {
+    let color: role = if text.starts-with("#") :blue else if text.starts-with(">") :dim else :text
+    return .{ end, color }
+  }
+  let ch = text.[start]
+  if ch == ' ' or ch == '\t' {
+    let i = start + 1
+    while i < end and (text.[i] == ' ' or text.[i] == '\t') { i = i + 1 }
+    return .{ end = i, color = :text }
+  }
+  if s.tree != ptr/null {
+    let n = s.at(base + start)
+    let name = syntax/kind(n)
+    let outer = if n.id != ptr/null syntax/ts/parent(n) else syntax/node.0
+    let parent = syntax/kind(outer)
+    let stop = if n.id != ptr/null (syntax/ts/end(n).as-size() - base).min(end) else start
+    if stop > start {
+      if name.contains-string("comment") return .{ end = stop, color = :dim }
+      if parent.contains-string("comment") {
+        return .{ end = (syntax/ts/end(outer).as-size() - base).min(end), color = :dim }
+      }
+      if name.contains-string("string") or parent.contains-string("string") or name == "char_literal" {
+        return .{ end = stop, color = :green }
+      }
+      if name == "type_identifier" or name == "primitive_type" or name == "tag_name" {
+        return .{ end = stop, color = :amber }
+      }
+      if name == "field_identifier" or name == "property_identifier" or name == "bare_key" {
+        return .{ end = stop, color = :cyan }
+      }
+      if name == "identifier" and (syntax/family(outer) == "f" or syntax/family(outer) == "m" or parent == "macro_invocation") {
+        return .{ end = stop, color = :blue }
+      }
+    }
+  }
+  let comment = filetype/comment(lang)
+  if comment.non-empty() and text.drop(start).starts-with(comment) return .{ end, color = :dim }
+  if ch == '"' or ch == '\'' or ch.as-u8() == 96 {
+    let i = start + 1
+    while i < end {
+      if text.[i] == ch { i = i + 1; break }
+      if text.[i] == '\\' { i = i + 1 }
+      i = i + 1
+    }
+    return .{ end = i.min(end), color = :green }
+  }
+  if word(ch, false) {
+    let i = start + 1
+    while i < end and word(text.[i], lang == "k1") { i = i + 1 }
+    let color = name-color(text.slice(start, i), if i < end text.[i] else ' ')
+    if color == role:text and lang == "k1" and start > 0 and text.[start - 1] == ':' { color = :amber }
+    return .{ end = i, color }
+  }
+  .{ end = start + 1, color = :cyan }
+}
