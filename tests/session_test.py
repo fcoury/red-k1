@@ -79,6 +79,35 @@ class DetachTest(unittest.TestCase):
             },
         )
 
+    def test_foreign_owner_pid_is_checked_before_authentication(self):
+        directory = self.root / "config/red/run"
+        directory.mkdir(parents=True, mode=0o700)
+        token = directory / "ref.2.token"
+        token.write_text("a" * 36)
+        token.chmod(0o600)
+        pid = directory / "ref.2.pid"
+        pid.write_text("999999999")
+        pid.chmod(0o600)
+        endpoint = directory / "ref.2.sock"
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(str(endpoint))
+            endpoint.chmod(0o600)
+            sock.listen()
+            sock.settimeout(2)
+            result = subprocess.run(
+                [BINARY, "--stop", "ref.2"],
+                cwd=self.root,
+                env=self.env,
+                timeout=3,
+                capture_output=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b"PID mismatch", result.stderr)
+            with sock.accept()[0] as peer:
+                peer.settimeout(2)
+                self.assertEqual(peer.recv(1), b"")
+        self.assertTrue(token.exists())
+
     def test_authentication_size_and_lease(self):
         p = self.owner()
         for kwargs in (

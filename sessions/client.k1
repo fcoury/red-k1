@@ -144,10 +144,25 @@ fn control(s: *stream, token: string): result[empty, string] {
 fn client(name: string, stop: bool): result[empty, string] {
   terminal/os/setup-signals()
   let address = paths(name).try
-  let secret = disk/read(file(address, "token"), 256).try.content
-  if secret.len() != 64 return :err "Invalid session token"
+  let reference = disk/os/kind(file(address, "token").to-c()) == -2
+  if reference {
+    let dir = config/red-directory()
+    if dir.is-empty() return :err "Session directory unavailable"
+    address = .{ name, root = "$dir/run" }
+    if os/private-file(file(address, "pid").to-c(), 0) == 0 return :err "Missing or unsafe session owner"
+  }
+  if os/private-file(file(address, "token").to-c(), 0) == 0 or
+     os/private-file(file(address, "sock").to-c(), 1) == 0 {
+    return :err "Missing or unsafe session endpoint"
+  }
   let s = connect(address).try
   defer s.close()
+  if reference {
+    let pid = terminal/number(disk/read(file(address, "pid"), 32).try.content.trim-ascii-space(), -1)
+    if pid < 1 or pid != os/peer-pid(s.fd).as-size() return :err "Session owner PID mismatch"
+  }
+  let secret = disk/read(file(address, "token"), 256).try.content
+  if secret.len() != (if reference 36 else 64) return :err "Invalid session token"
   if stop control(s.&, secret) else attached(s.&, secret)
 }
 

@@ -76,6 +76,31 @@ int rk_endpoint(const char *dir, const char *name, int listening) {
     return rc;
 }
 
+/* A Red v5 session advertises an owner PID. A token is sent only after
+ * the kernel identifies that process at the other end of the socket. */
+int rk_peer_pid(int fd) {
+#ifdef __APPLE__
+    pid_t pid = 0;
+    socklen_t size = sizeof(pid);
+    if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) || size != sizeof(pid))
+        return -1;
+    return (int)pid;
+#else
+    struct ucred peer;
+    socklen_t size = sizeof(peer);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) || size != sizeof(peer))
+        return -1;
+    return (int)peer.pid;
+#endif
+}
+
+int rk_private_endpoint_file(const char *path, int socket) {
+    struct stat st;
+    if (lstat(path, &st) || st.st_uid != geteuid() || (st.st_mode & 0077)) return 0;
+    if (socket) return S_ISSOCK(st.st_mode);
+    return S_ISREG(st.st_mode) && st.st_nlink == 1;
+}
+
 int rk_accept(int listener) {
     int fd = accept(listener, NULL, NULL);
     if (fd < 0) return -errno;

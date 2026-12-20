@@ -6,6 +6,8 @@ let LIMIT: size = 2 * 1024 * 1024
 ns(lib("rk")) os {
   fn(extern("rk_owner_lock")) lock(file: *u8): i32
   fn(extern("rk_endpoint")) endpoint(dir: *u8, name: *u8, listening: i32): i32
+  fn(extern("rk_peer_pid")) peer-pid(fd: i32): i32
+  fn(extern("rk_private_endpoint_file")) private-file(path: *u8, socket: i32): i32
   fn(extern("rk_accept")) accept(fd: i32): i32
   fn(extern("rk_owner_fork")) fork-owner(): i32
   fn(extern("rk_idle")) idle(first: i32, second: i32, third: i32, ms: i32)
@@ -16,7 +18,12 @@ type listener = { dir: address, secret: string, fd: i32, lock: i32 }
 type stream = { fd: i32, input: child/queue, output: child/queue, failed: bool, activity: u64 }
 
 fn paths(name: string): result[address, string] {
-  if (not plugins/permitted(name)) or name.len() > 60 return :err "Use letters, digits, underscores and dashes in a session name"
+  if name.is-empty() or name.len() > 98 return :err "Invalid session name length"
+  for c in name {
+    if not (c.is-ascii-letter() or (c >= '0' and c <= '9') or c == '-' or c == '_' or c == '.') {
+      return :err "Use letters, digits, underscores, dashes or dots in a session name"
+    }
+  }
   let root = recovery/directory()
   let _ = recovery/prepare(root).try
   let run = "$root/run"
