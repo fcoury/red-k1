@@ -13,4 +13,3 @@ The original editor, test inputs, Lua examples, logo and themed presentation der
 | [Tree-sitter](https://github.com/tree-sitter/tree-sitter) and grammars | [Version and checksum list](vendor/sources.json) | [Runtime and grammar notices](licenses/) |
 
 Language servers and model providers are separate installations. The Claude integration uses the flags in the [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference).
-

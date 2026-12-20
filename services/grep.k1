@@ -1,0 +1,60 @@
+// The default search worker shares Red K1's regex and file type safety.
+// It emits bounded UTF-8 JSON lines so cancellation never blocks input.
+ns grep
+
+fn file(path: string, re: *pattern/matcher): size {
+  if disk/os/kind(path.to-c()) != 0 return 0
+  require disk/read(path, 2 * 1024 * 1024) is :ok img else { return 0 }
+  if img.content.contains-string("\0") or not std/utf8/is-valid(img.content.span-bytes()) return 0
+  let count: size = 0
+  for line in img.content.split("\n") {
+    let row = it-index + 1
+    if re.find(line, 0) is :some hit {
+      let start = unicode/floor(line, (hit.from - 96).max(0))
+      let stop = unicode/floor(line, (start + 512).min(line.len()))
+      let snippet = line.slice(start, stop).trim-ascii-space()
+      let msg = std/json/to-string(.{ path, row, column = hit.from, detail = snippet })
+      if not std/fd/write-all(.{ raw = 1 }, msg.concat("\n").span-bytes()).is-ok() return 3000
+      count = count + 1
+      if count >= 100 break
+    }
+  }
+  count
+}
+
+fn run(term: string): i32 {
+  let matcher = if pattern/compile(term, term.to-ascii-lower() == term) is {
+    :ok m -> m, :err msg -> { eprintln(msg); return 2 }
+  }
+  defer matcher.destroy()
+  let worker = picker/state.0
+  worker.begin(:files)
+  defer worker.close()
+  worker.find-files()
+  let count: size = 0
+  let scratch = arena/init(256 * arena/kb)
+  defer scratch.release()
+  mem/push-arena(scratch)
+  defer { let _ = mem/pop-arena() }
+  while worker.job.pid > 0 {
+    scratch.reset()
+    worker.job.pump()
+    while worker.job.incoming.take-line("\0") is :some raw {
+      scratch.reset()
+      let path = if raw.starts-with("./") raw.drop(2) else raw
+      if path.is-empty() or path.starts-with(".") or path.contains-string("/.") or
+         not std/utf8/is-valid(path.span-bytes()) continue
+      count = count + file(path, matcher.&)
+      if count >= 3000 return 0
+    }
+    if worker.job.done() or worker.job.failed {
+      if worker.job.status == 0 and not worker.job.failed return 0
+      if not worker.outside-git { worker.local-files(); continue }
+      eprintln(worker.job.stderr())
+      return 2
+    }
+    if count == 0 std/thread/sleep-ms(1)
+  }
+  eprintln(worker.issue)
+  2
+}

@@ -18,7 +18,7 @@ Press **i** to insert, **Esc** to leave Insert mode, **u** to undo and **Ctrl-R*
 
 ## Build from source
 
-Use Apple Silicon macOS 15 or newer, or x86-64 Linux. Install a C compiler and system headers, CMake, Make, Python 3.10+, curl and tar. On macOS, use the Xcode Command Line Tools. Git enables repository-aware file finding and version control. Ripgrep (`rg`) enables project search.
+Use Apple Silicon macOS 15 or newer, or x86-64 Linux. Install a C compiler and system headers, CMake, Make, Python 3.10+, curl and tar. On macOS, use the Xcode Command Line Tools. Git enables repository-aware file finding and version control. Project search runs in a K1 worker. Set `search.backend = "rg"` to use ripgrep instead.
 
 ```fish
 make bootstrap
@@ -84,4 +84,3 @@ env K1_HOME="$k1home" PATH="$k1home:$PATH" ./bin/red-k1 -c lsp.servers.k1.comman
 - [Compatibility and limits](docs/compatibility.md)
 - [Validation and reference fixtures](docs/testing.md)
 - [License](LICENSE) and [dependency notices](THIRD-PARTY.md)
-

@@ -49,4 +49,3 @@ From an interactive macOS login session, run `make desktop`. Select a new output
 ```fish
 "./bin/Red K1.app/Contents/MacOS/red-k1-desktop" --desktop-test /tmp/red-k1-view.png document/history.k1
 ```
-

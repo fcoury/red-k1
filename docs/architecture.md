@@ -40,4 +40,3 @@ flowchart TB
 - Scratch memory lasts through an event or frame. Retained strings, output queues, undo records and previous frame rows have explicit owners. The TOML tree has one arena for the launch.
 - Before an existing file is written, the editor checkpoints local state, locks a non-truncating descriptor and compares identity and bytes. A failed write attempts rollback. An in-place write cannot guarantee atomicity against power loss or a competing process ignoring locks.
 - A late service result cannot silently edit a more recent document. Provider proposals also require a user decision. Only successful writes publish a new saved baseline.
-

@@ -7,7 +7,7 @@ This preview targets [Rust Red at 9887f406](https://github.com/codersauce/red/tr
 | Documents | UTF-8, joined emoji, tabs, CRLF, branching undo, splits, guarded save, disk-change detection | 64 MiB per buffer. History starts a new tree at its size limit. Only regular UTF-8 files are editable. Filesystem locks are advisory. |
 | Vim | Motions, counts, operators, text objects, registers, marks, visual blocks, search, substitutions, dot and bounded macro playback | The command grammar, repeat semantics and Ex command set cover part of Vimlet. Regex matching uses PCRE2. |
 | Helix | Directed selections, select and split by regex, change, yank, put, multi-cursor insertion and selection history | The multi-selection reference example is covered. The full Felix command and conformance suite is outside this release. |
-| Projects | Tree, file and buffer pickers, preview, project grep, Git changes and diff, explicit per-file stage and unstage | Search uses local Git, find and ripgrep. Ranking differs from FFF. The built-in tree and Git views cover only part of NeoTree and Git. |
+| Projects | Tree, file and buffer pickers, preview, project grep, Git changes and diff, explicit per-file stage and unstage | File enumeration uses local Git or find. Project search has an optional ripgrep backend. Ranking differs from FFF. The built-in tree and Git views cover only part of NeoTree and Git. |
 | Presentation | Styled cells, incremental row output, wrap, line numbers, mouse, Red Dark and Light | A line over 16 KiB scrolls horizontally. Some Unicode widths depend on terminal fonts. No inline images or rendered Markdown diagrams. |
 | Syntax | Incremental Tree-sitter and syntax-aware targets in supported grammars. K1 has a lexical highlighter. | Trees are bounded by time and file size. The editor falls back to lexical coloring. It does not run all of Red's grammar queries. |
 | Language servers | Full/incremental sync, diagnostics, completion, hover, definitions, references, symbols, formatting, rename and edit-only actions | UTF-16 only. No arbitrary server commands. Ambiguous or cross-file edits are refused. Snippet sessions and most automatic actions are absent. |
@@ -28,4 +28,3 @@ This preview targets [Rust Red at 9887f406](https://github.com/codersauce/red/tr
 ## What to test before regular use
 
 Work in a disposable project first. Exercise an external disk edit, recover an interrupted draft and inspect the file bytes after saves. Try your actual mappings, target language and terminal. Keep the Rust editor available until these workflows match your needs.
-

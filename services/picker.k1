@@ -4,7 +4,7 @@ type kind = either(u8) { files, buffers, commands, themes, recovery, grep, locat
 type choice = { payload: string, utf16: bool, title: string, detail: string, path: string, id: size, row: size, column: size }
 type hit = { index: size, score: size }
 type state = {
-  owner: string, title: string, tag: string, doc-id: size, revision: size, caret: size, insert: bool,
+  use-rg: bool, owner: string, title: string, tag: string, doc-id: size, revision: size, caret: size, insert: bool,
   kind, memory: ?*arena, entries: list[choice], hits: list[hit],
   index: size, total: size, first: size, display-rows: size,
   job: child/process, outside-git: bool, pending: bool, touched: u64,
@@ -127,7 +127,9 @@ ns for state {
   }
 
   fn queue-search(*self) {
+    let external = self.use-rg
     self.begin(:grep)
+    self.use-rg = external
     self.pending = true
     self.touched = std/time/read-cpu-counter()
   }
@@ -135,6 +137,13 @@ ns for state {
   fn add-match(*self, line: string) {
     if line.len() > 262144 return
     require std/json/parse[std/json/json](line) is :ok msg else { return }
+    if not self.use-rg {
+      let path = value/prop(msg, "path")
+      let row = value/number(value/field(msg, "row"), 1)
+      self.add(.0 | .{ path, row, title = "$path:$row", detail = value/prop(msg, "detail"),
+                        column = value/number(value/field(msg, "column"), 0) })
+      return
+    }
     if value/prop(msg, "type") != "match" return
     let data = value/field(msg, "data")
     let file = value/prop(value/field(data, "path"), "text")
@@ -151,7 +160,9 @@ ns for state {
     if self.pending and std/time/elapsed-ms(self.touched) >= 150 {
       self.pending = false
       if query.is-empty() return true
-      if not self.spawn(["rg", "--no-config", "--json", "--smart-case", "--max-count", "100",
+      if not self.use-rg {
+        if not self.spawn([std/sys/exe-path(), "--grep-worker", query]) return true
+      } else if not self.spawn(["rg", "--no-config", "--json", "--smart-case", "--max-count", "100",
                          "--max-filesize", "2M", "--", query, "."]) {
         owned/set(self.issue.&, "Project search requires ripgrep (rg)")
         return true

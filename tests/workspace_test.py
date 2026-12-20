@@ -1,8 +1,6 @@
 """Live workspace, picker and source-rendering behaviors."""
 
 import json
-import os
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -21,7 +19,7 @@ class WorkspaceTest(unittest.TestCase):
         (self.root / "a.txt").write_text("hello\n")
 
     def start(self, *args):
-        env = {"PATH": os.environ["PATH"]} if shutil.which("rg") else {}
+        env = {"PATH": "/usr/bin:/bin"}
         e = Editor(self.root, list(args), env)
         self.addCleanup(e.close)
         e.wait(lambda: e.frames > 0)
@@ -78,7 +76,6 @@ class WorkspaceTest(unittest.TestCase):
         self.assertEqual(cmd.returncode, 2)
         self.assertIn(b"tabstop", cmd.stderr)
 
-    @unittest.skipUnless(shutil.which("rg"), "ripgrep is not available")
     def test_project_search(self):
         e = self.start()
         e.send(" gvalue")
