@@ -54,7 +54,7 @@ Use `red-k1 --help`, `red-k1 help plugin api` or `red-k1 husk help run` to disco
 | Split and focus | **Ctrl-W v**, **Ctrl-W s**, **Ctrl-W w**, **Ctrl-W h j k l** |
 | Find and replace | **/**, **?**, **n**, **N**, `:%s/pattern/replacement/gc` |
 | Edit history | **u**, **Ctrl-R**, **g-**, **g+** |
-| Select, copy, paste | **v**, **V**, **Ctrl-V**, **y**, **p**, `"+y` with `vim_register_prefix = true` |
+| Select, copy, paste | **v**, **V**, **Ctrl-V**, **y**, **p**, `"ayy`, `"ap`, `"+y` |
 | Select more occurrences | **Ctrl-N**, then **c** to edit or **d** to delete |
 | Jump back or forward | **Ctrl-O**, **Tab** |
 | Comment or change a function | **gcc**, **cif**, **daf** in supported syntax trees |

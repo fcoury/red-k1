@@ -173,8 +173,8 @@ class UtilityTest(unittest.TestCase):
         self.assertFalse((self.root / "target").exists())
 
     def test_register_prefix_requires_a_boolean(self):
-        valid = self.cli("--print-config", "-c", "vim_register_prefix=true")
-        self.assertIn("vim_register_prefix = true", valid.stdout)
+        valid = self.cli("--print-config", "-c", "vim_register_prefix=false")
+        self.assertIn("vim_register_prefix = false", valid.stdout)
         bad = self.cli("--check-config", "-c", "vim_register_prefix=0", check=False)
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("vim_register_prefix must be true or false", bad.stderr)

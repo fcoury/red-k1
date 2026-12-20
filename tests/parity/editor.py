@@ -12,6 +12,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ROOT / "tests/reference.json"
 ADDITIONAL = Path(__file__).with_name("editing.json")
+REGISTER_COMPAT = Path(__file__).with_name("register-compat.json")
 
 
 def reference(oracle, cases, temp):
@@ -33,7 +34,9 @@ def reference(oracle, cases, temp):
     )
     records = json.loads(output.read_bytes())
     observations = [record.pop("observed") for record in records]
-    for case, record in zip(cases, records, strict=True):
+    for case, record, steps in zip(cases, records, observations, strict=True):
+        for expected, fields in zip(record["states"], steps, strict=True):
+            fields["state"] = expected
         if "states" not in case:
             case["states"] = record["states"]
         if case != record:
@@ -44,8 +47,12 @@ def reference(oracle, cases, temp):
     return observations, output
 
 
-def port(cases, reference_file):
-    env = dict(os.environ, RED_K1_REFERENCE=str(reference_file), RED_K1_TRACE_STATE="1")
+def port(cases, reference_file, *, register_compat=False):
+    env = dict(os.environ, RED_K1_REFERENCE=str(reference_file), RED_K1_TRACE_STATE="compare")
+    if register_compat:
+        env["RED_K1_TEST_REGISTER_COMPAT"] = "1"
+    else:
+        env.pop("RED_K1_TEST_REGISTER_COMPAT", None)
     result = subprocess.run(
         [
             ROOT / "tools/k1",
@@ -139,16 +146,24 @@ def differences(red, k1, path=()):
         yield path, red, k1
 
 
-def compare(oracle, report):
+def compare(oracle, report, *, strict_defaults=False):
     original = json.loads(CASES.read_bytes())
     if any("states" not in case for case in original):
         raise ValueError("Missing original key checkpoints")
-    cases = original + json.loads(ADDITIONAL.read_bytes())
+    defaults_cases = original + json.loads(ADDITIONAL.read_bytes())
+    register_cases = json.loads(REGISTER_COMPAT.read_bytes())
+    cases = defaults_cases + register_cases
     if len(set(case["id"] for case in cases)) != len(cases):
         raise ValueError("Duplicate editor scenario name")
     with tempfile.TemporaryDirectory(prefix="red-states-") as tmp:
-        observations, reference_file = reference(oracle, cases, Path(tmp).resolve())
-        found = port(cases, reference_file)
+        observations, reference_file = reference(oracle, defaults_cases, Path(tmp).resolve())
+        found = port(defaults_cases, reference_file)
+        print(f"{len(found)} default key states compared", flush=True)
+        option = "default" if strict_defaults else "vim_register_prefix=false"
+        print(f"Comparing {len(register_cases)} register sequences with {option}", flush=True)
+        extra, reference_file = reference(oracle, register_cases, Path(tmp).resolve())
+        observations.extend(extra)
+        found.update(port(register_cases, reference_file, register_compat=not strict_defaults))
     failures = []
     counts = collections.Counter()
     for case, expected in zip(cases, observations, strict=True):
@@ -188,5 +203,9 @@ if __name__ == "__main__":
         help="Compiled tools/oracle.rs from the pinned Rust checkout",
     )
     parser.add_argument("--report", type=Path)
+    parser.add_argument(
+        "--strict-defaults", action="store_true",
+        help="Exercise the intentional difference tracked in Red #533 using K1 defaults.",
+    )
     args = parser.parse_args()
-    compare(args.oracle.resolve(), args.report)
+    compare(args.oracle.resolve(), args.report, strict_defaults=args.strict_defaults)

@@ -55,6 +55,7 @@
     let meta = std/json/to-string(.{
       name,
       step,
+      state = state(a),
       session = snapshot,
       prompt,
       pending,
@@ -76,10 +77,14 @@
     }
     let formatting = value/with-field(value/field(cfg, "formatting"), "on_save", :bool false)
     cfg = value/with-field(cfg, "formatting", formatting)
+    // Exercise upstream's unbound quote separately from default register selection.
+    if std/sys/env("RED_K1_TEST_REGISTER_COMPAT") is :some "1" {
+      cfg = value/with-field(cfg, "vim_register_prefix", :bool false)
+    }
     a.config = value/with-field(cfg, "disable_ai", :bool true)
     a.options = config/settings(a.config)
     let _ = a.install("example.txt", value/prop(test, "initial"), :none)
-    let capture = std/sys/env("RED_K1_TRACE_STATE").is-some()
+    let trace = std/sys/env("RED_K1_TRACE_STATE") ? ""
     let steps = value/elements(value/field(test, "keys"))
     let states = value/elements(value/field(test, "states"))
     assert-equals(steps.len(), states.len())
@@ -88,7 +93,13 @@
       let mark = mem/current-arena().mark()
       let key = value/str(steps.[i], "")
       a.key(key)
-      if capture observe(a, value/prop(test, "id"), i)
+      if trace.non-empty() observe(a, value/prop(test, "id"), i)
+      // The external comparator checks state and snapshot together. Let
+      // it report every differing key, including keys after the first gap.
+      if trace == "compare" {
+        mem/current-arena().pop-to-mark(mark)
+        continue
+      }
       let ours = std/json/to-string(state(a))
       let want = states.[i]
       let reference = std/json/to-string(want)

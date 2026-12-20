@@ -293,8 +293,23 @@ class WorkspaceTest(unittest.TestCase):
         self.assertIn(b"237;99;119", e.raw)
         e.quit()
 
-    def test_double_quote_leaves_the_following_key_to_normal_mode(self):
-        e = self.start("a.txt")
+    def test_default_named_register_survives_another_yank_and_cancel(self):
+        file = self.root / "a.txt"
+        file.write_bytes(b"untouched\nsecond\n")
+        e = self.start("-c", "clipboard.enabled=false", "a.txt")
+        e.send('"ayy')
+        self.assertIn("NORMAL", e.screen)
+        self.assertNotIn("[+]", e.screen)
+        e.send('jyy"')
+        e.send("\x1b")
+        e.send('"ap')
+        e.sees("[+]")
+        e.send("p")
+        e.quit(":wq\r")
+        self.assertEqual(file.read_bytes(), b"untouched\nsecond\nuntouched\nsecond\n")
+
+    def test_explicit_red_compatibility_leaves_double_quote_unbound(self):
+        e = self.start("-c", "vim_register_prefix=false", "a.txt")
         e.send('"aTEST')
         e.sees("hTESTello")
         e.send("\x1b")
@@ -303,8 +318,6 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_explicit_osc52_clipboard(self):
         e = self.start(
-            "-c",
-            "vim_register_prefix=true",
             "-c",
             "clipboard.backend=osc52",
             "-c",
