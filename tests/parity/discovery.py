@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from welcome import BINARY, first_launch
 
 QUERIES = [
-    "wrap", "first launch", ":keys", "undo", "theme", "Ctrl-p", "Alt-x",
+    "view logs", "logs", "wrap", "first launch", ":keys", "undo", "theme", "Ctrl-p", "Alt-x",
     "learn", "syntax", ":w", "config", "Space ?", "buffer", "save", "file new",
 ]
 

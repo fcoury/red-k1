@@ -173,3 +173,37 @@ class InspectionTest(unittest.TestCase):
         e.sees("startup override -c tabstop=5")
         e.quit()
         self.assertIn("scrolloff=-1", cfg.read_text())
+
+    def test_debug_commands_append_to_the_selected_log_without_running_commands(self):
+        config = self.root / "config/red-k1"
+        config.mkdir(parents=True)
+        log = config / "inspect.log"
+        log.write_bytes(b"keep existing log\n")
+        (config / "config.toml").write_text('log_file="inspect.log"\n')
+        e = self.start()
+        for cmd in ("db", "dc", "di", "dh", "dt"):
+            e.send(f":{cmd}\r")
+        text = log.read_text()
+        self.assertTrue(text.startswith("keep existing log\n"))
+        self.assertEqual(text.count("[INFO]"), 5)
+        for fragment in (
+            "untouched", "client:", "positionEncodings", "server:",
+            "JUMP LIST", "Timer Usage Statistics", "Total active timers:",
+        ):
+            self.assertIn(fragment, text)
+        self.assertFalse((config / "red.log").exists())
+        e.send(" ?logs")
+        e.sees("View logs")
+        e.send("\r")
+        e.sees("keep existing log")
+        e.quit()
+
+    def test_symlinked_log_never_writes_to_the_target(self):
+        config = self.root / "config/red-k1"
+        config.mkdir(parents=True)
+        (config / "red.log").symlink_to(self.file)
+        e = self.start()
+        e.send(":db\r")
+        e.sees("No log file configured")
+        e.quit()
+        self.assertEqual(self.file.read_text(), "untouched\n")

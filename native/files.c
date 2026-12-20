@@ -60,8 +60,9 @@ int rk_open(const char *path, int mode) {
     int flags = O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
     if (mode == 0) flags |= O_RDONLY;
     else if (mode == 1) flags |= O_RDWR;
+    else if (mode == 3) flags |= O_WRONLY | O_APPEND | O_CREAT;
     else flags |= O_RDWR | O_CREAT | O_EXCL;
-    int fd = open(path, flags, 0666);
+    int fd = open(path, flags, mode == 3 ? 0600 : 0666);
     if (fd < 0) return -errno;
     struct rk_stamp info;
     int rc = rk_fstat(fd, &info);

@@ -1,0 +1,94 @@
+// Debug dumps are explicit editor actions. Log only the requested view,
+// never child environments, initialization options or credentials.
+ns editor
+use std/json/json
+
+fn log-line(file: string, line: string): result[empty, string] {
+  let path = config/log-path(file).try
+  let fd = disk/os/open(path.to-c(), disk/APPEND)
+  if fd < 0 return :err disk/message(fd)
+  defer { let _ = disk/os/close(fd) }
+  let now = std/time/unix-nanos() / 1000000000
+  let body = "[$now] [INFO] $line\n"
+  if std/fd/write-all(.{ raw = fd }, body.span-bytes()) is :err _ return :err "Failed to append log entry"
+  :ok
+}
+
+ns for app {
+  fn view-log(*self) {
+    require self.config.get("log_file") is :some :str file else { self.warn("No log file configured"); return }
+    if config/log-path(file) is {
+      :ok path -> {
+        if disk/os/kind(path.to-c()) != 0 { self.warn("Log file not found: $path"); return }
+        self.open-path(path)
+      },
+      :err why -> self.warn("Failed to open log file: $why")
+    }
+  }
+
+  fn dump(*self, request: string) {
+    require self.config.get("log_file") is :some :str file else { self.warn("No log file configured"); return }
+    let out = string-builder/new()
+    if request is {
+      "db" -> {
+        let f = paint(self)
+        for i in 0.until(f.rows) {
+          out.write("\n")
+          for col in 0.until(f.cols) {
+            let cell = f.cells.[i * f.cols + col]
+            if cell.tail continue
+            out.write(if (cell.text == " ") "·" else cell.text)
+          }
+        }
+      },
+      "dh" -> {
+        self.clean-jumps()
+        let path = self.view().jumps.&
+        out.writeln("\n--------------- JUMP LIST ------------------")
+        for i in 0.until(path.len) {
+          let target = path.path.[i]
+          require self.lookup(target.id) is :some b else { continue }
+          let pos = b.data.text.position(target.byte.min(b.data.text.len()))
+          let marker = if (i == path.index) ">" else " "
+          let name = display-name(self.root, b.file.path)
+          out.writeln("$marker $name | ${pos.scalar} ${pos.row}")
+        }
+        if path.index == path.len out.writeln("> <current>")
+        out.writeln("--------------------------------------------")
+      },
+      "di" -> {
+        let data: list[json] = []
+        for b in self.buffers {
+          if b.language.diagnostics-revision != b.data.revision continue
+          for problem in b.language.diagnostics {
+            data.append(std/json/to-value(.{ path = b.file.path, diagnostic = problem }))
+          }
+        }
+        out.write(std/json/to-string-pretty(json:array data.as-span(), 2))
+      },
+      "dc" -> {
+        out.writeln("client: ${std/json/to-string-pretty(lsp/CAPABILITIES, 2)}")
+        let servers: list[json] = []
+        for s in self.servers {
+          if std/json/parse[json](s.capabilities) is :ok description {
+            servers.append(std/json/to-value(.{ name = s.lang, capabilities = description }))
+          }
+        }
+        out.write("server: ${std/json/to-string-pretty(json:array servers.as-span(), 2)}")
+      },
+      "dt" -> {
+        let total: size = 0
+        out.writeln("=== Timer Usage Statistics ===")
+        for worker in self.workers {
+          if worker.next-timer == 0 continue
+          total = total + worker.timers.len
+          let active = worker.timers.len
+          out.writeln("${worker.name}: $active active timeouts (total created: ${worker.next-timer})")
+        }
+        out.write("Total active timers: $total")
+      },
+      _ -> { return }
+    }
+    if log-line(file, out.build()) is :err why self.warn("Cannot write log file: $why")
+  }
+}

@@ -30,6 +30,7 @@ type server = {
   lang: string,
   root: string,
   settings: string,
+  capabilities: string,
   language-id: string,
   command: string,
   child: child/process,
@@ -59,6 +60,18 @@ type attachment = {
   diagnostics: list[diagnostic],
   diagnostics-revision: size
 }
+
+let CAPABILITIES: json = std/json/to-value(
+  .{
+    general      = .{ positionEncodings = ["utf-16"]: span[string] },
+    workspace    = .{ applyEdit = false, workspaceFolders = true, configuration = true },
+    textDocument = .{
+      publishDiagnostics = .{ versionSupport = true },
+      synchronization    = .{ didSave = true },
+      completion         = .{ completionItem = .{ snippetSupport = true } }
+    }
+  }
+)
 
 fn defaults(lang: string): span[string] {
   if lang is {
@@ -107,15 +120,7 @@ fn spawn(lang: string, config: json, root: string): result[*server, string] {
       .{ uri = project, name = value/str(value/field(config, "workspace_name"), disk/basename(root)) }
     ]: span[{ uri: string, name: string }],
     initializationOptions = value/field(config, "initialization_options"),
-    capabilities          = .{
-      general      = .{ positionEncodings = ["utf-16"]: span[string] },
-      workspace    = .{ applyEdit = false, workspaceFolders = true, configuration = true },
-      textDocument = .{
-        publishDiagnostics = .{ versionSupport = true },
-        synchronization    = .{ didSave = true },
-        completion         = .{ completionItem = .{ snippetSupport = true } }
-      }
-    }
+    capabilities          = CAPABILITIES
   }
   let _ = srv.request("initialize", std/json/to-string(params))
   :ok srv
@@ -146,6 +151,7 @@ ns for server {
   fn initialized(*self, msg: json): bool {
     let capabilities = value/nested(msg, "result", "capabilities")
     if not capabilities is :object _ return false
+    self.capabilities = std/json/to-string(capabilities).copied-in(self.memory.space())
     let encoding = value/str(value/field(capabilities, "positionEncoding"), "utf-16")
     if encoding != "utf-16" return false
     let sync = value/field(capabilities, "textDocumentSync")

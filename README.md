@@ -96,6 +96,8 @@ bin/red-k1 plugin try demo-picker DemoPicker --fixture demo-picker/tests/two-buf
 
 Use `:PluginLoad path/to/plugin.hk` or `:PluginLoad path/to/Husk.toml` for a trusted legacy extension. The editor also loads configured local scripts from `[plugins]` at startup. Husk commands share the Lua plugin worker’s limits and host permissions. The `plugin check`, `test` and `try` author tools accept Lua entries.
 
+Use `:config-diagnostics` to inspect ignored settings and jump to a reported line. `:plugin-status` shows current plugin activity and rejected reloads. Pick a syntax with `:ft` or restore automatic detection with `:syntax auto`.
+
 Use `:diffdisk` to compare unsaved text with the current file. **Enter** keeps both versions by default. **Tab** selects Overwrite. K1 checks the file again before writing. Use `:registers` to inspect recorded macros and `:undotree` to inspect changes. For example, `:register a iHi<Esc>` stores a macro you can play with **@a**.
 
 ## Themes and overrides

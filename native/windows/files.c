@@ -74,13 +74,15 @@ int rk_open(const char *path, int mode) {
     // OPEN_EXISTING keeps old bytes until the shared K1 save path has
     // acquired the lock and compared both file identity and content.
     DWORD flags = FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT;
-    HANDLE h = file_handle(path, GENERIC_READ | (mode ? GENERIC_WRITE : 0),
-                           mode == 2 ? CREATE_NEW : OPEN_EXISTING, flags, NULL);
+    DWORD access = mode == 3 ? FILE_APPEND_DATA | FILE_READ_ATTRIBUTES
+                             : GENERIC_READ | (mode ? GENERIC_WRITE : 0);
+    DWORD disposition = mode == 3 ? OPEN_ALWAYS : mode == 2 ? CREATE_NEW : OPEN_EXISTING;
+    HANDLE h = file_handle(path, access, disposition, flags, NULL);
     if (h == INVALID_HANDLE_VALUE) return rk_win_error(GetLastError());
     struct rk_stamp initial;
     int rc = stamp(h, &initial);
     if (rc < 0) { CloseHandle(h); return rc; }
-    return rk_descriptor(h, mode ? _O_RDWR : _O_RDONLY);
+    return rk_descriptor(h, mode == 3 ? (_O_APPEND | _O_WRONLY) : mode ? _O_RDWR : _O_RDONLY);
 }
 
 int rk_close(int fd) { return _close(fd) == 0 ? 0 : -errno; }

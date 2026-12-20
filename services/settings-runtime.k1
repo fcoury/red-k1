@@ -24,7 +24,7 @@ fn language-problem(name: string, language: json, servers: json): ?string {
   :none
 }
 
-fn check-log(configured: string): result[empty, string] {
+fn log-path(configured: string): result[string, string] {
   let file = configured
   if configured.starts-with("~/") {
     file = "${std/sys/env("HOME") ? "."}/${configured.drop(2)}"
@@ -32,11 +32,15 @@ fn check-log(configured: string): result[empty, string] {
     file = "${directory()}/$file"
   }
   if file.contains-string("\0") return :err "Invalid path"
-  let path = file.to-c()
+  :ok file
+}
+
+fn check-log(configured: string): result[empty, string] {
+  let path = log-path(configured).try.to-c()
   let kind = disk/os/kind(path)
   // Do not truncate existing logs, follow symlinks or block on a pipe.
   if kind == 2 return :err "expected a regular file"
-  let fd = disk/os/open(path, if kind == -2 { 2 } else { 1 })
+  let fd = disk/os/open(path, disk/APPEND)
   if fd < 0 return :err "${disk/message(fd)} (os error ${fd.negated()})"
   let _ = disk/os/close(fd)
   :ok
