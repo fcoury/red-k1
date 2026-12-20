@@ -61,7 +61,16 @@ fn measure(a: *app, id: size): layout {
   let t = b.data.text.&
   let row = t.row(w.cursor)
   let rows = t.rows().max(row + 1)
-  let column = unicode/source-column(t.line(row), w.cursor - t.start(row), b.indentation.tabs(), a.hx.enabled)
+  let line = t.line(row)
+  let byte = w.cursor - t.start(row)
+  let tabs = b.indentation.tabs()
+  let column = unicode/source-column(line, byte, tabs, a.hx.enabled)
+  // A vertical motion can land inside a tab or a two-cell glyph. The
+  // document cursor stays on its first byte while the caret keeps its goal.
+  if (not a.hx.enabled) and w.preferred > column and byte < line.len() {
+    let cells = unicode/next(line, byte, column, tabs).cells
+    column = w.preferred.min(column + cells.max(1) - 1)
+  }
   let area = w.area
   let cfg = if (a.config is :null) config/BUILTIN else a.config
   let configured = value/nested(cfg, "plugins", "barbecue") is :str _

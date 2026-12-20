@@ -96,3 +96,54 @@
     }
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) split-reserves-divider-before-rounding() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = :object []
+    let _ = a.install("", "abcdef\n", :none)
+    assert(a.split(true))
+    let ids = a.windows()
+    let left = a.panes.[ids.[0]].view.&
+    let right = a.panes.[ids.[1]].view.&
+    assert-equals(left.area.width, 39)
+    assert-equals(right.area.x, 40)
+    assert-equals(right.area.width, 40)
+    let f = editor/paint(a)
+    assert-equals(f.cursor-x, 44)
+    a.click(.0 | .{ x = 38 })
+    assert-equals(a.focus, ids.[0])
+    a.click(.0 | .{ x = 39 })
+    assert-equals(a.focus, ids.[0])
+    a.click(.0 | .{ x = 40 })
+    assert-equals(a.focus, ids.[1])
+    a.cols = 81
+    a.layout()
+    assert-equals(right.area.x, 41)
+    a.panes.[0].ratio = 0.25
+    a.panes.[0].vertical = false
+    a.layout()
+    assert-equals(left.area.height, 6)
+    assert-equals(right.area.y, 6)
+  }
+
+  fn(test-runtime) vertical-motion-keeps-cell-inside-wide-grapheme() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = :object []
+    let _ = a.install("", "abcd\nx\nab👋def\n\tabc", :none)
+    keys(a, ["3", "l", "j", "j"])
+    assert-equals(a.view().cursor, a.text().start(2) + 2)
+    let f = editor/paint(a)
+    assert-equals(f.cursor-x, 7)
+    assert-equals(f.cursor-y, 2)
+    a.key("j")
+    assert-equals(a.view().cursor, a.text().start(3))
+    f = editor/paint(a)
+    assert-equals(f.cursor-x, 7)
+    a.key("l")
+    f = editor/paint(a)
+    assert-equals(f.cursor-x, 8)
+  }
+}
