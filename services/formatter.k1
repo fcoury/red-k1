@@ -1,0 +1,142 @@
+// Formatters own neither the document nor its save decision. Capture the
+// revision and path generation at launch, then recheck both before any edit.
+ns formatter
+use std/json/json
+
+let MAX_OUTPUT: size = 16 * 1024 * 1024
+type job = {
+  child: child/process,
+  name: string,
+  path: string,
+  buffer-id: size,
+  revision: size,
+  generation: size,
+  window: size,
+  started: u64,
+  saving: bool,
+  close: bool
+}
+
+ns for job {
+  fn destroy(*self) {
+    self.child.destroy()
+    owned/free(self.name)
+    owned/free(self.path)
+    self.* = .0
+  }
+}
+
+fn root(path: string, markers: json): string {
+  let parent = std/files/dir-of(path)
+  let dir = parent
+  let names = value/elements(markers)
+  if names.is-empty() return parent
+  loop {
+    for name in names {
+      let marker = value/str(name, "")
+      if marker.non-empty() and disk/os/kind("$dir/$marker".to-c()) >= 0 return dir
+    }
+    let next = std/files/dir-of(dir)
+    if next == dir or next.is-empty() break
+    dir = next
+  }
+  parent
+}
+
+fn program(command: string, root: string): ?string {
+  if command.is-empty() or command.contains-string("\0") return :none
+  if command.contains('/') {
+    let file = if command.starts-with("/") command else "$root/$command"
+    return diagnostics/executable(file)
+  }
+  for directory in ["node_modules/.bin", ".venv/bin", "venv/bin", "vendor/bin"]: span[string] {
+    let path = "$root/$directory/$command"
+    if diagnostics/executable(path) is :some file return :some file
+  }
+  diagnostics/executable(command)
+}
+
+fn expand(text: string, path: string, root: string): string {
+  let file = value/replace(text, "{file}", path)
+  value/replace(file, "{workspace}", root)
+}
+
+fn environment(overrides: json, path: string, root: string): result[?span[string], string] {
+  require overrides is :object vars and vars.non-empty() else { return :ok :none }
+  let result: list[string] = []
+  for entry in std/sys/list-env() {
+    let name = entry.split-once("=").before
+    if overrides.get(name).is-none() result.append(entry)
+  }
+  for pair in vars {
+    if pair.key.is-empty() or pair.key.contains('=') or not pair.value is :str _ return :err "Invalid process environment"
+    let text = expand(value/str(pair.value, ""), path, root)
+    result.append("${pair.key}=$text")
+  }
+  :ok :some result.as-span()
+}
+
+fn launch(a: *editor/app, path: string, saving: bool, close: bool): result[?job, string] {
+  let provider = value/str(value/nested(a.config, "formatting", "provider"), "auto")
+  if provider == "lsp" return :ok :none
+  let b = a.active()
+  let id = if path == b.file.path b.syntax.lang else language/syntax-for(path, b.data.text.contents(), a.config)
+  let spec = value/field(value/nested(a.config, "languages", id), "formatter")
+  let command = value/prop(spec, "command")
+  if path.is-empty() or command.is-empty() {
+    if provider == "external" return :err "no external formatter is configured for this language"
+    return :ok :none
+  }
+  let name = value/prop(spec, "name")
+  if name.trim-ascii-space().is-empty() { name = command }
+  let dir = root(path, value/field(spec, "root_markers"))
+  require program(command, dir) is :some executable else {
+    if provider == "external" return :err "formatter $name is not installed or not executable"
+    return :ok :none
+  }
+  let args: list[string] = [executable]
+  for item in value/elements(value/field(spec, "args")) {
+    require item is :str text else { return :err "Invalid formatter arguments" }
+    args.append(expand(text, path, dir))
+  }
+  let env = environment(value/field(spec, "env"), path, dir).try
+  let child = child/spawn(args.as-span(), dir, env).try
+  child.close-after-write = true
+  child.error-limit = 65536
+  if not child.send(b.data.text.contents()) {
+    child.destroy()
+    return :err "Formatter input too large"
+  }
+  :ok :some .{
+    child,
+    name       = owned/copy(name),
+    path       = owned/copy(path),
+    buffer-id  = b.data.id,
+    revision   = b.data.revision,
+    generation = b.generation,
+    window     = a.focus,
+    started    = std/time/read-cpu-counter(),
+    saving,
+    close
+  }
+}
+
+// Preserve CRLF and a final unterminated line. The initial scan keeps a
+// clean buffer allocation-free on the overwhelmingly common no-op path.
+fn trimmed(text: string): ?string {
+  let start: size = 0
+  let out = string-builder/new()
+  for i in 0.until(text.len() + 1) {
+    if i < text.len() and text.[i] != '\n' continue
+    let end = if i > 0 and text.[i - 1] == '\r' i - 1 else i
+    let keep = end
+    while keep > start and (text.[keep - 1] == ' ' or text.[keep - 1] == '\t') { keep = keep - 1 }
+    if end != keep {
+      out.write(text.slice(start, keep))
+      start = end
+    }
+  }
+  if start == 0 return :none
+  out.write(text.drop(start))
+  :some out.build()
+}

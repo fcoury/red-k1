@@ -1,0 +1,94 @@
+ns editor
+
+ns for app {
+  fn format-edit(*self, fresh: string, name: string): bool {
+    let b = self.active()
+    let d = b.data.&
+    if d.text.matches(fresh) return false
+    let old = d.text.contents()
+    let change = lsp/byte-difference(old, fresh)
+    let pos = d.text.caret-at(self.view().cursor)
+    let insert = self.mode is :insert
+    if d.recording { let _ = d.commit(self.view().cursor) }
+    self.begin(:formatter)
+    let changed = self.edit(change.start, change.stop, change.text)
+    self.moved(workspace/byte-for(d.text.&, pos.y, pos.x))
+    if d.commit(self.view().cursor) {
+      let tx = d.nodes.[d.current].&
+      tx.author = owned/copy(name)
+      tx.label = owned/copy("format with $name")
+      d.history-bytes = d.history-bytes + tx.author.len() + tx.label.len()
+    }
+    if insert self.begin(:user)
+    changed
+  }
+
+  fn trim-before-save(*self, path: string) {
+    let cfg = value/field(self.config, "formatting")
+    if not value/yes(value/field(cfg, "trim_trailing_whitespace"), false) return
+    let b = self.active()
+    let lang = if path == b.file.path b.syntax.lang else language/syntax-for(path, b.data.text.contents(), self.config)
+    for except in value/elements(value/field(cfg, "trim_trailing_whitespace_exclude")) {
+      if value/str(except, "").to-ascii-lower() == lang.to-ascii-lower() return
+    }
+    if formatter/trimmed(b.data.text.contents()) is :some clean {
+      let _ = self.format-edit(clean, "trailing whitespace")
+    }
+  }
+
+  fn finish-format(*self, saving: bool, close: bool, path: string, issue: string) {
+    if not saving { self.warn(issue); return }
+    let b = self.active()
+    let target = if path == b.file.path "" else path
+    if self.save(b, target, false) is :err reason { self.warn(reason); return }
+    if issue.non-empty() self.warn("format-on-save unavailable, saved unformatted: $issue")
+    if close self.close-view(false)
+  }
+
+  fn external-format(*self, path: string, saving: bool, close: bool): bool {
+    if self.active().readonly { self.warn("Read-only buffer"); return true }
+    if self.formatter.child.pid > 0 { self.warn("Formatter already running"); return true }
+    if formatter/launch(self, path, saving, close) is {
+      :ok :none -> false,
+      :ok :some job -> {
+        self.formatter = job
+        self.say("Formatting with ${job.name}…")
+        true
+      },
+      :err reason -> { self.finish-format(saving, close, path, reason); true }
+    }
+  }
+
+  fn poll-formatter(*self): bool {
+    let job = self.formatter.&
+    let proc = job.child.&
+    if proc.pid == 0 return false
+    proc.pump()
+    let timeout = std/time/elapsed-ms(job.started) > 30000
+    let result = proc.incoming.view()
+    let excess = result.len() > formatter/MAX_OUTPUT
+    if not (proc.done() or proc.failed or timeout or excess) return false
+    defer job.destroy()
+    let b = self.active()
+    if self.focus != job.window or b.data.id != job.buffer-id or b.generation != job.generation or
+       b.data.revision != job.revision or b.readonly or (not self.mode is :normal) {
+      self.warn("Ignored stale formatter result. The document or active view changed")
+      return true
+    }
+    let error = if timeout "formatter ${job.name} timed out after 30 seconds"
+      else if excess "formatter ${job.name} returned more than 16 MiB"
+      else if proc.status != 0 "formatter ${job.name} exited with ${proc.status}: ${proc.stderr()}"
+      else if proc.failed "formatter failed to exchange data"
+      else if not std/utf8/is-valid(result.span-bytes()) "formatter ${job.name} returned non-UTF-8 output"
+      else ""
+    if error.non-empty() {
+      self.finish-format(job.saving, job.close, job.path, error)
+      return true
+    }
+    let changed = self.format-edit(result, job.name)
+    if job.saving self.finish-format(true, job.close, job.path, "")
+    else if changed self.say("formatted with ${job.name}")
+    else self.say("already formatted with ${job.name}")
+    true
+  }
+}

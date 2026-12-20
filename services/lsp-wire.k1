@@ -46,7 +46,7 @@ fn split-boundary(text: string, at: size): bool {
 // Compress a batch of edits into a single valid change from the exact
 // snapshot acknowledged by the outgoing queue. Never split an encoded
 // scalar or CRLF on either side.
-fn difference(old: string, fresh: string): change {
+fn byte-difference(old: string, fresh: string): { start: size, stop: size, text: string } {
   let n = old.len().min(fresh.len())
   let from: size = 0
   while from < n and old.[from] == fresh.[from] { from = from + 1 }
@@ -58,9 +58,14 @@ fn difference(old: string, fresh: string): change {
   while split-boundary(old, old.len() - suffix) or split-boundary(fresh, fresh.len() - suffix) {
     suffix = suffix - 1
   }
+  .{ start = from, stop = old.len() - suffix, text = fresh.slice(from, fresh.len() - suffix) }
+}
+
+fn difference(old: string, fresh: string): change {
+  let diff = byte-difference(old, fresh)
   .{
-    range = .{ start = flat-position(old, from), end = flat-position(old, old.len() - suffix) },
-    text  = fresh.slice(from, fresh.len() - suffix)
+    range = .{ start = flat-position(old, diff.start), end = flat-position(old, diff.stop) },
+    text  = diff.text
   }
 }
 

@@ -186,18 +186,30 @@ ns for app {
     update
   }
 
-  fn schedule-save(*self, close: bool, force: bool): bool {
+  fn schedule-save(*self, name: string, close: bool, force: bool): bool {
     let b = self.active()
     let cfg = value/field(self.config, "formatting")
     let fallback = value/yes(value/nested(self.config, "lsp", "format_on_save"), false)
-    if force or b.readonly or (not value/yes(value/field(cfg, "on_save"), fallback)) return false
+    if force { self.formatter.destroy(); return false }
+    if b.readonly or (not value/yes(value/field(cfg, "on_save"), fallback)) return false
+    let target = b.file.path
+    if name.non-empty() {
+      if disk/canonical(name) is :ok path { target = path } else return false
+      if target != b.file.path and disk/os/kind(target.to-c()) != -2 return false
+    }
+    if target.is-empty() or b.conflict return false
+    if self.vim.depth == 0 {
+      self.trim-before-save(target)
+      if self.external-format(target, true, close) return true
+    }
+    if name.non-empty() return false
     require b.language.server is :some srv else { return false }
     if srv.failed or (not srv.ready) or not srv.formatting return false
     if self.vim.depth > 0 {
       self.warn("Use :w directly to format and save")
       return true
     }
-    self.request-language(:format, "")
+    self.ask-server(:format, "")
     srv.saving = true
     srv.save-close = close
     srv.save-force = force
@@ -206,6 +218,12 @@ ns for app {
   }
 
   fn request-language(*self, action: lsp/action, arg: string) {
+    let b = self.active()
+    if action is :format and self.external-format(b.file.path, false, false) return
+    self.ask-server(action, arg)
+  }
+
+  fn ask-server(*self, action: lsp/action, arg: string) {
     let b = self.active()
     let a = b.language.&
     require a.server is :some s else {

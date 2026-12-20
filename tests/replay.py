@@ -120,7 +120,7 @@ def replay(root, case, binary, reference, size, pause):
     cmd = [binary, str(path)]
     log = None
     options = case.get("config", "")
-    if options and not reference:
+    if not reference:
         config = root / "config/red-k1"
         config.mkdir(parents=True)
         (config / "config.toml").write_text(options + "\n" + CONFIG, encoding="utf-8")
