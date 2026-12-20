@@ -8,6 +8,10 @@ let UNPACKED_LIMIT: size = 256 * 1024 * 1024
 let FILE_LIMIT: size = 1024
 
 fn run-process(args: span[string], dir: string, limit: size): result[string, string] {
+  run-bounded(args, dir, limit, 120000)
+}
+
+fn run-bounded(args: span[string], dir: string, limit: size, timeout-ms: size): result[string, string] {
   let env = list/from-span(plugins/environment())
   // Honor the user's proxy and certificate store only in the transfer
   // tools. These variables are intentionally absent from plugin workers.
@@ -29,7 +33,7 @@ fn run-process(args: span[string], dir: string, limit: size): result[string, str
     worker.pump()
     let data = worker.incoming.view()
     if worker.failed or output.len + data.len() > limit return :err "Package data exceeds $limit byte limit"
-    if std/time/elapsed-ms(start) > 120000 return :err "${args.[0]} timed out"
+    if std/time/elapsed-ms(start).i() > timeout-ms return :err "${args.[0]} timed out"
     if data.non-empty() {
       output.append-span(data.span-bytes())
       worker.incoming.consume(data.len())

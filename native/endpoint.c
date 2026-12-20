@@ -13,16 +13,27 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-int rk_owner_lock(const char *path) {
+int rk_install_stage(const char *path) {
+    return mkdir(path, 0700) == 0 ? 0 : -errno;
+}
+
+/* A managed session holds a shared lock for its lifetime. Updates and
+ * per-session endpoint creation need exclusive ownership of their locks. */
+int rk_install_lock(const char *path, int shared) {
     int fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_CREAT, 0600);
     if (fd < 0) return -errno;
     struct stat st;
     if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
-        st.st_nlink != 1 || (st.st_mode & 0077) || flock(fd, LOCK_EX | LOCK_NB)) {
+        st.st_nlink != 1 || (st.st_mode & 0077) ||
+        flock(fd, (shared ? LOCK_SH : LOCK_EX) | LOCK_NB)) {
         close(fd);
         return -EPERM;
     }
     return fd;
+}
+
+int rk_owner_lock(const char *path) {
+    return rk_install_lock(path, 0);
 }
 
 static int configure(int fd, int peer) {

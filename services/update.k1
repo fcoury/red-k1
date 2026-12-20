@@ -1,0 +1,184 @@
+// Only an explicit, matching installation receipt grants the updater
+// ownership of this executable. The receipt cannot introduce a signer.
+ns update
+use std/json/json
+use release/candidate
+
+let RECEIPT: string = ".red-k1-install.toml"
+let LOCK: string = ".red-k1-update.lock"
+
+ns(lib("rk")) os {
+  fn(extern("rk_install_stage")) make-stage(path: *u8): i32
+  fn(extern("rk_install_lock")) lock(path: *u8, shared: i32): i32
+  #if params.windows fn(extern("rk_install_windows")) replace(name: *u8, staged: *u8, backup: *u8): i32
+}
+
+fn receipt(dir: string): result[string, string] {
+  let path = "$dir/$RECEIPT"
+  if disk/os/kind(path.to-c()) == -2 {
+    return :err "This Red K1 installation is not managed by the standalone updater"
+  }
+  if disk/os/kind(path.to-c()) != 0 return :err "Installation receipt must be a regular file"
+  let bytes = disk/read(path, 4096).try.content
+  let data = config/parse(bytes).try
+  require data is :object fields and fields.len() == 3 else { return :err "Invalid installation receipt" }
+  if value/number(value/field(data, "schema_version"), 0) != 1 or
+     value/prop(data, "source") != "standalone" or value/prop(data, "target") != release/target() {
+    return :err "Installation receipt does not match this standalone build"
+  }
+  :ok bytes
+}
+
+fn installed(): result[string, string] { disk/canonical(std/sys/exe-path()) }
+
+fn guard(): result[i32, string] {
+  let exe = installed().try
+  let dir = std/files/dir-of(exe)
+  if not receipt(dir).is-ok() return :ok -1
+  let lock = os/lock("$dir/$LOCK".to-c(), 1)
+  if lock < 0 return :err "Red K1 is being updated. Try starting the session again later"
+  :ok lock
+}
+
+fn inspect(path: string): result[disk/stamp, string] {
+  let stamp = disk/stamp.0
+  if disk/os/stat(path.to-c(), stamp.&) < 0 return :err "Missing or unsafe executable"
+  :ok stamp
+}
+
+fn tool(name: string, args: span[string], dir: string, limit: size): result[string, string] {
+  require diagnostics/executable(name) is :some path else { return :err "Updating requires $name on PATH" }
+  let cmd: list[string] = [disk/canonical(path).try]
+  cmd.append-span(args)
+  packages/run-bounded(cmd.as-span(), dir, limit, 30000)
+}
+
+fn confirm-version(exe: string, version: string): result[empty, string] {
+  let output = packages/run-bounded([exe, "--version"], std/files/dir-of(exe), 4096, 30000).try
+  if output.trim-ascii-space() != "red-k1 $version" return :err "Unexpected executable version. Expected red-k1 $version"
+  :ok
+}
+
+fn trusted-keys(): span[string] {
+  let keys: list[string] = []
+  for line in release/KEYS.split("\n") {
+    let key = line.trim-ascii-space()
+    if key.non-empty() and not key.starts-with("#") keys.append(key)
+  }
+  keys.as-span()
+}
+
+fn verify(dir: string, tag: string, keys: span[string]): result[empty, string] {
+  // -H requires a prehashed signature. -Q emits only the trusted comment.
+  // Bind the signed checksum list to the exact release and its signer.
+  let expected = "red-k1 $tag ${release/CHECKSUMS}"
+  for key in keys {
+    let args: span[string] = [
+      "-V", "-Q", "-H", "-P", key, "-m", release/CHECKSUMS, "-x", release/SIGNATURE
+    ]
+    if tool("minisign", args, dir, 4096) is :ok comment {
+      if comment != "$expected\n" and comment != "$expected\r\n" {
+        return :err "The signed checksum list belongs to a different release"
+      }
+      return :ok
+    }
+  }
+  :err "The release checksum signature is not trusted"
+}
+
+fn stage(info: *candidate, dir: string, keys: span[string]): result[string, string] {
+  let checksums = info.download(info.checksums).try
+  let signature = info.download(info.signature).try
+  let _ = disk/write("$dir/${release/CHECKSUMS}", .0, "", checksums, false).try
+  let _ = disk/write("$dir/${release/SIGNATURE}", .0, "", signature, false).try
+  let _ = verify(dir, info.tag, keys).try
+  let digest = release/checksum(checksums, info.archive.name).try
+  let archive = info.download(info.archive).try
+  if grammar/sha256(archive) != digest return :err "Release archive checksum mismatch"
+  let file = info.archive.name
+  let _ = disk/write("$dir/$file", .0, "", archive, false).try
+  let member = #if params.windows "red-k1.exe" else "red-k1/bin/red-k1"
+  // Stream one exact regular member. The archive never gets to choose a
+  // destination or cause a link, device or directory to be extracted.
+  let entry = tool("tar", ["-tvf", file, "--", member], dir, 65536).try.trim-ascii-space()
+  if (not (entry.starts-with("-") and entry.ends-with(" $member"))) or entry.contains-string("\n") {
+    return :err "Expected one regular $member in the release"
+  }
+  let data = tool("tar", ["-xOf", file, "--", member], dir, release/BINARY_LIMIT).try
+  if data.is-empty() return :err "Empty release binary"
+  let fresh = "$dir/${disk/basename(member)}"
+  let before = disk/write(fresh, .0, "", data, false).try
+  if packages/os/mode(fresh.to-c(), 493) < 0 return :err "Cannot set executable permissions"
+  let stamp = inspect(fresh).try
+  if not disk/same(stamp, before) return :err "Staged executable changed"
+  let _ = confirm-version(fresh, info.version).try
+  let _ = packages/run-bounded([fresh, "--self-check"], dir, release/METADATA_LIMIT, 30000).try
+  if not disk/unchanged(stamp, inspect(fresh).try) return :err "Staged executable changed"
+  :ok fresh
+}
+
+fn available(info: candidate): string {
+  "Red K1 ${info.version} is available (installed ${release/VERSION}). Run red-k1 update."
+}
+
+fn current(): string { "Red K1 ${release/VERSION} is up to date." }
+
+fn check(): result[string, string] {
+  if release/latest(release/terminal-archive()).try is :some info :ok available(info)
+  else :ok current()
+}
+
+fn install(auto: bool): result[string, string] {
+  let exe = installed().try
+  let dir = std/files/dir-of(exe)
+  let record = if receipt(dir) is {
+    :ok data -> data,
+    :err why -> { if auto return check(); return :err why }
+  }
+  let lock = os/lock("$dir/$LOCK".to-c(), 0)
+  if lock < 0 {
+    let why = "Another update or a detached Red K1 session is active"
+    if auto return :ok "Update deferred. $why"
+    return :err why
+  }
+  defer { let _ = disk/os/close(lock) }
+  let original = inspect(exe).try
+  let _ = confirm-version(exe, release/VERSION).try
+  require release/latest(release/terminal-archive()).try is :some info else { return :ok current() }
+  let keys = trusted-keys()
+  if keys.is-empty() return :err "This build has no trusted release keys"
+  if diagnostics/executable("minisign").is-none() return :err "Updating requires minisign on PATH"
+  let id = doc/transaction-id()
+  let tmp = "$dir/.red-k1-stage-$id"
+  if os/make-stage(tmp.to-c()) < 0 return :err "Cannot create a private update directory"
+  defer { let _ = packages/clear(tmp, 0) }
+  let selected = info
+  let fresh = stage(selected.&, tmp, keys).try
+  if receipt(dir).try != record or not disk/unchanged(original, inspect(exe).try) {
+    return :err "Red K1 changed on disk during the update. Relaunch and retry"
+  }
+  #if params.windows {
+    let backup = "$dir/.red-k1-previous-$id.exe"
+    let rc = os/replace(exe.to-c(), fresh.to-c(), backup.to-c())
+    if rc < 0 {
+      if disk/os/kind(backup.to-c()) == 0 return :err "Could not replace Red K1. Recovery copy at $backup"
+      return :err "Could not replace Red K1"
+    }
+    if rc == 1 return :ok "Updated Red K1 to ${info.version}. Previous executable remains at $backup"
+  } else {
+    if std/files/rename(fresh, exe) is :err _ return :err "Could not replace Red K1"
+  }
+  :ok "Updated Red K1 from ${release/VERSION} to ${info.version} at $exe"
+}
+
+fn run(args: span[string]): i32 {
+  if args.len() > 1 or (args.len() == 1 and args.[0] != "--check" and args.[0] != "--auto") {
+    eprintln("Usage: red-k1 update [--check]")
+    return 2
+  }
+  let result = if args.len() == 1 and args.[0] == "--check" check() else install(args.non-empty())
+  if result is {
+    :ok message -> { println(message); 0 },
+    :err reason -> { eprintln("Error: $reason"); 1 }
+  }
+}

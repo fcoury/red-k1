@@ -1,0 +1,143 @@
+// The K1 executable and the Rust editor have independent release streams.
+ns release
+use std/json/json
+
+let VERSION: string = "0.1.0"
+let REPOSITORY: string = "fcoury/red-k1"
+let CHECKSUMS: string = "SHA256SUMS.txt"
+let SIGNATURE: string = "SHA256SUMS.txt.minisig"
+let METADATA_LIMIT: size = 256 * 1024
+let BINARY_LIMIT: size = 128 * 1024 * 1024
+let KEYS: string = std/files/read-to-string("${k1/module-dir()}/packaging/release-keys.txt").!
+
+type artifact = { name: string, bytes: size }
+type candidate = { tag: string, version: string, archive: artifact, checksums: artifact, signature: artifact }
+
+fn target(): string {
+  #if params.windows "x86_64-pc-windows-gnu" else packages/target()
+}
+
+fn terminal-archive(): string {
+  let extension = #if params.windows "zip" else "tar.gz"
+  "red-k1-${target()}.$extension"
+}
+
+fn desktop-archive(): string {
+  let extension = #if params.windows "-setup.exe" else #if k1/platform-macos ".zip" else ".tar.gz"
+  "red-k1-desktop-${target()}$extension"
+}
+
+fn stable(text: string): result[array[size, 3], string] {
+  let parts = text.split-once("+")
+  if parts.before.contains('-') or not packages/version(text) return :err "Expected a stable semantic version"
+  if parts.after is :some build {
+    if build.contains('+') or build.starts-with(".") or build.ends-with(".") or build.contains-string("..") {
+      return :err "Invalid release build metadata"
+    }
+  }
+  let result: array[size, 3] = .0
+  for part in parts.before.split(".") {
+    let n = terminal/number(part, -1)
+    if n < 0 return :err "Invalid release version"
+    result.[it-index] = n
+  }
+  :ok result
+}
+
+fn newer(text: string, current: string): result[bool, string] {
+  let next = stable(text).try
+  let old = stable(current).try
+  for i in 0.until(3) {
+    if next.[i] != old.[i] return :ok (next.[i] > old.[i])
+  }
+  :ok false
+}
+
+fn asset(data: json, name: string, limit: size): result[artifact, string] {
+  let bytes: size = 0
+  for item in value/elements(value/field(data, "assets")) {
+    if value/prop(item, "name") != name continue
+    if bytes != 0 return :err "Duplicate release asset $name"
+    bytes = value/number(value/field(item, "size"), -1)
+    if bytes < 1 or bytes > limit return :err "Invalid release size for $name"
+  }
+  if bytes == 0 return :err "Release is missing $name"
+  :ok .{ name, bytes }
+}
+
+fn select(data: json, current: string, archive: string): result[?candidate, string] {
+  if value/yes(value/field(data, "draft"), true) or value/yes(value/field(data, "prerelease"), true) {
+    return :err "Expected a published stable release"
+  }
+  let tag = value/prop(data, "tag_name")
+  if not tag.starts-with("v") return :err "Invalid release tag"
+  let version = tag.drop(1)
+  if not newer(version, current).try return :ok :none
+  :ok :some .{
+    tag,
+    version,
+    archive   = asset(data, archive, BINARY_LIMIT).try,
+    checksums = asset(data, CHECKSUMS, METADATA_LIMIT).try,
+    signature = asset(data, SIGNATURE, 4096).try
+  }
+}
+
+fn latest(archive: string): result[?candidate, string] {
+  let url = "https://api.github.com/repos/$REPOSITORY/releases/latest"
+  let data = if packages/download(url, METADATA_LIMIT) is {
+    :ok bytes -> bytes,
+    :err why -> {
+      // Before the first release GitHub returns 404 for /latest. Confirm
+      // an empty release list before reporting that case to the user.
+      if why.contains-string("404") {
+        let releases = "https://api.github.com/repos/$REPOSITORY/releases?per_page=1"
+        if packages/download(releases, METADATA_LIMIT) is :ok listing and
+           std/json/parse[json](listing) is :ok :array items and items.is-empty() {
+          return :err "No Red K1 releases have been published yet"
+        }
+      }
+      return :err why
+    }
+  }
+  require std/json/parse[json](data) is :ok page else { return :err "Invalid release metadata" }
+  select(page, VERSION, archive)
+}
+
+fn checksum(contents: string, name: string): result[string, string] {
+  let digest = ""
+  for line in contents.split("\n") {
+    let pair = line.trim-ascii-space().split-by-ascii-space().to-list()
+    if pair.len != 2 continue
+    let path = pair.[1]
+    if path != name and path != "*$name" continue
+    if digest.non-empty() return :err "Duplicate checksum for $name"
+    digest = pair.[0].to-ascii-lower()
+    if not packages/hex(digest, 64) return :err "Invalid checksum for $name"
+  }
+  if digest.is-empty() return :err "Missing checksum for $name"
+  :ok digest
+}
+
+ns for candidate {
+  fn download(*self, file: artifact): result[string, string] {
+    // Build the URL from the pinned repository. Metadata cannot select
+    // another server, executable name or destination directory.
+    let url = "https://github.com/$REPOSITORY/releases/download/${self.tag}/${file.name}"
+    let data = packages/download(url, file.bytes).try
+    if data.len() != file.bytes return :err "Size mismatch for ${file.name}"
+    :ok data
+  }
+}
+
+fn(test-runtime) release-selection() {
+  assert(newer("0.10.0", "0.9.1").!)
+  assert(not newer("1.0.0+build", "1.0.0").!)
+  assert(stable("1.2.0-dev") is :err _)
+  assert(stable("1.2.0+../../any") is :err _)
+  let current = std/json/to-value(.{ tag_name = "v0.1.0", draft = false, prerelease = false })
+  assert(select(current, "0.1.0", "archive").!.is-none())
+  assert(select(current, "0.0.9", "archive") is :err _)
+  let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  assert-equals(checksum("$digest  archive\n", "archive").!, digest)
+  assert(checksum("$digest *archive\n$digest archive", "archive") is :err _)
+}

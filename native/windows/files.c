@@ -85,13 +85,15 @@ int rk_open(const char *path, int mode) {
 
 int rk_close(int fd) { return _close(fd) == 0 ? 0 : -errno; }
 
-int rk_lock(int fd) {
+static int lock_file(int fd, int shared) {
     OVERLAPPED at = {0};
     HANDLE h = (HANDLE)_get_osfhandle(fd);
-    if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0,
+    if (!LockFileEx(h, (shared ? 0 : LOCKFILE_EXCLUSIVE_LOCK) | LOCKFILE_FAIL_IMMEDIATELY, 0,
                     MAXDWORD, MAXDWORD, &at)) return rk_win_error(GetLastError());
     return 0;
 }
+
+int rk_lock(int fd) { return lock_file(fd, 0); }
 
 int rk_read_exact(int fd, char *bytes, size_t len) {
     HANDLE h = (HANDLE)_get_osfhandle(fd);
@@ -118,13 +120,13 @@ int rk_write_exact(int fd, const char *bytes, size_t len) {
     return 0;
 }
 
-int rk_private_dir(const char *name) {
+static int private_directory(const char *name, int reuse) {
     SECURITY_ATTRIBUTES sa;
     if (rk_security(&sa) < 0) return -EACCES;
     wchar_t *path = rk_path(name);
     int rc = -EINVAL;
     if (path) {
-        if (CreateDirectoryW(path, &sa) || GetLastError() == ERROR_ALREADY_EXISTS) rc = 0;
+        if (CreateDirectoryW(path, &sa) || (reuse && GetLastError() == ERROR_ALREADY_EXISTS)) rc = 0;
         else rc = rk_win_error(GetLastError());
     }
     LocalFree(sa.lpSecurityDescriptor);
@@ -140,7 +142,10 @@ int rk_private_dir(const char *name) {
     return rc;
 }
 
-int rk_owner_lock(const char *path) {
+int rk_private_dir(const char *name) { return private_directory(name, 1); }
+int rk_install_stage(const char *name) { return private_directory(name, 0); }
+
+int rk_install_lock(const char *path, int shared) {
     SECURITY_ATTRIBUTES sa;
     if (rk_security(&sa) < 0) return -EACCES;
     HANDLE h = file_handle(path, GENERIC_READ | GENERIC_WRITE | READ_CONTROL, OPEN_ALWAYS,
@@ -156,8 +161,33 @@ int rk_owner_lock(const char *path) {
         return -EPERM;
     }
     int fd = rk_descriptor(h, _O_RDWR);
-    if (fd >= 0 && rk_lock(fd) < 0) { rk_close(fd); return -EBUSY; }
+    if (fd >= 0 && lock_file(fd, shared) < 0) { rk_close(fd); return -EBUSY; }
     return fd;
+}
+
+int rk_owner_lock(const char *path) { return rk_install_lock(path, 0); }
+
+/* A loaded PE cannot always be overwritten in place. Keep the original
+ * under a unique name until the second move has completed. Never replace
+ * an unrelated file that appeared in between the two moves. */
+int rk_install_windows(const char *name, const char *staged, const char *backup) {
+    wchar_t *path = rk_path(name);
+    wchar_t *next = rk_path(staged);
+    wchar_t *old = rk_path(backup);
+    int result = -EINVAL;
+    if (path && next && old) {
+        if (!MoveFileExW(path, old, MOVEFILE_WRITE_THROUGH)) {
+            result = rk_win_error(GetLastError());
+        } else if (!MoveFileExW(next, path, MOVEFILE_WRITE_THROUGH)) {
+            result = MoveFileExW(old, path, MOVEFILE_WRITE_THROUGH) ? -EIO : -EEXIST;
+        } else {
+            result = DeleteFileW(old) ? 0 : 1;
+        }
+    }
+    free(path);
+    free(next);
+    free(old);
+    return result;
 }
 
 static int publish(const char *name, const char *data, size_t len, int replace) {
