@@ -153,6 +153,49 @@ red.command {
         self.assertEqual((self.root / "two.txt").read_text(), "another")
         e.quit()
 
+    def test_workspace_history_selective_revert_via_bundled_agent(self):
+        e = self.e
+        e.send("ifirst ")
+        e.send("\x1b")
+        e.send("A last")
+        e.send("\x1b")
+        e.send(":AgentHistory\r")
+        e.sees("Edit history")
+        e.sees("2 edits")
+        e.sees("last")
+        e.send("j")
+        e.sees("first")
+        e.send("r")
+        e.sees("3 edits")
+        e.send("q")
+        e.sees("a👨‍👩‍👧‍👦b last")
+        self.assertNotIn("first", e.screen)
+        e.send("u")
+        e.sees("first a👨‍👩‍👧‍👦b last")
+        e.quit()
+        self.assertEqual(self.file.read_text(), "a👨‍👩‍👧‍👦b\n")
+
+    def test_lazy_activation_uses_overrides_and_honors_disabled_plugins(self):
+        folder = self.root / "config/red-k1/plugins"
+        folder.mkdir(parents=True)
+        (folder / "theme_browser.lua").write_text(
+            'local red = require("red")\n'
+            'red.command {name="ThemeBrowser", run=function(ctx) '
+            'ctx.ui.message("Custom browser") end}\n'
+        )
+        self.e.send(":ThemeBrowser\r")
+        self.e.sees("Custom browser")
+        self.e.quit()
+        other = Editor(
+            self.root, ["-c", 'disabled_plugins=["theme_browser"]', "one.txt"]
+        )
+        self.addCleanup(other.close)
+        other.sees("NORMAL")
+        other.send(":ThemeBrowser\r")
+        other.sees("Unknown command")
+        self.assertNotIn("Custom browser", other.screen)
+        other.quit()
+
     def test_rpc_edits_are_versioned_and_undo_belongs_to_plugin(self):
         e = self.e
         e.send(f":RpcLoad {HERE / 'rpc-hello'}\r")

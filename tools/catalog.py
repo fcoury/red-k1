@@ -38,6 +38,16 @@ def generate(red, home):
         sort_keys=True,
         ensure_ascii=False,
     ) + "\n"
+    # Keep the palette and command router available before any VM starts.
+    plugins = {}
+    for entry in sorted((ROOT / "runtime/plugins").glob("*.lua")):
+        info = json.loads(run("plugin", "check", "@" + entry.stem, "--json"))["data"]
+        plugins[entry.stem] = {
+            key: info[key] for key in ("commands", "events", "hooks")
+        }
+    yield "plugins.json", json.dumps(
+        plugins, indent=2, sort_keys=True, ensure_ascii=False
+    ) + "\n"
     run("plugin", "sdk", "export", ".")
     sdk = (home / ".red-sdk/red.lua").read_text()
     yield "red.lua", sdk

@@ -43,8 +43,33 @@ ns for app {
     false
   }
 
-  fn bundled-plugin(*self, name: string, command: string) {
-    if not self.run-plugin(command, "") self.load-plugin("builtin:$name", false, command)
+  fn plugin-path(*self, name: string): ?string {
+    if name == "agent" and value/yes(value/field(self.config, "disable_ai"), false) return :none
+    for item in value/elements(value/field(self.config, "disabled_plugins")) {
+      if value/str(item, "") == name return :none
+    }
+    let cfg = if (self.config is :null) config/BUILTIN else self.config
+    let file = value/str(value/nested(cfg, "plugins", name), "")
+    if file.is-empty() return :none
+    if file.starts-with("/") or file.starts-with("~/") return :some file
+    let asset = assets/resolve("plugins", file, true).try
+    if asset.layer == "embedded" return :some "builtin:${asset.name.drop-right(4)}"
+    :some "${asset.root}/${asset.name}"
+  }
+
+  fn invoke-plugin(*self, command: string, arg: string): bool {
+    if self.run-plugin(command, arg) return true
+    require catalog/PLUGINS is :object entries else { return false }
+    for plugin in entries {
+      for spec in value/elements(value/field(plugin.value, "commands")) {
+        if value/prop(spec, "name") != command continue
+        require self.plugin-path(plugin.key) is :some path else { return false }
+        let launch = if arg.is-empty() command else "$command $arg"
+        self.load-plugin(path, false, launch)
+        return true
+      }
+    }
+    false
   }
 
   fn plugin-picker(*self, w: *worker, params: json) {
@@ -208,7 +233,16 @@ ns for app {
   fn list-plugins(*self) {
     let out = string-builder/new()
     out.writeln("BUILT-IN LUA")
-    out.writeln("  :BufferPicker    :ThemeBrowser")
+    if catalog/PLUGINS is :object plugins {
+      for entry in plugins {
+        let names: list[string] = []
+        for cmd in value/elements(value/field(entry.value, "commands")) {
+          names.append(value/prop(cmd, "name"))
+        }
+        let source = self.plugin-path(entry.key) ? "disabled"
+        out.writeln("  ${entry.key} · $source  ${string/join(names, ", ")}")
+      }
+    }
     out.writeln("\nLOADED")
     for w in self.workers {
       out.writeln("  ${w.name} · ${string/join(w.commands, ", ")}")

@@ -80,6 +80,21 @@ ns for app {
       },
       :commands -> {
         for c in CATALOG { p.add(.0 | .{ title = c.name, detail = c.description }) }
+        if catalog/PLUGINS is :object plugins {
+          for entry in plugins {
+            if self.plugin-path(entry.key).is-none() continue
+            for spec in value/elements(value/field(entry.value, "commands")) {
+              if not value/yes(value/field(spec, "visible"), true) continue
+              let title = value/prop(spec, "name")
+              if CATALOG.find-index(fn[title] item. title == item.name).is-some() continue
+              p.add(.0 | .{ title, detail = value/prop(spec, "title") })
+            }
+          }
+        }
+        for w in self.workers {
+          if w.path.starts-with("builtin:") or not w.ready continue
+          for title in w.commands { p.add(.0 | .{ title, detail = w.name }) }
+        }
       },
       :recovery -> {
         for name in recovery/list-records(self.state-dir) {

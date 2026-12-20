@@ -81,6 +81,7 @@ class PluginCatalogTest(unittest.TestCase):
             )
 
     def test_check_every_bundled_plugin(self):
+        index = json.loads((ROOT / "runtime/plugins.json").read_text())
         entries = sorted((ROOT / "runtime/plugins").glob("*.lua"))
         self.assertEqual(len(entries), 13)
         for entry in entries:
@@ -89,6 +90,10 @@ class PluginCatalogTest(unittest.TestCase):
                 self.assertEqual(info["id"], entry.stem)
                 self.assertEqual(info["entry"], "red-bundled:///plugins/" + entry.name)
                 self.assertTrue(info["test_files"])
+                self.assertEqual(
+                    index[entry.stem],
+                    {k: info[k] for k in ("commands", "events", "hooks")},
+                )
                 for command in info["commands"]:
                     self.assertGreater(command["line"], 0)
                     self.assertIn("red-bundled:///plugins/", command["source"])

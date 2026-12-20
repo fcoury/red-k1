@@ -1,0 +1,51 @@
+// Active workspaces and panels own navigation. A picker or input prompt
+// above the view receives its keys first. Opening a view never edits a file.
+ns editor
+use std/json/json
+
+ns for app {
+  fn view-input(*self, key: string, paste: bool): bool {
+    for worker in self.workers {
+      if worker.failed or not worker.ready continue
+      for layer in worker.views {
+        if (not layer.visible) or not layer.focused continue
+        let workspace = layer.kind is :workspace
+        if (not workspace) and not layer.kind is :panel continue
+        if paste return true
+        let modal = if workspace "workspace" else "panel"
+        let event = "$modal:event:${layer.id}"
+        let rows = layer.rows()
+        let old = layer.index
+        let action = if key is {
+          "j" or "<Down>" -> { layer.index = layer.index + 1; "selection" },
+          "k" or "<Up>" -> { layer.index = layer.index - 1; "selection" },
+          "<C-d>" or "<PageDown>" -> { layer.index = layer.index + self.rows / 2; "selection" },
+          "<C-u>" or "<PageUp>" -> { layer.index = layer.index - self.rows / 2; "selection" },
+          "g" or "<Home>" -> { layer.index = 0; "selection" },
+          "G" or "<End>" -> { layer.index = rows.len() - 1; "selection" },
+          "q" -> if workspace "q" else "close",
+          "<Esc>" -> if workspace "escape" else "close",
+          "<Tab>" -> "Tab", "<Enter>" -> "activate", " " -> "toggle",
+          "l" or "<Right>" -> "expand", "h" or "<Left>" -> "collapse",
+          "<C-w>" -> { layer.focused = false; return true },
+          "<C-r>" -> "Ctrl-r", "<C-x>" -> "Ctrl-x",
+          ":" -> { self.start-prompt(:command, ""); return true },
+          _ -> key
+        }
+        layer.index = layer.index.max(0).min((rows.len() - 1).max(0))
+        if action == "selection" and layer.index == old return true
+        let row = value/arg(rows, layer.index)
+        if key == "q" or key == "<Esc>" {
+          layer.focused = false
+          layer.visible = false
+        }
+        if plugins/matches(worker.events, event) {
+          let payload = .{ action, row, index = layer.index, id = layer.id }
+          self.send-step(worker, std/json/to-string(.{ event, payload }), true)
+        }
+        return true
+      }
+    }
+    false
+  }
+}
