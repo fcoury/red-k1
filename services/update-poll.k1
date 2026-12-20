@@ -1,0 +1,45 @@
+ns editor
+
+ns for app {
+  fn start-update(*self) {
+    let state = self.updater.&
+    if state.start(true) is :err why { self.warn(why); return }
+    let title = if params.desktop "Checking desktop releases" else "Updating Red K1"
+    state.task = self.messages.push("Red", title, title, :info, :running)
+    self.say(title)
+  }
+
+  fn poll-update(*self): bool {
+    let state = self.updater.&
+    if state.worker.pid <= 0 {
+      if state.due() { let _ = state.start(false) }
+      return false
+    }
+    let proc = state.worker.&
+    proc.pump()
+    if (not proc.done()) and (not proc.failed) and proc.incoming.view().len() < 65536 return false
+    defer proc.destroy()
+    let summary = state.result()
+    let success = proc.done() and (not proc.failed) and proc.status == 0
+    if state.task != 0 {
+      self.messages.update(state.task, summary, summary, if success :succeeded else :failed)
+      state.task = 0
+      self.say(summary)
+      self.error = not success
+      return true
+    }
+    if not success return false
+    if summary.starts-with("Updated Red K1") {
+      let details = "This session keeps running Red K1 ${release/VERSION} until you restart it."
+      let id = self.messages.push("Red", summary, details, :info, :notice)
+      if self.messages.get(id) is :some record { record.persistent = true }
+      self.say(summary)
+      return true
+    }
+    if summary.contains-string(" is available") {
+      self.say(summary)
+      return true
+    }
+    false
+  }
+}

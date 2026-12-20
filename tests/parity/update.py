@@ -18,6 +18,9 @@ sys.path.insert(0, str(ROOT / "tools"))
 import cross
 import package
 
+sys.path.insert(0, str(ROOT / "tests"))
+from terminal_test import Editor
+
 
 def run(args, cwd, env=None, expect=0):
     proc = subprocess.run(
@@ -233,6 +236,47 @@ sys.stdout.buffer.write(payload.read_bytes())
         if owner.poll() is None:
             owner.terminate()
             owner.wait(timeout=10)
+    # Exercise product startup and the command palette's worker in
+    # separately managed copies. A running process keeps its old version.
+    def editor_update(mode):
+        workspace = root / f"editor-{mode}"
+        workspace.mkdir()
+        editor_exe = workspace / "red-k1"
+        shutil.copy2(exe, editor_exe)
+        shutil.copy2(receipt, workspace / receipt.name)
+        document = workspace / "draft.txt"
+        document.write_text("text\n")
+        cache = str(workspace / "cache")
+        options = ["-c", f"updates.mode={mode}", "-c", "disable_ai=true", "draft.txt"]
+        child_env = dict(PATH=env["PATH"], XDG_CACHE_HOME=cache)
+        editor = Editor(workspace, options, child_env, binary=editor_exe)
+        try:
+            editor.sees("text")
+            editor.send("idraft ")
+            editor.send("\x1b")
+            if mode == "notify":
+                editor.wait(lambda: "0.1.1 is available" in editor.screen, timeout=15)
+                assert editor_exe.read_bytes() == old
+                editor.send(":update\r")
+            editor.wait(lambda: "Updated Red K1" in editor.screen, timeout=60)
+            assert editor_exe.read_bytes() == fresh.read_bytes()
+            assert document.read_bytes() == b"text\n"
+            if mode == "notify":
+                editor.send(":jobs\r")
+                editor.sees("Updated Red K1")
+                editor.send("\x1b")
+            editor.send(":version\r")
+            editor.sees("red-k1 0.1.0")
+            assert run([editor_exe, "--version"], workspace, child_env).strip() == "red-k1 0.1.1"
+            editor.quit(":wq\r")
+            assert document.read_bytes() == b"draft text\n"
+            assert len(list(Path(cache).rglob("*.stamp"))) == 1
+        finally:
+            editor.close()
+        print(f"{mode} mode upgraded the CLI without closing or saving the open draft", flush=True)
+
+    editor_update("notify")
+    editor_update("auto")
     print(run([exe, "update"], root, env).strip())
     assert not list(installed.glob(".red-k1-stage-*"))
     assert exe.read_bytes() == fresh.read_bytes()

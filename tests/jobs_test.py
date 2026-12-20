@@ -127,3 +127,16 @@ class JobsTest(unittest.TestCase):
         e.sees("last-line")
         self.close_panel()
         e.quit()
+
+    def test_manual_update_in_a_source_checkout_reports_the_unmanaged_install(self):
+        e = self.e
+        e.send("idraft ")
+        e.send("\x1b")
+        e.send(":update\r")
+        e.sees("not managed by the standalone updater")
+        e.send(":jobs\r")
+        e.sees("failed")
+        self.close_panel()
+        e.sees("draft project text")
+        e.quit()
+        self.assertEqual(self.file.read_bytes(), b"project text\n")

@@ -1,0 +1,92 @@
+// The release worker runs as a child of the installed binary. The editor
+// keeps all documents and sessions live while it checks or replaces the CLI.
+ns update
+use std/json/json
+use std/time
+
+let INTERVAL: size = 24 * 60 * 60
+type controller = {
+  enabled: bool,
+  auto: bool,
+  launched: u64,
+  checked: bool,
+  task: size,
+  worker: child/process
+}
+
+fn stamp-dir(): string {
+  let home = std/sys/env("XDG_CACHE_HOME") ? ""
+  if home.is-empty() {
+    let user = std/sys/env("HOME") ? ""
+    if user.is-empty() return ""
+    home = "$user/.cache"
+  }
+  if not home.starts-with("/") return ""
+  "$home/red-k1/updates"
+}
+
+fn claim(dir: string, file: string, now: size): bool {
+  if dir.is-empty() or not assets/ensure-dir(dir).is-ok() return false
+  let path = "$dir/${grammar/sha256(file)}.stamp"
+  let lock = session/os/lock("$path.lock".to-c())
+  if lock < 0 return false
+  defer { let _ = disk/os/close(lock) }
+  let kind = disk/os/kind(path.to-c())
+  if kind == 0 {
+    require disk/read(path, 64) is :ok data else { return false }
+    if terminal/number(data.content.trim-ascii-space(), 0) > now return false
+  } else if kind != -2 return false
+  let next = "${now + INTERVAL}\n"
+  disk/os/checkpoint(path.to-c(), next.data-ptr(), next.len()) == 0
+}
+
+ns for controller {
+  fn enable(*self, cfg: json) {
+    let mode = value/str(value/nested(cfg, "updates", "mode"), "off")
+    // Unpublished development builds intentionally carry no production
+    // trust root. They still support explicit availability checks.
+    self.enabled = mode != "off" and trusted-keys().non-empty()
+    self.auto = mode == "auto" and not params.desktop
+    self.launched = time/read-cpu-counter()
+  }
+
+  fn due(*self): bool {
+    if not self.enabled return false
+    let delay: size = if self.checked { INTERVAL * 1000 } else 1000
+    if time/elapsed-ms(self.launched).i() < delay return false
+    self.checked = true
+    self.launched = time/read-cpu-counter()
+    require installed() is :ok file else { return false }
+    claim(stamp-dir(), file, (time/unix-nanos() / 1000000000).i())
+  }
+
+  fn start(*self, user: bool): result[empty, string] {
+    if self.worker.pid > 0 return :err "A Red update is already running"
+    let path = installed().try
+    let args: list[string] = [path, "update"]
+    if params.desktop or ((not user) and not self.auto) { args.append("--check") }
+    else if not user args.append("--auto")
+    self.worker = child/start(args.as-span()).try
+    self.worker.close-after-write = true
+    :ok
+  }
+
+  fn result(*self): string {
+    let out = self.worker.incoming.view()
+    let message = if self.worker.status == 0 { out } else self.worker.stderr()
+    if self.worker.failed return "Update worker failed"
+    if message.is-empty() or not std/utf8/is-valid(message.span-bytes()) {
+      return "Update worker returned no message"
+    }
+    messages/bounded(message.trim-ascii-space(), 4096)
+  }
+}
+
+#if k1/test fn(test-runtime) shared-update-deadline() {
+  let dir = disk/temporary-directory("red-update-claim").!
+  defer { let _ = packages/clear(dir, 0) }
+  assert(claim(dir, "/editor-a", 100))
+  assert(not claim(dir, "/editor-a", 101))
+  assert(claim(dir, "/editor-b", 102))
+  assert(claim(dir, "/editor-a", 100 + INTERVAL))
+}

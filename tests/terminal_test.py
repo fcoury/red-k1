@@ -34,7 +34,7 @@ def existing_user(root):
 class Editor:
     """Read successive frames and retain rows that did not change."""
 
-    def __init__(self, root, args, env=None, *, fresh=False):
+    def __init__(self, root, args, env=None, *, fresh=False, binary=BINARY):
         if not fresh and "--attach" not in args:
             existing_user(root)
         self.master, self.slave = pty.openpty()
@@ -50,7 +50,7 @@ class Editor:
             **(env or {}),
         }
         self.proc = subprocess.Popen(
-            [str(BINARY), *args],
+            [str(binary), *args],
             stdin=self.slave,
             stdout=self.slave,
             stderr=self.slave,
