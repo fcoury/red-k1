@@ -147,3 +147,47 @@
     assert-equals(f.cursor-x, 8)
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) history-keeps-editor-intent-and-save-point() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "abc", :none)
+    keys(a, ["i", "Z", "<BS>", "<Esc>"])
+    let d = b.data.&
+    assert(not d.dirty)
+    let history = workspace/undo-tree(d, 0)
+    assert-equals(value/number(value/field(history, "saved_revision"), -1), 0)
+    assert-equals(value/number(value/field(history, "current_revision"), -1), 1)
+    assert-equals(d.nodes.[1].label, "vim edit")
+    keys(a, ["o", "x", "<Left>", "y", "<Esc>"])
+    assert-equals(d.nodes.[2].label, "insert line below")
+    assert-equals(d.nodes.[3].label, "insert")
+  }
+
+  fn(test-runtime) reversed-selection-survives-deletion-in-session() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("example.txt", "hello world", :none)
+    keys(a, ["w", "v", "h", "h", "d"])
+    let data = workspace/navigation(a, :object [])
+    let selection = value/elements(value/field(data, "last_visual_selections")).[0]
+    assert(value/field(selection, "anchor_at_start") is :bool false)
+  }
+}
+
+#if k1/test ns test-editor {
+  fn(test-runtime) last-change-is-the-replacement-site() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "abc", :none)
+    keys(a, ["i", "x", "y"])
+    assert-equals(b.special.[0].!, 1)
+    a.key("<Esc>")
+    assert-equals(b.special.[0].!, 1)
+    a.key("u")
+    assert-equals(b.special.[0].!, 0)
+    a.key("<C-r>")
+    assert-equals(b.special.[0].!, 0)
+  }
+}

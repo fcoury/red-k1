@@ -1,6 +1,6 @@
 ns editor
 
-type multi = { id: size, memory: lifetime/region, word: string, whole: bool }
+type multi = { id: size, memory: lifetime/region, word: string, whole: bool, label: string }
 
 ns for app {
   fn clear-multi(*self) {
@@ -86,7 +86,18 @@ ns for app {
     if (self.mode is :normal) and
        (key == "c" or key == "d" or key == "i" or key == "a" or key == "u" or key == "U" or
         key == "<C-r>" or key == "y" or key == "p" or key == "P" or key == "~") {
+      // The selection engine is shared with Helix. Preserve the Vim
+      // action in history even if the edit finishes on a later keystroke.
+      self.multi.label = if key is {
+        "i" -> "multi-cursor insert",
+        "a" -> "multi-cursor append",
+        "c" -> "multi-cursor change",
+        "d" -> "delete multi-cursor selections",
+        "p" or "P" -> "paste at multi-cursors",
+        _ -> ""
+      }
       let handled = self.hx-key(key)
+      self.multi.label = ""
       if (self.mode is :normal) self.clamp(false)
       return handled
     }

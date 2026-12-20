@@ -3,7 +3,9 @@ ns editor
 type place = { id: size, byte: size }
 type jumps = { path: array[place, 32], len: size, index: size, previous: ?place }
 let SPECIAL: span[string] = [".", "<", ">", "[", "]", "^", "\""]
-type visual-area = { mode, anchor: size, cursor: size }
+// Deleting the range can collapse its endpoints without changing the
+// direction in which the user selected it.
+type visual-area = { mode, anchor: size, cursor: size, forward: bool }
 
 ns for jumps {
   fn push(*self, pos: place) {
@@ -95,12 +97,16 @@ ns for app {
 
   fn keep-visual(*self) {
     if not self.visual() return
+    let d = self.active().data.&
+    // The range was already captured before this edit remapped its ends.
+    if d.recording and d.pending.origin is :user return
     self.active().special.[1] = :some self.view().anchor.min(self.view().cursor)
     self.active().special.[2] = :some self.view().anchor.max(self.view().cursor)
     self.active().last-area = :some .{
       mode   = self.mode,
       anchor = self.view().anchor,
-      cursor = self.view().cursor
+      cursor = self.view().cursor,
+      forward = self.view().anchor <= self.view().cursor
     }
   }
 

@@ -271,9 +271,21 @@ ns for app {
   }
 
   fn begin(*self, origin: doc/origin) {
+    let label = if (not origin is :user) ""
+                else if self.hx.enabled "Helix edit"
+                else if self.multi.label.non-empty() self.multi.label
+                else "vim edit"
+    self.begin-labeled(origin, label)
+  }
+
+  fn begin-labeled(*self, origin: doc/origin, label: string) {
     let d = self.active().data.&
+    // Entering Insert after a change continues the original transaction.
+    if d.recording return
+    if origin is :user { self.keep-visual() }
     d.begin(self.view().cursor, origin)
     d.pending.before-location.vtop = d.text.row(self.view().top)
+    if label.non-empty() { d.pending.label = label.copied-in(d.editing.space()) }
   }
 
   // An edit can move marks and jumps even in windows showing another buffer.
@@ -300,7 +312,10 @@ ns for app {
         self.global-marks.[i] = :some(mark | .{ byte = doc/map-anchor(mark.byte, d) })
       }
     }
-    for i in 0.until(SPECIAL.len()) {
+    // The last-change mark follows the most recent replacement, including
+    // replay and a pending insert, independently of the final cursor.
+    b.special.[0] = :some d.at
+    for i in 1.until(SPECIAL.len()) {
       if b.special.[i] is :some at {
         if at != d.at or SPECIAL.[i] == ">" or SPECIAL.[i] == "]" {
           b.special.[i] = :some doc/map-anchor(at, d)
@@ -360,10 +375,7 @@ ns for app {
     let d = self.active().data.&
     let changed = d.commit(self.view().cursor)
     if changed { d.nodes.[d.current].after-location.vtop = d.text.row(self.view().top) }
-    if changed {
-      self.active().special.[0] = :some self.view().cursor
-      self.keep-change()
-    }
+    if changed self.keep-change()
     changed
   }
 
