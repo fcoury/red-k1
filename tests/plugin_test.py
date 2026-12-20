@@ -29,8 +29,12 @@ class PluginsTest(unittest.TestCase):
         e.sees("PICKER")
         e.sees("Buffers")
         e.send("two\x16")
-        e.sees("another")
+        # The preview can contain the same text before the split opens.
+        e.wait(
+            lambda: "NORMAL" in e.screen and "another" in e.screen and "│" in e.screen
+        )
         self.assertIn("one.txt", e.screen)
+        self.assertIn("two.txt", e.screen)
         e.send(":ThemeBrowser\r")
         e.sees("Red Light")
         e.send("\x0e\r")
@@ -70,6 +74,83 @@ class PluginsTest(unittest.TestCase):
         e.send(":Spin\r")
         e.sees("instruction limit")
         self.assertNotIn("staged", e.screen)
+        e.quit()
+
+    def test_lua_package_suspends_for_input_then_applies_one_edit(self):
+        plugin = self.root / "draft"
+        plugin.mkdir()
+        (plugin / "init.lua").write_text('require("handlers")')
+        (plugin / "handlers.lua").write_text("""
+local red = require("red")
+red.command {
+    name = "Draft",
+    args = { initial = "string" },
+    run = function(ctx, args)
+        local snap = assert(ctx.documents.snapshot()).document
+        local text = ctx.ui.input { title = "Write prefix", initial = args.initial }
+        if not text then return ctx.ui.message("Discarded draft") end
+        local start = { line = 0, character = 0 }
+        local result, err = ctx.documents.apply {
+            path = snap.path, expected_revision = snap.revision,
+            edits = { { range = { start = start, ["end"] = start }, text = text } },
+        }
+        if not result then return nil, err end
+        ctx.ui.message("Inserted " .. text)
+    end,
+}
+""")
+        e = self.e
+        e.send(":PluginLoad draft\r")
+        e.sees("Loaded draft")
+        e.send(":Draft initial=one\r")
+        e.sees("Write prefix")
+        e.send("\x1b")
+        e.sees("Discarded draft")
+        e.send(":Draft initial=one\r")
+        e.sees("Write prefix")
+        e.send("\x1b[D雪")
+        e.sees("on雪e")
+        e.send("\r")
+        e.sees("Inserted on雪e")
+        e.sees("on雪ea👨‍👩‍👧‍👦b")
+        e.send("u")
+        e.send(":w\r")
+        e.sees("written")
+        self.assertEqual(self.file.read_text(), "a👨‍👩‍👧‍👦b\n")
+        e.quit()
+
+    def test_lua_timer_cannot_apply_to_a_different_buffer(self):
+        plugin = self.root / "later.lua"
+        plugin.write_text("""
+local red = require("red")
+red.command {
+    name = "Later",
+    run = function(ctx)
+        local doc = assert(ctx.documents.snapshot()).document
+        ctx.time.debounce("delay", 350, function()
+            local start = { line = 0, character = 0 }
+            local result = ctx.documents.apply {
+                path = doc.path, expected_revision = doc.revision,
+                edits = { { range = { start = start, ["end"] = start }, text = "wrong" } },
+            }
+            if not result then ctx.ui.message("Stale change rejected") end
+        end)
+        ctx.ui.message("Scheduled change")
+    end,
+}
+""")
+        e = self.e
+        e.send(":PluginLoad later.lua\r")
+        e.sees("Loaded later")
+        e.send(":Later\r")
+        e.sees("Scheduled change")
+        e.send(":bn\r")
+        e.sees("another")
+        e.sees("Stale change rejected")
+        self.assertNotIn("wrong", e.screen)
+        e.send(":w\r")
+        e.sees("written")
+        self.assertEqual((self.root / "two.txt").read_text(), "another")
         e.quit()
 
     def test_rpc_edits_are_versioned_and_undo_belongs_to_plugin(self):

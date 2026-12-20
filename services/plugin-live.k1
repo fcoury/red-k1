@@ -1,0 +1,147 @@
+// A worker serializes Lua coroutines. Host requests yield to the event loop.
+// The original deadline spans all round trips, including time in the VM.
+ns editor
+use std/json/json
+use plugins/worker
+
+ns for app {
+  fn send-step(*self, w: *worker, data: string, guarded: bool) {
+    if w.failed return
+    if w.pending > 0 {
+      let bytes = data.len()
+      for item in w.inbox { bytes = bytes + item.data.len() }
+      if w.inbox.len >= 128 or bytes > plugins/FRAME_LIMIT {
+        if guarded self.warn("Plugin queue full")
+        return
+      }
+      w.inbox.append-in(heap, .{
+        data     = owned/copy(data),
+        document = if guarded self.view().buffer-id else 0,
+        revision = self.active().data.revision
+      })
+      return
+    }
+    w.from-id = self.view().buffer-id
+    w.from-revision = self.active().data.revision
+    if not w.request("runtime/step", data) { w.failed = true }
+  }
+
+  fn dispatch-next(*self, w: *worker) {
+    if w.rpc or (not w.ready) or w.failed return
+    let count: size = 0
+    for timer in w.timers {
+      if std/time/elapsed-ms(timer.start).i() < timer.delay {
+        w.timers.[count] = timer
+        count = count + 1
+      } else {
+        self.send-step(w, std/json/to-string(.{
+          event   = "timeout:callback",
+          payload = .{ timer_id = "timer-${timer.id}" }
+        }), false)
+      }
+    }
+    w.timers.len = count
+    while w.pending == 0 and w.inbox.len > 0 {
+      let item = w.inbox.[0]
+      for i in 1.until(w.inbox.len) { w.inbox.[i - 1] = w.inbox.[i] }
+      w.inbox.len = w.inbox.len - 1
+      if item.document == 0 or
+         (item.document == self.view().buffer-id and item.revision == self.active().data.revision) {
+        self.send-step(w, item.data, true)
+      } else self.warn("Document changed. Cancelled queued plugin command")
+      owned/free(item.data)
+    }
+  }
+
+  fn publish-plugin(*self, w: *worker) {
+    // Only retire the previous instance after successful activation. A
+    // syntax error, duplicate command or failed hook leaves it operational.
+    for prior in self.workers {
+      if prior.as[ptr] == w.as[ptr] continue
+      if prior.path == w.path { prior.failed = true; prior.child.destroy() }
+    }
+    w.ready = true
+    w.activating = false
+    self.say("Loaded ${w.name} · ${w.commands.len} commands")
+    if w.rpc and plugins/matches(w.events, "editor:ready") {
+      w.notify("event/notify", "{\"name\":\"editor:ready\",\"payload\":{}}")
+    }
+    if w.launch.non-empty() { let _ = self.run-plugin(w.launch, "") }
+  }
+
+  fn live-action(*self, w: *worker, method: string, args: span[json], id: size): result[json, string] {
+    let first = value/arg(args, 0)
+    let text = value/str(first, "")
+    if method is {
+      "MonotonicTime" -> { return :ok :int std/time/elapsed-ms(w.clock).i() },
+      "SetTimeout" -> {
+        let delay = value/number(first, -1)
+        if w.timers.len >= 256 or delay < 0 or delay > 2147483647 return :err "Invalid plugin timer"
+        w.next-timer = w.next-timer + 1
+        w.timers.append-in(heap, .{ id = w.next-timer, start = std/time/read-cpu-counter(), delay })
+        return :ok :str "timer-${w.next-timer}"
+      },
+      "CancelTimeout" -> {
+        for timer in w.timers {
+          if text == "timer-${timer.id}" {
+            w.timers.[it-index] = w.timers.[w.timers.len - 1]
+            w.timers.len = w.timers.len - 1
+            break
+          }
+        }
+        return :ok :null
+      },
+      "Print" or "PrintWarning" -> {
+        owned/set(w.staged.&, text)
+        w.staged-warning = method == "PrintWarning"
+        return :ok :null
+      },
+      "OpenLocation" -> {
+        let location = std/json/to-value(.{ location = first, direction = value/arg(args, 1) })
+        let _ = self.plugin-host(w, "location", location).try
+        w.from-id = self.view().buffer-id
+        w.from-revision = self.active().data.revision
+        return :ok :null
+      },
+      _ -> {}
+    }
+    sdk/host(self, w, method, args, id)
+  }
+
+  fn runtime-step(*self, w: *worker, result: json) {
+    let method = value/prop(result, "method")
+    let unchanged = self.view().buffer-id == w.from-id and self.active().data.revision == w.from-revision
+    if method.is-empty() {
+      w.pending = 0
+      if w.activating self.publish-plugin(w)
+      if w.staged.non-empty() and unchanged {
+        if w.staged-warning self.warn(w.staged) else self.say(w.staged)
+      }
+      owned/set(w.staged.&, "")
+      return
+    }
+    let args = value/elements(value/field(result, "args"))
+    let id = value/number(value/field(result, "id"), -1)
+    let reply: result[json, string] = if unchanged self.live-action(w, method, args, id)
+                                    else :err "Plugin command context changed"
+    let message = if reply is {
+      :ok data -> std/json/to-string(.{ value = data }),
+      :err reason -> {
+        let kind = value/prop(result, "kind")
+        if kind != "request" and kind != "start" {
+          self.warn("${w.name}: $reason")
+          w.failed = true
+          return
+        }
+        std/json/to-string(.{
+          error = .{ code = "host_error", message = reason },
+          value = .{ ok = false, error = reason }
+        })
+      }
+    }
+    let started = w.started
+    w.pending = 0
+    if not w.request("runtime/step", message) { w.failed = true }
+    w.started = started
+  }
+}

@@ -22,12 +22,22 @@ let METHODS: span[string] = [
   "red/TextPanelDispose"
 ]
 
+type timer = { id: size, start: u64, delay: size }
+type packet = { data: string, document: size, revision: size }
+
 type worker = {
   path: string,
   name: string,
   rpc: bool,
   child: child/process,
   ready: bool,
+  activating: bool,
+  staged: string,
+  staged-warning: bool,
+  clock: u64,
+  next-timer: size,
+  timers: list[timer],
+  inbox: list[packet],
   failed: bool,
   serial: size,
   pending: size,
@@ -48,7 +58,10 @@ type worker = {
   panel-title: string,
   panel-text: string,
   dialog: string,
+  dialog-title: string,
+  confirm: bool,
   input: string,
+  input-at: size,
   views: list[*view]
 }
 
@@ -73,6 +86,10 @@ fn matches(names: list[string], target: string): bool {
 ns for worker {
   fn destroy(*self) {
     self.child.destroy()
+    self.timers.inner-buffer().free-in(heap)
+    for item in self.inbox { owned/free(item.data) }
+    self.inbox.inner-buffer().free-in(heap)
+    owned/free(self.staged)
     owned/free(self.path)
     owned/free(self.name)
     owned/free(self.launch)
@@ -82,6 +99,7 @@ ns for worker {
     owned/free(self.panel-title)
     owned/free(self.panel-text)
     owned/free(self.dialog)
+    owned/free(self.dialog-title)
     owned/free(self.input)
     for view in self.views { view.destroy() }
     self.views.inner-buffer().free-in(heap)
@@ -140,7 +158,14 @@ ns for worker {
       if name.is-empty() or name.len() > 256 return false
       self.events.append-in(heap, owned/copy(name))
     }
-    self.ready = true
+    if not self.rpc {
+      let name = value/prop(response, "id")
+      if not permitted(name) return false
+      owned/set(self.name.&, name)
+      self.activating = true
+    }
+    self.clock = std/time/read-cpu-counter()
+    self.ready = self.rpc
     self.notify("initialized", "{}")
     true
   }
@@ -196,7 +221,9 @@ fn start(name: string, rpc: bool, launch: string): result[*worker, string] {
       declared.append(n)
     }
   } else {
-    if (not bundled) and not path.ends-with(".lua") return :err "Expected a Lua file"
+    if (not bundled) and (not path.ends-with(".lua")) and (not path.ends-with("/red-plugin.toml")) and
+       disk/os/kind(path.to-c()) != 1 return :err "Expected a Lua file or package"
+    if not permitted(id) { id = "lua" }
     args.append-span([std/sys/exe-path(), "--lua-worker", path])
   }
   if not permitted(id) return :err "Invalid plugin name"

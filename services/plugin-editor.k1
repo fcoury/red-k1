@@ -14,7 +14,8 @@ ns for app {
   fn plugin-event(*self, name: string, payload: string) {
     for w in self.workers {
       if w.ready and (not w.failed) and plugins/matches(w.events, name) {
-        w.notify("event/notify", "{\"name\":${value/quote(name)},\"payload\":$payload}")
+        if w.rpc w.notify("event/notify", "{\"name\":${value/quote(name)},\"payload\":$payload}")
+        else self.send-step(w, "{\"event\":${value/quote(name)},\"payload\":$payload}", false)
       }
     }
   }
@@ -22,7 +23,8 @@ ns for app {
   fn run-plugin(*self, cmd: string, arg: string): bool {
     for w in self.workers {
       if w.ready and (not w.failed) and plugins/matches(w.commands, cmd) {
-        let params = self.plugin-input(w, cmd, arg)
+        let params = app/plugin-input(w, cmd, arg)
+        if not w.rpc { self.send-step(w, params, true); return true }
         if w.pending > 0 and w.queued.is-empty() and params.len() < plugins/FRAME_LIMIT {
           owned/set(w.queued.&, params)
           w.queued-id = self.active().data.id
@@ -73,33 +75,40 @@ ns for app {
     p.index = selected
   }
 
-  fn plugin-choice(*self, event: string, action: string) {
-    let p = self.chooser.&
-    let item = if p.current() is :some c c.payload else "null"
-    let params = "{\"event\":${value/quote(event)},\"id\":${value/quote(p.tag)},\"item\":$item,\"action\":${value/quote(action)}}"
-    let owner = p.owner.copied()
-    p.close()
-    self.normal()
+  fn plugin-dialog(*self, event: string, data: string, close: bool) {
+    let picker = self.chooser.&
+    let owner = picker.owner.copied()
+    let tag = picker.tag.copied()
+    let message = "{\"dialog\":${value/quote(event)},\"id\":${value/quote(tag)},\"value\":$data}"
+    if close { picker.close(); self.normal() }
     for w in self.workers {
-      if w.path != owner or w.failed continue
-      if w.rpc w.notify("picker/event", params)
-      else {
-        w.from-id = self.view().buffer-id
-        w.from-revision = self.active().data.revision
-        if not w.request("picker/event", params) self.warn("Plugin busy")
-      }
-      return
-    }
-    self.warn("Plugin was unloaded")
-  }
-
-  fn plugin-effects(*self, w: *worker, effects: json) {
-    for item in value/elements(effects).take(64) {
-      if self.plugin-host(w, value/prop(item, "method"), value/field(item, "params")) is :err reason {
-        self.warn(reason)
+      if w.path == owner and w.ready and not (w.failed or w.rpc) {
+        self.send-step(w, message, true)
         return
       }
     }
+    if close self.warn("Plugin was unloaded")
+  }
+
+  fn plugin-choice(*self, event: string, action: string) {
+    let p = self.chooser.&
+    let item = if p.current() is :some c c.payload else "null"
+    for w in self.workers {
+      if w.path != p.owner or w.failed or not w.ready continue
+      if w.rpc {
+        let params = "{\"event\":${value/quote(event)},\"id\":${value/quote(p.tag)},\"item\":$item,\"action\":${value/quote(action)}}"
+        w.notify("picker/event", params)
+        p.close()
+        self.normal()
+      } else if action.non-empty() {
+        let split = action == "open_vertical" or action == "open_horizontal"
+        self.plugin-dialog("action", "{\"action\":${value/quote(action)},\"item\":$item}", split)
+      } else self.plugin-dialog(event, if (event == "cancelled") "null" else item, true)
+      return
+    }
+    p.close()
+    self.normal()
+    self.warn("Plugin was unloaded")
   }
 
   fn plugin-message(*self, w: *worker, msg: json) {
@@ -109,10 +118,6 @@ ns for app {
       if w.rpc and msg.get("id") is :some id {
         let result = self.plugin-host(w, name, value/field(msg, "params"))
         w.respond(id, result)
-      } else if (not w.rpc) and name == "ui-events" {
-        for effect in value/elements(value/field(msg, "params")).take(64) {
-          if value/prop(effect, "method") == "clear-search" { self.search.hidden = true }
-        }
       }
       return
     }
@@ -121,31 +126,38 @@ ns for app {
     if msg.get("error") is :some error {
       self.warn("${w.name}: ${value/prop(error, "message")}")
       w.pending = 0
+      owned/set(w.staged.&, "")
       if not w.ready { w.failed = true }
       return
     }
     let result = value/field(msg, "result")
-    if not w.ready {
+    if not (w.ready or w.activating) {
       w.pending = 0
       if not w.handshake(result) { w.failed = true; return }
-      for prior in self.workers {
-        if prior.as[ptr] == w.as[ptr] continue
-        if prior.path == w.path { prior.failed = true; prior.child.destroy() }
+      for other in self.workers {
+        if other.path == w.path or other.failed or not other.ready continue
+        for command in w.commands {
+          if plugins/matches(other.commands, command) {
+            self.warn("$command already registered by ${other.name}")
+            w.failed = true
+            return
+          }
+        }
       }
-      self.say("Loaded ${w.name} · ${w.commands.len} commands")
-      if plugins/matches(w.events, "editor:ready") {
-        w.notify("event/notify", "{\"name\":\"editor:ready\",\"payload\":{}}")
+      if w.rpc self.publish-plugin(w)
+      else {
+        self.send-step(w, std/json/to-string(.{
+          activate = true,
+          pane     = .{ phase = "idle", queued = json:array [], backend = "codex" }
+        }), false)
       }
-      if w.launch.non-empty() { let _ = self.run-plugin(w.launch, "") }
       return
     }
     if w.rpc {
       let msg = value/prop(result, "message")
       if msg.non-empty() self.say(msg)
-    } else if self.active().data.id == w.from-id and self.active().data.revision == w.from-revision {
-      self.plugin-effects(w, value/field(result, "effects"))
-    } else self.warn("Ignored stale plugin result")
-    w.pending = 0
+      w.pending = 0
+    } else self.runtime-step(w, result)
   }
 
   fn poll-plugins(*self): bool {
@@ -166,7 +178,8 @@ ns for app {
         changed = true
         if w.failed break
       }
-      if w.ready and (not w.failed) and w.pending == 0 and w.queued.non-empty() {
+      self.dispatch-next(w)
+      if w.rpc and w.ready and (not w.failed) and w.pending == 0 and w.queued.non-empty() {
         if self.active().data.id == w.queued-id and self.active().data.revision == w.queued-revision {
           if not w.request("command/execute", w.queued) self.warn("Cannot enqueue plugin command")
           w.from-id = w.queued-id

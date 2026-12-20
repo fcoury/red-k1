@@ -122,9 +122,11 @@ local function input(frame)
     elseif frame.dialog then
         local previous = dialogs[frame.id]
         if not previous then return end
-        if frame.dialog == "selected" or frame.dialog == "cancelled" then dialogs[frame.id] = nil end
+        if frame.dialog == "selected" or frame.dialog == "submitted" or frame.dialog == "cancelled" then
+            dialogs[frame.id] = nil
+        end
         if previous.waiting then
-            if frame.dialog == "selected" or frame.dialog == "cancelled" then
+            if frame.dialog == "selected" or frame.dialog == "submitted" or frame.dialog == "cancelled" then
                 finish(previous.waiting, frame.value)
             end
         else
@@ -204,7 +206,12 @@ local function advance()
                         if type(v) == "function" then
                             assert(kind=="start", "unexpected callback")
                             task.callback = v
-                        elseif name == "OpenPicker" and i == 7 then
+                        elseif kind == "execute" and (((name == "OpenPicker" or name == "OpenComposer") and i == 7)
+                            or ((name == "OpenInput" or name == "OpenConfirm") and i == 6)) then
+                            assert(type(v) == "table" and next(v), "expected a handler table")
+                            for _, callback in pairs(v) do
+                                assert(type(callback) == "function", "expected a dialog callback")
+                            end
                             task.dialog = v
                         else
                             args[#args + 1] = v == nil and null or v
@@ -228,9 +235,9 @@ local function advance()
     return report
 end
 
-function reset_runtime()
+function reset_runtime(mode)
     local pkg = loader.package()
-    instance = loader.instance(pkg, pkg.entry)
+    instance = mode == "reuse" and loader.active() or loader.instance(pkg, pkg.entry)
     tasks, deferred, latest, dialogs, listeners = {}, {}, {}, {}, {}
     calls, serial, handle, current, done, value = array(), 0, 0, nil, false, null
     return "ok"

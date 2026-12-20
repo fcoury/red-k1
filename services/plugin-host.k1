@@ -35,35 +35,13 @@ fn plugin-patches(t: *doc/text, params: json): result[list[lsp/patch], string] {
 }
 
 ns for app {
-  fn plugin-input(*self, w: *worker, command: string, raw: string): string {
-    let basic = std/json/to-string(.{
+  fn plugin-input(w: *worker, command: string, raw: string): string {
+    if not w.rpc return std/json/to-string(.{ command, args = raw })
+    std/json/to-string(.{
       name     = command,
       raw_args = raw,
       args     = raw.split-by-ascii-space().as-span()
     })
-    if w.rpc return basic
-    let buffers: list[string] = []
-    let current = self.view()
-    for b in self.buffers {
-      let id = b.data.id
-      let cursor = if current.buffer-id == id current.cursor else b.cursor
-      let path: json = if b.file.path.is-empty() :null else :str b.file.path
-      let row = b.data.text.row(cursor)
-      buffers.append(std/json/to-string(.{
-        id,
-        name         = if b.file.path.is-empty() "[No Name]" else disk/basename(b.file.path),
-        path,
-        display_path = display-name(self.root, b.file.path),
-        line         = row,
-        column       = cursor - b.data.text.start(row),
-        active       = id == current.buffer-id,
-        alternate    = id == current.alternate,
-        dirty        = b.data.dirty
-      }))
-    }
-    let b = self.active()
-    let document = if b.data.text.len() <= 1048576 and not w.path.starts-with("builtin:") buffer-snapshot(b, true) else "null"
-    "${basic.drop-right(1)},\"buffers\":[${string/join(buffers, ",")}],\"document\":$document}"
   }
 
   fn plugin-document(*self, w: *worker, method: string, params: json): result[string, string] {

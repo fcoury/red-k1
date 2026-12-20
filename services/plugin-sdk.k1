@@ -20,22 +20,7 @@ fn dialog-key(a: *app, w: *worker, key: string): result[string, string] {
       key
     }
   }
-  if w.dialog.non-empty() {
-    if token == "<Esc>" or token == "<Enter>" {
-      let dialog = if (token == "<Esc>") "cancelled" else "selected"
-      let result: json = if token == "<Esc>" :null else :str w.input
-      let reply = std/json/to-string(.{ dialog, id = w.dialog, value = result })
-      owned/set(w.dialog.&, "")
-      owned/set(w.input.&, "")
-      a.say("")
-      return :ok reply
-    }
-    if token == "<BS>" {
-      owned/set(w.input.&, w.input.take(unicode/previous(w.input, w.input.len())))
-    } else if token.len() == key.len() owned/set(w.input.&, w.input.concat(token))
-    a.say(w.input)
-    return :ok ""
-  }
+  if w.dialog.non-empty() return :ok input-key(w, token, false)
   if not a.mode is :picker return :err "key $key requires an open dialog"
   let picker = a.chooser.&
   if not picker.kind is :plugin { a.picker-key(token); return :ok "" }
@@ -218,8 +203,11 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
     },
     "OpenInput" or "OpenConfirm" or "OpenComposer" -> {
       owned/set(w.dialog.&, "input-$id")
+      owned/set(w.dialog-title.&, text)
+      w.confirm = method == "OpenConfirm"
       owned/set(w.input.&, value/str(second, ""))
-      a.say("$text: ${w.input}")
+      w.input-at = w.input.len()
+      a.say("")
       return :ok :str w.dialog
     },
     "OpenWorkspace" or "CreatePanel" or "CreateTextPanel" or "CreateOverlay" or "CreateWindowBar" -> {
@@ -283,4 +271,44 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
     _ -> { return :err "$method requires a live service. For a request, list it in the fixture's defer array and supply a reply step" }
   }
   :ok :null
+}
+
+fn input-key(w: *worker, token: string, paste: bool): string {
+  let accept = token == "<Enter>" or (w.confirm and (token == "y" or token == "Y"))
+  let cancel = token == "<Esc>" or token == "<C-c>" or (w.confirm and (token == "n" or token == "N"))
+  if (accept or cancel) and not paste {
+    let dialog = if cancel "cancelled" else if w.confirm "selected" else "submitted"
+    let result: json = if cancel :null else if w.confirm :bool true else :str w.input
+    let reply = std/json/to-string(.{ dialog, id = w.dialog, value = result })
+    owned/set(w.dialog.&, "")
+    owned/set(w.dialog-title.&, "")
+    owned/set(w.input.&, "")
+    w.input-at = 0
+    return reply
+  }
+  if w.confirm return ""
+  let start = w.input-at
+  let end = start
+  let replacement = ""
+  if paste or editor/literal(token) {
+    if token.contains('\r') or token.contains('\n') or token.contains-string("\0") return ""
+    if token.len() + w.input.len() > 65536 return ""
+    replacement = token
+  } else if token is {
+    "<BS>" -> { start = unicode/previous(w.input, start) },
+    "<Del>" -> { if end < w.input.len() { end = unicode/next(w.input, end, 0, 1).end } },
+    "<Left>" -> { w.input-at = unicode/previous(w.input, start); return "" },
+    "<Right>" -> {
+      if end < w.input.len() { w.input-at = unicode/next(w.input, end, 0, 1).end }
+      return ""
+    },
+    "<Home>" or "<C-a>" -> { w.input-at = 0; return "" },
+    "<End>" or "<C-e>" -> { w.input-at = w.input.len(); return "" },
+    "<C-u>" -> { start = 0 },
+    _ -> { return "" }
+  }
+  let data = w.input.take(start).concat(replacement).concat(w.input.drop(end))
+  owned/set(w.input.&, data)
+  w.input-at = start + replacement.len()
+  ""
 }
