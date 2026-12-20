@@ -1,0 +1,28 @@
+#!/bin/sh
+# Verify the published release archive before extracting it into the project.
+set -eu
+cd "$(dirname "$0")/.."
+version=v2026.12.02
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64)
+    bundle=k1-macos
+    hash=f4c7931095a536d10dafe41e68b290dfe096a1fedc9b22810174041adf830289 ;;
+  Linux-x86_64)
+    bundle=k1-linux-x86
+    hash=072f1f2660312f3f676b8f6d9c2bb3e5b8409eed4a84bdff5ce7e0642c491752 ;;
+  *) echo "No pinned K1 compiler for this platform." >&2; exit 1 ;;
+esac
+dest=.toolchain/$version
+if [ -x "$dest/k1" ]; then echo "$dest is already present"; exit 0; fi
+mkdir -p .toolchain
+tmp=$(mktemp -d .toolchain/download.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+curl --fail --location --retry 3 "https://github.com/kolemannix/k1/releases/download/$version/$bundle.tar.gz" -o "$tmp/release.tar.gz"
+if command -v shasum >/dev/null; then
+    printf '%s  %s\n' "$hash" "$tmp/release.tar.gz" | shasum -a 256 -c -
+else
+    printf '%s  %s\n' "$hash" "$tmp/release.tar.gz" | sha256sum -c -
+fi
+tar -xzf "$tmp/release.tar.gz" -C "$tmp"
+mv "$tmp/$bundle" "$dest"
+echo "Installed K1 $version at $dest"

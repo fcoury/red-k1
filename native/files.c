@@ -1,0 +1,123 @@
+/* Only system-specific file and directory primitives live here. */
+#define _DEFAULT_SOURCE
+#define _DARWIN_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+struct rk_stamp {
+    uint64_t device, inode;
+    int64_t size, msec, mnsec, csec, cnsec;
+};
+
+static int stamp(struct rk_stamp *out, const struct stat *st) {
+    if (!S_ISREG(st->st_mode)) return -EINVAL;
+#ifdef __APPLE__
+    struct timespec m = st->st_mtimespec, c = st->st_ctimespec;
+#else
+    struct timespec m = st->st_mtim, c = st->st_ctim;
+#endif
+    *out = (struct rk_stamp){st->st_dev, st->st_ino, st->st_size,
+                             m.tv_sec, m.tv_nsec, c.tv_sec, c.tv_nsec};
+    return 0;
+}
+int rk_fstat(int fd, struct rk_stamp *out) {
+    struct stat st;
+    return fstat(fd, &st) ? -errno : stamp(out, &st);
+}
+int rk_lstat(const char *path, struct rk_stamp *out) {
+    struct stat st;
+    return lstat(path, &st) ? -errno : stamp(out, &st);
+}
+int rk_resolve(const char *path, char *dst, size_t cap) {
+    char resolved[PATH_MAX];
+    if (!realpath(path, resolved)) return -errno;
+    size_t n = strlen(resolved);
+    if (n >= cap) return -ENAMETOOLONG;
+    memcpy(dst, resolved, n + 1);
+    return (int)n;
+}
+int rk_kind(const char *path) {
+    struct stat st;
+    if (lstat(path, &st)) return -errno;
+    if (S_ISDIR(st.st_mode)) return 1;
+    if (S_ISREG(st.st_mode)) return 0;
+    return 2;
+}
+
+int rk_open(const char *path, int mode) {
+    int flags = O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+    if (mode == 0) flags |= O_RDONLY;
+    else if (mode == 1) flags |= O_RDWR;
+    else flags |= O_RDWR | O_CREAT | O_EXCL;
+    int fd = open(path, flags, 0666);
+    if (fd < 0) return -errno;
+    struct rk_stamp info;
+    int rc = rk_fstat(fd, &info);
+    if (rc < 0) { close(fd); return rc; }
+    return fd;
+}
+int rk_lock(int fd) {
+    return flock(fd, LOCK_EX | LOCK_NB) == 0 ? 0 : -errno;
+}
+int rk_read_exact(int fd, char *data, size_t len) {
+    size_t pos = 0;
+    while (pos < len) {
+        ssize_t n = pread(fd, data + pos, len - pos, (off_t)pos);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return n ? -errno : -EIO;
+        pos += (size_t)n;
+    }
+    return 0;
+}
+int rk_write_exact(int fd, const char *data, size_t len) {
+    size_t pos = 0;
+    while (pos < len) {
+        ssize_t n = pwrite(fd, data + pos, len - pos, (off_t)pos);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return n ? -errno : -EIO;
+        pos += (size_t)n;
+    }
+    if (ftruncate(fd, (off_t)len) != 0 || fsync(fd) != 0) return -errno;
+    return 0;
+}
+int rk_close(int fd) { return close(fd) ? -errno : 0; }
+
+/* Create an owner-only leaf directory. Refuse symlinks at the leaf. */
+int rk_private_dir(const char *path) {
+    if (mkdir(path, 0700) && errno != EEXIST) return -errno;
+    struct stat st;
+    if (lstat(path, &st)) return -errno;
+    if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 0077))
+        return -EPERM;
+    return 0;
+}
+
+/* Publish a complete checkpoint without truncating the last good copy. */
+int rk_checkpoint(const char *path, const char *data, size_t len) {
+    char temp[PATH_MAX];
+    if (snprintf(temp, sizeof temp, "%s.XXXXXX", path) >= (int)sizeof temp)
+        return -ENAMETOOLONG;
+    int fd = mkstemp(temp);
+    if (fd < 0) return -errno;
+    int rc = rk_write_exact(fd, data, len);
+    int closed = rk_close(fd);
+    if (!rc) rc = closed;
+    if (!rc && rename(temp, path)) rc = -errno;
+    if (rc) unlink(temp);
+    return rc;
+}
+int rk_pid(void) { return getpid(); }
+int rk_alive(int pid) {
+    return pid > 0 && (!kill((pid_t)pid, 0) || errno == EPERM);
+}

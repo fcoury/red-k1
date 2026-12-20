@@ -1,0 +1,143 @@
+// Offsets into a string are UTF-8 bytes. Callers supply complete, valid text.
+ns unicode
+
+ns(lib("rk")) proc {
+  fn(extern("utf8proc_iterate")) decode(data: ptr, length: i64, value: *i32): i64
+  fn(extern("utf8proc_charwidth")) width(value: i32): i32
+  fn(extern("utf8proc_grapheme_break_stateful")) boundary(left: i32, right: i32, state: *i32): bool
+}
+
+type cluster = { end: size, cells: size, printable: bool }
+type scalar = { value: i32, end: size }
+
+fn decode(text: string, at: size): scalar {
+  let b = text.[at].as-u8()
+  if b < 128 return .{ value = b.as[i32], end = at + 1 }
+  let value: i32 = 0
+  let n = proc/decode(text.data-ptr().add-bytes(at), text.len() - at, value.&)
+  if n <= 0 return .{ value = 0xFFFD, end = at + 1 }
+  .{ value, end = at + n }
+}
+
+fn is-control(cp: i32): bool {
+  cp < 32 or (cp >= 127 and cp <= 159)
+}
+
+// Call only at a grapheme boundary. Resetting the break state there is valid.
+// Width belongs to the cluster: a family emoji does not occupy eight cells.
+fn next(text: string, at: size, column: size, tabs: size): cluster {
+  if at >= text.len() return .{ end = text.len(), cells = 0, printable = false }
+  let first = decode(text, at)
+  if first.value == 9 {
+    let t = tabs.max(1)
+    return .{ end = first.end, cells = t - column % t, printable = false }
+  }
+  if first.value == 13 and first.end < text.len() and text.[first.end] == '\n' {
+    return .{ end = first.end + 1, cells = 1, printable = false }
+  }
+  if is-control(first.value) return .{ end = first.end, cells = 1, printable = false }
+  if first.value < 128 and (first.end == text.len() or text.[first.end].as-u8() < 128) {
+    return .{ end = first.end, cells = 1, printable = true }
+  }
+  let width = proc/width(first.value).max(0)
+  let state: i32 = 0
+  let previous = first
+  while previous.end < text.len() {
+    let cp = decode(text, previous.end)
+    if proc/boundary(previous.value, cp.value, state.&) break
+    if cp.value == 0xFE0F or cp.value == 0x20E3 or (cp.value >= 0x1F1E6 and cp.value <= 0x1F1FF) {
+      width = 2
+    }
+    width = width.max(proc/width(cp.value))
+    previous = cp
+  }
+  .{ end = previous.end, cells = width.max(1).as-size(), printable = width > 0 }
+}
+
+fn previous(text: string, at: size): size {
+  let at = at.min(text.len())
+  if at == 0 return 0
+  if text.[at - 1].as-u8() < 128 and (at == 1 or text.[at - 2].as-u8() < 128) {
+    if at > 1 and text.[at - 2] == '\r' and text.[at - 1] == '\n' return at - 2
+    return at - 1
+  }
+  let i: size = 0
+  while i < at {
+    let stop = next(text, i, 0, 1).end
+    if stop >= at return i
+    i = stop
+  }
+  i
+}
+
+fn floor(text: string, at: size): size {
+  if at == 0 or at >= text.len() return at.min(text.len())
+  if text.[at].as-u8() < 128 and text.[at - 1].as-u8() < 128 return at
+  let i: size = 0
+  while i < at {
+    let stop = next(text, i, 0, 1).end
+    if stop > at return i
+    i = stop
+  }
+  i
+}
+
+fn column(text: string, at: size, tabs: size): size {
+  let col: size = 0
+  let i: size = 0
+  while i < at.min(text.len()) {
+    let g = next(text, i, col, tabs)
+    col = col + g.cells
+    i = g.end
+  }
+  col
+}
+
+fn at-column(text: string, wanted: size, tabs: size): size {
+  let col: size = 0
+  let i: size = 0
+  while i < text.len() {
+    let g = next(text, i, col, tabs)
+    if col + g.cells > wanted break
+    col = col + g.cells
+    i = g.end
+  }
+  i
+}
+
+fn units(cp: i32): size { if cp > 0xFFFF 2 else 1 }
+
+fn utf16-length(text: string): size {
+  let n: size = 0
+  for cp in std/utf8/code-points(text) { n = n + units(cp.i()) }
+  n
+}
+
+// A split surrogate, out-of-range index, or malformed text is never clamped.
+fn from-utf16(text: string, wanted: size): ?size {
+  let i: size = 0
+  let n: size = 0
+  while n < wanted and i < text.len() {
+    let cp = decode(text, i)
+    n = n + units(cp.value)
+    i = cp.end
+  }
+  if n == wanted :some i else :none
+}
+
+fn(test-runtime) mixed-units() {
+  let text = "é👋"
+  assert-equals(text.len(), 7)
+  assert-equals(std/utf8/count-code-points(text), 3)
+  assert-equals(utf16-length(text), 4)
+  assert(from-utf16(text, 3) is :none)
+  assert-equals(from-utf16(text, 2).!, 3)
+  assert-equals(next(text, 0, 0, 8).end, 3)
+  assert-equals(previous(text, 7), 3)
+  let family = "👨‍👩‍👧‍👦"
+  assert-equals(next(family, 0, 0, 8).end, family.len())
+  assert-equals(column(family, family.len(), 8), 2)
+  assert-equals(column("界\tX", 4, 8), 8)
+  assert-equals(at-column("界\tX", 6, 8), 3)
+  assert-equals(column("🇧🇷", 8, 8), 2)
+}

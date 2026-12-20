@@ -1,0 +1,209 @@
+ns doc
+
+type origin = either(u8) { user, disk, restore, lsp, plugin, agent, formatter }
+type change = { at: size, scalar: size, old: string, replacement: string }
+type delta = { at: size, removed: size, inserted: size }
+type transaction = {
+  origin, before: size, after: size, changes: list[change],
+  parent: size, last-child: size, selected: size, prev: size, next: size
+}
+
+type document = {
+  id: size, text, saved: string, revision: size, dirty: bool,
+  nodes: list[transaction], current: size, recording: bool, pending: transaction,
+  history-bytes: size
+}
+
+let MAX_HISTORY_BYTES: size = 64 * 1024 * 1024
+let MAX_NODES: size = 10000
+
+fn map-anchor(pos: size, d: delta): size {
+  if pos < d.at pos
+  else if pos >= d.at + d.removed pos + d.inserted - d.removed
+  else d.at
+}
+
+fn destroy-step(t: transaction) {
+  for edit in t.changes {
+    owned/free(edit.old)
+    owned/free(edit.replacement)
+  }
+  t.changes.inner-buffer().free-in(heap)
+}
+
+ns for document {
+  fn new(id: size, contents: string): document {
+    let d: document = .0 | .{ id, text = text/new(contents), saved = owned/copy(contents) }
+    d.nodes.append-in(heap, transaction.0)
+    d
+  }
+
+  fn destroy(*self) {
+    self.text.destroy()
+    owned/free(self.saved)
+    for node in self.nodes { destroy-step(node) }
+    destroy-step(self.pending)
+    self.nodes.inner-buffer().free-in(heap)
+    self.* = .0
+  }
+
+  fn mark-saved(*self, snapshot: string) {
+    owned/set(self.saved.&, snapshot)
+    self.dirty = not self.text.matches(self.saved)
+  }
+
+  fn begin(*self, cursor: size, source: origin) {
+    if self.recording return
+    self.recording = true
+    self.pending = .0 | .{ before = cursor, origin = source }
+  }
+
+  // All edits go through this checked boundary, including service results.
+  // Each record owns its bytes and both kinds of absolute offset. Byte ranges
+  // can also represent the interior of a temporarily joined CRLF.
+  fn replace(*self, revision: size, from: size, to: size, replacement: string): ?delta {
+    if (not self.recording) or self.revision != revision or from > to return :none
+    if (not self.text.is-boundary(from)) or not self.text.is-boundary(to) return :none
+    if not std/utf8/is-valid(replacement.span-bytes()) return :none
+    let old = self.text.slice(from, to)
+    if old == replacement return :none
+    let edit: change = .{
+      at = from, scalar = self.text.scalar-offset(from),
+      old = owned/copy(old), replacement = owned/copy(replacement)
+    }
+    self.text.replace-raw(from, to, edit.replacement, edit.scalar, std/utf8/count-code-points(edit.old))
+    self.revision = self.revision + 1
+    self.dirty = not self.text.matches(self.saved)
+    self.record(edit)
+    :some .{ at = from, removed = to - from, inserted = replacement.len() }
+  }
+
+  fn replace-range(*self, revision: size, range: text-range, replacement: string): ?delta {
+    let from = self.text.byte-offset(range.start).try
+    let to = self.text.byte-offset(range.end).try
+    self.replace(revision, from, to, replacement)
+  }
+
+  // Bound copying during long insert sessions by merging only short runs.
+  fn record(*self, edit: change) {
+    let changes = self.pending.changes.&
+    if changes.len > 0 and edit.old.is-empty() {
+      let prev = changes.[changes.len - 1].&
+      let n = prev.replacement.len()
+      if prev.old.is-empty() and prev.at + n == edit.at and n + edit.replacement.len() <= 256 {
+        owned/set(prev.replacement.&, prev.replacement.concat(edit.replacement))
+        owned/free(edit.replacement)
+        return
+      }
+    }
+    changes.append-in(heap, edit)
+  }
+
+  fn commit(*self, cursor: size): bool {
+    if not self.recording return false
+    self.recording = false
+    if self.pending.changes.len == 0 return false
+    let cost: size = 0
+    for change in self.pending.changes {
+      cost = cost + change.old.len() + change.replacement.len() + types/size[change]
+    }
+    if self.nodes.len >= MAX_NODES or self.history-bytes + cost > MAX_HISTORY_BYTES {
+      // Begin a fresh tree, retaining at least the complete newest operation.
+      for node in self.nodes { destroy-step(node) }
+      self.nodes.clear()
+      self.nodes.append-in(heap, transaction.0)
+      self.current = 0
+      self.history-bytes = 0
+    }
+    self.history-bytes = self.history-bytes + cost
+    let index = self.nodes.len
+    let prev = self.nodes.[self.current].last-child
+    self.pending.parent = self.current
+    self.pending.prev = prev
+    self.pending.after = cursor
+    if prev != 0 { self.nodes.[prev].next = index }
+    self.nodes.[self.current].selected = index
+    self.nodes.[self.current].last-child = index
+    self.nodes.append-in(heap, self.pending)
+    self.current = index
+    self.pending = .0
+    true
+  }
+
+  fn branch(*self, next: bool): bool {
+    let child = self.nodes.[self.current].selected
+    if child == 0 return false
+    let sibling = if next self.nodes.[child].next else self.nodes.[child].prev
+    if sibling == 0 return false
+    self.nodes.[self.current].selected = sibling
+    true
+  }
+
+  fn replay(*self, redo: bool): ?{ cursor: size, deltas: span[delta] } {
+    if self.recording return :none
+    let id = if redo self.nodes.[self.current].selected else self.current
+    if id == 0 return :none
+    let t = self.nodes.[id]
+    let results: list[delta] = []
+    for n in 0.until(t.changes.len) {
+      let edit = t.changes.[if redo n else t.changes.len - n - 1]
+      let remove = if redo edit.old else edit.replacement
+      let restore = if redo edit.replacement else edit.old
+      self.text.replace-raw(edit.at, edit.at + remove.len(), restore, edit.scalar, std/utf8/count-code-points(remove))
+      results.append(.{ at = edit.at, removed = remove.len(), inserted = restore.len() })
+      self.revision = self.revision + 1
+    }
+    self.current = if redo id else t.parent
+    self.nodes.[t.parent].selected = id
+    self.dirty = not self.text.matches(self.saved)
+    :some .{ cursor = if redo t.after else t.before, deltas = results.as-span() }
+  }
+}
+
+fn(test-runtime) empty-existing-file() {
+  let d = document/new(1, "")
+  defer d.destroy()
+  d.begin(0, :user)
+  let _ = d.replace(0, 0, 0, "a👋").!
+  let _ = d.replace(1, 5, 5, "\né").!
+  assert(d.commit(6))
+  assert(d.dirty)
+  assert-equals(d.replay(false).!.cursor, 0)
+  assert(not d.dirty)
+  assert(d.text.matches(""))
+  assert-equals(d.replay(true).!.cursor, 6)
+  assert(d.text.matches("a👋\né"))
+}
+
+fn(test-runtime) sibling-branches-and-stale-changes() {
+  let d = document/new(2, "abc")
+  defer d.destroy()
+  assert(d.replace(0, 0, 1, "") is :none)
+  d.begin(0, :user)
+  assert(d.replace(5, 0, 1, "") is :none)
+  let _ = d.replace(0, 0, 1, "").!
+  assert(d.commit(0))
+  let _ = d.replay(false).!
+  d.begin(0, :user)
+  let _ = d.replace(d.revision, 0, 0, "z").!
+  assert(d.commit(0))
+  let _ = d.replay(false).!
+  assert(d.branch(false))
+  let _ = d.replay(true).!
+  assert(d.text.matches("bc"))
+  let _ = d.replay(false).!
+  assert(d.branch(true))
+  let _ = d.replay(true).!
+  assert(d.text.matches("zabc"))
+}
+
+fn(test-runtime) dirty-compares-content() {
+  let d = document/new(0, "abc")
+  defer d.destroy()
+  d.begin(0, :user)
+  let _ = d.replace(0, 0, 1, "z").!
+  assert(d.dirty)
+  let _ = d.replace(1, 0, 1, "a").!
+  assert(not d.dirty)
+  assert(d.commit(0))
+}

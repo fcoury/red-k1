@@ -1,0 +1,143 @@
+ns disk
+
+let LIMIT: size = 64 * 1024 * 1024
+type stamp = { device: u64, inode: u64, bytes: size, mt: i64, mn: i64, ct: i64, cn: i64 }
+#static types/assert-layout[stamp](56, 8, [0, 8, 16, 24, 32, 40, 48])
+
+ns(lib("rk")) os {
+  fn(extern("rk_fstat")) stat-fd(fd: i32, out: *stamp): i32
+  fn(extern("rk_lstat")) stat(path: *u8, out: *stamp): i32
+  fn(extern("rk_resolve")) resolve(path: *u8, out: ptr, capacity: size): i32
+  fn(extern("rk_kind")) kind(path: *u8): i32
+  fn(extern("rk_open")) open(path: *u8, mode: i32): i32
+  fn(extern("rk_lock")) lock(fd: i32): i32
+  fn(extern("rk_read_exact")) read(fd: i32, bytes: ptr, len: size): i32
+  fn(extern("rk_write_exact")) write(fd: i32, bytes: ptr, len: size): i32
+  fn(extern("rk_close")) close(fd: i32): i32
+  fn(extern("rk_private_dir")) private-dir(path: *u8): i32
+  fn(extern("rk_checkpoint")) checkpoint(path: *u8, data: ptr, len: size): i32
+  fn(extern("rk_pid")) pid(): i32
+  fn(extern("rk_alive")) alive(pid: i32): i32
+}
+
+type backing = { path: string, present: bool, info: stamp }
+type image = { info: stamp, content: string }
+let CONFLICT: string = "File changed on disk. Use :w another-path or :w! to overwrite"
+
+fn same(a: stamp, b: stamp): bool { a.device == b.device and a.inode == b.inode }
+
+fn unchanged(a: stamp, b: stamp): bool {
+  same(a, b) and a.bytes == b.bytes and a.mt == b.mt and a.mn == b.mn and a.ct == b.ct and a.cn == b.cn
+}
+
+fn message(rc: i32): string { std/sys/error-string(rc.negated()) }
+
+fn basename(path: string): string {
+  let i = path.len()
+  while i > 0 and path.[i - 1] != '/' { i = i - 1 }
+  path.drop(i)
+}
+
+fn resolve(path: string): result[string, i32] {
+  let b = buffer/allocate[u8](4096)
+  let n = os/resolve(path.to-c(), b.data, b.len)
+  if n < 0 :err n else :ok string/wrap-raw(b.data, n.as-size())
+}
+
+fn canonical(path: string): result[string, string] {
+  if path.is-empty() or path.contains-string("\0") return :err "No valid file name"
+  let expanded = if path.starts-with("~/") "${std/sys/env("HOME") ? "."}/${path.drop(2)}" else path
+  if resolve(expanded) is {
+    :ok name -> :ok name,
+    :err code -> {
+      if code != -2 return :err message(code)
+      let leaf = basename(expanded)
+      if leaf.is-empty() or leaf == "." or leaf == ".." return :err "Expected a file name"
+      require resolve(std/files/dir-of(expanded)) is :ok parent else { return :err "Directory does not exist" }
+      :ok(if (parent == "/") "/$leaf" else "$parent/$leaf")
+    }
+  }
+}
+
+fn read-handle(fd: i32, limit: size): result[image, string] {
+  let info = stamp.0
+  let rc = os/stat-fd(fd, info.&)
+  if rc < 0 return :err message(rc)
+  if info.bytes < 0 or info.bytes > limit return :err "File exceeds size limit"
+  let buf = buffer/allocate[u8](info.bytes)
+  rc = os/read(fd, buf.data, info.bytes)
+  if rc < 0 return :err message(rc)
+  let after = stamp.0
+  if os/stat-fd(fd, after.&) < 0 or not unchanged(info, after) return :err "File changed while reading"
+  :ok .{ info, content = string/wrap-byte-buffer(buf) }
+}
+
+fn read(path: string, limit: size): result[image, string] {
+  let fd = os/open(path.to-c(), 0)
+  if fd < 0 return :err message(fd)
+  defer { let _ = os/close(fd) }
+  read-handle(fd, limit)
+}
+
+// Only newly created files may be removed after a failed first write.
+// Refuse removal if another process replaced the path in the meantime.
+fn remove-created(fd: i32, path: string) {
+  let a = stamp.0
+  let b = stamp.0
+  if os/stat-fd(fd, a.&) == 0 and os/stat(path.to-c(), b.&) == 0 and same(a, b) {
+    let _ = std/files/remove(path)
+  }
+}
+
+// A private checkpoint must already exist when an in-place write begins.
+fn write(target: string, prior: backing, baseline: string, contents: string, force: bool): result[stamp, string] {
+  let known = prior.present and prior.path == target
+  let creating = not known
+  let fd = os/open(target.to-c(), if known 1 else 2)
+  if force and ((known and fd == -2) or (creating and fd == -17)) {
+    creating = known
+    fd = os/open(target.to-c(), if creating 2 else 1)
+  }
+  if fd == -17 return :err "File already exists. Choose another path or use :w!"
+  if fd == -2 and known return :err CONFLICT
+  if fd < 0 return :err message(fd)
+  let closed = false
+  defer { if not closed { let _ = os/close(fd) } }
+  if os/lock(fd) < 0 return :err "File is locked by another writer"
+  let original = read-handle(fd, LIMIT).try
+  if (not force) and known and ((not same(prior.info, original.info)) or original.content != baseline) {
+    return :err CONFLICT
+  }
+  let current = stamp.0
+  if os/stat(target.to-c(), current.&) < 0 or not unchanged(current, original.info) return :err CONFLICT
+  let rc = os/write(fd, contents.data-ptr(), contents.len())
+  if rc < 0 {
+    if creating remove-created(fd, target)
+    else if os/write(fd, original.content.data-ptr(), original.content.len()) < 0 {
+      return :err "Write and rollback failed. Local edits remain in recovery"
+    }
+    return :err message(rc)
+  }
+  let final = stamp.0
+  if os/stat-fd(fd, final.&) < 0 or os/stat(target.to-c(), current.&) < 0 or not unchanged(final, current) {
+    return :err CONFLICT
+  }
+  let status = os/close(fd)
+  closed = true
+  if status < 0 return :err message(status)
+  :ok final
+}
+
+fn(test-runtime) same-size-conflict() {
+  let dir = std/sys/env("TMPDIR") ? "/tmp"
+  let path = "${dir}/red-k1-${os/pid()}-${std/sys/random(1000000)}"
+  let s = write(path, .0, "", "first\n", false).!
+  defer { let _ = std/files/remove(path) }
+  let prior: backing = .{ path, info = s, present = true }
+  let _ = write(path, prior, "first\n", "other\n", false).!
+  assert(write(path, prior, "first\n", "local\n", false) is :err _)
+  assert-equals(read(path, LIMIT).!.content, "other\n")
+  assert(write(path, .0, "", "local\n", false) is :err _)
+  let _ = write(path, prior, "first\n", "new", true).!
+  assert-equals(read(path, LIMIT).!.content, "new")
+}

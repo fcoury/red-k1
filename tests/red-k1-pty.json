@@ -1,0 +1,207 @@
+{
+  "format": "red-k1-pty-v1",
+  "reference": {
+    "binary": "red 0.16.3",
+    "sha256": "bc36be3843ed0fb4f8c256f4c5022d1eb06742c2d8a990832e510903e4a42ed8",
+    "host": "macOS arm64",
+    "terminal": "xterm-256color",
+    "columns": 80,
+    "rows": 24
+  },
+  "setup": {
+    "file": "fixture.txt",
+    "encoding": "UTF-8",
+    "isolated_working_directory_per_case": true,
+    "disabled": [
+      "plugins",
+      "AI",
+      "updates",
+      "release notes",
+      "clipboard",
+      "LSP",
+      "completion",
+      "format on save",
+      "format on paste",
+      "trim trailing whitespace"
+    ]
+  },
+  "instructions": [
+    "Write initial bytes verbatim to an existing file, even for empty input. Open that file in Normal mode at its start.",
+    "After startup, send each string as one UTF-8 byte chunk. Wait for it to be processed before sending the next one. Give a bare Escape time to resolve. Do not type JSON escapes literally.",
+    "For replace_disk, overwrite fixture.txt from outside the editor. The editor must remain open until the last step.",
+    "After exit 0, compare fixture.txt and optional copy.txt to expected and expected_copy byte for byte. Check terminal attributes match their pre-launch values."
+  ],
+  "cases": [
+    {
+      "id": "insert",
+      "purpose": "Insert before the first character and save.",
+      "initial": "hello\n",
+      "steps": [
+        "iK1 ",
+        "\u001b",
+        ":wq\r"
+      ],
+      "expected": "K1 hello\n"
+    },
+    {
+      "id": "empty-file",
+      "purpose": "Insert a newline and UTF-8 into an existing zero-byte file.",
+      "initial": "",
+      "steps": [
+        "ia👋\ré",
+        "\u001b",
+        ":wq\r"
+      ],
+      "expected": "a👋\né"
+    },
+    {
+      "id": "undo",
+      "purpose": "One undo covers the whole insert session. No final newline appeared.",
+      "initial": "abc",
+      "steps": [
+        "iA👋\ré",
+        "\u001b",
+        "u",
+        ":wq\r"
+      ],
+      "expected": "abc"
+    },
+    {
+      "id": "redo",
+      "purpose": "Ctrl-R restores the whole insert session after undo.",
+      "initial": "abc",
+      "steps": [
+        "iA👋\ré",
+        "\u001b",
+        "u",
+        "\u0012",
+        ":wq\r"
+      ],
+      "expected": "A👋\néabc"
+    },
+    {
+      "id": "zwj",
+      "purpose": "A visual deletion consumes a complete joined emoji.",
+      "initial": "👨‍👩‍👧‍👦 family",
+      "steps": [
+        "vd",
+        ":wq\r"
+      ],
+      "expected": " family"
+    },
+    {
+      "id": "combining",
+      "purpose": "Visual-block deletion consumes a whole decomposed grapheme on both lines.",
+      "initial": "éx\néy",
+      "steps": [
+        "\u0016jd",
+        ":wq\r"
+      ],
+      "expected": "x\ny"
+    },
+    {
+      "id": "paste",
+      "purpose": "Bracketed paste preserves the existing CRLF ending.",
+      "initial": "tail\r\n",
+      "steps": [
+        "i",
+        "\u001b[200~界é\u001b[201~",
+        "\u001b",
+        ":wq\r"
+      ],
+      "expected": "界étail\r\n"
+    },
+    {
+      "id": "dot",
+      "purpose": "Repeat a change on the next word.",
+      "initial": "one two",
+      "steps": [
+        "cwX",
+        "\u001b",
+        "w.",
+        ":wq\r"
+      ],
+      "expected": "X X"
+    },
+    {
+      "id": "dot-undo",
+      "purpose": "A single undo rolls back only the repeated change.",
+      "initial": "one two",
+      "steps": [
+        "cwX",
+        "\u001b",
+        "w.",
+        "u",
+        ":wq\r"
+      ],
+      "expected": "X two"
+    },
+    {
+      "id": "counted-dot",
+      "purpose": "A count overrides the original word count.",
+      "initial": "one two three four five",
+      "steps": [
+        "cwX",
+        "\u001b",
+        "w2.",
+        ":wq\r"
+      ],
+      "expected": "X X four five"
+    },
+    {
+      "id": "macro",
+      "purpose": "Record and replay register a.",
+      "initial": "ab\n",
+      "steps": [
+        "qaiZ",
+        "\u001b",
+        "q@a",
+        ":wq\r"
+      ],
+      "expected": "ZZab\n"
+    },
+    {
+      "id": "split",
+      "purpose": "Undo the same document from the other split.",
+      "initial": "red\n",
+      "steps": [
+        "\u0017v",
+        "iK1 ",
+        "\u001b",
+        "\u0017w",
+        "u",
+        ":wqa\r"
+      ],
+      "expected": "red\n"
+    },
+    {
+      "id": "dirty-quit",
+      "purpose": "A plain quit with unsaved edits must keep the editor running.",
+      "initial": "original\n",
+      "steps": [
+        "iunsaved ",
+        "\u001b",
+        ":q\r",
+        ":wq\r"
+      ],
+      "expected": "unsaved original\n"
+    },
+    {
+      "id": "external-write",
+      "purpose": "A same-size external change survives save. Save As recovers the local edit.",
+      "initial": "first\n",
+      "steps": [
+        "cwlocal",
+        "\u001b",
+        {
+          "replace_disk": "other\n"
+        },
+        ":w\r",
+        ":w copy.txt\r",
+        ":q!\r"
+      ],
+      "expected": "other\n",
+      "expected_copy": "local\n"
+    }
+  ]
+}
