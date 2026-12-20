@@ -191,3 +191,38 @@
     assert-equals(b.special.[0].!, 0)
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) line-operations-retain-the-reference-ranges() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "  aa\r\nbb\r\n", :none)
+    keys(a, ["c", "c", "z", "<Esc>"])
+    let tx = b.data.nodes.[1]
+    assert-equals(tx.changes.[0].old, "  aa")
+    assert-equals(tx.changes.[0].replacement, "  ")
+    assert-equals(a.vim.registers.[0].value, "  aa\n")
+    assert(b.data.text.matches("  z\r\nbb\r\n"))
+    keys(a, ["j", "d", "d"])
+    assert-equals(a.vim.registers.[0].value, "bb\r\n")
+    assert(b.data.text.matches("  z"))
+    keys(a, ["u", "u"])
+    assert(b.data.text.matches("  aa\r\nbb\r\n"))
+  }
+
+  fn(test-runtime) join-and-replacement-use-mark-affinity() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "aa\r\n  bb\ncc", :none)
+    keys(a, ["3", "J"])
+    let changes = b.data.nodes.[1].changes
+    assert-equals(changes.len, 1)
+    assert-equals(changes.[0].old, "aa\r\n  bb\ncc")
+    assert-equals(changes.[0].replacement, "aa bb cc")
+    assert-equals(b.special.[0].!, 0)
+    assert-equals(a.view().cursor, 5)
+    keys(a, ["0", "v", "l", "~"])
+    assert-equals(b.special.[1].!, 0)
+    assert-equals(b.special.[2].!, 2)
+  }
+}

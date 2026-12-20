@@ -59,8 +59,11 @@ ns for app {
       self.normal()
       return
     }
+    // Line changes keep the existing terminator outside the replaced range.
+    if r.lines and op == "c" { end = t.end(last) }
     let old = t.slice(start, end)
-    self.remember(old, r.lines, false, op == "y")
+    let payload = if r.lines and not old.ends-with("\n") old.concat("\n") else old
+    self.remember(payload, r.lines, false, op == "y")
     if op == "y" {
       self.normal()
       self.moved(start)
@@ -71,15 +74,13 @@ ns for app {
     if r.lines and op == "c" {
       let indent = if self.indent-options().autoindent t.slice(start, first-text(t, first)) else ""
       let size = indent.len()
-      let rest = if t.after(last) != t.end(last) t.newline(last) else ""
-      let _ = self.edit(start, end, indent.concat(rest))
+      let _ = self.edit(start, end, indent)
       self.start-insert(start + size)
       return
     }
-    // Deleting the final unterminated line also removes its preceding break.
-    let from = if r.lines and op == "d" and first > 0 and end == t.len() and
-               (t.after(last) == t.end(last) or t.start(last) == t.end(last))
-               t.end(first - 1) else start
+    // At EOF the linewise delete includes the previous line break. The
+    // register contains just the selected rows, without that separator.
+    let from = if r.lines and op == "d" and first > 0 and end == t.len() t.end(first - 1) else start
     let _ = self.edit(from, end, "")
     if op == "c" {
       self.start-insert(from)

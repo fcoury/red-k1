@@ -100,17 +100,26 @@ ns for app {
     let lo = if self.visual() row.min(t.row(w.anchor)) else row
     let hi = if self.visual() row.max(t.row(w.anchor)) else (lo + count.max(2) - 1).min(t.rows() - 1)
     if hi <= lo return
-    self.begin-labeled(:user, if raw "join lines" else "vim edit")
-    let at = t.end(lo)
-    for lo.until(hi) {
-      at = t.end(lo)
-      let next = if raw t.start(lo + 1) else first-text(t, lo + 1)
-      let space = (not raw) and at > t.start(lo) and t.byte-at(at - 1) > 32 and
-                  next < t.end(lo + 1) and t.byte-at(next) != 41
-      if not self.edit(at, next, if space " " else "") break
+    // A join is one replacement over all affected lines. A sequence of
+    // separator deletions gives marks and selective undo different ranges.
+    let start = t.start(lo)
+    let end = t.end(hi)
+    let result = string-builder/with-capacity(end - start)
+    result.write(t.line(lo))
+    let at = start
+    for row in (lo + 1).until(hi + 1) {
+      let text = result.peek()
+      at = start + text.len()
+      let next = if raw t.start(row) else first-text(t, row)
+      if (not raw) and text.non-empty() and (not text.ends-with(" ")) and
+         (not text.ends-with("\t")) and next < t.end(row) and t.byte-at(next) != 41 {
+        result.write(" ")
+      }
+      result.write(t.slice(next, t.end(row)))
     }
+    self.begin-labeled(:user, if raw "join lines" else "vim edit")
+    if self.edit(start, end, result.build()) self.moved(at)
     self.normal()
-    self.moved(at)
     let _ = self.commit()
   }
 
