@@ -1,0 +1,129 @@
+// A UTF-8 PCRE2 matcher. Check both the starting byte and the returned
+// range before lending offsets to the document. Disable byte-splitting \C.
+ns pattern
+
+ns(lib("patterns")) re {
+  fn(extern("pcre2_compile_8")) compile(text: ptr, n: size, flags: u32, error: *i32, pos: *size, ctx: ptr): ptr
+  fn(extern("pcre2_match_data_create_from_pattern_8")) matches(code: ptr, ctx: ptr): ptr
+  fn(extern("pcre2_match_context_create_8")) make-context(alloc: ptr): ptr
+  fn(extern("pcre2_set_match_limit_8")) limit(ctx: ptr, count: u32): i32
+  fn(extern("pcre2_set_depth_limit_8")) depth(ctx: ptr, count: u32): i32
+  fn(extern("pcre2_match_8")) match(code: ptr, subject: ptr, n: size, at: size, flags: u32, data: ptr, ctx: ptr): i32
+  fn(extern("pcre2_get_ovector_pointer_8")) offsets(data: ptr): ptr
+  fn(extern("pcre2_substring_number_from_name_8")) number(code: ptr, name: *u8): i32
+  fn(extern("pcre2_get_error_message_8")) message(code: i32, data: ptr, cap: size): i32
+  fn(extern("pcre2_match_context_free_8")) free-context(ctx: ptr)
+  fn(extern("pcre2_match_data_free_8")) free-matches(matches: ptr)
+  fn(extern("pcre2_code_free_8")) free(code: ptr)
+}
+
+type matcher = { code: ptr, data: ptr, ctx: ptr, captures: size, error: i32 }
+type hit = { from: size, to: size }
+
+fn message(code: i32): string {
+  let buf = buffer/allocate[u8](256)
+  let n = re/message(code, buf.data, buf.len)
+  if n < 0 "Invalid regular expression" else string/wrap-raw(buf.data, n.as-size())
+}
+
+fn compile(text: string, insensitive: bool): result[matcher, string] {
+  if text.is-empty() or text.len() > 4096 return :err "Expected a search pattern"
+  let flags: u32 = 0x001A0400 | (if insensitive 8 else 0)
+  let error: i32 = 0
+  let pos: size = 0
+  let p = re/compile(text.data-ptr(), text.len(), flags, error.&, pos.&, ptr/null)
+  if p == ptr/null return :err "Regex at byte $pos: ${message(error)}"
+  let data = re/matches(p, ptr/null)
+  let ctx = re/make-context(ptr/null)
+  if data == ptr/null or ctx == ptr/null {
+    re/free-context(ctx)
+    re/free-matches(data)
+    re/free(p)
+    return :err "Cannot allocate match data"
+  }
+  let _ = re/limit(ctx, 100000)
+  let _ = re/depth(ctx, 512)
+  :ok .{ code = p, data, ctx, captures = 0, error = 0 }
+}
+
+fn boundary(text: string, at: size): bool {
+  at >= 0 and at <= text.len() and (at == text.len() or text.[at].as-u8() & 192 != 128)
+}
+
+fn advance(text: string, h: hit): size {
+  if h.to > h.from return h.to
+  if h.to == text.len() return text.len() + 1
+  unicode/decode(text, h.to).end
+}
+
+ns for matcher {
+  fn destroy(*self) {
+    if self.code != ptr/null {
+      re/free-context(self.ctx)
+      re/free-matches(self.data)
+      re/free(self.code)
+    }
+    self.* = .0
+  }
+
+  fn group(*self, text: string, index: size): ?hit {
+    if index < 0 or index >= self.captures return :none
+    let ptr = re/offsets(self.data)
+    let from = ptr.ref-at[size](index * 2).*
+    let to = ptr.ref-at[size](index * 2 + 1).*
+    if from > to or (not boundary(text, from)) or not boundary(text, to) return :none
+    :some .{ from, to }
+  }
+
+  // Every caller uses text validated on load or insertion. PCRE2 would
+  // otherwise revalidate the entire suffix for every match.
+  fn find(*self, text: string, at: size): ?hit {
+    if self.code == ptr/null or not boundary(text, at) return :none
+    let data = if text.is-empty() " ".data-ptr() else text.data-ptr()
+    let count = re/match(self.code, data, text.len(), at, 0x40000000, self.data, self.ctx)
+    self.error = if count < -1 count else 0
+    self.captures = count.as-size().max(0)
+    let h = self.group(text, 0).try
+    if h.from < at return :none
+    :some h
+  }
+
+  fn expand(*self, text: string, template: string, newline: string): string {
+    let out = string-builder/new()
+    let i: size = 0
+    while i < template.len() {
+      let c = template.[i]
+      i = i + 1
+      if c == '\\' and i < template.len() {
+        let next = template.[i]
+        if next == 'r' { out.write(newline); i = i + 1; continue }
+        if next == '\\' { out.write-char(next); i = i + 1; continue }
+      }
+      if c.as-u8() != 36 or i == template.len() { out.write-char(c); continue }
+      if template.[i] == c { out.write-char(c); i = i + 1; continue }
+      let braces = template.[i] == '{'
+      let start = if braces i + 1 else i
+      let end = start
+      while end < template.len() and (if braces template.[end] != '}' else highlight/word(template.[end], false)) {
+        end = end + 1
+      }
+      if end == start or (braces and end == template.len()) { out.write-char(c); continue }
+      let name = template.slice(start, end)
+      let n = terminal/number(name, -1)
+      if n == -1 { n = re/number(self.code, name.to-c()).as-size() }
+      if self.group(text, n) is :some g out.write(text.slice(g.from, g.to))
+      i = if braces end + 1 else end
+    }
+    out.build()
+  }
+}
+
+fn(test-runtime) capture-expansion-and-unicode() {
+  let m = compile("(?P<word>\\w+)", false).!
+  defer m.destroy()
+  let text = "👋 café"
+  assert-equals(m.find(text, 0).!.from, 5)
+  assert-equals(m.expand(text, "\$word \\r \$1 \\\\ \\n", "\r\n"), "café \r\n café \\ \\n")
+  assert(m.find(text, 2) is :none)
+  assert(compile("\\C", false) is :err _)
+}

@@ -2,9 +2,9 @@
 // text are buffer-local. A view owns its cursor even when two views share text.
 ns editor
 
-type mode = either(u8) { normal, insert, visual, lines, block, command, search, picker, help }
+type mode = either(u8) { normal, insert, visual, lines, block, command, search, picker, help, confirm }
 type item = {
-  syntax: syntax/state, data: doc/document, file: disk/backing, record: recovery/record,
+  marks: array[?size, 26], syntax: syntax/state, data: doc/document, file: disk/backing, record: recovery/record,
   restored: string, conflict: bool, missing: bool, readonly: bool, cursor: size
 }
 type rect = { x: size, y: size, width: size, height: size }
@@ -17,14 +17,14 @@ type pane = {
 }
 type settings = {
   tabstop: size, shiftwidth: size, expandtab: bool, autoindent: bool,
-  scrolloff: size, number: bool, relative: bool, wrap: bool, light: bool
+  ignorecase: bool, smartcase: bool, scrolloff: size, number: bool, relative: bool, wrap: bool, light: bool
 }
 type app = {
   buffers: list[*item], next-id: size,
   panes: list[pane], focus: size, last-focus: size,
   config: std/json/json, chooser: picker/state, vim, mode, options: settings, cols: size, rows: size,
   msg: string, error: bool, prompt: string, prompt-at: size,
-  pattern: string, backward: bool, state-dir: string, root: string,
+  confirm: confirmation, search: search-state, pattern: string, backward: bool, state-dir: string, root: string,
   pending: string, op: string, count: size, op-count: size,
   quit: bool, suspend: bool, refresh: bool, splash: bool
 }
@@ -59,6 +59,8 @@ fn destroy(a: *app) {
   for b in a.buffers { destroy-item(b) }
   a.buffers.inner-buffer().free-in(heap)
   a.panes.inner-buffer().free-in(heap)
+  clear-confirm(a.confirm.&)
+  destroy-search(a.search.&)
   a.chooser.close()
   free-vim(a.vim.&)
   owned/free(a.msg)
@@ -126,6 +128,11 @@ ns for app {
   }
 
   fn track(*self, id: size, d: doc/delta) {
+    let b = self.lookup(id).!
+    b.cursor = doc/map-anchor(b.cursor, d)
+    for i in 0.until(26) {
+      if b.marks.[i] is :some at { b.marks.[i] = :some doc/map-anchor(at, d) }
+    }
     for i in 0.until(self.panes.len) {
       let p = self.panes.[i].&
       if (not p.used) or p.first != 0 or p.view.buffer-id != id continue

@@ -1,0 +1,174 @@
+ns editor
+
+type substitution = { from: size, to: size, text: string, accepted: bool }
+type confirmation = {
+  edits: list[substitution], buffer-id: size, revision: size, cursor: size, index: size,
+  first-visual: size, last-visual: size
+}
+
+fn clear-confirm(c: *confirmation) {
+  for change in c.edits { owned/free(change.text) }
+  c.edits.inner-buffer().free-in(heap)
+  c.edits = .0
+  c.index = 0
+}
+
+fn read-part(input: string, delim: char, at: *size): string {
+  let out = string-builder/new()
+  while at.* < input.len() {
+    let c = input.[at.*]
+    at.* = at.* + 1
+    if c == delim break
+    if c == '\\' and at.* < input.len() and input.[at.*] == delim {
+      out.write-char(delim)
+      at.* = at.* + 1
+    } else out.write-char(c)
+  }
+  out.build()
+}
+
+ns for app {
+  fn address(*self, s: string): size {
+    if s is {
+      "." -> self.text().row(self.view().cursor),
+      "\$" -> self.text().rows() - 1,
+      "'<" -> self.confirm.first-visual,
+      "'>" -> self.confirm.last-visual,
+      _ -> terminal/number(s, 0) - 1
+    }
+  }
+
+  fn substitute(*self, input: string): bool {
+    let n = input.take-while(fn c. (c >= '0' and c <= '9') or c == '.' or c.as-u8() == 36 or
+                               c == ',' or c == '%' or c == '\'' or c == '<' or c == '>').len()
+    let rest = input.drop(n)
+    if rest.len() < 2 or rest.[0] != 's' or highlight/word(rest.[1], false) or rest.[1] == ' ' return false
+    let delim = rest.[1]
+    let address = input.take(n)
+    let t = self.text()
+    let start = t.row(self.view().cursor)
+    let end = start
+    if address == "%" { start = 0; end = t.rows() - 1 }
+    else if address.non-empty() {
+      let sides = address.split-once(",")
+      start = self.address(sides.before)
+      end = self.address(sides.after ? sides.before)
+    }
+    if start < 0 or end < start or end >= t.rows() { self.warn("Invalid substitution range"); return true }
+    let i: size = 2
+    let term = read-part(rest, delim, i.&)
+    if term.is-empty() { term = self.pattern }
+    let template = read-part(rest, delim, i.&)
+    let flags = rest.drop(i)
+    for c in flags {
+      if not "giceIn".contains(c) { self.warn("Unknown substitution flag"); return true }
+    }
+    let insensitive = flags.contains('i') or ((not flags.contains('I')) and self.options.ignorecase and
+                       ((not self.options.smartcase) or not has-uppercase(term)))
+    let m = if pattern/compile(term, insensitive) is {
+      :ok matcher -> matcher,
+      :err reason -> { self.warn(reason); return true }
+    }
+    defer m.destroy()
+    owned/set(self.pattern.&, term)
+    let c = self.confirm.&
+    clear-confirm(c)
+    c.buffer-id = self.active().data.id
+    c.revision = self.active().data.revision
+    c.cursor = self.view().cursor
+    let projected = t.len()
+    let confirm = flags.contains('c')
+    for row in start.until(end + 1) {
+      let mark = mem/current-arena().mark()
+      let text = t.line(row)
+      let origin = t.start(row)
+      let pos: size = 0
+      while pos <= text.len() {
+        require m.find(text, pos) is :some h else { break }
+        if c.edits.len >= 100000 { clear-confirm(c); self.warn("Too many replacements"); return true }
+        let result = m.expand(text, template, t.newline(row))
+        projected = projected + (result.len() - h.to + h.from).max(0)
+        if projected > disk/LIMIT { clear-confirm(c); self.warn("Substitution exceeds size limit"); return true }
+        c.edits.append-in(heap, .{ from = origin + h.from, to = origin + h.to,
+                                   text = owned/copy(result), accepted = not confirm })
+        if not flags.contains('g') break
+        pos = pattern/advance(text, h)
+      }
+      mem/current-arena().pop-to-mark(mark)
+      if m.error != 0 { clear-confirm(c); self.warn(pattern/message(m.error)); return true }
+    }
+    if flags.contains('n') {
+      self.say("${c.edits.len} matches")
+      clear-confirm(c)
+    } else if c.edits.len == 0 {
+      if not flags.contains('e') self.warn("No matches")
+    } else if confirm {
+      self.mode = :confirm
+      self.show-confirm()
+    } else self.finish-substitution()
+    true
+  }
+
+  fn show-confirm(*self) {
+    let c = self.confirm.&
+    let current = c.edits.[c.index]
+    self.moved(current.from)
+    self.say("${c.index + 1}/${c.edits.len}  Replace with “${current.text.take(36)}”?  y / n / a / q / l")
+  }
+
+  fn confirm-key(*self, key: string) {
+    let c = self.confirm.&
+    if key == "a" { for i in c.index.until(c.edits.len) { c.edits.[i].accepted = true } }
+    if key == "l" or key == "y" { c.edits.[c.index].accepted = true }
+    if key == "n" or key == "y" { c.index = c.index + 1 }
+    if key == "a" or key == "l" or key == "q" or key == "<Esc>" or key == "<C-c>" or c.index == c.edits.len {
+      self.finish-substitution()
+    } else self.show-confirm()
+  }
+
+  fn finish-substitution(*self) {
+    let c = self.confirm.&
+    let b = self.active()
+    defer clear-confirm(c)
+    let confirmed = self.mode is :confirm
+    self.normal()
+    if b.data.id != c.buffer-id or b.data.revision != c.revision or b.readonly {
+      self.warn("Buffer changed or is read-only. Replacements cancelled")
+      return
+    }
+    self.moved(c.cursor)
+    self.begin(:user)
+    let count: size = 0
+    let at: size = c.cursor
+    for i in 0.until(c.edits.len) {
+      let change = c.edits.[c.edits.len - i - 1]
+      if not change.accepted continue
+      let _ = self.edit(change.from, change.to, change.text)
+      if count == 0 { at = change.from }
+      else { at = at + change.text.len() - (change.to - change.from) }
+      count = count + 1
+    }
+    self.moved(at)
+    self.vim.suppress = confirmed
+    let _ = self.commit()
+    self.vim.suppress = false
+    self.say("$count substitutions")
+  }
+}
+
+fn(test-runtime) captures-ranges-and-undo() {
+  let a = new()
+  defer destroy(a)
+  let b = a.install("", "name_1 name_2\r\nname_3\r\n", :none)
+  a.command("%s/name_(\\d)/x\$1/g")
+  assert(b.data.text.matches("x1 x2\r\nx3\r\n"))
+  a.undo(false)
+  assert(not b.data.dirty)
+  a.command("1s/name_(\\d)/\\r\$1/gc")
+  assert(a.mode is :confirm)
+  a.key("n")
+  a.key("y")
+  assert(b.data.text.matches("name_1 \r\n2\r\nname_3\r\n"))
+  a.undo(false)
+  assert(not b.data.dirty)
+}

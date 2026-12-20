@@ -25,10 +25,22 @@ ns for app {
   }
 
   fn finish-insert(*self) {
+    let block = self.vim.block-active
+    let repeats = self.vim.insert-count - 1
+    self.vim.insert-count = 0
+    if repeats > 0 {
+      let t = self.text()
+      let start = self.vim.insert-at
+      let stop = self.view().cursor
+      if stop > start and t.is-boundary(start) and repeats <= (disk/LIMIT - t.len()) / (stop - start) {
+        self.type-text(repeated(t.slice(start, stop), repeats))
+      }
+    }
     self.finish-block()
     let w = self.view()
     let t = self.text()
-    if w.cursor > t.start(t.row(w.cursor)) { w.cursor = prev-byte(t, w.cursor) }
+    if block { w.cursor = self.vim.block-origin.min(t.len()) }
+    else if w.cursor > t.start(t.row(w.cursor)) { w.cursor = prev-byte(t, w.cursor) }
     self.normal()
     let _ = self.commit()
   }
@@ -65,6 +77,14 @@ ns for app {
     let t = self.text()
     let w = self.view()
     let row = t.row(w.cursor)
+    let motion = if key is {
+      "<Up>" or "<Down>" or "<Left>" or "<Right>" or "<Home>" or "<End>" or "<C-Left>" or "<C-Right>" -> true,
+      _ -> false
+    }
+    if motion {
+      let _ = self.active().data.commit(w.cursor)
+      self.vim.insert-count = 0
+    }
     if key is {
       "<Esc>" or "<C-c>" or "<C-[>" -> self.finish-insert(),
       "<BS>" or "<C-h>" or "<C-w>" or "<C-u>" -> self.backspace(key),
@@ -87,5 +107,6 @@ ns for app {
       "<C-Left>" or "<C-Right>" -> self.moved(self.word(key, 1)),
       _ -> { if literal(key) self.type-text(key) }
     }
+    if motion self.begin(:user)
   }
 }

@@ -14,12 +14,24 @@ ns for app {
       self.window-command(key)
       return
     }
+    if pending == "f" or pending == "F" or pending == "t" or pending == "T" {
+      self.find-key(key, pending, count, false); return
+    }
+    if pending.starts-with("mark") { self.mark-key(key, pending); return }
     if pending == "g" and self.op.non-empty() {
       self.resolve-target(if key == "g" self.motion-target("gg", count) else :none)
       return
     }
     if pending == "g" {
-      if key == "g" self.moved(first-text(t, (count - 1).min(t.rows() - 1)))
+      if key == "g" self.moved(t.start(0))
+      else if key == "W" { self.options.wrap = not self.options.wrap }
+      else if key == "+" or key == "-" self.command(if (key == "+") "undonext" else "undoprev")
+      else if key == "J" self.join(count, true)
+      else if key == "u" or key == "U" or key == "~" or key == "c" {
+        let op = if key is { "u" -> "gu", "U" -> "gU", "c" -> "gc", _ -> "g~" }
+        if self.visual() self.operate(op, self.selection())
+        else { self.pending = ""; self.op = op; self.op-count = self.count; self.count = 0; return }
+      }
       self.reset-keys()
       return
     }
@@ -39,7 +51,10 @@ ns for app {
     }
     if pending == "r" { self.replace-chars(key, count); self.reset-keys(); return }
     if pending == "i" or pending == "a" {
-      self.resolve-target(object(t, w.cursor, key, pending == "a", count))
+      let around = pending == "a"
+      let result = if key == "f" or key == "m" or key == "c" or key == "k" self.structured-object(key, around)
+                   else object(t, w.cursor, key, around, count)
+      self.resolve-target(result)
       return
     }
     if key.len() == 1 and key.[0] >= '0' and key.[0] <= '9' and (key != "0" or self.count > 0) {
@@ -50,6 +65,7 @@ ns for app {
       self.pending = if (key == "a") "a" else "i"
       return
     }
+    if self.extras(key, count) return
     if self.op.non-empty() {
       if key == "g" { self.pending = "g"; return }
       self.resolve-target(self.motion-target(key, count))
@@ -67,6 +83,11 @@ ns for app {
         self.count = 0
         return
       },
+      "J" -> self.join(count, false),
+      "~" -> {
+        let range = if self.visual() self.selection() else between(w.cursor, self.sideways(true, count))
+        self.change-case(if self.visual() "g~" else "~", range)
+      },
       "v" -> self.toggle-visual(:visual),
       "V" -> self.toggle-visual(:lines),
       "<C-v>" -> self.toggle-visual(:block),
@@ -76,11 +97,13 @@ ns for app {
         let r = between(w.cursor, self.sideways(key != "X", count))
         self.operate(if (key == "s") "c" else "d", r)
       },
-      "S" or "Y" -> {
-        self.operate(if (key == "S") "c" else "y", line-target(t, row, (row + count - 1).min(t.rows() - 1)))
+      "Y" -> self.operate("y", between(w.cursor, t.end((row + count - 1).min(t.rows() - 1)))),
+      "S" -> {
+        self.operate("c", line-target(t, row, (row + count - 1).min(t.rows() - 1)))
       },
-      "D" or "C" -> {
-        self.operate(if (key == "C") "c" else "d", between(w.cursor, t.end((row + count - 1).min(t.rows() - 1))))
+      "D" -> self.say("No diagnostics on this line"),
+      "C" -> {
+        self.operate("c", between(w.cursor, t.end((row + count - 1).min(t.rows() - 1))))
       },
       "i" or "<Insert>" -> self.start-insert(w.cursor),
       "a" -> self.start-insert(self.sideways(true, 1)),
@@ -101,17 +124,35 @@ ns for app {
       "<PageUp>" or "<C-b>" -> self.vertical(0 - (w.area.height - 2).max(1) * count),
       "<C-d>" -> self.vertical((w.area.height / 2).max(1) * count),
       "<C-u>" -> self.vertical(0 - (w.area.height / 2).max(1) * count),
-      "u" or "<C-r>" -> { for 0.until(count.min(10000)) { self.undo(key == "<C-r>") } },
+      "u" or "U" or "<C-r>" -> { for 0.until(count.min(10000)) { self.undo(key != "u") } },
       "<C-p>" -> self.begin-picker(:files, ""),
       " " -> { self.pending = "Space"; return },
       "<C-w>" -> { self.pending = "window"; return },
-      ":" -> self.start-prompt(:command, ""),
-      "/" or "?" -> { self.backward = key == "?"; self.start-prompt(:search, "") },
+      ":" -> {
+        let visual = self.visual()
+        if visual {
+          let other = t.row(w.anchor)
+          self.confirm.first-visual = row.min(other)
+          self.confirm.last-visual = row.max(other)
+        }
+        self.start-prompt(:command, if visual "'<,'>" else "")
+      },
+      "/" or "?" -> {
+        self.search.before = w.cursor
+        self.search.old-direction = self.backward
+        self.backward = key == "?"
+        self.start-prompt(:search, "")
+      },
+      "*" or "#" -> self.search-word(key == "#"),
       "n" or "N" -> self.find-match(if key == "n" self.backward else not self.backward, count),
       "<C-l>" -> { self.refresh = true },
       "<C-z>" -> { self.suspend = true },
       "<F1>" -> { self.mode = :help },
       _ -> {}
+    }
+    if (self.mode is :insert) and (key == "i" or key == "a" or key == "I" or key == "A") {
+      self.vim.insert-at = self.view().cursor
+      self.vim.insert-count = count
     }
     self.reset-keys()
   }
@@ -121,6 +162,7 @@ ns for app {
     self.say("")
     if self.mode is {
       :insert -> self.insert-key(key),
+      :confirm -> self.confirm-key(key),
       :picker -> self.picker-key(key),
       :command or :search -> self.prompt-key(key),
       :help -> self.normal(),
@@ -140,7 +182,7 @@ ns for app {
         }
       },
       :insert -> self.type-text(text),
-      :help -> {},
+      :help or :confirm -> {},
       _ -> {
         self.start-insert(self.view().cursor)
         if self.mode is :insert { self.type-text(text); self.finish-insert() }

@@ -1,0 +1,201 @@
+ns editor
+
+fn find-char(t: *doc/text, p: size, dir: string, key: string, count: size, repeat: bool): ?size {
+  let forward = dir == "f" or dir == "t"
+  let till = dir == "t" or dir == "T"
+  let row = t.row(p)
+  let end = t.end(row)
+  let start = t.start(row)
+  let at = p
+  let remaining = count
+  while remaining > 0 {
+    if forward {
+      at = next-byte(t, at)
+      if at >= end return :none
+    } else {
+      if at == start return :none
+      at = prev-byte(t, at)
+    }
+    if t.slice(at, next-byte(t, at)) != key continue
+    if till and repeat and (if forward prev-byte(t, at) else next-byte(t, at)) == p continue
+    remaining = remaining - 1
+  }
+  :some(if not till at else if forward prev-byte(t, at) else next-byte(t, at))
+}
+
+fn matching(t: *doc/text, cursor: size): ?size {
+  let i = cursor
+  while i < t.end(t.row(cursor)) {
+    let b = t.byte-at(i)
+    if b == 40 or b == 41 or b == 91 or b == 93 or b == 123 or b == 125 {
+      let d = delimiter(t.slice(i, i + 1)).!
+      let r = pair(t, i, d.left, d.right).try
+      return :some(if b == d.left r.to - 1 else r.from)
+    }
+    i = i + 1
+  }
+  :none
+}
+
+fn paragraph(t: *doc/text, pos: size, down: bool, count: size): size {
+  let row = t.row(pos)
+  let delta: size = if down 1 else -1
+  for 0.until(count) {
+    let skip = t.start(row) == t.end(row)
+    loop {
+      row = row + delta
+      if row < 0 return 0
+      if row >= t.rows() return t.len()
+      if t.start(row) != t.end(row) { skip = false }
+      else if not skip break
+    }
+  }
+  t.start(row)
+}
+
+ns(lib("rk")) casing {
+  fn(extern("utf8proc_toupper")) upper(c: i32): i32
+  fn(extern("utf8proc_tolower")) lower(c: i32): i32
+}
+
+fn transformed(text: string, style: string): string {
+  let out = string-builder/with-capacity(text.len())
+  for n in std/utf8/code-points(text) {
+    let c = n.i()
+    let lower = casing/lower(c)
+    let changed = if (style == "gu" or (style != "gU" and lower != c)) lower else casing/upper(c)
+    std/utf8/write-codepoint(out.&, changed.u())
+  }
+  out.build()
+}
+
+ns for app {
+  fn destination(*self, position: size, inclusive: bool, lines: bool) {
+    let t = self.text()
+    let cursor = self.view().cursor
+    if self.op.non-empty() {
+      let r = if lines line-target(t, t.row(cursor), t.row(position).min(t.rows() - 1))
+              else between(cursor, position)
+      if inclusive and not lines { r.to = next-byte(t, r.to) }
+      self.operate(self.op, r)
+    } else self.moved(position)
+    self.reset-keys()
+  }
+
+  fn find-key(*self, key: string, direction: string, count: size, repeat: bool) {
+    let pos = self.view().cursor
+    if literal(key) and find-char(self.text(), pos, direction, key, count, repeat) is :some at {
+      if not repeat {
+        owned/set(self.vim.find.&, key)
+        self.vim.find-dir = direction
+      }
+      self.destination(at, direction == "f" or direction == "t", false)
+    } else { self.reset-keys(); self.say("Character not found") }
+  }
+
+  fn join(*self, count: size, raw: bool) {
+    let w = self.view()
+    let t = self.text()
+    let row = t.row(w.cursor)
+    let lo = if self.visual() row.min(t.row(w.anchor)) else row
+    let hi = if self.visual() row.max(t.row(w.anchor)) else (lo + count.max(2) - 1).min(t.rows() - 1)
+    if hi <= lo return
+    self.begin(:user)
+    let at = t.end(lo)
+    for lo.until(hi) {
+      at = t.end(lo)
+      let next = if raw t.start(lo + 1) else first-text(t, lo + 1)
+      let space = (not raw) and at > t.start(lo) and t.byte-at(at - 1) > 32 and
+                  next < t.end(lo + 1) and t.byte-at(next) != 41
+      if not self.edit(at, next, if space " " else "") break
+    }
+    self.normal()
+    self.moved(at)
+    let _ = self.commit()
+  }
+
+  fn change-case(*self, op: string, r: target) {
+    let t = self.text()
+    let value = transformed(t.slice(r.from, r.to), op)
+    self.begin(:user)
+    let _ = self.edit(r.from, r.to, value)
+    self.normal()
+    self.moved(if op == "~" r.from + value.len() else r.from)
+    let _ = self.commit()
+  }
+
+  fn comment(*self, first: size, last: size) {
+    let t = self.text()
+    let symbol = filetype/comment(self.active().syntax.lang)
+    if symbol.is-empty() { self.warn("No comment syntax for this file"); return }
+    let all = true
+    for row in first.until(last + 1) {
+      let start = first-text(t, row)
+      if start < t.end(row) and not t.slice(start, t.end(row)).starts-with(symbol) { all = false; break }
+    }
+    self.begin(:user)
+    for row in first.until(last + 1) {
+      let start = first-text(t, row)
+      if start == t.end(row) continue
+      if all {
+        let stop = start + symbol.len()
+        if stop < t.end(row) and t.byte-at(stop) == 32 { stop = stop + 1 }
+        let _ = self.edit(start, stop, "")
+      } else { let _ = self.edit(start, start, "$symbol ") }
+    }
+    self.normal()
+    let _ = self.commit()
+  }
+
+  fn structured-object(*self, key: string, around: bool): ?target {
+    let b = self.active()
+    b.syntax.sync(b.data.&)
+    let n = syntax/enclosing(b.syntax.&, self.view().cursor, key).try
+    let t = self.text()
+    let start = syntax/ts/start(n).as-size()
+    let end = syntax/ts/end(n).as-size()
+    if around and (key == "f" or key == "c") return :some line-target(t, t.row(start), t.row((end - 1).max(start)))
+    if around or key == "k" return :some between(start, end)
+    let body = syntax/field(n, if (key == "m") "arguments" else "body")
+    if body.id == ptr/null return :none
+    let left = syntax/ts/start(body).as-size()
+    let right = syntax/ts/end(body).as-size()
+    if right >= left + 2 and (t.byte-at(left) == 40 or t.byte-at(left) == 123) return :some between(left + 1, right - 1)
+    :some between(left, right)
+  }
+
+  fn extras(*self, key: string, count: size): bool {
+    let dir = if key is { "f" -> "f", "F" -> "F", "t" -> "t", "T" -> "T", _ -> "" }
+    if dir.non-empty() { self.pending = dir; return true }
+    let pos = self.view().cursor
+    let t = self.text()
+    if key == ";" or key == "," {
+      let dir = self.vim.find-dir
+      let way = if key == ";" dir else if dir is { "f" -> "F", "t" -> "T", "F" -> "f", _ -> "t" }
+      self.find-key(self.vim.find, way, count, true)
+    } else if key == "%" {
+      if self.count > 0 {
+        self.destination(first-text(t, ((count.min(100) * t.rows() + 99) / 100 - 1).max(0)), false, true)
+      } else if matching(t, pos) is :some at self.destination(at, true, false)
+      else { self.say("No matching bracket"); self.reset-keys() }
+    } else if key == "}" or key == "{" {
+      self.destination(paragraph(t, pos, key == "}", count), false, false)
+    } else if key == "m" and self.op.is-empty() { self.pending = "mark" }
+    else if key == "'" or (key.len() == 1 and key.[0].as-u8() == 96) {
+      self.pending = if (key == "'") "mark-line" else "mark-byte"
+    } else return false
+    true
+  }
+
+  fn mark-key(*self, key: string, which: string) {
+    let slot = letter(key)
+    if slot <= 0 { self.reset-keys(); return }
+    let mark = self.active().marks.[slot - 1].&
+    if which == "mark" { mark.* = :some self.view().cursor }
+    else if mark.* is :some at {
+      let target = if which == "mark-line" first-text(self.text(), self.text().row(at)) else at
+      self.destination(target, false, which == "mark-line")
+    } else self.say("Mark is not set")
+    self.reset-keys()
+  }
+}

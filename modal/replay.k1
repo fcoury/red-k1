@@ -7,7 +7,7 @@ type vim = {
   capture: tape, last: tape, recording: size, recent: size,
   macros: array[tape, 26], registers: array[register, 40], target: size, append: bool,
   depth: size, budget: size, repeating: bool, suppress: bool,
-  insert-count: size, block-first: size, block-last: size,
+  insert-at: size, insert-count: size, block-origin: size, block-first: size, block-last: size,
   block-column: size, block-at: size, block-active: bool,
   find: string, find-dir: string
 }
@@ -104,7 +104,7 @@ ns for app {
   fn play(*self, seq: span[stroke], count: size) {
     let v = self.vim.&
     if seq.len() == 0 { self.say("Nothing to replay"); return }
-    if v.depth == 0 { v.budget = 100000 }
+    if v.depth == 0 { v.budget = 10000 }
     if v.depth >= 12 { self.warn("Recursive macro stopped"); v.budget = 0; return }
     v.depth = v.depth + 1
     defer { v.depth = v.depth - 1 }
@@ -161,7 +161,7 @@ ns for app {
         self.say("Recording finished")
         return
       }
-      v.macros.[v.recording - 1].push(s)
+      if not s.paste v.macros.[v.recording - 1].push(s)
     }
     if not v.repeating {
       if ready and self.count == 0 and v.target == 0 { v.capture.clear() }

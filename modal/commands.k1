@@ -41,6 +41,7 @@ ns for app {
 
   fn command(*self, raw: string) {
     let input = raw.trim-ascii-space()
+    if self.substitute(input) return
     let token = input.take-while(fn c. not c.is-ascii-space())
     let force = token.ends-with("!")
     let cmd = if force token.drop-right(1) else token
@@ -111,7 +112,7 @@ ns for app {
         if arg.is-empty() self.begin-picker(:recovery, "")
         else if self.recover(arg) is :err reason self.warn(reason)
       },
-      "noh" or "nohlsearch" -> owned/set(self.pattern.&, ""),
+      "noh" or "nohlsearch" -> { self.search.hidden = true },
       "version" -> self.say("red-k1 0.1.0"),
       "help" or "h" -> { self.mode = :help },
       _ -> {
@@ -134,13 +135,22 @@ ns for app {
     let updated = "${self.prompt.take(from)}$value${self.prompt.drop(to)}"
     owned/set(self.prompt.&, updated)
     self.prompt-at = from + value.len()
+    if self.mode is :search and self.text().len() <= 2097152 {
+      if self.prompt.is-empty() self.moved(self.search.before) else self.find-match(self.backward, 1)
+    }
   }
 
   fn prompt-key(*self, key: string) {
     let text = self.prompt
     let at = self.prompt-at
     if key is {
-      "<Esc>" or "<C-c>" -> self.normal(),
+      "<Esc>" or "<C-c>" -> {
+        if self.mode is :search {
+          self.moved(self.search.before)
+          self.backward = self.search.old-direction
+        }
+        self.normal()
+      },
       "<Enter>" -> {
         let mode = self.mode
         let command = text.copied()
@@ -148,6 +158,7 @@ ns for app {
         if (mode is :command) self.command(command)
         else {
           if command.non-empty() owned/set(self.pattern.&, command)
+          self.moved(self.search.before)
           self.find-match(self.backward, 1)
         }
       },
@@ -163,26 +174,5 @@ ns for app {
       "<End>" or "<C-e>" -> { self.prompt-at = text.len() },
       _ -> { if literal(key) self.prompt-edit(at, at, key) }
     }
-  }
-
-  fn find-match(*self, backwards: bool, count: size) {
-    let term = self.pattern
-    if term.is-empty() { self.say("No search pattern"); return }
-    let source = self.text().contents()
-    let matches: list[size] = []
-    let pos: size = 0
-    let before: size = 0
-    while pos < source.len() {
-      require source.drop(pos).index-of-string(term) is :some offset else { break }
-      let at = pos + offset
-      matches.append(at)
-      if at < self.view().cursor or ((not backwards) and at == self.view().cursor) { before = before + 1 }
-      pos = at + term.len()
-    }
-    if matches.len == 0 { self.warn("Pattern not found: $term"); return }
-    let delta = if backwards matches.len - count % matches.len else count - 1
-    let index = (before + delta) % matches.len
-    self.moved(matches.[index])
-    self.say("${index + 1}/${matches.len}  $term")
   }
 }

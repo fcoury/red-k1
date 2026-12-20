@@ -1,0 +1,87 @@
+// Use tools/oracle.rs to regenerate checkpoints in a separate copy of Red.
+// State is evaluated after each production key, before the next input.
+#if k1/test ns reference {
+  use std/json/json
+
+  fn coords(t: *doc/text, at: size): { x: size, y: size } {
+    let row = t.row(at)
+    let line = t.line(row)
+    let end = (at - t.start(row)).min(line.len())
+    let byte: size = 0
+    let x: size = 0
+    while byte < end { byte = unicode/next(line, byte, 0, 1).end; x = x + 1 }
+    .{ x, y = row }
+  }
+
+  fn state(a: *editor/app): json {
+    let mode = if a.mode is {
+      :normal -> "Normal", :insert -> "Insert", :visual -> "Visual",
+      :lines -> "VisualLine", :block -> "VisualBlock", _ -> editor/mode-name(a.mode)
+    }
+    let w = a.view()
+    let t = a.text()
+    let p = coords(t, w.cursor)
+    let anchor = coords(t, w.anchor)
+    let start = if w.anchor < w.cursor anchor else p
+    let end = if w.anchor < w.cursor p else anchor
+    let selection: json = if a.visual() :array [:int start.x, :int start.y, :int end.x, :int end.y] else :null
+    :object [
+      .{ key = "dirty", value = :bool a.active().data.dirty },
+      .{ key = "mode", value = :str mode },
+      .{ key = "selection", value = selection },
+      .{ key = "text", value = :str t.contents() },
+      .{ key = "windows", value = :int a.windows().len },
+      .{ key = "x", value = :int p.x },
+      .{ key = "y", value = :int p.y }
+    ]
+  }
+
+  fn check(test: json): bool {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("example.txt", value/prop(test, "initial"), :none)
+    let steps = value/elements(value/field(test, "keys"))
+    let states = value/elements(value/field(test, "states"))
+    assert-equals(steps.len(), states.len())
+    let ok = true
+    for i in 0.until(steps.len()) {
+      let mark = mem/current-arena().mark()
+      let key = value/str(steps.[i], "")
+      a.key(key)
+      let ours = std/json/to-string(state(a))
+      let want = states.[i]
+      // Red inserts LF after a CRLF line with o. Deliberately keep CRLF
+      // throughout in red-k1. Check the exact changed bytes and all other
+      // fields, and keep the original output in the fixture unchanged.
+      if value/prop(test, "id") == "open-crlf" and i < 3 {
+        let old = if i == 0 "aa\r\n\nbb\r\n" else "aa\r\nx\nbb\r\n"
+        let fixed = if i == 0 "aa\r\n\r\nbb\r\n" else "aa\r\nx\r\nbb\r\n"
+        assert-equals(value/prop(want, "text"), old)
+        want = want.merge(json:object [.{ key = "text", value = :str fixed }])
+      }
+      let reference = std/json/to-string(want)
+      if ours != reference {
+        if ok {
+          println("${value/prop(test, "id")} step ${i + 1} $key")
+          println("    Red  $reference")
+          println("    K1   $ours")
+        }
+        ok = false
+      }
+      mem/current-arena().pop-to-mark(mark)
+    }
+    ok
+  }
+
+  fn(test-runtime) production-key-checkpoints() {
+    let data = std/files/read-to-string("${k1/module-dir()}/tests/reference.json").!
+    let cases = value/elements(std/json/parse[json](data).!)
+    let passed: size = 0
+    for test in cases {
+      let mark = mem/current-arena().mark()
+      if check(test) { passed = passed + 1 }
+      mem/current-arena().pop-to-mark(mark)
+    }
+    assert-equals(passed, cases.len())
+  }
+}
