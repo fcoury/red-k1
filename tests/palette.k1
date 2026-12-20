@@ -92,3 +92,38 @@ fn(test-runtime) default-shortcut-catalog() {
   }
   assert-equals(differences, 0)
 }
+
+#if k1/test fn(test-runtime) picker-outlives-plugin-and-scratch() {
+  let before = lifetime/census/live
+  let a = editor/new()
+  a.config = config/BUILTIN
+  let _ = a.install("", "hello\n", :none)
+  let w = plugins/new-worker("fixture:discovery", "discovery")
+  w.ready = true
+  a.workers.append-in(a.registry.space(), w)
+  let scratch = arena/init(4096)
+  mem/push-arena(scratch)
+  w.specifications = std/json/parse[json](
+    "[{\"name\":\"Example\",\"title\":\"Very temporary title\",\"visible\":true}]".copied()
+  ).!
+  a.begin-picker(:commands, "temporary")
+  a.workers.clear()
+  w.destroy()
+  scratch.reset()
+  a.chooser.rank("temporary", true)
+  assert-equals(a.chooser.current().!.title, "Very temporary title")
+  a.cancel-picker()
+  for 0.until(16) {
+    scratch.reset()
+    a.key("<F1>")
+    scratch.reset()
+    a.paste("undo")
+    assert(a.shortcuts.hits.len > 0)
+    a.key("<F1>")
+    assert(a.shortcuts.memory.memory.is-none())
+  }
+  let _ = mem/pop-arena()
+  scratch.release()
+  editor/destroy(a)
+  assert-equals(lifetime/census/live, before)
+}

@@ -1,49 +1,14 @@
 ns editor
 
-type command-info = { name: string, description: string }
-let CATALOG: span[command-info] = [
-  .{ name = "Inline", description = "Review a proposed edit   Space i" },
-  .{ name = "Agent", description = "Ask a question   Space A" },
-  .{ name = "GitDashboard", description = "Working tree   Space G" },
-  .{ name = "GitDiff", description = "Show saved changes in this file" },
-  .{ name = "LspStart", description = "Start language server" },
-  .{ name = "LspInfo", description = "Language server status" },
-  .{ name = "diagnostics", description = "Show diagnostics   Space d" },
-  .{ name = "format", description = "Format buffer   Space f" },
-  .{ name = "plugins", description = "List loaded plugins" },
-  .{ name = "tree", description = "Toggle project tree   Ctrl-E" },
-  .{ name = "FilePicker", description = "Find a file   Ctrl-P" },
-  .{ name = "BufferPicker", description = "Switch buffer   Space b" },
-  .{ name = "grep", description = "Search the project   Space g" },
-  .{ name = "themes", description = "Choose a theme   Space t" },
-  .{ name = "w", description = "Save changes" },
-  .{ name = "wa", description = "Write modified buffers" },
-  .{ name = "wq", description = "Save and close" },
-  .{ name = "recover", description = "Restore unsaved work" },
-  .{ name = "new", description = "New split and buffer" },
-  .{ name = "vsplit", description = "Split right   Ctrl-W v" },
-  .{ name = "split", description = "Split below   Ctrl-W s" },
-  .{ name = "only", description = "Keep only this window" },
-  .{ name = "bd", description = "Close this buffer" },
-  .{ name = "undo", description = "Undo a change   u" },
-  .{ name = "redo", description = "Redo a change   Ctrl-R" },
-  .{ name = "undoprev", description = "Select previous redo branch" },
-  .{ name = "undonext", description = "Select next redo branch" },
-  .{ name = "set wrap!", description = "Toggle line wrapping" },
-  .{ name = "set relativenumber!", description = "Toggle relative line numbers" },
-  .{ name = "learn", description = "Learn Red" },
-  .{ name = "welcome", description = "Welcome to Red" },
-  .{ name = "tutorial", description = "Take the guided Red tour" },
-  .{ name = "tutorial quick", description = "Quick tour" },
-  .{ name = "whats-new", description = "Release notes" },
-  .{ name = "help", description = "Keyboard shortcuts   F1" },
-  .{ name = "quit", description = "Close this window" }
-]
-
 ns for app {
   fn begin-picker(*self, kind: picker/kind, query: string) {
     let p = self.chooser.&
     p.begin(kind)
+    p.history-key = if kind is {
+      :files -> "find_files",
+      :commands -> "command-palette",
+      _ -> ""
+    }
     self.start-prompt(:picker, query)
     if kind is {
       :files -> p.find-files(),
@@ -84,28 +49,9 @@ ns for app {
         }
       },
       :commands -> {
-        for c in CATALOG { p.add(.0 | .{ title = c.name, detail = c.description }) }
-        if catalog/PLUGINS is :object plugins {
-          for entry in plugins {
-            if self.plugin-path(entry.key).is-none() continue
-            for spec in value/elements(value/field(entry.value, "commands")) {
-              if not value/yes(value/field(spec, "visible"), true) continue
-              let title = value/prop(spec, "name")
-              if CATALOG.find-index(fn[title] item. title == item.name).is-some() continue
-              p.add(.0 | .{ title, detail = value/prop(spec, "title") })
-            }
-          }
-        }
-        for plugin in self.packages {
-          for command in plugin.commands() {
-            let title = value/str(command, "")
-            if title.non-empty() p.add(.0 | .{ title, detail = plugin.id })
-          }
-        }
-        for w in self.workers {
-          if self.packages.find-index(fn[w] p. p.root == w.path).is-some() continue
-          if w.path.starts-with("builtin:") or not w.ready continue
-          for title in w.commands { p.add(.0 | .{ title, detail = w.name }) }
+        p.commands = mem/with-arena(p.results.space(), commands/collect(self, commands/keymap(self)))
+        for item in p.commands {
+          p.add(.0 | .{ title = item.spec.title, id = it-index + 1, detail = item.primary })
         }
       },
       :recovery -> {
@@ -126,6 +72,9 @@ ns for app {
     let p = self.chooser.&
     let kind = p.kind
     require p.current() is :some entry else { return }
+    if self.prompts.persist and p.history-key.non-empty() and self.prompt.trim-ascii-space().non-empty() {
+      let _ = preferences/append-history("picker_history", p.history-key, self.prompt)
+    }
     if kind is :plugin {
       let action = if split.is-empty() "" else if (split == "v") "open_vertical" else "open_horizontal"
       self.plugin-choice("selected", action)
@@ -133,6 +82,15 @@ ns for app {
     }
     if kind is :completion or kind is :actions {
       self.choose-suggestion(entry)
+      return
+    }
+    if kind is :commands and p.commands.non-empty() {
+      let spec = p.commands.[entry.id - 1].spec
+      let colon = (spec.colon ? "").copied()
+      let action = std/json/parse[std/json/json](std/json/to-string(spec.action)).!
+      p.close()
+      self.normal()
+      self.execute-discovered(action, colon)
       return
     }
     let path = entry.path.copied()
@@ -184,6 +142,10 @@ ns for app {
           }
         }
       }
+    }
+    if p.history-key.non-empty() and (key == "<C-h>" or key == "<C-l>") {
+      self.recall-picker(key == "<C-h>")
+      return
     }
     if (p.kind is :git) and key == "<C-d>" and p.current() is :some item {
       let path = item.path.copied()

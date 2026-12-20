@@ -22,7 +22,9 @@ Inside a command or search prompt, **Up** and **Down** recall entries starting w
 
 Run `:learn` for four hands-on Essentials lessons. `:learn essentials 2` starts the second lesson. The final lesson saves a temporary `practice.txt` outside your project. `:learn next`, `:learn restart` and `:learn quit` control the current exercise.
 
-Press **i** to insert, **Esc** to leave Insert mode, **u** to undo and **Ctrl-R** to redo. Type **:wq** and press Enter to save and close. **Space ?** opens the command palette. **F1** shows the keyboard guide.
+Press **i** to insert, **Esc** to leave Insert mode, **u** to undo and **Ctrl-R** to redo. Type **:wq** and press Enter to save and close. **Space ?** opens the command palette. Filter it by title, alias, category, shortcut or a `:` command. **Ctrl-H** and **Ctrl-L** recall confirmed queries in supported pickers.
+
+**F1** or **Alt-/** shows keyboard shortcuts for the current context. Press **Tab** for all bindings, **/** to search and **Enter** to finish searching. Press **Enter** again to run an action from the current context. **Esc** clears the filter or closes help.
 
 ## Build from source
 

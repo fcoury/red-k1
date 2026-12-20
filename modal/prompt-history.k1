@@ -189,3 +189,31 @@ fn(test-runtime) bounded-prompt-history() {
   assert-equals(a.prompt-at, "set test11".len())
   assert-equals(previous-word("abcλ!!   ", 10), 5)
 }
+
+ns for app {
+  fn recall-picker(*self, previous: bool) {
+    let p = self.chooser.&
+    let c = self.prompts.cycle.&
+    if not self.prompts.persist return
+    if c.matches.is-empty() {
+      if not previous return
+      require preferences/read(config/directory()) is :ok data else { return }
+      let queries = value/elements(value/nested(data, "picker_history", p.history-key))
+      let lines: list[string] = []
+      for query in queries.drop((queries.len() - HISTORY_LIMIT).max(0)) {
+        if query is :str s and s.len() <= 4096 and s.trim-ascii-space().non-empty() {
+          lines.append(s)
+        }
+      }
+      if lines.len == 0 return
+      c.remember(self.prompt, self.prompt-at, lines.as-span(), false)
+    }
+    let n = c.matches.len()
+    c.next = if previous (c.next - 1).max(0) else (c.next + 1).min(n)
+    let draft = if (c.next == n) c.original else c.matches.[c.next]
+    self.prompt = self.prompt-storage.store(draft)
+    self.prompt-at = self.prompt.len()
+    self.filter-picker()
+    if (p.kind is :plugin) self.plugin-dialog("query", value/quote(self.prompt), false)
+  }
+}

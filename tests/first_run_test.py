@@ -137,15 +137,15 @@ class FirstRunTest(unittest.TestCase):
         e.sees("undo your practice edit")
         e.send("u")
         e.sees("Discover every command")
-        for keys, title in [
-            (" ?", "Commands"),
-            ("\x10", "Find files"),
-            (" g", "Search project"),
+        for keys, title, instruction in [
+            (" ?", "Commands", "open the fuzzy file picker"),
+            ("\x10", "Find files", "search the project"),
+            (" g", "Search project", "Code intelligence"),
         ]:
             e.send(keys)
             e.sees(title)
             e.send("\x1b")
-            e.wait(lambda: f"╭─ {title} ─" not in e.screen)
+            e.sees(instruction)
         e.sees("Code intelligence")
         e.send("i")
         e.send("\x00")

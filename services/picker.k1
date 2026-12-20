@@ -43,11 +43,14 @@ type state = {
   footer: lifetime/region,
   preview-memory: lifetime/region,
   entries: list[choice],
+  commands: span[commands/row],
   hits: list[hit],
   index: size,
   total: size,
   first: size,
   display-rows: size,
+  row-start: size,
+  history-key: string,
   job: child/process,
   outside-git: bool,
   pending: bool,
@@ -140,8 +143,11 @@ ns for state {
     self.total = 0
     for i in 0.until(self.entries.len) {
       let c = self.entries.[i]
-      let s: size = if (self.kind is :grep or self.external-filter) 0
-                    else if score(c.title, query) is :some n n else continue
+      let s: size = if self.kind is :grep or self.external-filter { 0 }
+        else if self.commands.non-empty() {
+          require self.commands.[i].&.score(query) is :some points else { continue }
+          points
+        } else if score(c.title, query) is :some n n else continue
       self.total = self.total + 1
       if self.hits.len >= MAX_HITS and self.hits.[MAX_HITS - 1].score >= s continue
       if self.hits.len < MAX_HITS self.hits.append-in(self.results.space(), hit.0)

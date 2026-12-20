@@ -1,0 +1,202 @@
+// Shortcut help is an overlay. Filtering it cannot discard a picker,
+// an Insert transaction or the command-line draft underneath it.
+ns editor
+use std/json/json
+
+type help-entry = {
+  group: string,
+  key: string,
+  label: string,
+  description: string,
+  searchable: string,
+  here: bool,
+  action: json,
+  token: string
+}
+
+type shortcut-browser = {
+  memory: lifetime/region,
+  draft: lifetime/bytes,
+  open: bool,
+  surface: string,
+  mode: mode,
+  picker: picker/kind,
+  all: bool,
+  searching: bool,
+  query: string,
+  index: size,
+  first: size,
+  rows: list[help-entry],
+  hits: list[size]
+}
+
+fn help-key(key: string): bool { key == "<F1>" or key == "<A-/>" or key == "<A-S-/>" }
+
+ns for shortcut-browser {
+  fn close(*self) {
+    self.draft.release()
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn add(*self, entry: help-entry) {
+    let a = self.memory.space()
+    let text = "${entry.group} ${entry.key} ${entry.label} ${entry.description}"
+    self.rows.append-in(a, entry | .{ searchable = transformed(text, "gu").copied-in(a) })
+  }
+
+  fn local(*self, key: string, label: string, token: string) {
+    self.add(.0 | .{ group = self.surface, key, label, token, here = true })
+  }
+
+  fn filter(*self) {
+    self.hits.clear()
+    let words = transformed(self.query, "gu").split-by-ascii-space().to-list()
+    for i in 0.until(self.rows.len) {
+      let item = self.rows.[i].&
+      if (not self.all) and not item.here continue
+      let matched = true
+      for word in words {
+        if not item.searchable.contains-string(word) { matched = false; break }
+      }
+      if matched self.hits.append-in(self.memory.space(), i)
+    }
+    self.index = 0
+    self.first = 0
+  }
+
+  fn edit(*self, text: string) {
+    self.query = self.draft.store(text.take(unicode/floor(text, text.len().min(4096))))
+    self.filter()
+  }
+
+  fn move(*self, delta: size) {
+    self.index = (self.index + delta).max(0).min((self.hits.len - 1).max(0))
+  }
+}
+
+ns for app {
+  fn open-shortcuts(*self) {
+    let help = self.shortcuts.&
+    help.close()
+    help.open = true
+    help.mode = self.mode
+    help.picker = self.chooser.kind
+    let index: size = if self.mode is {
+      :normal -> 0, :insert -> 1, :visual -> 2, :lines -> 3, :block -> 4,
+      :command -> 5, _ -> -1
+    }
+    let a = help.memory.space()
+    if self.tree.focus {
+      index = -1
+      help.surface = "File tree"
+      help.local("Enter", "Open file or expand folder", "<Enter>")
+      help.local("j", "Next item", "j")
+      help.local("k", "Previous item", "k")
+      help.local("Ctrl-e", "Close file tree", "<C-e>")
+    } else if self.mode is :picker {
+      help.surface = picker/title(self.chooser.kind)
+      help.local("Enter", "Choose the selected item", "<Enter>")
+      help.local("Esc", "Close picker", "<Esc>")
+      help.local("↓", "Next item", "<Down>")
+      help.local("↑", "Previous item", "<Up>")
+      if self.chooser.history-key.non-empty() {
+        help.local("Ctrl-h", "Previous query", "<C-h>")
+        help.local("Ctrl-l", "Next query", "<C-l>")
+      }
+    } else if index >= 0 {
+      help.surface = "Editor · ${commands/MODE_IDS.[index]}".copied-in(a)
+    } else {
+      help.surface = mode-name(self.mode)
+      help.local("Esc", "Cancel", "<Esc>")
+    }
+    let keys = mem/with-arena(a, commands/keymap(self))
+    let rows = mem/with-arena(a, commands/collect(self, keys))
+    let entries = mem/with-arena(a, commands/shortcuts(rows, keys))
+    for row in entries {
+      help.add(.0 | .{
+        group       = row.group,
+        key         = row.key,
+        label       = row.label,
+        description = row.description,
+        here        = row.mode == index,
+        action      = row.action
+      })
+    }
+    help.add(.0 | .{
+      group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true
+    })
+    help.filter()
+  }
+
+  fn choose-shortcut(*self) {
+    let help = self.shortcuts.&
+    if help.searching { help.searching = false; return }
+    if help.index >= help.hits.len return
+    let item = help.rows.[help.hits.[help.index]]
+    if not item.here return
+    if self.mode != help.mode or (self.mode is :picker and self.chooser.kind != help.picker) {
+      help.close()
+      self.warn("The active context changed")
+      return
+    }
+    let token = item.token.copied()
+    let action = std/json/parse[json](std/json/to-string(item.action)).!
+    help.close()
+    if token.non-empty() { self.key(token); return }
+    if action is :null return
+    let prior = self.mapping.running
+    self.mapping.running = true
+    defer { self.mapping.running = prior }
+    self.mapped-action(action, 0)
+  }
+
+  fn shortcut-input(*self, s: stroke): bool {
+    let help = self.shortcuts.&
+    let key = s.value
+    if not help.open {
+      if s.paste or not help-key(key) return false
+      self.open-shortcuts()
+      return true
+    }
+    if s.paste {
+      let cleaned = string-builder/new()
+      for cp in std/utf8/code-points(key) {
+        if not unicode/is-control(cp.i()) std/utf8/write-codepoint(cleaned.&, cp)
+        if cleaned.peek().len() >= 4096 break
+      }
+      help.searching = true
+      help.edit(help.query.concat(cleaned.build()))
+      return true
+    }
+    if help-key(key) { help.close(); return true }
+    if key is {
+      "<Esc>" -> {
+        if help.searching or help.query.non-empty() { help.searching = false; help.edit("") }
+        else help.close()
+      },
+      "<Tab>" or "<S-Tab>" -> { help.all = not help.all; help.filter() },
+      "<Up>" -> help.move(-1), "<Down>" -> help.move(1),
+      "<PageUp>" -> help.move(0 - (self.rows - 10).max(1)),
+      "<PageDown>" -> help.move((self.rows - 10).max(1)),
+      "<Enter>" -> self.choose-shortcut(),
+      "<C-u>" -> help.edit(""),
+      "<BS>" -> {
+        if help.searching and help.query.non-empty() {
+          help.edit(help.query.take(unicode/previous(help.query, help.query.len())))
+        }
+      },
+      _ -> {
+        if key == "q" and not help.searching help.close()
+        else if key == "j" and not help.searching help.move(1)
+        else if key == "k" and not help.searching help.move(-1)
+        else if key == "/" and not help.searching { help.searching = true }
+        else if literal(key) {
+          help.searching = true
+          help.edit(help.query.concat(key))
+        }
+      }
+    }
+    true
+  }
+}

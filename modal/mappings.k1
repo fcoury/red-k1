@@ -1,7 +1,7 @@
 ns editor
 use std/json/json
 
-type mapping = { table: json, storage: lifetime/bytes, prefix: string, running: bool }
+type mapping = { table: json, storage: lifetime/bytes, prefix: string, running: bool, budget: size }
 
 fn setting-key(k: string): string {
   if k.len() < 3 or k.[0] != '<' or k.[k.len() - 1] != '>' return k
@@ -43,17 +43,30 @@ fn action-command(name: string): string {
 
 ns for app {
   fn mapped-action(*self, val: json, depth: size) {
-    if depth > 4 return
+    // A repeating binding can itself contain another repeat. Share the
+    // macro replay limit across the entire expansion.
+    if depth == 0 { self.mapping.budget = 10000 }
+    if self.mapping.budget <= 0 { self.warn("Replay limit reached"); return }
+    self.mapping.budget = self.mapping.budget - 1
     if val is :array actions {
-      for action in actions.take(32) {
+      if bindings/repeated(actions) {
+        for 0.until(value/number(actions.[0], 0)) {
+          self.mapped-action(actions.[1], depth + 1)
+          if self.error or self.quit break
+        }
+        return
+      }
+      for action in actions {
         self.mapped-action(action, depth + 1)
         if self.error or self.quit break
       }
       return
     }
     let name = value/str(val, "")
+    let argument = json:null
     if val is :object members and members.len() == 1 {
       let item = members.[0]
+      argument = item.value
       let arg = value/str(item.value, "")
       if item.key == "EnterMode" {
         if arg == "Normal" { self.apply-key("<Esc>"); return }
@@ -75,6 +88,7 @@ ns for app {
       }
       name = item.key
     }
+    if self.editor-action(name, argument) return
     if name == "MoveToTop" { self.moved(0); return }
     if name == "GoToDefinition" { self.request-language(:definition, ""); return }
     if name == "RequestCompletion" { self.request-language(:completion, ""); return }
@@ -113,16 +127,11 @@ ns for app {
       }
       return nested
     }
-    if bound is :object bindings and bindings.non-empty() {
-      let entry = bindings.[0].key
-      let action = bindings.len() == 1 and entry.len() >= 2 and entry.[0].is-ascii-upper() and
-                   (not entry.starts-with("Ctrl-")) and (not entry.starts-with("Alt-"))
-      if not action {
-        m.table = bound
-        m.prefix = m.storage.store(m.prefix.concat(key))
-        self.pending = "mapping"
-        return true
-      }
+    if bound is :object _ and not bindings/single(bound) {
+      m.table = bound
+      m.prefix = m.storage.store(m.prefix.concat(key))
+      self.pending = "mapping"
+      return true
     }
     m.prefix = ""
     self.pending = ""

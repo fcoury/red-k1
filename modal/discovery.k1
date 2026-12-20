@@ -1,0 +1,74 @@
+// A discovered command and the corresponding keymap share the semantic
+// dispatcher. The picker has already closed when these actions execute.
+ns editor
+use std/json/json
+
+ns for app {
+  fn execute-discovered(*self, action: json, colon: string) {
+    if value/field(action, "PluginCommand") is :str name {
+      // A plugin may share a name with a built-in, but cannot replace
+      // the built-in command-line spelling.
+      if colon.is-empty() {
+        if not self.invoke-plugin(name, "") self.warn("No active plugin provides $name")
+      } else self.command(name)
+      return
+    }
+    if colon.starts-with(":") {
+      self.command(colon.drop(1))
+      return
+    }
+    let prior = self.mapping.running
+    self.mapping.running = true
+    defer { self.mapping.running = prior }
+    self.mapped-action(action, 0)
+  }
+
+  fn editor-action(*self, name: string, argument: json): bool {
+    if name is {
+      "Undo" -> self.undo(false),
+      "Redo" -> self.undo(true),
+      "Hover" -> self.request-language(:hover, ""),
+      "ToggleWrap" -> self.set-wrap(not (self.view().wrap ? self.options.wrap)),
+      "SetWrap" -> self.set-wrap(value/yes(argument, true)),
+      "SetRelativeLineNumbers" -> { self.options.relative = value/yes(argument, false) },
+      "ToggleCommentLines" -> {
+        let t = self.text()
+        let row = t.row(self.view().cursor)
+        let count = value/number(argument, 1).max(1)
+        self.comment(row, (row + count - 1).min(t.rows() - 1))
+      },
+      "ShowLineDiagnostics" -> self.show-diagnostics(true),
+      "OpenDiagnosticsPicker" or "OpenErrorDiagnosticsPicker" -> self.show-diagnostics(false),
+      "ClearSearchHighlight" -> { self.search.hidden = true },
+      "KeyboardShortcuts" -> self.open-shortcuts(),
+      "OpenWelcome" -> { let _ = self.open-guide(:welcome) },
+      "OpenWhatsNew" -> { let _ = self.open-guide(:notes) },
+      "OpenLearn" -> self.learn-hub(),
+      "StartTutorial" -> self.tour-command(if (value/str(argument, "") == "quick") "quick" else ""),
+      "CreateStarterConfig" -> self.starter-config(),
+      "OpenSyntaxPicker" -> self.set-syntax(""),
+      "OpenMessages" -> self.command("messages"),
+      "OpenTasks" -> self.command("jobs"),
+      "NewBuffer" -> self.command("enew"),
+      "ListBuffers" -> self.list-buffers(),
+      "SaveAll" -> self.command("wa"),
+      "SaveAs" -> self.write-command("saveas", value/str(argument, ""), false),
+      "Quit" -> self.close-view(value/yes(argument, false)),
+      "OnlyWindow" -> self.window-command("o"),
+      "NextWindow" -> self.window-command("w"),
+      "PreviousWindow" -> self.window-command("W"),
+      "MoveWindowLeft" -> self.window-command("h"),
+      "MoveWindowRight" -> self.window-command("l"),
+      "MoveWindowUp" -> self.window-command("k"),
+      "MoveWindowDown" -> self.window-command("j"),
+      "SplitHorizontalNewBuffer" -> self.command("new"),
+      "SplitVerticalNewBuffer" -> self.command("vnew"),
+      "BalanceWindows" -> {
+        for i in 0.until(self.panes.len) { self.panes.[i].ratio = 0.5 }
+        self.layout()
+      },
+      _ -> { return false }
+    }
+    true
+  }
+}
