@@ -1,6 +1,8 @@
 fn usage() {
   println("red-k1 0.1.0  ·  terminal editor")
-  println("Usage  red-k1 [--root DIR] [FILE ...]")
+  println("Usage  red-k1 [--root DIR] [-c KEY=VALUE] [FILE ... | DIRECTORY]")
+  println("       red-k1 --check-config | --print-config [--config-file PATH]")
+  println("       red-k1 --detach[=NAME] [FILE ...] | --attach NAME | --stop NAME")
   println("       red-k1 --list-recovery | --recover NAME")
   println("       red-k1 --version | --help")
   println("")
@@ -23,6 +25,8 @@ fn main(argc: u32, argv: ptr): i32 {
   let detach: string = ""
   let serve = false
   let paths = false
+  let gui = params.desktop
+  let _capture = ""
   while i < args.len() {
     let arg = args.[i]
     i = i + 1
@@ -34,6 +38,13 @@ fn main(argc: u32, argv: ptr): i32 {
     }
     if arg is {
       "--" -> { paths = true },
+      "--gui" -> { gui = true },
+      "--desktop-test" -> {
+        if i >= args.len() return 2
+        _capture = args.[i]
+        gui = true
+        i = i + 1
+      },
       "--bench" -> { return benchmark/run() },
       "--version" or "-V" -> { println("red-k1 0.1.0"); return 0 },
       "--help" or "-h" -> { usage(); return 0 },
@@ -68,6 +79,11 @@ fn main(argc: u32, argv: ptr): i32 {
     }
   }
   if root.non-empty() and chdir(root.to-c()) != 0 { eprintln("Cannot enter project directory"); return 2 }
+  let directory = names.len == 1 and disk/os/kind(names.[0].to-c()) == 1
+  if directory {
+    if chdir(names.[0].to-c()) != 0 { eprintln("Cannot enter directory"); return 2 }
+    names.clear()
+  }
   let settings = arena/init(64 * arena/kb)
   defer settings.release()
   let result = mem/with-arena(settings, config/load(config-file, overrides.as-span()))
@@ -109,8 +125,14 @@ fn main(argc: u32, argv: ptr): i32 {
   } else if names.len == 0 {
     let _ = a.install("", "\n", :none)
     a.splash = value/yes(value/field(cfg, "splash"), true)
+    if directory a.toggle-tree()
     if recovery/list-records(a.state-dir).len > 0 a.say("Unsaved work available. Run red-k1 --list-recovery")
   } else { a.switch-to(a.buffers.[0]) }
   mem/tmp().pop-to-mark(tmp)
-  if owner is :some endpoint session/serve(a, endpoint) else interactive/run(a)
+  if owner is :some endpoint return session/serve(a, endpoint)
+  if gui {
+    #if params.desktop { return desktop/run(a, _capture) }
+    else { eprintln("Use make desktop on macOS to build the desktop frontend"); return 2 }
+  }
+  interactive/run(a)
 }

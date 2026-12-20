@@ -1,0 +1,383 @@
+// AppKit owns presentation and input methods. There is no document in this
+// process layer. K1 supplies positioned runs and consumes ordered events.
+#import <Cocoa/Cocoa.h>
+#import <math.h>
+#import <stdint.h>
+
+typedef struct {
+    int64_t type, x, y, button, release;
+    const void *text;
+    int64_t length;
+} RKInput;
+
+@interface RKEvent : NSObject
+@property RKInput input;
+@property(copy) NSData *bytes;
+@end
+@implementation RKEvent
+@end
+
+@interface RKRun : NSObject
+@property NSInteger x, width;
+@property(strong) NSColor *background;
+@property(copy) NSAttributedString *string;
+@end
+@implementation RKRun
+@end
+
+static NSMutableArray<RKEvent *> *events;
+static RKEvent *delivered;
+static NSWindow *window;
+static BOOL smoke;
+static const CGFloat inset = 6;
+
+static void queue(RKInput input, NSString *text) {
+    RKEvent *event = [RKEvent new];
+    event.input = input;
+    event.bytes = [text dataUsingEncoding:NSUTF8StringEncoding];
+    [events addObject:event];
+}
+
+static void push(int type, NSString *text) { queue((RKInput){.type = type}, text); }
+static NSString *string(const void *bytes, size_t length) {
+    return [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+static NSColor *color(uint32_t rgb) {
+    return [NSColor colorWithSRGBRed:((rgb >> 16) & 255) / 255.
+                               green:((rgb >> 8) & 255) / 255.
+                                blue:(rgb & 255) / 255. alpha:1];
+}
+
+@interface Canvas : NSView <NSTextInputClient>
+@property(strong) NSMutableArray<NSMutableArray<RKRun *> *> *rows;
+@property(strong) NSFont *regular, *bold;
+@property(strong) NSColor *paper, *accent;
+@property(copy) NSAttributedString *marked;
+@property NSRange markSelection;
+@property CGFloat pitch, line, fontSize;
+@property NSInteger cx, cy;
+@property BOOL cursorVisible, cursorBar;
+- (void)resizeFont:(CGFloat)size;
+@end
+
+static Canvas *canvas;
+
+@implementation Canvas
+- (BOOL)isFlipped { return YES; }
+- (BOOL)isOpaque { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)resizeFont:(CGFloat)size {
+    _fontSize = fmax(9, fmin(44, size));
+    _regular = [NSFont monospacedSystemFontOfSize:_fontSize weight:NSFontWeightRegular];
+    _bold = [NSFont monospacedSystemFontOfSize:_fontSize weight:NSFontWeightSemibold];
+    _pitch = [@"M" sizeWithAttributes:@{NSFontAttributeName: _regular}].width;
+    _line = ceil(_regular.ascender - _regular.descender + _regular.leading) + 3;
+    push(8, nil);
+}
+- (NSRect)cell:(NSInteger)x row:(NSInteger)y count:(NSInteger)n {
+    return NSMakeRect(inset + x * _pitch, inset + y * _line, n * _pitch, _line);
+}
+- (NSRect)caret { return [self cell:_cx row:_cy count:1]; }
+- (void)drawRect:(NSRect)rect {
+    [_paper setFill];
+    NSRectFill(rect);
+    for (NSUInteger y = 0; y < _rows.count; ++y) {
+        if (inset + (y + 1) * _line < NSMinY(rect) || inset + y * _line > NSMaxY(rect)) continue;
+        for (RKRun *run in _rows[y]) {
+            NSRect area = [self cell:run.x row:y count:run.width];
+            [run.background setFill];
+            NSRectFill(area);
+            [NSGraphicsContext saveGraphicsState];
+            NSRectClip(area);
+            [run.string drawAtPoint:NSMakePoint(area.origin.x, area.origin.y + 1)];
+            [NSGraphicsContext restoreGraphicsState];
+        }
+    }
+    NSRect caret = [self caret];
+    if (_cursorVisible) {
+        if (_cursorBar) caret.size.width = 2;
+        [[_accent colorWithAlphaComponent:_cursorBar ? 1 : .48] setFill];
+        NSRectFillUsingOperation(caret, NSCompositingOperationSourceOver);
+        if (!_cursorBar) { [_accent setStroke]; [NSBezierPath strokeRect:NSInsetRect(caret, .5, .5)]; }
+    }
+    if (_marked.length) {
+        [_paper setFill];
+        NSRectFill(NSMakeRect(caret.origin.x, caret.origin.y, _marked.size.width, _line));
+        [_marked drawAtPoint:caret.origin];
+    }
+}
+
+- (void)keyDown:(NSEvent *)event {
+    if (_marked.length) { [self interpretKeyEvents:@[event]]; return; }
+    NSString *special = nil;
+    switch (event.keyCode) {
+        case 53: special = @"Esc"; break;
+        case 36: case 76: special = @"Enter"; break;
+        case 48: special = @"Tab"; break;
+        case 51: special = @"BS"; break;
+        case 117: special = @"Delete"; break;
+        case 123: special = @"Left"; break;
+        case 124: special = @"Right"; break;
+        case 125: special = @"Down"; break;
+        case 126: special = @"Up"; break;
+        case 115: special = @"Home"; break;
+        case 119: special = @"End"; break;
+        case 116: special = @"PageUp"; break;
+        case 121: special = @"PageDown"; break;
+        case 122: special = @"F1"; break;
+    }
+    NSEventModifierFlags flags = event.modifierFlags;
+    BOOL ctrl = flags & NSEventModifierFlagControl;
+    if (special || ctrl) {
+        NSString *name = special ?: event.charactersIgnoringModifiers.lowercaseString;
+        if ([name isEqualToString:@" "]) name = @"Space";
+        NSString *code = [NSString stringWithFormat:@"<%@%@%@%@>", ctrl ? @"C-" : @"",
+            flags & NSEventModifierFlagOption ? @"A-" : @"",
+            (flags & NSEventModifierFlagShift) && special ? @"S-" : @"", name];
+        if (![event isARepeat] || !([code isEqualToString:@"<C-s>"] || [code isEqualToString:@"<Enter>"]))
+            push(1, code);
+        return;
+    }
+    if (!(flags & NSEventModifierFlagCommand)) [self interpretKeyEvents:@[event]];
+}
+
+- (void)insertText:(id)text replacementRange:(NSRange)range {
+    (void)range;
+    NSString *value = [text isKindOfClass:[NSAttributedString class]] ? [text string] : text;
+    [self unmarkText];
+    if (value.length) push(2, value);
+}
+- (void)setMarkedText:(id)text selectedRange:(NSRange)selection replacementRange:(NSRange)replacement {
+    (void)replacement;
+    NSString *value = [text isKindOfClass:[NSAttributedString class]] ? [text string] : text;
+    self.marked = [[NSAttributedString alloc] initWithString:value attributes:@{
+        NSFontAttributeName: _regular, NSForegroundColorAttributeName: _accent,
+        NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle)
+    }];
+    _markSelection = selection;
+    self.needsDisplay = YES;
+}
+- (void)unmarkText { self.marked = nil; self.needsDisplay = YES; }
+- (BOOL)hasMarkedText { return _marked.length > 0; }
+- (NSRange)markedRange { return _marked.length ? NSMakeRange(0, _marked.length) : NSMakeRange(NSNotFound, 0); }
+- (NSRange)selectedRange { return _marked.length ? _markSelection : NSMakeRange(0, 0); }
+- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)r actualRange:(NSRangePointer)actual {
+    if (r.location > _marked.length || r.length > _marked.length - r.location) return nil;
+    if (actual) *actual = r;
+    return [_marked attributedSubstringFromRange:r];
+}
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
+    if (actual) *actual = range;
+    return [window convertRectToScreen:[self convertRect:[self caret] toView:nil]];
+}
+- (NSUInteger)characterIndexForPoint:(NSPoint)p { (void)p; return NSNotFound; }
+- (void)doCommandBySelector:(SEL)command {
+    if (command == @selector(cancelOperation:)) [self unmarkText];
+}
+
+- (void)point:(NSEvent *)e button:(int)b release:(BOOL)release {
+    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    int64_t x = fmax(0, floor((p.x - inset) / _pitch));
+    int64_t y = fmax(0, floor((p.y - inset) / _line));
+    queue((RKInput){.type=4, .x=x, .y=y, .button=b, .release=release}, nil);
+}
+- (void)mouseDown:(NSEvent *)e { [self point:e button:0 release:NO]; }
+- (void)mouseDragged:(NSEvent *)e { [self point:e button:32 release:NO]; }
+- (void)mouseUp:(NSEvent *)e { [self point:e button:0 release:YES]; }
+- (void)scrollWheel:(NSEvent *)e {
+    if (e.scrollingDeltaY) [self point:e button:e.scrollingDeltaY > 0 ? 64 : 65 release:NO];
+}
+@end
+
+@interface Controller : NSObject <NSWindowDelegate, NSApplicationDelegate>
+@end
+static Controller *controller;
+
+@implementation Controller
+- (BOOL)windowShouldClose:(NSWindow *)sender { (void)sender; push(7, nil); return NO; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender; push(7, nil); return NSTerminateCancel;
+}
+- (void)application:(NSApplication *)sender openFiles:(NSArray<NSString *> *)names {
+    for (NSString *name in names) push(6, name);
+    [sender replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
+}
+- (void)windowDidResize:(NSNotification *)n { (void)n; push(8, nil); }
+- (void)action:(NSMenuItem *)item {
+    NSString *command = item.representedObject;
+    if ([command isEqualToString:@"open"]) {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseDirectories = YES;
+        panel.allowsMultipleSelection = YES;
+        if ([panel runModal] == NSModalResponseOK) {
+            for (NSURL *url in panel.URLs) push(6, url.path);
+        }
+    } else if ([command isEqualToString:@"paste"]) {
+        NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        if (s) push(3, s);
+    } else if ([command isEqualToString:@"larger"] || [command isEqualToString:@"smaller"]) {
+        [canvas resizeFont:canvas.fontSize + ([command isEqualToString:@"larger"] ? 1 : -1)];
+    } else push(5, command);
+}
+@end
+
+static void menu(NSMenu *root, NSString *title, NSArray<NSArray *> *items) {
+    NSMenuItem *parent = [root addItemWithTitle:title action:nil keyEquivalent:@""];
+    NSMenu *submenu = [NSMenu new];
+    parent.submenu = submenu;
+    for (NSArray *spec in items) {
+        NSMenuItem *item = [submenu addItemWithTitle:spec[0] action:@selector(action:) keyEquivalent:spec[1]];
+        item.target = controller;
+        item.representedObject = spec[2];
+    }
+}
+
+void rk_gui_start(int hidden, int font) {
+    @autoreleasepool {
+        smoke = hidden;
+        events = [NSMutableArray array];
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:smoke ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+        controller = [Controller new];
+        NSApp.delegate = controller;
+        NSMenu *root = [NSMenu new];
+        menu(root, @"Red K1", @[@[@"About Red K1", @"", @"version"], @[@"Quit Red K1", @"q", @"quit"]]);
+        menu(root, @"File", @[@[@"New Buffer",@"n",@"enew"], @[@"Open…",@"o",@"open"],
+             @[@"Find File…",@"p",@"files"], @[@"Save",@"s",@"save"], @[@"Save As…",@"S",@"saveas"],
+             @[@"Close Window",@"w",@"close"]]);
+        menu(root, @"Edit", @[@[@"Undo",@"z",@"undo"], @[@"Redo",@"Z",@"redo"], @[@"Cut",@"x",@"cut"],
+             @[@"Copy",@"c",@"copy"], @[@"Paste",@"v",@"paste"], @[@"Select All",@"a",@"select"], @[@"Find…",@"f",@"search"]]);
+        menu(root, @"View", @[@[@"Project Tree",@"e",@"tree"], @[@"Commands…",@"P",@"commands"],
+             @[@"Larger Text",@"=",@"larger"], @[@"Smaller Text",@"-",@"smaller"], @[@"Keys",@"",@"help"]]);
+        NSApp.mainMenu = root;
+        NSRect area = NSMakeRect(0, 0, 1080, 680);
+        window = [[NSWindow alloc] initWithContentRect:area styleMask:
+            NSWindowStyleMaskTitled | NSWindowStyleMaskResizable | NSWindowStyleMaskMiniaturizable |
+            NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+        window.title = @"Red K1";
+        window.minSize = NSMakeSize(340, 190);
+        window.delegate = controller;
+        window.releasedWhenClosed = NO;
+        canvas = [[Canvas alloc] initWithFrame:area];
+        canvas.rows = [NSMutableArray array];
+        canvas.paper = color(0x101014);
+        canvas.accent = color(0xE5484D);
+        [canvas resizeFont:font];
+        window.contentView = canvas;
+        [window makeFirstResponder:canvas];
+        [window center];
+        [NSApp finishLaunching];
+        if (!smoke) {
+            [window makeKeyAndOrderFront:nil];
+            [NSApp activate];
+        }
+    }
+}
+
+int rk_gui_event(RKInput *input, int timeout) {
+    @autoreleasepool {
+        if (!events.count) {
+            NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny
+                 untilDate:[NSDate dateWithTimeIntervalSinceNow:timeout / 1000.]
+                 inMode:NSDefaultRunLoopMode dequeue:YES];
+            if (e) [NSApp sendEvent:e];
+            [NSApp updateWindows];
+        }
+        if (!events.count) return 0;
+        delivered = events.firstObject;
+        [events removeObjectAtIndex:0];
+        *input = delivered.input;
+        input->text = delivered.bytes.bytes;
+        input->length = delivered.bytes.length;
+        return 1;
+    }
+}
+
+void rk_gui_size(int64_t *cols, int64_t *rows) {
+    *cols = fmax(1, floor((canvas.bounds.size.width - 2 * inset) / canvas.pitch));
+    *rows = fmax(1, floor((canvas.bounds.size.height - 2 * inset) / canvas.line));
+}
+
+void rk_gui_frame(int64_t rows, uint32_t background, uint32_t accent, int light, const char *title) {
+    @autoreleasepool {
+        canvas.paper = color(background);
+        canvas.accent = color(accent);
+        window.appearance = [NSAppearance appearanceNamed:light ? NSAppearanceNameAqua : NSAppearanceNameDarkAqua];
+        window.title = [NSString stringWithUTF8String:title] ?: @"Red K1";
+        while ((NSInteger)canvas.rows.count < rows) [canvas.rows addObject:[NSMutableArray array]];
+        while ((NSInteger)canvas.rows.count > rows) [canvas.rows removeLastObject];
+    }
+}
+
+void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
+                int bold, const void *data, size_t n) {
+    @autoreleasepool {
+        if (x == 0) [canvas.rows[y] removeAllObjects];
+        RKRun *run = [RKRun new];
+        run.x = x; run.width = width;
+        run.background = color(bg);
+        run.string = [[NSAttributedString alloc] initWithString:string(data, n)
+          attributes:@{ NSForegroundColorAttributeName:color(fg),
+             NSFontAttributeName:bold ? canvas.bold : canvas.regular, NSLigatureAttributeName:@0 }];
+        [canvas.rows[y] addObject:run];
+        [canvas setNeedsDisplayInRect:[canvas cell:x row:y count:width]];
+    }
+}
+
+void rk_gui_cursor(int64_t x, int64_t y, int bar, int visible) {
+    @autoreleasepool {
+        [canvas setNeedsDisplayInRect:canvas.caret];
+        canvas.cx = x; canvas.cy = y; canvas.cursorBar = bar; canvas.cursorVisible = visible;
+        [canvas setNeedsDisplayInRect:canvas.caret];
+        [canvas.inputContext invalidateCharacterCoordinates];
+        [window displayIfNeeded];
+    }
+}
+
+void rk_gui_copy(const void *data, size_t n) {
+    @autoreleasepool {
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents]; [pb setString:string(data, n) forType:NSPasteboardTypeString];
+    }
+}
+const char *rk_gui_destination(const char *suggested) {
+    static NSString *name;
+    @autoreleasepool {
+        NSSavePanel *save = [NSSavePanel savePanel];
+        save.nameFieldStringValue = [NSString stringWithUTF8String:suggested] ?: @"Untitled";
+        if ([save runModal] != NSModalResponseOK) return NULL;
+        name = save.URL.path;
+        return name.UTF8String;
+    }
+}
+int rk_gui_close_decision(void) {
+    @autoreleasepool {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"You have unsaved changes";
+        alert.informativeText = @"Keep editing, save all changed buffers, or discard the changes.";
+        [alert addButtonWithTitle:@"Keep Editing"];
+        [alert addButtonWithTitle:@"Save All"];
+        [alert addButtonWithTitle:@"Discard Changes"];
+        return (int)([alert runModal] - NSAlertFirstButtonReturn);
+    }
+}
+
+int rk_gui_capture(const char *destination) {
+    @autoreleasepool {
+        NSBitmapImageRep *bitmap = [canvas bitmapImageRepForCachingDisplayInRect:canvas.bounds];
+        [canvas cacheDisplayInRect:canvas.bounds toBitmapImageRep:bitmap];
+        NSData *png = [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        return [png writeToFile:[NSString stringWithUTF8String:destination] options:NSDataWritingWithoutOverwriting error:nil];
+    }
+}
+void rk_gui_test_key(const char *text) {
+    @autoreleasepool {
+        NSString *s = [NSString stringWithUTF8String:text];
+        NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
+          windowNumber:window.windowNumber context:nil characters:s charactersIgnoringModifiers:s isARepeat:NO keyCode:0];
+        [canvas keyDown:e];
+    }
+}
+void rk_gui_end(void) { [window orderOut:nil]; [window close]; }

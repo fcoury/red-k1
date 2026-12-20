@@ -1,0 +1,201 @@
+// This bridge only translates platform input and paints the core's cells.
+#if params.desktop ns desktop {
+  type input = { kind: size, x: size, y: size, button: size, release: size, data: ptr, len: size }
+  #static types/assert-layout[input](56, 8, [0, 8, 16, 24, 32, 40, 48])
+
+  ns(lib("rk")) os {
+    fn(extern("rk_gui_start")) start(hidden: i32, font: i32)
+    fn(extern("rk_gui_end")) end()
+    fn(extern("rk_gui_event")) event(input: *input, ms: i32): i32
+    fn(extern("rk_gui_size")) dimensions(width: *size, height: *size)
+    fn(extern("rk_gui_frame")) frame(rows: size, background: u32, accent: u32, light: i32, title: *u8)
+    fn(extern("rk_gui_run")) draw(x: size, y: size, width: size, fg: u32, bg: u32, bold: i32, data: ptr, n: size)
+    fn(extern("rk_gui_cursor")) cursor(x: size, y: size, bar: i32, visible: i32)
+    fn(extern("rk_gui_destination")) destination(suggested: *u8): ?*u8
+    fn(extern("rk_gui_copy")) copy(bytes: ptr, n: size)
+    fn(extern("rk_gui_close_decision")) decision(): i32
+    fn(extern("rk_gui_capture")) capture(dest: *u8): i32
+    fn(extern("rk_gui_test_key")) test-key(text: *u8)
+  }
+
+  fn color(role: screen/role, light: bool): u32 {
+    let rgb = session/rgb-value(role, light).Rgb
+    (rgb.r * 65536 + rgb.g * 256 + rgb.b).low[u32]
+  }
+
+  fn draw-row(f: *screen/frame, y: size) {
+    let x: size = 0
+    while x < f.cols {
+      let start = x
+      let c = f.cells.[y * f.cols + x]
+      let out = string-builder/new()
+      out.write(c.text)
+      x = x + (if c.wide 2 else 1)
+      // Keep non-ASCII graphemes at explicit cell offsets. A fallback
+      // font can have a different advance from the active monospace font.
+      if c.text.len() == 1 {
+        while x < f.cols {
+          let n = f.cells.[y * f.cols + x]
+          if n.text.len() != 1 or n.fg != c.fg or n.bg != c.bg or n.bold != c.bold break
+          out.write(n.text)
+          x = x + 1
+        }
+      }
+      let text = out.build()
+      os/draw(start, y, x - start, color(c.fg, f.light), color(c.bg, f.light),
+              if c.bold 1 else 0, text.data-ptr(), text.len())
+    }
+  }
+
+  fn draw(a: *editor/app, cache: *screen/cache) {
+    os/dimensions(a.cols.&, a.rows.&)
+    a.cols = a.cols.min(1024)
+    a.rows = a.rows.min(512)
+    let f = editor/paint(a)
+    if a.refresh or cache.cols != f.cols or cache.lines.len != f.rows {
+      cache.clear()
+      cache.cols = f.cols
+      for 0.until(f.rows) { cache.lines.append-in(heap, "") }
+    }
+    a.refresh = false
+    let name = disk/basename(a.active().file.path)
+    let title = if name.non-empty() "$name  —  Red K1" else "Red K1"
+    os/frame(f.rows, color(:paper, f.light), color(:accent, f.light), if f.light 1 else 0, title.to-c())
+    for y in 0.until(f.rows) {
+      let fresh = f.encode(y)
+      if cache.lines.[y] == fresh continue
+      draw-row(f.&, y)
+      owned/set(cache.lines.[y].&, fresh)
+    }
+    os/cursor(f.cursor-x, f.cursor-y, if f.bar 1 else 0, if f.hide 0 else 1)
+  }
+
+  fn save(a: *editor/app, b: *editor/item, save-as: bool): bool {
+    let path = ""
+    if save-as or b.file.path.is-empty() {
+      let name = if b.file.path.is-empty() "Untitled" else disk/basename(b.file.path)
+      require os/destination(name.to-c()) is :some p else { return false }
+      path = string/from-c(p)
+    }
+    if a.save(b, path, false) is :err err { a.warn(err); return false }
+    true
+  }
+
+  fn finish-mode(a: *editor/app) {
+    if a.mode is :picker { a.cancel-picker() }
+    if a.mode is :insert { a.key("<Esc>") }
+    if a.mode is :select-query { a.hx-query("<Esc>") }
+    if a.mode is :confirm { editor/clear-confirm(a.confirm.&) }
+    a.tree.focus = false
+    a.splash = false
+    a.normal()
+  }
+
+  fn close(a: *editor/app) {
+    if a.dirty-buffer() is :none { a.quit-all(false); return }
+    if os/decision() is {
+      1 -> {
+        for b in a.buffers { if b.data.dirty and not save(a, b, false) return }
+        a.quit-all(false)
+      },
+      2 -> a.quit-all(true),
+      _ -> {}
+    }
+  }
+
+  fn menu(a: *editor/app, cmd: string) {
+    if cmd == "copy" or cmd == "cut" {
+      if a.visual() {
+        let r = a.selection()
+        let text = a.text().slice(r.from, r.to)
+        os/copy(text.data-ptr(), text.len())
+        if cmd == "cut" a.key("d") else a.say("Copied selection")
+      } else a.say("Select text with v or drag to copy")
+      return
+    }
+    if cmd == "quit" or cmd == "close" { close(a); return }
+    if cmd == "save" or cmd == "saveas" { let _ = save(a, a.active(), cmd == "saveas"); return }
+    finish-mode(a)
+    if cmd is {
+      "select" -> { a.leader("a") },
+      "search" -> a.key("/"),
+      _ -> a.command(cmd)
+    }
+  }
+
+  fn handle(a: *editor/app, e: input) {
+    let text = if e.len == 0 "" else string/wrap-raw(e.data, e.len)
+    if e.kind is {
+      1 -> a.event(:key text),
+      2 -> {
+        if std/utf8/count-code-points(text) == 1 a.event(:key text)
+        else if a.mode is :insert or a.mode is :command or a.mode is :search or a.mode is :picker or a.mode is :agent {
+          a.event(:paste text)
+        }
+      },
+      3 -> { if text.len() <= terminal/MAX_PASTE a.event(:paste text) },
+      4 -> a.event(:mouse .{ button = e.button, x = e.x, y = e.y, release = e.release != 0 }),
+      5 -> menu(a, text),
+      6 -> {
+        finish-mode(a)
+        if disk/os/kind(text.to-c()) == 1 {
+          if chdir(text.to-c()) == 0 {
+            a.stop-languages()
+            owned/set(a.root.&, text)
+            a.tree.destroy()
+            a.toggle-tree()
+          }
+        } else a.open-path(text)
+      },
+      7 -> close(a),
+      8 -> { a.refresh = true },
+      _ -> {}
+    }
+  }
+
+  fn smoke(a: *editor/app, path: string, cache: *screen/cache): i32 {
+    let e = input.0
+    let initial = a.text().contents().copied()
+    os/test-key("i".to-c())
+    os/test-key("K".to-c())
+    while os/event(e.&, 0) != 0 { handle(a, e) }
+    if (not a.mode is :insert) or (not a.active().data.dirty) { eprintln("Native key input failed"); return 1 }
+    a.key("<Esc>")
+    a.key("u")
+    if not a.text().matches(initial) return 1
+    a.toggle-tree()
+    a.key("<Esc>")
+    a.key("j")
+    draw(a, cache)
+    if os/capture(path.to-c()) == 0 return 1
+    println("Native key input, undo, project tree and frame capture passed")
+    0
+  }
+
+  fn run(a: *editor/app, capture: string): i32 {
+    let size = value/number(value/nested(a.config, "desktop", "font_size"), 15).max(9).min(44)
+    os/start(if capture.non-empty() 1 else 0, size.low[i32])
+    defer os/end()
+    terminal/os/setup-signals()
+    let cache = screen/cache.0
+    defer cache.destroy()
+    if capture.non-empty() return smoke(a, capture, cache.&)
+    let scratch = arena/init(2 * arena/mb)
+    defer scratch.release()
+    mem/push-arena(scratch)
+    defer { let _ = mem/pop-arena() }
+    let temp = mem/tmp().mark()
+    let redraw = true
+    let event = input.0
+    while not a.quit {
+      scratch.reset()
+      mem/tmp().pop-to-mark(temp)
+      if terminal/os/take-signal() == 1 { a.checkpoint-all(); return 1 }
+      if a.tick() { redraw = true }
+      if redraw { draw(a, cache.&); redraw = false }
+      if os/event(event.&, a.wait-ms()) != 0 { handle(a, event); redraw = true }
+      a.suspend = false
+    }
+    0
+  }
+}

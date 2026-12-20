@@ -12,3 +12,15 @@ replay: build
 	python3 tests/replay.py --k1 bin/red-k1
 bootstrap:
 	./tools/bootstrap
+
+APP := bin/Red K1.app/Contents
+.PHONY: desktop
+desktop:
+	test "$$(uname -s)" = Darwin
+	./tools/k1 build . -Ddesktop --optimize
+	mkdir -p "$(APP)/MacOS" "$(APP)/Resources"
+	cp ".k1-out/$(NAME)" "$(APP)/MacOS/red-k1-desktop"
+	cp desktop/Info.plist "$(APP)/"
+	cp desktop/RedK1.icns "$(APP)/Resources/"
+	codesign --force -s - "bin/Red K1.app"
+	codesign --verify --strict "bin/Red K1.app"

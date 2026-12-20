@@ -13,4 +13,11 @@ sh tools/patterns.sh
 "$CC" -O2 -std=c11 -Wall -Wextra -Werror -c native/child.c -o libs/child.o
 "$CC" -O2 -std=c11 -Ilibs -Wall -Wextra -Werror -c native/lua_vm.c -o libs/lua_vm.o
 "$CC" -O2 -std=c11 -Wall -Wextra -Werror -c native/endpoint.c -o libs/endpoint.o
-ar rcs libs/librk.a libs/endpoint.o libs/lua_vm.o libs/utf8proc.o libs/posix.o libs/files.o libs/toml.o libs/config.o libs/child.o
+if [ "$1" = desktop ]; then
+  "$CC" -O2 -fobjc-arc -Wall -Wextra -Werror -c desktop/window.m -o libs/window.o
+  set -- libs/window.o
+else
+  set --
+fi
+ar rcs libs/librk.next.a "$@" libs/endpoint.o libs/lua_vm.o libs/utf8proc.o libs/posix.o libs/files.o libs/toml.o libs/config.o libs/child.o
+mv libs/librk.next.a libs/librk.a
