@@ -1,0 +1,170 @@
+// Installation records identify a checkout or an installed release. Opening
+// the inventory must never launch an executable or access the network.
+ns packages
+use std/json/json
+
+let RECORD: string = ".red-install.json"
+type entry = {
+  id: string,
+  root: string,
+  version: string,
+  manifest: json,
+  record: json,
+  enabled: bool,
+  compatible: bool,
+  lua: bool,
+  rpc: bool,
+  husk: bool
+}
+
+fn root(): string { "${config/directory()}/plugins" }
+
+fn target(): string {
+  #if (k1/platform is :posix-macos) "aarch64-apple-darwin" else "x86_64-unknown-linux-gnu"
+}
+
+fn valid-id(id: string): bool {
+  plugins/permitted(id) and id.to-ascii-lower() == id
+}
+
+fn version(text: string): bool {
+  let prefix = text.split-once("+").before.split-once("-").before
+  let parts = prefix.split(".").to-list()
+  if parts.len != 3 return false
+  for part in parts {
+    if terminal/number(part, -1) < 0 or (part.len() > 1 and part.starts-with("0")) return false
+  }
+  if text.ends-with("-") or text.ends-with("+") return false
+  for c in text {
+    if not (c.is-ascii-letter() or (c >= '0' and c <= '9') or ".+-".contains(c)) return false
+  }
+  true
+}
+
+fn supports(api: string, minimum: size): bool {
+  let accepted = false
+  for n in [4, 6, 7, 8, 9, 10, 11, 12, 14, 16, 17, 18, 19, 20, 21, 22, 23]: span[size] {
+    if lua/accepts-api(api, n) {
+      if n < minimum return false
+      accepted = true
+    }
+  }
+  accepted
+}
+
+fn file(dir: string, path: string): result[string, string] {
+  if path.is-empty() or path.starts-with("/") return :err "Expected a package-relative file"
+  let full = dir
+  for part in path.split("/") {
+    if not assets/valid(part) return :err "Invalid package path $path"
+    full = "$full/$part"
+    if disk/os/kind(full.to-c()) == 2 return :err "Package path cannot traverse a symlink: $path"
+  }
+  if disk/os/kind(full.to-c()) != 0 return :err "Missing package file $path"
+  :ok full
+}
+
+fn read-record(id: string): result[json, string] {
+  if not valid-id(id) return :err "Invalid plugin id $id"
+  let dir = "${root()}/$id"
+  if disk/os/kind(dir.to-c()) != 1 return :err "Plugin $id is not installed"
+  let contents = disk/read("$dir/$RECORD", 1048576).try.content
+  require std/json/parse[json](contents) is :ok record else { return :err "Invalid plugin record" }
+  if value/number(value/field(record, "schema_version"), 0) != 1 or value/prop(record, "id") != id {
+    return :err "Install record id or schema mismatch for $id"
+  }
+  let source = value/field(record, "source")
+  let path = value/prop(record, "package_root")
+  if (not path.starts-with("/")) or path.contains-string("\0") return :err "Invalid package root"
+  if value/prop(source, "kind") == "path" {
+    let origin = value/prop(source, "path")
+    if origin != path and origin != "$path/red-plugin.toml" return :err "Inconsistent local package root"
+  } else if path != dir return :err "Inconsistent installed package root"
+  :ok record
+}
+
+fn lookup(dir: string, record: json): result[entry, string] {
+  if disk/os/kind(dir.to-c()) != 1 return :err "Missing plugin directory $dir"
+  let data = disk/read("$dir/red-plugin.toml", 1048576).try.content
+  let manifest = config/parse(data).try
+  if value/number(value/field(manifest, "schema_version"), 1) != 1 return :err "Unsupported plugin manifest schema"
+  let info = value/field(manifest, "plugin")
+  let id = value/prop(info, "id")
+  if not valid-id(id) return :err "Expected a lowercase plugin id"
+  if record.get("id").is-some() and value/prop(record, "id") != id return :err "Plugin ID changed"
+  let release = value/prop(info, "version")
+  if not version(release) return :err "Invalid version $release"
+  if value/prop(info, "name").trim-ascii-space().is-empty() return :err "Empty plugin name"
+  let source = value/prop(info, "entry")
+  let lua = source.ends-with(".lua")
+  let husk = info.get("husk_manifest").is-some() or source.ends-with(".hk")
+  let rpc = manifest.get("rpc").is-some()
+  let companion = manifest.get("companion").is-some()
+  if (lua and husk) or (rpc and (lua or husk or companion)) return :err "Conflicting plugin entrypoints"
+  if source.non-empty() { let _ = file(dir, source).try }
+  if info.get("husk_manifest") is :some hk { let _ = file(dir, value/str(hk, "")).try }
+  if rpc or companion {
+    let spec = value/field(manifest, if rpc "rpc" else "companion")
+    let command = executable(spec)
+    if command.is-empty() return :err "No executable available for ${target()}"
+    if command.contains('/') or companion { let _ = file(dir, command).try }
+    if command.contains-string("\0") return :err "Invalid executable"
+  }
+  let languages = value/field(manifest, "languages")
+  let has-languages = languages is :object fields and fields.non-empty()
+  if not (lua or husk or rpc or companion or has-languages) return :err "Missing plugin entrypoint"
+  let required: size = if lua 23 else if rpc 19 else 4
+  let api = value/prop(info, "red_api")
+  :ok .{
+    id,
+    root       = dir,
+    version    = release,
+    manifest,
+    record,
+    compatible = supports(api, required),
+    enabled    = value/yes(value/field(record, "enabled"), true),
+    lua,
+    husk,
+    rpc
+  }
+}
+
+fn executable(spec: json): string {
+  value/str(value/nested(spec, "commands", target()), value/prop(spec, "command"))
+}
+
+fn installed(id: string): result[entry, string] {
+  let record = read-record(id).try
+  lookup(value/prop(record, "package_root"), record)
+}
+
+fn inventory(): result[span[entry], string] {
+  let dir = root()
+  if disk/os/kind(dir.to-c()) == -2 return :ok []
+  if disk/os/kind(dir.to-c()) != 1 return :err "Expected an external plugin directory"
+  require std/files/list-dir(dir) is :ok names else { return :err "Cannot read package directory" }
+  let packages: list[entry] = []
+  for name in names {
+    if (not valid-id(name)) or disk/os/kind("$dir/$name".to-c()) != 1 continue
+    if disk/os/kind("$dir/$name/$RECORD".to-c()) == -2 continue
+    packages.append(installed(name).try)
+  }
+  packages.sort-by(fn plugin. plugin.id)
+  :ok packages.as-span()
+}
+
+ns for entry {
+  fn label(self): string {
+    let labels: list[string] = []
+    if self.lua labels.append("Lua")
+    if self.husk labels.append("Husk")
+    if self.rpc labels.append("JSON-RPC")
+    if self.manifest.get("companion").is-some() labels.append("Companion")
+    if self.manifest.get("languages").is-some() labels.append("Language")
+    string/join(labels, " + ")
+  }
+
+  fn commands(self): span[json] {
+    value/elements(value/nested(self.manifest, "activation", "commands"))
+  }
+}

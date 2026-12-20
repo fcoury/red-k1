@@ -1,0 +1,86 @@
+ns packages
+use std/json/json
+
+type(alias) row = array[string, 5]
+
+fn table(rows: list[row]): string {
+  let widths: array[size, 5] = .0
+  for row in rows {
+    for i in 0.until(5) { widths.[i] = widths.[i].max(row.[i].len()) }
+  }
+  let text = string-builder/new()
+  for row in rows {
+    if it-index != 0 text.write("\n")
+    for i in 0.until(5) {
+      text.write(row.[i])
+      if i < 4 text.write(editor/spaces(widths.[i] - row.[i].len() + 2))
+    }
+  }
+  text.build()
+}
+
+fn listing(): result[string, string] {
+  let rows: list[row] = [["NAME", "VERSION", "STATE", "STATUS", "MODALITY"]]
+  for item in inventory().try {
+    rows.append([
+      item.id,
+      item.version,
+      if item.enabled "enabled" else "disabled",
+      if item.compatible "compatible" else "incompatible",
+      item.label()
+    ])
+  }
+  :ok(if rows.len == 1 "No external plugins installed." else table(rows))
+}
+
+fn manage(args: span[string]): result[string, string] {
+  let operation = args.[0]
+  let trust = false
+  let purge = false
+  let rest: list[string] = []
+  for arg in args.drop(1) {
+    if arg == "--trust-native-grammars" and (operation == "update" or operation == "install") { trust = true }
+    else if arg == "--purge" and operation == "remove" { purge = true }
+    else rest.append(arg)
+  }
+  if operation == "list" and rest.len == 0 return listing()
+  if operation == "install" and rest.len == 2 and rest.[0] == "--path" {
+    let plugin = install(rest.[1], :null, trust).try
+    return :ok "Installed ${plugin.id} ${plugin.version} (${plugin.root})"
+  }
+  if operation == "update" and rest.len == 1 {
+    let ids: list[string] = []
+    if rest.[0] == "--all" {
+      for plugin in inventory().try { if plugin.enabled ids.append(plugin.id) }
+    } else ids.append(rest.[0])
+    let messages: list[string] = []
+    for id in ids {
+      if update(id, trust) is {
+        :ok plugin -> messages.append("Updated $id to ${plugin.version}"),
+        :err reason -> {
+          if rest.[0] != "--all" return :err reason
+          eprintln("Failed to update $id: $reason")
+        }
+      }
+    }
+    return :ok string/join(messages, "\n")
+  }
+  if rest.len != 1 return :err "Invalid arguments for plugin $operation"
+  let id = rest.[0]
+  if operation == "enable" or operation == "disable" {
+    let _ = enable(id, operation == "enable").try
+    return :ok(if (operation == "enable") "Enabled $id" else "Disabled $id")
+  }
+  if operation == "remove" {
+    let _ = remove(id, purge).try
+    return :ok(if purge "Removed $id and purged its saved data" else "Removed $id; saved data was preserved")
+  }
+  :err "Invalid arguments for plugin $operation"
+}
+
+fn run(args: span[string]): i32 {
+  if manage(args) is {
+    :ok result -> { if result.non-empty() println(result); 0 },
+    :err reason -> { eprintln("Error: $reason"); 1 }
+  }
+}

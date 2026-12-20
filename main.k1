@@ -8,6 +8,7 @@ fn usage() {
   println("       red-k1 keys [--protocol auto|legacy|kitty|xterm] [--count N]")
   println("       red-k1 --agent-check [--strict] | clipboard [--test-copy]")
   println("       red-k1 --runtime-files | --eject ASSET | --eject-force ASSET")
+  println("       red-k1 plugin install --path DIR | list | update | enable | disable | remove")
   println("       red-k1 plugin api | example | sdk | new | check | test | try | skill")
   println("       red-k1 completions <bash|zsh|fish|powershell|elvish>")
   println("       red-k1 language check-indent FIXTURES | trust NAME-OR-PATH | untrust NAME-OR-PATH")
@@ -66,7 +67,16 @@ fn main(argc: u32, argv: ptr): i32 {
     let arg = args.[i]
     i = i + 1
     if paths { names.append(arg); continue }
-    if arg == "plugin" and names.len == 0 return author/run(args.drop(i))
+    if arg == "plugin" and names.len == 0 {
+      if i < args.len() {
+        if args.[i] is {
+          "install" or "list" or "update" or "remove" or "enable" or "disable" ->
+            { return packages/run(args.drop(i)) },
+          _ -> {}
+        }
+      }
+      return author/run(args.drop(i))
+    }
     if arg == "completions" and names.len == 0 return completions/run(args.drop(i))
     if arg == "clipboard" and names.len == 0 {
       clipboard = true
@@ -222,6 +232,20 @@ fn main(argc: u32, argv: ptr): i32 {
     :err reason -> { eprintln("Invalid red-k1 configuration: $reason"); return 2 }
   }
   let cfg = loaded.effective
+  let installed: span[packages/entry] = []
+  if packages/active(cfg) is {
+    :ok found -> { installed = found },
+    :err reason -> {
+      if config-check { eprintln("Invalid plugin installation: $reason"); return 1 }
+      eprintln("Cannot read external packages: $reason")
+    }
+  }
+  if installed.non-empty() {
+    if packages/language-config(cfg, installed) is {
+      :ok combined -> { cfg = combined },
+      :err reason -> { eprintln("Invalid package languages: $reason"); return 1 }
+    }
+  }
   if config-print and (detect >= 0 or clipboard) {
     eprintln("Error: --print-config cannot be combined with a subcommand")
     return 1
@@ -287,7 +311,8 @@ fn main(argc: u32, argv: ptr): i32 {
   let a = editor/new()
   defer editor/destroy(a)
   a.config = cfg
-  a.explicit = loaded.explicit
+  a.packages = installed
+  a.explicit = if installed.is-empty() loaded.explicit else packages/keymaps(loaded.explicit, installed)
   a.copilot.enabled = value/yes(value/nested(cfg, "copilot", "enabled"), false)
   a.hx.enabled = value/prop(cfg, "editing_model") == "helix"
   a.options = config/settings(cfg)
@@ -328,6 +353,7 @@ fn main(argc: u32, argv: ptr): i32 {
   } else { a.switch-to(a.buffers.[0]) }
   mem/tmp().pop-to-mark(tmp)
   workspace/enable(a, if resume restore-workspace else "")
+  a.start-plugins()
   defer {
     if workspace/persist(a, true) is :err error eprintln("Session checkpoint: $error")
   }

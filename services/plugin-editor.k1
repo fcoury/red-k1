@@ -11,6 +11,14 @@ ns for app {
     }
   }
 
+  fn start-plugins(*self) {
+    for pkg in self.packages {
+      if not (pkg.rpc or pkg.lua) continue
+      let events = value/elements(value/nested(pkg.manifest, "activation", "events"))
+      if pkg.commands().is-empty() or events.non-empty() self.load-plugin(pkg.root, pkg.rpc, "")
+    }
+  }
+
   fn plugin-event(*self, name: string, payload: string) {
     for w in self.workers {
       if w.ready and (not w.failed) and plugins/matches(w.events, name) {
@@ -59,6 +67,21 @@ ns for app {
 
   fn invoke-plugin(*self, command: string, arg: string): bool {
     if self.run-plugin(command, arg) return true
+    for pkg in self.packages {
+      if not (pkg.lua or pkg.rpc) continue
+      for cmd in pkg.commands() {
+        if value/str(cmd, "") != command continue
+        let launch = if arg.is-empty() command else "$command $arg"
+        for w in self.workers {
+          if w.path == pkg.root and not (w.ready or w.failed) {
+            if w.launch.is-empty() owned/set(w.launch.&, launch) else self.warn("Plugin still starting")
+            return true
+          }
+        }
+        self.load-plugin(pkg.root, pkg.rpc, launch)
+        return true
+      }
+    }
     require catalog/PLUGINS is :object entries else { return false }
     for plugin in entries {
       for spec in value/elements(value/field(plugin.value, "commands")) {
@@ -259,6 +282,10 @@ ns for app {
         let source = self.plugin-path(entry.key) ? "disabled"
         out.writeln("  ${entry.key} · $source  ${string/join(names, ", ")}")
       }
+    }
+    if self.packages.non-empty() {
+      out.writeln("\nINSTALLED")
+      for pkg in self.packages { out.writeln("  ${pkg.id} ${pkg.version} · ${pkg.label()}") }
     }
     out.writeln("\nLOADED")
     for w in self.workers {

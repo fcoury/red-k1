@@ -1,0 +1,169 @@
+ns packages
+use std/json/json
+
+fn claim(): result[i32, string] {
+  if config/directory().is-empty() return :err "Missing config directory"
+  let _ = assets/ensure-dir(root()).try
+  let file = "${root()}/.red-package.lock".to-c()
+  let start = std/time/read-cpu-counter()
+  loop {
+    let lock = session/os/lock(file)
+    if lock >= 0 return :ok lock
+    if std/time/elapsed-ms(start) > 3000 return :err "Package directory is busy"
+    std/thread/sleep-ms(5)
+  }
+}
+
+fn publish(dir: string, record: json): result[empty, string] {
+  let bytes = std/json/to-string-pretty(record, 2)
+  let rc = disk/os/checkpoint("$dir/$RECORD".to-c(), bytes.data-ptr(), bytes.len())
+  if rc < 0 :err disk/message(rc) else :ok
+}
+
+fn approve(pkg: entry): result[empty, string] {
+  let data = language-data(pkg).try
+  let pending: list[grammar/approval] = []
+  if data is :object languages {
+    for lang in languages {
+      let path = value/str(value/nested(lang.value, "grammar", "path"), "")
+      if path.is-empty() continue
+      let image = grammar/inspect(path).try
+      if pending.as-span().find-index(fn[image] item. item.path == image.path).is-none() {
+        pending.append(.{ path = image.path, digest = image.digest })
+      }
+    }
+  }
+  if pending.len == 0 return :ok
+  grammar/change(pending.as-span(), true)
+}
+
+fn validate(pkg: entry): result[empty, string] {
+  if not pkg.compatible return :err "Incompatible Red API for ${pkg.id}"
+  let _ = language-data(pkg).try
+  for field in pkg.commands() {
+    if not plugins/permitted(value/str(field, "")) return :err "Invalid activation command"
+  }
+  if pkg.lua {
+    let _ = author/isolated("check", pkg.root, "{}").try
+  }
+  :ok
+}
+
+fn make-record(pkg: entry, prior: json, source: json, dir: string): json {
+  let now = (std/time/unix-nanos() / 1000000).i()
+  let last = value/number(value/field(prior, "installed_at_ms"), 0)
+  std/json/to-value(.{
+    schema_version  = 1,
+    id              = pkg.id,
+    version         = pkg.version,
+    enabled         = value/yes(value/field(prior, "enabled"), true),
+    source,
+    package_root    = dir,
+    installed_at_ms = now.max(last + 1)
+  })
+}
+
+fn install(path: string, updating: json, trust: bool): result[entry, string] {
+  let dir = disk/canonical(path).try
+  let pkg = lookup(dir, updating).try
+  let _ = validate(pkg).try
+  let lock = claim().try
+  defer { let _ = disk/os/close(lock) }
+  let destination = "${root()}/${pkg.id}"
+  let canonical = disk/canonical(destination).try
+  if dir == canonical or dir.starts-with("$canonical/") return :err "Cannot replace the package source"
+  let exists = disk/os/kind(destination.to-c()) != -2
+  let prior: json = :null
+  if exists {
+    if disk/os/kind("$destination/$RECORD".to-c()) != 0 return :err "Refusing to replace an unmanaged directory"
+    prior = read-record(pkg.id).try
+    if value/prop(value/field(prior, "source"), "kind") != "path" {
+      return :err "Remove the installed release before switching to a local checkout"
+    }
+  }
+  if not updating is :null {
+    if std/json/to-string(updating) != std/json/to-string(prior) return :err "Installation changed during update"
+  }
+  let source = std/json/to-value(.{ kind = "path", path = dir })
+  let record = make-record(pkg, prior, source, dir)
+  if (not exists) and std/files/make-dir(destination) is :err _ return :err "Cannot create installation directory"
+  let done = false
+  defer {
+    if not done {
+      if exists { let _ = publish(destination, prior) }
+      else {
+        let _ = std/files/remove("$destination/$RECORD")
+        let _ = std/files/remove-dir(destination)
+      }
+    }
+  }
+  let _ = publish(destination, record).try
+  let active = installed(pkg.id).try
+  if std/json/to-string(active.manifest) != std/json/to-string(pkg.manifest) return :err "Plugin changed during installation"
+  if trust { let _ = approve(active).try }
+  done = true
+  :ok active
+}
+
+fn enable(id: string, on: bool): result[empty, string] {
+  let lock = claim().try
+  defer { let _ = disk/os/close(lock) }
+  let record = read-record(id).try
+  if on { let _ = validate(installed(id).try).try }
+  publish("${root()}/$id", value/with-field(record, "enabled", :bool on))
+}
+
+fn update(id: string, trust: bool): result[entry, string] {
+  let previous = read-record(id).try
+  let source = value/field(previous, "source")
+  if value/prop(source, "kind") != "path" return :err "Unknown plugin source"
+  install(value/prop(source, "path"), previous, trust)
+}
+
+// Only remove entries already detached from the public installation. A
+// symlink is removed as a leaf. Local development roots are never traversed.
+fn clear(dir: string, depth: size): result[empty, string] {
+  if depth > 64 or disk/os/kind(dir.to-c()) != 1 return :err "Invalid package directory"
+  require std/files/list-dir(dir) is :ok names else { return :err "Cannot list $dir" }
+  for name in names {
+    if not assets/valid(name) return :err "Invalid directory entry"
+    let path = "$dir/$name"
+    if disk/os/kind(path.to-c()) == 1 { let _ = clear(path, depth + 1).try }
+    else if std/files/remove(path) is :err _ return :err "Cannot remove $path"
+  }
+  if std/files/remove-dir(dir) is :err _ return :err "Cannot remove $dir"
+  :ok
+}
+
+fn remove(id: string, purge: bool): result[empty, string] {
+  let lock = claim().try
+  defer { let _ = disk/os/close(lock) }
+  let record = read-record(id).try
+  let dir = "${root()}/$id"
+  let local = value/prop(value/field(record, "source"), "kind") == "path"
+  if local {
+    // The local install owns a record, not the source checkout or any
+    // unrelated modules that a user may have placed beside the record.
+    if std/files/remove("$dir/$RECORD") is :err _ return :err "Cannot remove $id"
+    let _ = std/files/remove-dir(dir)
+  } else {
+    let old = "${root()}/.red-backup-${doc/transaction-id()}"
+    if std/files/rename(dir, old) is :err _ return :err "Cannot retire $id"
+    let _ = clear(old, 0).try
+  }
+  if purge {
+    let root = "${config/directory()}/plugin-data"
+    if disk/os/kind(root.to-c()) == 1 and disk/os/kind("$root/$id".to-c()) == 1 {
+      let _ = clear("$root/$id", 0).try
+    }
+    let state = recovery/directory()
+    if disk/os/kind(state.to-c()) == 1 and std/files/list-dir(state) is :ok files {
+      for file in files {
+        if file.starts-with("plugin-$id.") and file.ends-with(".json") {
+          if std/files/remove("$state/$file") is :err _ return :err "Cannot remove plugin storage"
+        }
+      }
+    }
+  }
+  :ok
+}

@@ -1,0 +1,107 @@
+// Package query paths are relative to the manifest. Consent is a decision
+// of the installing user, never a value a package may set on their behalf.
+ns packages
+use std/json/json
+
+fn language-data(package: entry): result[json, string] {
+  let out: list[{ key: string, value: json }] = []
+  require value/field(package.manifest, "languages") is :object languages else { return :ok :object [] }
+  for lang in languages {
+    if not filetype/validate-name(lang.key) return :err "Invalid language identifier"
+    let spec = lang.value
+    let grammar = value/field(spec, "grammar")
+    if not grammar is :null {
+      if value/yes(value/field(grammar, "trusted"), false) return :err "A package cannot approve its own grammar"
+      let native = value/prop(grammar, "path")
+      if native.is-empty() {
+        let platform = value/nested(grammar, "targets", target())
+        native = value/prop(platform, "path")
+      }
+      if native.non-empty() {
+        let path = file(package.root, native).try
+        grammar = value/with-field(grammar, "path", :str path)
+      }
+      if grammar.get("injections") is :some query and query is :str path {
+        grammar = value/with-field(grammar, "injections", :str file(package.root, path).try)
+      }
+      for key in ["textobjects", "indents", "highlights"]: span[string] {
+        if grammar.get(key) is :some paths {
+          require paths is :array items else { return :err "Expected $key query paths" }
+          let resolved: list[json] = []
+          for item in items {
+            let path = file(package.root, value/str(item, "")).try
+            resolved.append(:str path)
+          }
+          grammar = value/with-field(grammar, key, :array resolved.as-span())
+        }
+      }
+      spec = value/with-field(spec, "grammar", grammar)
+    }
+    out.append(.{ key = lang.key, value = spec })
+  }
+  :ok :object out.as-span()
+}
+
+fn disabled(cfg: json, id: string): bool {
+  for name in value/elements(value/field(cfg, "disabled_plugins")) {
+    if value/str(name, "") == id return true
+  }
+  false
+}
+
+fn active(cfg: json): result[span[entry], string] {
+  let rows: list[entry] = []
+  for entry in inventory().try {
+    if entry.enabled and entry.compatible and not disabled(cfg, entry.id) rows.append(entry)
+  }
+  :ok rows.as-span()
+}
+
+fn language-config(cfg: json, plugins: span[entry]): result[json, string] {
+  let merged = json:object []
+  for package in plugins {
+    let new = language-data(package).try
+    merged = merged.merge(new)
+  }
+  if value/field(cfg, "languages") is :object user {
+    for row in user {
+      let override = false
+      if row.value is :object settings {
+        for item in settings {
+          if item.key is {
+            "tabstop" or "shiftwidth" or "softtabstop" or "vartabstop" or "varsofttabstop" or
+            "copyindent" or "preserveindent" or "shiftround" or "expandtab" or "smarttab" -> {},
+            _ -> { override = true }
+          }
+        }
+      }
+      let spec = if override row.value else value/field(merged, row.key).merge(row.value)
+      merged = value/with-field(merged, row.key, spec)
+    }
+  }
+  :ok value/with-field(cfg, "languages", merged)
+}
+
+fn keymaps(explicit: json, plugins: span[entry]): json {
+  let defaults: json = :object []
+  for package in plugins {
+    require value/field(package.manifest, "keymaps") is :object modes else { continue }
+    for mode in modes {
+      require mode.value is :object mappings else { continue }
+      for m in mappings {
+        require m.value is :str command else { continue }
+        let parts = m.key.split-by-ascii-space()
+        let binding = std/json/to-value(.{ PluginCommand = command })
+        for i in 0.until(parts.len) {
+          let part = parts.[parts.len - 1 - i]
+          let key = if (part == "Space") " " else part
+          binding = :object [.{ key, value = binding }]
+        }
+        let nested: json = :object [.{ key = mode.key, value = binding }]
+        defaults = defaults.merge(std/json/to-value(.{ keys = nested }))
+      }
+    }
+  }
+  if explicit is :null return defaults
+  defaults.merge(explicit)
+}
