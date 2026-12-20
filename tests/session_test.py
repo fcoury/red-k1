@@ -81,6 +81,49 @@ class DetachTest(unittest.TestCase):
         self.assertEqual(len(list((self.root / "state/red-k1").glob("*.rk"))), 1)
         self.assertFalse((self.run / "test.token").exists())
 
+    def test_named_workspace_restores_layout_and_draft(self):
+        other = self.root / "other"
+        other.write_text("another\n")
+        e = Editor(self.root, ["main.txt"])
+        self.addCleanup(e.close)
+        e.sees("NORMAL")
+        e.send("iK1 ")
+        e.send("\x1b")
+        e.send(":vsplit other\r:SessionSave work\r")
+        e.sees("Saved workspace")
+        e.quit()
+        saved = self.root / "state/red-k1/workspace-work.json"
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        e = Editor(self.root, ["--session", "work"])
+        self.addCleanup(e.close)
+        e.sees("Restored 2 buffers and 2 windows")
+        e.sees("K1 abc")
+        e.sees("another")
+        e.sees("[+]")
+        e.quit(":wqa\r")
+        self.assertEqual(self.file.read_bytes(), b"K1 abc\n")
+
+    def test_explicit_schema2_import_never_changes_the_snapshot(self):
+        path = self.root / "legacy.json"
+        doc = json.loads(Path(__file__).with_name("schema2.json").read_text())
+        doc.update(cwd=str(self.root))
+        doc["buffers"][0].update(path=str(self.file), contents="restored\n", dirty=True)
+        self.file.write_bytes(b"red\n")
+        original = json.dumps(doc)
+        path.write_text(original)
+        e = Editor(self.root, ["--import-red", path.name])
+        self.addCleanup(e.close)
+        e.sees("2 windows")
+        e.sees("restored")
+        e.quit(":wqa\r")
+        self.assertEqual(self.file.read_bytes(), b"restored\n")
+        self.assertEqual(path.read_text(), original)
+        e = Editor(self.root, ["--import-red", path.name])
+        self.addCleanup(e.close)
+        e.sees("[No Name]")
+        e.sees("without a disk path")
+        e.quit()
+
     def test_chunked_paste_and_control_stop(self):
         p = self.owner()
         s, _ = self.connect()

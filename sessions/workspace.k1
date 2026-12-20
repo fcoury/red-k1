@@ -1,0 +1,170 @@
+// Named workspaces use a red-k1-owned format. Import accepts just the
+// document and window fields from explicit copies of Red schema 2.
+ns workspace
+use std/json/json
+
+let MAX_BYTES: size = 64 * 1024 * 1024
+
+fn path(dir: string, name: string): result[string, string] {
+  if not plugins/permitted(name) return :err "Session name must be letters, digits, underscores or hyphens"
+  let _ = recovery/prepare(dir).try
+  :ok "$dir/workspace-$name.json"
+}
+
+fn view(a: *editor/app, i: size): string {
+  let p = a.panes.[i]
+  if p.first != 0 {
+    let left = view(a, p.first)
+    let right = view(a, p.second)
+    if p.vertical return "{\"kind\":\"vertical\",\"left\":$left,\"right\":$right}"
+    return "{\"kind\":\"horizontal\",\"top\":$left,\"bottom\":$right}"
+  }
+  let w = p.view
+  let index: size = 0
+  for b in a.buffers { if b.data.id == w.buffer-id { index = it-index; break } }
+  std/json/to-string(.{ kind = "window", buffer_index = index, cursor = w.cursor,
+                         top = w.top, skip = w.skip, left = w.left, preferred = w.preferred })
+}
+
+fn snapshot(a: *editor/app): result[string, string] {
+  let out = string-builder/new()
+  out.write("{\"format\":\"red-k1\",\"version\":1,\"cwd\":${value/quote(a.root)},\"buffers\":[")
+  if a.buffers.len > 256 return :err "Too many buffers for one snapshot"
+  for b in a.buffers {
+    if it-index > 0 out.write(",")
+    let fields = .{ index = it-index, path = b.file.path, existed = b.file.present,
+                    dirty = b.data.dirty, readonly = b.readonly, contents = b.data.text.contents(),
+                    saved_contents = b.data.saved, cursor = b.cursor }
+    std/json/write(out.&, fields)
+    if out.peek().len() > MAX_BYTES - 65536 return :err "Workspace exceeds 64 MiB snapshot limit"
+  }
+  let focused: size = 0
+  for id in a.windows() { if id == a.focus { focused = it-index } }
+  out.write("],\"window_layout\":{\"active_window_id\":$focused,\"root\":${view(a, 0)}}}")
+  :ok out.build()
+}
+
+fn publish(name: string, data: string): result[empty, string] {
+  let rc = disk/os/checkpoint(name.to-c(), data.data-ptr(), data.len())
+  if rc < 0 :err disk/message(rc) else :ok
+}
+
+fn save(a: *editor/app, name: string): result[empty, string] {
+  let dest = path(a.state-dir, name).try
+  let lock = session/os/lock("$dest.lock".to-c())
+  if lock < 0 return :err "Workspace is locked"
+  defer { let _ = disk/os/close(lock) }
+  let text = snapshot(a).try
+  if disk/os/kind(dest.to-c()) != -2 {
+    let old = disk/read(dest, MAX_BYTES).try
+    let _ = publish("$dest.previous", old.content).try
+  }
+  publish(dest, text)
+}
+
+fn byte-for(t: *doc/text, line: size, x: size): size {
+  let row = line.max(0).min(t.rows() - 1)
+  let text = t.line(row)
+  let pos: size = 0
+  for 0.until(x.max(0)) {
+    if pos >= text.len() break
+    pos = unicode/next(text, pos, 0, 1).end
+  }
+  t.start(row) + pos
+}
+
+fn num(s: json, key: string): size { value/number(value/field(s, key), 0).max(0).min(disk/LIMIT) }
+
+fn restore-view(a: *editor/app, info: json, i: size, red: bool, depth: size): result[empty, string] {
+  if depth > 32 return :err "Invalid split depth"
+  let kind = value/prop(info, "kind")
+  if kind == "window" {
+    let index = value/number(value/field(info, "buffer_index"), -1)
+    if index < 0 or index >= a.buffers.len return :err "Invalid buffer index"
+    let b = a.buffers.[index]
+    let t = b.data.text.&
+    let w = a.panes.[i].view.&
+    w.* = .0 | .{ buffer-id = b.data.id, preferred = -1 }
+    if red {
+      let top = num(info, "vtop").min(t.rows() - 1)
+      w.cursor = byte-for(t, top + num(info, "cy"), num(info, "cx"))
+      w.top = t.start(top)
+      w.left = num(info, "vleft")
+    } else {
+      w.cursor = num(info, "cursor").min(t.len())
+      w.top = t.start(t.row(num(info, "top").min(t.len())))
+      w.left = num(info, "left")
+      w.skip = num(info, "skip")
+      w.preferred = value/number(value/field(info, "preferred"), -1)
+    }
+    a.focus = i
+    a.clamp(false)
+    return :ok
+  }
+  if kind != "vertical" and kind != "horizontal" return :err "Unknown window layout"
+  if a.panes.len + 2 > 63 return :err "Too many windows"
+  let vertical = kind == "vertical"
+  let left = a.alloc-pane(i, .0)
+  let right = a.alloc-pane(i, .0)
+  a.panes.[i].first = left
+  a.panes.[i].second = right
+  a.panes.[i].vertical = vertical
+  let _ = restore-view(a, value/field(info, if vertical "left" else "top"), left, red, depth + 1).try
+  restore-view(a, value/field(info, if vertical "right" else "bottom"), right, red, depth + 1)
+}
+
+// This is a startup operation. A changed, duplicate or out-of-workspace
+// path is detached. The user can inspect all recovered bytes before Save As.
+fn restore(a: *editor/app, file: string, red: bool): result[empty, string] {
+  if a.buffers.len != 0 return :err "Restore requires a fresh session"
+  let bytes = disk/read(file, MAX_BYTES).try.content
+  if not std/utf8/is-valid(bytes.span-bytes()) return :err "Invalid session encoding"
+  require std/json/parse[json](bytes) is :ok data else { return :err "Invalid session JSON" }
+  let version = value/number(value/field(data, "version"), 0)
+  if red and version != 2 return :err "Expected a Red version 2 snapshot"
+  if (not red) and (version != 1 or value/prop(data, "format") != "red-k1") return :err "Unknown session format"
+  let buffers = value/elements(value/field(data, "buffers"))
+  if buffers.len() < 1 or buffers.len() > 256 return :err "Unsupported session size"
+  let detached: size = 0
+  for b in buffers {
+    if value/number(value/field(b, "index"), -1) != it-index return :err "Noncontiguous buffer index"
+    require value/field(b, "contents") is :str text else { return :err "Missing buffer contents" }
+    let dirty = value/yes(value/field(b, "dirty"), false)
+    let base = value/str(value/field(b, "saved_contents"), if dirty "" else text)
+    let path = value/prop(b, "path")
+    let associate = false
+    let meta: ?disk/stamp = :none
+    if path.starts-with("${a.root}/") and disk/canonical(path) is :ok canonical and
+       path == canonical and a.existing(path) is :none {
+      if disk/read(path, disk/LIMIT) is :ok image and image.content == base {
+        associate = true
+        meta = :some image.info
+      } else if (not red) and (not value/yes(value/field(b, "existed"), true)) and disk/os/kind(path.to-c()) == -2 {
+        associate = true
+      }
+    }
+    if path.non-empty() and not associate { detached = detached + 1 }
+    let item = a.install(if associate path else "", base, meta)
+    if text != base {
+      a.begin(:restore)
+      let _ = a.edit(0, base.len(), text)
+      let _ = item.data.commit(0)
+    }
+    item.readonly = value/yes(value/field(b, "readonly"), false)
+    let at = if red byte-for(a.text(), num(b, "cursor_y"), num(b, "cursor_x")) else num(b, "cursor")
+    a.moved(at.min(a.text().len()))
+    item.cursor = a.view().cursor
+  }
+  let layout = value/field(data, "window_layout")
+  let _ = restore-view(a, value/field(layout, "root"), 0, red, 0).try
+  let windows = a.windows()
+  let i = num(layout, "active_window_id")
+  if i >= windows.len return :err "Invalid active window"
+  a.focus = windows.[i]
+  a.last-focus = windows.[0]
+  a.layout()
+  a.normal()
+  if detached > 0 a.warn("$detached buffers recovered without a disk path. Use :w another-path")
+  else a.say("Restored ${buffers.len()} buffers and ${windows.len} windows")
+  :ok
+}
