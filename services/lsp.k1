@@ -1,0 +1,170 @@
+ns lsp
+use std/json/json
+
+type action = either(u8) { none, definition, references, hover, completion, format, rename, symbols, code-actions }
+type request = { id: size, doc-id: size, revision: size, cursor: size, action, started: u64 }
+type server = {
+  lang: string, language-id: string, command: string, child: child/process,
+  ready: bool, failed: bool, started: u64, serial: size,
+  sync: size, save-text: bool, pending: request
+}
+type diagnostic = { line: size, column: size, severity: size, message: string }
+type attachment = {
+  server: ?*server, uri: string, revision: size, mirror: string, save-pending: bool,
+  diagnostics: list[diagnostic], diagnostics-revision: size
+}
+
+fn defaults(lang: string): span[string] {
+  if lang is {
+    "k1" -> ["k1lsp"], "rust" -> ["rust-analyzer"], "python" -> ["pyright-langserver", "--stdio"],
+    "fish" -> ["fish-lsp", "start"], "toml" -> ["taplo", "lsp", "stdio"],
+    "lua" -> ["lua-language-server"], "typescript" or "tsx" or "javascript" -> ["typescript-language-server", "--stdio"],
+    "go" -> ["gopls"], "c" or "cpp" -> ["clangd"], "bash" -> ["bash-language-server", "start"],
+    _ -> []
+  }
+}
+
+fn spawn(lang: string, config: json, root: string): result[*server, string] {
+  let name = value/prop(config, "command")
+  let args: list[string] = []
+  if name.non-empty() {
+    args.append(name)
+    for arg in value/elements(value/field(config, "args")) {
+      require arg is :str s else { return :err "Server arguments must be strings" }
+      args.append(s)
+    }
+  } else args.append-span(defaults(lang))
+  if args.len == 0 return :err "No language server configured for $lang"
+  let process = child/start(args.as-span()).try
+  let language = value/str(value/field(config, "language_id"), lang)
+  let srv: *server = heap.new(server.0 | .{
+    lang = owned/copy(lang), command = owned/copy(args.[0]), language-id = owned/copy(language),
+    child = process, started = std/time/read-cpu-counter()
+  })
+  let project = uri(root)
+  let params = .{
+    processId = disk/os/pid(), rootUri = project,
+    clientInfo = .{ name = "red-k1", version = "0.1.0" },
+    workspaceFolders = [.{ uri = project, name = disk/basename(root) }]: span[{ uri: string, name: string }],
+    initializationOptions = value/field(config, "initialization_options"),
+    capabilities = .{
+      general = .{ positionEncodings = ["utf-16"]: span[string] },
+      workspace = .{ applyEdit = false, workspaceFolders = true },
+      textDocument = .{ publishDiagnostics = .{ versionSupport = true },
+                        synchronization = .{ didSave = true },
+                        completion = .{ completionItem = .{ snippetSupport = false } } }
+    }
+  }
+  let _ = srv.request("initialize", std/json/to-string(params))
+  :ok srv
+}
+
+ns for server {
+  fn send(*self, message: string) {
+    if not self.child.send(frame(message)) { self.failed = true }
+  }
+
+  fn request(*self, method: string, params: string): size {
+    self.serial = self.serial + 1
+    self.send("{\"jsonrpc\":\"2.0\",\"id\":${self.serial},\"method\":${value/quote(method)},\"params\":$params}")
+    self.serial
+  }
+
+  fn notify(*self, method: string, params: string) {
+    self.send("{\"jsonrpc\":\"2.0\",\"method\":${value/quote(method)},\"params\":$params}")
+  }
+
+  fn cancel(*self) {
+    if self.pending.id == 0 return
+    self.notify("\$/cancelRequest", std/json/to-string(.{ id = self.pending.id }))
+    self.pending = .0
+  }
+
+  fn initialized(*self, msg: json): bool {
+    let capabilities = value/nested(msg, "result", "capabilities")
+    if not capabilities is :object _ return false
+    let encoding = value/str(value/field(capabilities, "positionEncoding"), "utf-16")
+    if encoding != "utf-16" return false
+    let sync = value/field(capabilities, "textDocumentSync")
+    self.sync = value/number(sync, value/number(value/field(sync, "change"), 0))
+    self.save-text = value/yes(value/nested(sync, "save", "includeText"), false)
+    self.ready = true
+    self.notify("initialized", "{}")
+    true
+  }
+
+  fn respond(*self, msg: json, method: string) {
+    let id = std/json/to-string(value/field(msg, "id"))
+    if method == "workspace/configuration" {
+      let values: list[json] = []
+      for value/elements(value/nested(msg, "params", "items")) { values.append(:null) }
+      self.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${std/json/to-string(values.as-span())}}")
+    } else if method == "workspace/applyEdit" {
+      self.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"applied\":false,\"failureReason\":\"Unsolicited edits disabled\"}}")
+    } else if method == "window/workDoneProgress/create" or method == "window/showMessageRequest" {
+      self.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}")
+    } else self.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Unsupported method\"}}")
+  }
+
+  fn shutdown(*self) {
+    if self.ready and (not self.failed) and not self.child.ended {
+      let _ = self.request("shutdown", "null")
+      self.notify("exit", "null")
+      let start = std/time/read-cpu-counter()
+      while std/time/elapsed-ms(start) < 250 and not self.child.ended {
+        self.child.pump()
+        if self.child.outgoing.view().is-empty() std/thread/sleep-ms(2)
+      }
+    }
+    self.child.destroy()
+    owned/free(self.lang)
+    owned/free(self.language-id)
+    owned/free(self.command)
+    heap.free-t(self)
+  }
+}
+
+ns for attachment {
+  fn clear-diagnostics(*self) {
+    for d in self.diagnostics { owned/free(d.message) }
+    self.diagnostics.clear()
+  }
+
+  fn close(*self) {
+    if self.server is :some srv and self.uri.non-empty() and (not srv.failed) {
+      srv.notify("textDocument/didClose", std/json/to-string(.{ textDocument = .{ uri = self.uri } }))
+    }
+    self.clear-diagnostics()
+    self.diagnostics.inner-buffer().free-in(heap)
+    owned/free(self.mirror)
+    owned/free(self.uri)
+    self.* = .0
+  }
+
+  fn publish(*self, d: *doc/document, path: string) {
+    require self.server is :some srv else { return }
+    if (not srv.ready) or srv.failed return
+    if self.uri.non-empty() and self.revision == d.revision and not self.save-pending return
+    let text = d.text.contents()
+    let version = d.revision + 1
+    if self.uri.is-empty() {
+      self.uri = owned/copy(uri(path))
+      let doc = .{ uri = self.uri, languageId = srv.language-id, version, text }
+      srv.notify("textDocument/didOpen", std/json/to-string(.{ textDocument = doc }))
+    } else if self.revision != d.revision and srv.sync > 0 {
+      let doc = .{ uri = self.uri, version }
+      let edit = if srv.sync == 2 std/json/to-string(difference(self.mirror, text))
+                 else std/json/to-string(.{ text })
+      srv.notify("textDocument/didChange", "{\"textDocument\":${std/json/to-string(doc)},\"contentChanges\":[$edit]}")
+    }
+    self.revision = d.revision
+    if srv.sync == 2 owned/set(self.mirror.&, text)
+    if self.save-pending {
+      let doc = .{ uri = self.uri }
+      let args = if srv.save-text std/json/to-string(.{ textDocument = doc, text = d.saved })
+                 else std/json/to-string(.{ textDocument = doc })
+      srv.notify("textDocument/didSave", args)
+      self.save-pending = false
+    }
+  }
+}

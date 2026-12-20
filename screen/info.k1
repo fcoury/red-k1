@@ -1,0 +1,56 @@
+ns editor
+
+type panel = { title: string, body: string, top: size, length: size }
+
+let shortcuts: string = "EDIT\n  i a o O       Insert, append, open a line\n  Esc           Return to Normal mode\n  u  Ctrl-R     Undo and redo\n  v V Ctrl-V    Character, line and block selection\n  d c y p       Delete, change, yank and put\n  .  qa…q @a    Repeat a change or record and play a macro\n  / ? n N       Search and repeat\n  :%s/a/b/gc    Replace matches with confirmation\n\nWORKSPACE\n  Ctrl-P        Find a file\n  Space b / g   Buffers and project search\n  Space ? / t   Commands and themes\n  Ctrl-W v / s  Split right or below\n  Ctrl-W w      Switch window\n  :w  :wq  :q   Write, write and quit, or quit\n  :recover      Inspect unsaved work\n\nCODE\n  :LspStart     Start a language server\n  K  gd  D      Hover, definition and diagnostics\n  Ctrl-Space    Completion in Insert mode\n  gcc           Toggle a line comment"
+
+ns for app {
+  fn show-info(*self, title: string, body: string) {
+    owned/set(self.info.title.&, title)
+    let length = unicode/floor(body, body.len().min(131072))
+    owned/set(self.info.body.&, body.take(length))
+    self.info.top = 0
+    self.mode = :help
+  }
+
+  fn info-key(*self, key: string) {
+    let size = self.rows / 2
+    let delta = if key is {
+      "j" or "<Down>" -> 1, "k" or "<Up>" -> -1,
+      "<C-d>" or "<PageDown>" or " " -> size, "<C-u>" or "<PageUp>" -> 0 - size,
+      "g" or "<Home>" -> -131072, "G" or "<End>" -> 131072,
+      _ -> { self.normal(); return }
+    }
+    self.info.top = (self.info.top + delta).max(0).min(self.info.length)
+  }
+}
+
+fn draw-info(a: *app, f: *screen/frame) {
+  let p = a.info.&
+  if f.cols < 14 or f.rows < 4 { centered(f, 0, p.title, :accent); return }
+  let w = (f.cols - 4).min(88)
+  let lines: list[string] = []
+  for line in p.body.split("\n") {
+    let left = line
+    while left.non-empty() {
+      let n = unicode/at-column(left, w - 6, 1)
+      if n == 0 or n >= left.len() break
+      lines.append(left.take(n))
+      left = left.drop(n)
+    }
+    lines.append(left)
+  }
+  let h = (lines.len + 4).min(f.rows - 2).max(3)
+  let rows = h - 2
+  let x = (f.cols - w) / 2
+  let y = (f.rows - h) / 2
+  overlay(f, .{ x, y, width = w, height = h }, p.title, "j k scroll   Esc close")
+  p.length = (lines.len - rows).max(0)
+  p.top = p.top.min(p.length)
+  for i in p.top.until((p.top + rows).min(lines.len)) {
+    let text = lines.[i]
+    let heading = text.starts-with("#") or (text.len() < 28 and has-uppercase(text) and text == text.to-ascii-upper())
+    let _ = f.label(x + 3, y + i - p.top + 1, w - 6, text, if heading :cyan else :text, :active, heading)
+  }
+  f.hide = true
+}

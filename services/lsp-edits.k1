@@ -1,0 +1,75 @@
+ns lsp
+use std/json/json
+
+type patch = { start: size, stop: size, text: string }
+
+fn parse-edit(t: *doc/text, item: json): result[patch, string] {
+  let r = item.get("range") ? value/field(item, "replace")
+  require offset(t, value/field(r, "start")) is :some start else { return :err "Invalid UTF-16 edit start" }
+  require offset(t, value/field(r, "end")) is :some stop else { return :err "Invalid UTF-16 edit end" }
+  if stop < start return :err "Reversed edit range"
+  require value/field(item, "newText") is :str text else { return :err "Missing replacement text" }
+  if not std/utf8/is-valid(text.span-bytes()) return :err "Invalid UTF-8 replacement"
+  :ok .{ start, stop, text }
+}
+
+// Validate the entire batch before opening an undo transaction. Back-to-front
+// application keeps every offset in the server's original coordinate system.
+fn validate(t: *doc/text, changes: *list[patch]): result[empty, string] {
+  if changes.len > 10000 return :err "Too many edits"
+  for i in 1.until(changes.len) {
+    let v = changes.[i]
+    let j = i
+    while j > 0 and changes.[j - 1].start > v.start {
+      changes.[j] = changes.[j - 1]
+      j = j - 1
+    }
+    changes.[j] = v
+  }
+  let limit = t.len()
+  let prev: size = -1
+  for v in changes.* {
+    if v.start < prev return :err "Overlapping edits"
+    if (not t.is-boundary(v.start)) or (not t.is-boundary(v.stop)) or v.stop < v.start return :err "Invalid range"
+    limit = limit + (v.text.len() - v.stop + v.start).max(0)
+    if limit > disk/LIMIT return :err "Document size limit exceeded"
+    prev = v.stop
+  }
+  :ok
+}
+
+fn edits(t: *doc/text, items: json, patches: *list[patch]): result[empty, string] {
+  if items is :null return :ok
+  require items is :array edits else { return :err "Malformed edits" }
+  if edits.len() > 10000 return :err "Too many edits"
+  for item in edits {
+    if item.get("annotationId").is-some() return :err "Edit requires annotation review"
+    patches.append(parse-edit(t, item).try)
+  }
+  :ok
+}
+
+fn workspace(t: *doc/text, scope: string, version: size, reply: json, changes: *list[patch]): result[empty, string] {
+  if value/field(reply, "changes") is :object files {
+    for f in files {
+      if f.key != scope return :err "Edit crosses documents. No changes applied"
+      let _ = edits(t, f.value, changes).try
+    }
+  }
+  for f in value/elements(value/field(reply, "documentChanges")) {
+    let doc = value/field(f, "textDocument")
+    if value/prop(doc, "uri") != scope or f.get("kind").is-some() return :err "Unsupported file operation"
+    if value/number(value/field(doc, "version"), version) != version return :err "Stale document version"
+    let _ = edits(t, value/field(f, "edits"), changes).try
+  }
+  :ok
+}
+
+fn(test-runtime) reject-partial-surrogate-and-overlap() {
+  let t = doc/text/new("a👋b\n")
+  defer t.destroy()
+  let bad = std/json/parse[json]("{\"range\":{\"start\":{\"line\":0,\"character\":2},\"end\":{\"line\":0,\"character\":3}},\"newText\":\"x\"}").!
+  assert(parse-edit(t.&, bad) is :err _)
+  let changes: list[patch] = [.{ start = 0, stop = 5, text = "" }, .{ start = 1, stop = 6, text = "" }]
+  assert(validate(t.&, changes.&) is :err _)
+}

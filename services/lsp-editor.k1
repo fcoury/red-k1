@@ -1,0 +1,198 @@
+ns editor
+use std/json/json
+
+ns for app {
+  fn attach-language(*self, b: *item, explicit: bool) {
+    if b.file.path.is-empty() or b.readonly return
+    let lang = b.syntax.lang
+    let cfg = value/field(self.config, "lsp")
+    let spec = value/nested(cfg, "servers", lang)
+    if (not value/yes(value/field(cfg, "enabled"), true)) or (not value/yes(value/field(spec, "enabled"), true)) {
+      if explicit self.warn("Language server disabled in settings")
+      return
+    }
+    if b.data.text.len() > 8 * 1024 * 1024 {
+      if explicit self.warn("LSP document exceeds 8 MiB")
+      return
+    }
+    for s in self.servers {
+      if s.lang == lang and not s.failed {
+        b.language.server = :some s
+        if explicit self.say("${s.command} already running")
+        return
+      }
+    }
+    if (not explicit) and value/prop(spec, "command").is-empty() return
+    if self.servers.len >= 32 { self.warn("Server limit reached. Use :LspStop"); return }
+    if lsp/spawn(lang, spec, self.root) is {
+      :ok server -> {
+        self.servers.append-in(heap, server)
+        for open in self.buffers {
+          if open.syntax.lang == lang and open.file.path.non-empty() and open.data.text.len() <= 8388608 {
+            open.language.close()
+            open.language.server = :some server
+          }
+        }
+        self.say("Starting ${server.command}")
+      },
+      :err msg -> self.warn(msg)
+    }
+  }
+
+  fn stop-languages(*self) {
+    for b in self.buffers { b.language.close() }
+    for s in self.servers { s.shutdown() }
+    self.servers.inner-buffer().free-in(heap)
+    self.servers = .0
+  }
+
+  fn notify-save(*self, b: *item) {
+    if self.servers.len == 0 return
+    if b.language.server is :some _ {
+      b.language.save-pending = true
+      b.language.publish(b.data.&, b.file.path)
+    }
+  }
+
+  fn diagnostics(*self, s: *lsp/server, params: json) {
+    let uri = value/prop(params, "uri")
+    if uri.is-empty() return
+    for b in self.buffers {
+      let att = b.language.&
+      if att.uri != uri or att.server is :none continue
+      if att.server.!.as[ptr] != s.as[ptr] or att.revision != b.data.revision return
+      if value/number(value/field(params, "version"), att.revision + 1) != att.revision + 1 return
+      att.clear-diagnostics()
+      att.diagnostics-revision = att.revision
+      for d in value/elements(value/field(params, "diagnostics")) {
+        let pos = value/nested(d, "range", "start")
+        require lsp/offset(b.data.text.&, pos) is :some byte else { continue }
+        let row = b.data.text.row(byte)
+        let detail = value/prop(d, "message")
+        let size = unicode/floor(detail, 8192.min(detail.len()))
+        att.diagnostics.append-in(heap, .{
+          line = row, column = byte - b.data.text.start(row),
+          severity = value/number(value/field(d, "severity"), 3), message = owned/copy(detail.take(size))
+        })
+        if att.diagnostics.len == 4096 break
+      }
+      return
+    }
+  }
+
+  fn language-message(*self, s: *lsp/server, msg: json) {
+    let method = value/prop(msg, "method")
+    if method.non-empty() {
+      if msg.get("id").is-some() s.respond(msg, method)
+      else if method == "textDocument/publishDiagnostics" self.diagnostics(s, value/field(msg, "params"))
+      return
+    }
+    let id = value/number(value/field(msg, "id"), 0)
+    if id == 1 and not s.ready {
+      if not s.initialized(msg) { s.failed = true; self.warn("LSP initialization failed"); return }
+      self.say("${s.lang} language server ready")
+      return
+    }
+    if id == 0 or id != s.pending.id return
+    let request = s.pending
+    s.pending = .0
+    let b = self.active()
+    if b.data.id != request.doc-id or b.data.revision != request.revision or
+       (not (self.mode is :normal or self.mode is :insert)) or self.view().cursor != request.cursor {
+      self.say("Ignored stale language server reply")
+      return
+    }
+    if msg.get("error") is :some err { self.warn(value/prop(err, "message")); return }
+    self.say("")
+    self.language-result(b, request, value/field(msg, "result"))
+  }
+
+  fn poll-languages(*self): bool {
+    if self.servers.len == 0 return false
+    let update = false
+    for b in self.buffers {
+      if b.language.server is :some _ {
+        if b.data.text.len() > 8388608 { b.language.close(); self.warn("LSP suspended above 8 MiB"); update = true }
+        else b.language.publish(b.data.&, b.file.path)
+      }
+    }
+    for s in self.servers {
+      if s.child.pid == 0 continue
+      s.child.pump()
+      for 0.until(24) {
+        let mark = mem/current-arena().mark()
+        let parsed = lsp/next(s.child.incoming.&)
+        if parsed is {
+          :ok :none -> { break },
+          :ok :some msg -> self.language-message(s, msg),
+          :err reason -> { self.warn(reason); s.failed = true; update = true; break }
+        }
+        update = true
+        mem/current-arena().pop-to-mark(mark)
+      }
+      if (not s.ready) and std/time/elapsed-ms(s.started) > 15000 {
+        self.warn("Language server initialization timed out")
+        s.failed = true
+      }
+      if s.pending.id > 0 and std/time/elapsed-ms(s.pending.started) > 20000 {
+        s.cancel()
+        self.say("Language server request timed out")
+        update = true
+      }
+      if s.failed or s.child.failed or s.child.ended {
+        let message = s.child.stderr().split-once("\n").before
+        if not s.failed self.warn("${s.command} stopped. $message")
+        s.failed = true
+        s.child.destroy()
+        update = true
+      }
+    }
+    update
+  }
+
+  fn request-language(*self, action: lsp/action, arg: string) {
+    let b = self.active()
+    let a = b.language.&
+    require a.server is :some s else { self.warn("No language server. Use :LspStart"); return }
+    if s.failed or not s.ready { self.warn("Language server unavailable. See :LspInfo"); return }
+    a.publish(b.data.&, b.file.path)
+    s.cancel()
+    let base = .{ textDocument = .{ uri = a.uri }, position = lsp/locate(self.text(), self.view().cursor) }
+    let doc = std/json/to-string(base.textDocument)
+    let pos = std/json/to-string(base.position)
+    let method = if action is {
+      :definition -> "definition", :hover -> "hover", :references -> "references",
+      :completion -> "completion", :format -> "formatting", :rename -> "rename",
+      :symbols -> "documentSymbol", :code-actions -> "codeAction", :none -> { return }
+    }
+    let params = if action is {
+      :format -> std/json/to-string(.{ textDocument = base.textDocument,
+        options = .{ tabSize = self.options.shiftwidth, insertSpaces = self.options.expandtab } }),
+      :rename -> std/json/to-string(.{ textDocument = base.textDocument, position = base.position, newName = arg }),
+      :references -> "{\"textDocument\":$doc,\"position\":$pos,\"context\":{\"includeDeclaration\":true}}",
+      :code-actions -> "{\"textDocument\":$doc,\"range\":{\"start\":$pos,\"end\":$pos},\"context\":{\"diagnostics\":[]}}",
+      _ -> std/json/to-string(base)
+    }
+    let id = s.request("textDocument/$method", params)
+    s.pending = .{ id, action, doc-id = b.data.id, revision = b.data.revision,
+                   cursor = self.view().cursor, started = std/time/read-cpu-counter() }
+    self.say("Requesting $method…")
+  }
+
+  fn show-diagnostics(*self, local: bool) {
+    let row = self.text().row(self.view().cursor)
+    let id = self.view().buffer-id
+    self.begin-picker(:locations, "")
+    for b in self.buffers {
+      if b.language.diagnostics-revision != b.data.revision continue
+      for d in b.language.diagnostics {
+        if local and (b.data.id != id or d.line != row) continue
+        self.chooser.add(.0 | .{ id = b.data.id, row = d.line + 1, column = d.column, title = d.message,
+                          detail = "${disk/basename(b.file.path)}:${d.line + 1}" })
+      }
+    }
+    if self.chooser.entries.len == 0 {
+      self.chooser.close(); self.normal(); self.say(if local "No diagnostics on this line" else "No diagnostics")
+    } else self.chooser.rank("", true)
+  }
+}

@@ -1,0 +1,138 @@
+"""Drive Red's LSP fixture through real key events and nonblocking pipes."""
+import hashlib
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from terminal_test import Editor
+
+SERVER = Path(__file__).with_name("lsp_server.py").resolve()
+
+
+class LanguageTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="red-k1-lsp-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.file = self.root / "file #é.rs"
+        self.state = self.root / "lsp-state.json"
+
+    def start(self, text, mode, *extra):
+        self.file.write_bytes(text.encode("utf-8"))
+        argv = [str(SERVER), "--mode", mode, "--state", str(self.state), *extra]
+        cfg = self.root / "config/red-k1/config.toml"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(f"[lsp.servers.rust]\ncommand={json.dumps(sys.executable)}\nargs={json.dumps(argv)}\n")
+        editor = Editor(self.root, [self.file.name])
+        self.addCleanup(editor.close)
+        self.synced(editor, text)
+        return editor
+
+    def synced(self, e, text):
+        expected = hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+        def ready():
+            if not self.state.exists():
+                return False
+            state = json.loads(self.state.read_text())
+            self.assertNotIn("error", state)
+            return state["sha256"] == expected
+
+        e.wait(ready)
+        return json.loads(self.state.read_text())
+
+    def exercise(self, mode):
+        text = "fn f() { /* 👋 */ }\r\n"
+        e = self.start(text, mode)
+        e.send("A💡")
+        e.send("\x1b")
+        first = self.synced(e, text[:-2] + "💡\r\n")
+        self.assertGreater(first[mode], 0)
+        e.send("u")
+        second = self.synced(e, text)
+        self.assertGreater(second["version"], first["version"])
+        e.send("\x12")
+        self.synced(e, text[:-2] + "💡\r\n")
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_bytes(), (text[:-2] + "💡\r\n").encode())
+
+    def fixture(self):
+        self.file.write_bytes("👋xyz\r\n".encode())
+        log = self.root / "events"
+        args = [str(SERVER.with_name("service_fixture.py")), str(log)]
+        cfg = self.root / "config/red-k1/config.toml"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(f"[lsp.servers.rust]\ncommand={json.dumps(sys.executable)}\nargs={json.dumps(args)}\n")
+        e = Editor(self.root, [self.file.name])
+        self.addCleanup(e.close)
+        e.wait(lambda: log.exists() and "didOpen" in log.read_text())
+        return e, log
+
+    def test_diagnostics_hover_and_definition(self):
+        e, _ = self.fixture()
+        e.wait(lambda: "●" in e.lines.get(2, ""))
+        e.send("D")
+        e.sees("fixture diagnostic")
+        e.send("\x1b")
+        e.send("K")
+        e.sees("example function")
+        e.send("\x1b")
+        e.send("gd")
+        e.sees("1:3")
+        e.quit()
+
+    def test_formatting_is_undoable_and_saves_publish_only_on_success(self):
+        e, log = self.fixture()
+        e.send(":format\r")
+        e.sees("👋abc")
+        e.send("u")
+        e.sees("👋xyz")
+        e.send("\x12")
+        e.sees("👋abc")
+        self.file.write_bytes(b"changed\n")
+        e.send(":w\r")
+        e.sees("changed on disk")
+        e.send(":w!\r")
+        e.sees("written")
+        e.quit()
+        events = [json.loads(line) for line in log.read_text().splitlines()]
+        saves = [ev for ev in events if ev.get("method") == "textDocument/didSave"]
+        self.assertEqual(len(saves), 1)
+        self.assertEqual(saves[0]["params"]["text"], "👋abc\r\n")
+
+    def test_reject_stale_and_cross_file_edits(self):
+        e, log = self.fixture()
+        e.send(":rename z\r")
+        e.sees("crosses documents")
+        e.send(":format\r")
+        e.wait(lambda: "formatting" in log.read_text())
+        e.send("iX")
+        e.sees("X👋xyz")
+        e.sees("stale")
+        e.send("\x1b")
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_bytes(), "X👋xyz\r\n".encode())
+
+    def test_incremental(self):
+        self.exercise("incremental")
+
+    def test_full(self):
+        self.exercise("full")
+
+    def test_completion(self):
+        e = self.start("", "incremental", "--completion")
+        e.send("iF\x00")
+        e.sees("FelixCandidate")
+        e.sees("FelixOther")
+        e.send("\r")
+        e.sees("INSERT")
+        e.send("\x1b")
+        self.synced(e, "FelixCandidate")
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_text(), "FelixCandidate")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

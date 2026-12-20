@@ -65,6 +65,7 @@ ns for app {
     let p = self.chooser.&
     let kind = p.kind
     require p.current() is :some entry else { return }
+    if kind is :completion or kind is :actions { self.choose-suggestion(entry); return }
     let path = entry.path.copied()
     let title = entry.title.copied()
     p.close()
@@ -80,7 +81,8 @@ ns for app {
         if entry.row > 0 {
           let t = self.text()
           let row = (entry.row - 1).min(t.rows() - 1)
-          self.moved(t.start(row) + entry.column.max(0).min(t.end(row) - t.start(row)))
+          let byte = if entry.utf16 unicode/from-utf16(t.line(row), entry.column) ? 0 else entry.column
+          self.moved(t.start(row) + byte.max(0).min(t.end(row) - t.start(row)))
         }
       }
     }
@@ -91,10 +93,17 @@ ns for app {
     else self.chooser.rank(self.prompt, true)
   }
 
+  fn cancel-picker(*self) {
+    let insert = self.chooser.insert
+    self.chooser.close()
+    if insert { self.mode = :insert; self.clamp(true) }
+    else self.normal()
+  }
+
   fn picker-key(*self, key: string) {
     let p = self.chooser.&
     if key is {
-      "<Esc>" or "<C-c>" -> { p.close(); self.normal() },
+      "<Esc>" or "<C-c>" -> self.cancel-picker(),
       "<Enter>" -> self.choose(""),
       "<C-v>" -> self.choose("v"),
       "<C-s>" -> self.choose("s"),
@@ -118,6 +127,12 @@ ns for app {
       "t" -> self.begin-picker(:themes, ""),
       "g" -> self.begin-picker(:grep, ""),
       "n" -> self.switch-relative(1),
+      "d" or "D" -> self.show-diagnostics(false),
+      "f" -> self.request-language(:format, ""),
+      "r" -> self.start-prompt(:command, "rename "),
+      "k" -> self.request-language(:references, ""),
+      "w" -> self.request-language(:symbols, ""),
+      "." -> self.request-language(:code-actions, ""),
       "p" -> self.switch-relative(-1),
       " " -> self.alternate(),
       "a" -> {

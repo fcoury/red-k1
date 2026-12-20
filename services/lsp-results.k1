@@ -1,0 +1,144 @@
+ns editor
+use std/json/json
+
+fn hover-text(content: json): string {
+  if content is {
+    :str s -> s,
+    :object _ -> value/prop(content, "value"),
+    :array parts -> {
+      let out = string-builder/new()
+      for p in parts { out.writeln(value/str(p, value/prop(p, "value"))) }
+      out.build()
+    },
+    _ -> ""
+  }
+}
+
+ns for app {
+  fn apply-patches(*self, changes: *list[lsp/patch], source: doc/origin): result[empty, string] {
+    let b = self.active()
+    if b.readonly return :err "Read-only buffer"
+    let _ = lsp/validate(b.data.text.&, changes).try
+    if changes.len == 0 return :ok
+    let insert = self.mode is :insert
+    if b.data.recording { let _ = b.data.commit(self.view().cursor) }
+    self.begin(source)
+    for i in 0.until(changes.len) {
+      let edit = changes.[changes.len - 1 - i]
+      let _ = self.edit(edit.start, edit.stop, edit.text)
+    }
+    self.clamp(insert)
+    let _ = b.data.commit(self.view().cursor)
+    if insert self.begin(:user)
+    :ok
+  }
+
+  fn apply-response(*self, b: *item, result: json, workspace: bool): result[empty, string] {
+    let patches: list[lsp/patch] = []
+    if workspace {
+      let _ = lsp/workspace(b.data.text.&, b.language.uri, b.data.revision + 1, result, patches.&).try
+    } else {
+      let _ = lsp/edits(b.data.text.&, result, patches.&).try
+    }
+    let _ = self.apply-patches(patches.&, :lsp).try
+    self.say("${patches.len} language server edits")
+    :ok
+  }
+
+  fn location(*self, result: json, fallback: string, depth: size) {
+    if depth > 16 return
+    if result is :array items { for it in items { self.location(it, fallback, depth + 1) }; return }
+    let text = value/prop(result, "name")
+    let loc = result.get("location") ? result
+    let uri = value/str(value/field(loc, "uri"), value/str(value/field(loc, "targetUri"), fallback))
+    require lsp/path(uri) is :some path else { return }
+    let range = loc.get("targetSelectionRange") ? (loc.get("selectionRange") ? value/field(loc, "range"))
+    let pos = value/field(range, "start")
+    let row = value/number(value/field(pos, "line"), -1)
+    let col = value/number(value/field(pos, "character"), -1)
+    if row < 0 or col < 0 or row >= disk/LIMIT or col >= disk/LIMIT return
+    let name = "${display-name(self.root, path)}:${row + 1}"
+    self.chooser.add(.0 | .{ title = if text.is-empty() name else text, detail = if text.non-empty() name else "",
+                             path, row = row + 1, column = col, utf16 = true })
+    if result.get("children") is :some children self.location(children, uri, depth + 1)
+  }
+
+  fn language-result(*self, b: *item, request: lsp/request, result: json) {
+    if result is :null { self.say("No result"); return }
+    if request.action is {
+      :hover -> {
+        let text = hover-text(value/field(result, "contents"))
+        if text.non-empty() self.show-info("Hover", text) else self.say("No documentation here")
+      },
+      :format or :rename -> {
+        if self.apply-response(b, result, request.action is :rename) is :err err self.warn(err)
+      },
+      :definition or :references or :symbols -> {
+        self.begin-picker(:locations, "")
+        self.location(result, b.language.uri, 0)
+        self.chooser.rank("", true)
+        if self.chooser.total == 1 and request.action is :definition { self.choose("") }
+        else if self.chooser.total == 0 { self.chooser.close(); self.normal(); self.say("No locations") }
+      },
+      :completion or :code-actions -> {
+        let items = value/elements(result.get("items") ? result)
+        if items.len() == 0 { self.say("No suggestions"); return }
+        let insert = self.mode is :insert
+        let completion = request.action is :completion
+        self.begin-picker(if completion :completion else :actions, "")
+        let p = self.chooser.&
+        p.doc-id = b.data.id
+        p.revision = b.data.revision
+        p.caret = request.cursor
+        p.insert = insert
+        for item in items.take(1000) {
+          let title = value/prop(item, if completion "label" else "title")
+          if title.non-empty() {
+            p.add(.0 | .{ title, detail = value/prop(item, "detail"), payload = std/json/to-string(item) })
+          }
+        }
+        p.rank("", true)
+      },
+      _ -> {}
+    }
+  }
+
+  fn complete-item(*self, item: json): result[empty, string] {
+    if value/number(value/field(item, "insertTextFormat"), 1) == 2 return :err "Snippet completions are not enabled"
+    let patches: list[lsp/patch] = []
+    let at = self.view().cursor
+    let t = self.text()
+    let primary: lsp/patch = if item.get("textEdit") is :some edit lsp/parse-edit(t, edit).try
+                             else {
+      let start = at
+      while start > 0 and class(t, prev-byte(t, start), false) == 1 { start = prev-byte(t, start) }
+      .{ start, stop = at, text = value/str(value/field(item, "insertText"), value/prop(item, "label")) }
+    }
+    if primary.start > at or primary.stop < at return :err "Completion does not cover the cursor"
+    let _ = lsp/edits(t, value/field(item, "additionalTextEdits"), patches.&).try
+    let dest = primary.start + primary.text.len()
+    for patch in patches {
+      if patch.stop <= primary.start { dest = dest + patch.text.len() - (patch.stop - patch.start) }
+    }
+    patches.append(primary)
+    let _ = self.apply-patches(patches.&, :lsp).try
+    self.moved(dest)
+    :ok
+  }
+
+  fn choose-suggestion(*self, item: picker/choice) {
+    let p = self.chooser.&
+    let b = self.active()
+    let valid = p.doc-id == b.data.id and p.revision == b.data.revision and self.view().cursor == p.caret
+    let completion = p.kind is :completion
+    let data = item.payload.copied()
+    self.cancel-picker()
+    if not valid { self.warn("Suggestion is stale"); return }
+    require std/json/parse[json](data) is :ok entry else { self.warn("Invalid suggestion"); return }
+    if completion {
+      if self.complete-item(entry) is :err err self.warn(err)
+    } else if entry.get("edit") is :some edit and entry.get("command") is :none {
+      if self.apply-response(b, edit, true) is :err err self.warn(err)
+    } else self.warn("Only current-document edit actions are supported")
+  }
+}

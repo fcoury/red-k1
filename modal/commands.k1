@@ -114,7 +114,25 @@ ns for app {
       },
       "noh" or "nohlsearch" -> { self.search.hidden = true },
       "version" -> self.say("red-k1 0.1.0"),
-      "help" or "h" -> { self.mode = :help },
+      "help" or "h" -> self.show-info("Keys", shortcuts),
+      "LspStart" -> self.attach-language(self.active(), true),
+      "LspStop" -> { self.stop-languages(); self.say("Language servers stopped") },
+      "LspInfo" or "languages" -> {
+        if arg == "reload" { self.stop-languages(); self.attach-language(self.active(), true) }
+        else if self.active().language.server is :some s {
+          let status = if s.failed "stopped" else if s.ready "ready" else "starting"
+          self.say("${s.lang}  ·  ${s.command}  ·  $status")
+        } else self.say("No server attached. Use :LspStart")
+      },
+      "format" or "Format" -> self.request-language(:format, ""),
+      "rename" or "Rename" -> {
+        if arg.is-empty() self.start-prompt(:command, "rename ")
+        else self.request-language(:rename, arg)
+      },
+      "diagnostics" or "Diagnostics" -> self.show-diagnostics(false),
+      "references" -> self.request-language(:references, ""),
+      "symbols" -> self.request-language(:symbols, ""),
+      "CodeAction" -> self.request-language(:code-actions, ""),
       _ -> {
         let line = terminal/number(cmd, -1)
         if line >= 0 self.moved(self.text().start((line - 1).max(0).min(self.text().rows() - 1)))

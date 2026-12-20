@@ -1,0 +1,114 @@
+// LSP positions are measured in UTF-16 code units. Wire byte counts,
+// including Content-Length, are always UTF-8.
+ns lsp
+use std/json/json
+
+type position = { line: size, character: size }
+type extent = { start: position, end: position }
+type change = { range: extent, text: string }
+
+fn uri(path: string): string { "file://${std/url/percent/encode(path, :path)}" }
+
+fn path(uri: string): ?string {
+  if (not uri.starts-with("file:///")) or uri.contains('?') or uri.contains('#') return :none
+  let name = std/url/percent/decode(uri.drop(7))
+  if name.contains-string("\0") or not std/utf8/is-valid(name.span-bytes()) return :none
+  :some name
+}
+
+fn locate(t: *doc/text, at: size): position {
+  let line = t.row(at)
+  .{ line, character = unicode/utf16-length(t.slice(t.start(line), at.min(t.end(line)))) }
+}
+
+fn offset(t: *doc/text, p: json): ?size {
+  let row = value/number(value/field(p, "line"), -1)
+  let col = value/number(value/field(p, "character"), -1)
+  if row < 0 or row >= t.starts.len or col < 0 return :none
+  let byte = unicode/from-utf16(t.line(row), col).try
+  :some(t.start(row) + byte)
+}
+
+fn flat-position(s: string, at: size): position {
+  let line: size = 0
+  let begin: size = 0
+  for i in 0.until(at) {
+    if s.[i] == '\n' { line = line + 1; begin = i + 1 }
+  }
+  .{ line, character = unicode/utf16-length(s.slice(begin, at)) }
+}
+
+fn split-boundary(text: string, at: size): bool {
+  if at <= 0 or at >= text.len() return false
+  text.[at].as-u8() & 192 == 128 or (text.[at] == '\n' and text.[at - 1] == '\r')
+}
+
+// Compress a batch of edits into a single valid change from the exact
+// snapshot acknowledged by the outgoing queue. Never split an encoded
+// scalar or CRLF on either side.
+fn difference(old: string, fresh: string): change {
+  let n = old.len().min(fresh.len())
+  let from: size = 0
+  while from < n and old.[from] == fresh.[from] { from = from + 1 }
+  while split-boundary(old, from) or split-boundary(fresh, from) { from = from - 1 }
+  let suffix: size = 0
+  while suffix < n - from and old.[old.len() - suffix - 1] == fresh.[fresh.len() - suffix - 1] {
+    suffix = suffix + 1
+  }
+  while split-boundary(old, old.len() - suffix) or split-boundary(fresh, fresh.len() - suffix) {
+    suffix = suffix - 1
+  }
+  .{ range = .{ start = flat-position(old, from), end = flat-position(old, old.len() - suffix) },
+     text = fresh.slice(from, fresh.len() - suffix) }
+}
+
+fn frame(payload: string): string {
+  "Content-Length: ${payload.len()}\r\n\r\n$payload"
+}
+
+// A complete message may follow another in the same pipe read. An
+// incomplete header/body stays in the queue. Malformed framing is fatal.
+fn next(q: *child/queue): result[?json, string] {
+  let data = q.view()
+  require data.index-of-string("\r\n\r\n") is :some stop else {
+    if data.len() > 8192 return :err "Oversize LSP header"
+    return :ok :none
+  }
+  if stop > 8192 return :err "Oversize LSP header"
+  let length: size = -1
+  for header in data.take(stop).split("\r\n") {
+    let parts = header.split-once(":")
+    if parts.before.equals-ignore-ascii-case("content-length") {
+      if length != -1 return :err "Duplicate Content-Length"
+      length = terminal/number((parts.after ? "").trim-ascii-space(), -2)
+    }
+  }
+  if length < 1 or length > 16777216 return :err "Invalid LSP Content-Length"
+  let end = stop + 4 + length
+  if end > data.len() return :ok :none
+  let payload = data.slice(stop + 4, end)
+  q.consume(end)
+  if not std/utf8/is-valid(payload.span-bytes()) return :err "Invalid UTF-8 in LSP message"
+  require std/json/parse[json](payload) is :ok msg else { return :err "Invalid LSP message" }
+  :ok :some msg
+}
+
+fn(test-runtime) framing-and-units() {
+  let url = uri("/folder/with # and é")
+  assert-equals(path(url).!, "/folder/with # and é")
+  assert(path("file:///a%00b") is :none)
+  let q = child/queue.0
+  defer q.destroy()
+  let data = frame("{\"text\":\"👋\"}")
+  assert(q.append(data.take(11)))
+  assert(next(q.&).! is :none)
+  assert(q.append(data.drop(11).concat(data)))
+  assert-equals(value/prop(next(q.&).!.!, "text"), "👋")
+  assert(next(q.&).! is :some _)
+  assert(q.view().is-empty())
+  let diff = difference("é👋\r\na", "é💡\na")
+  assert-equals(diff.range.start.character, 1)
+  assert-equals(diff.range.end.line, 1)
+  assert-equals(diff.range.end.character, 0)
+  assert-equals(diff.text, "💡\n")
+}
