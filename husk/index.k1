@@ -1,0 +1,248 @@
+// One immutable index per document revision. The workspace can replace a
+// single unsaved overlay and release its arena without invalidating peers.
+ns husk-lsp
+use std/json/json
+use std/json/to-value
+use husk/token
+
+type entry = {
+  name: string,
+  id: string,
+  container: string,
+  detail: string,
+  docs: string,
+  params: list[string],
+  result: string,
+  kind: size,
+  category: size,
+  completion: size,
+  key: token,
+  from: size,
+  to: size
+}
+
+type document = {
+  memory: *arena,
+  path: string,
+  uri: string,
+  module: string,
+  text: string,
+  version: size,
+  lines: list[size],
+  tokens: span[token],
+  items: list[entry],
+  definitions: list[*husk/node],
+  issue: string
+}
+
+type server = {
+  root: string,
+  files: list[*document],
+  cancelled: list[string],
+  shutdown: bool,
+  legacy: bool,
+  declarations: string
+}
+
+fn keyword(word: string): bool {
+  if word is {
+    "as" or "pub" or "use" or "fn" or "let" or "mut" or "mod" or "struct" or "enum" or "type" or
+    "extern" or "if" or "else" or "while" or "loop" or "match" or "return" or "true" or "false" or
+    "break" or "continue" or "trait" or "impl" or "for" or "in" or "Self" or "static" or "const" or
+    "global" or "js" -> true,
+    _ -> false
+  }
+}
+
+fn hint(v: *husk/node): string {
+  if v.op is {
+    :number -> if (v.site.kind is :decimal) "f64" else "i32",
+    :boolean -> "bool",
+    :string-literal -> "String",
+    :record -> v.text,
+    :cast -> v.hint,
+    :array -> if v.args.non-empty() "[${hint(v.args.[0])}]" else "",
+    _ -> ""
+  }
+}
+
+ns for document {
+  fn position(*self, at: size): lsp/position {
+    let low: size = 0
+    let hi = self.lines.len
+    while low + 1 < hi {
+      let mid = (hi + low) / 2
+      if self.lines.[mid] <= at { low = mid } else { hi = mid }
+    }
+    let line = self.text.slice(self.lines.[low], at)
+    .{ line = low, character = unicode/utf16-length(line) }
+  }
+
+  fn line-end(*self, row: size): size {
+    if row + 1 < self.lines.len self.lines.[row + 1] else self.text.len()
+  }
+
+  fn byte(*self, pos: json): ?size {
+    let row = value/number(value/field(pos, "line"), -1)
+    let col = value/number(value/field(pos, "character"), -1)
+    if row < 0 or row >= self.lines.len or col < 0 return :none
+    let start = self.lines.[row]
+    let line = self.text.slice(start, self.line-end(row)).drop-right-while(fn c. c == '\n' or c == '\r')
+    :some (start + unicode/from-utf16(line, col).try)
+  }
+
+  fn extent(*self, start: size, stop: size): lsp/extent {
+    .{ start = self.position(start), end = self.position(stop) }
+  }
+
+  fn span-of(*self, t: token): lsp/extent { self.extent(t.from, t.to) }
+
+  fn word(*self, at: size): ?token {
+    for t in self.tokens {
+      if t.from > at break
+      if t.kind is :word and at <= t.to return :some t
+    }
+    :none
+  }
+
+  fn docs(*self, line: size): string {
+    let parts: list[string] = []
+    let row = line - 1
+    while row > 0 {
+      row = row - 1
+      let text = self.text.slice(self.lines.[row], self.line-end(row)).trim-ascii-space()
+      if not text.starts-with("///") break
+      parts.append(text.drop(3).trim-ascii-space())
+    }
+    string/join(parts.reversed(), "\n")
+  }
+
+  fn declare(*self, item: *husk/node, scope: string, depth: size) {
+    if depth > 128 or self.items.len >= 8192 return
+    if (item.op is :implementation) {
+      for method in item.args { self.declare(method, item.text, depth + 1) }
+      return
+    }
+    let key = item.site
+    let name = item.text
+    if item.op is :binding and item.args.non-empty() {
+      name = item.args.[0].text
+      key = item.args.[0].site
+    }
+    let kind = ""
+    let info = entry.0 | .{ name, container = scope, from = item.site.from, to = item.end }
+    if item.op is {
+      :function -> {
+        if scope.is-empty() { kind = "Function"; info.kind = 12; info.category = 9; info.completion = 3 }
+        else { kind = "Method"; info.kind = 6; info.category = 10; info.completion = 2 }
+        for param in item.args {
+          if (param.op is :parameter) info.params.append("${param.text}: ${param.hint}")
+        }
+        let args = string/join(info.params, ", ")
+        let suffix = if (item.hint == "()") "" else " -> ${item.hint}"
+        info.detail = "fn $name($args)$suffix"
+        info.result = item.hint
+      },
+      :structure -> { kind = "Struct"; info.kind = 23; info.category = 3; info.completion = 22; info.detail = "struct $name" },
+      :enumeration -> { kind = "Enum"; info.kind = 10; info.category = 2; info.completion = 13; info.detail = "enum $name" },
+      :variant -> { kind = "Variant"; info.kind = 22; info.category = 8; info.completion = 20 },
+      :alias -> { kind = "TypeAlias"; info.kind = 5; info.category = 1; info.completion = 25 },
+      :trait -> { kind = "Trait"; info.kind = 11; info.category = 1; info.completion = 25 },
+      :module -> { kind = "Module"; info.kind = 2; info.completion = 9; info.detail = "mod $name" },
+      :parameter or :binding -> {
+        kind = if (item.op is :binding) "Variable" else "Parameter"
+        info.kind = 13
+        info.category = if (item.op is :binding) 6 else 5
+        info.completion = 6
+        info.result = item.hint
+        if item.op is :binding and info.result.is-empty() and item.args.len > 1 {
+          info.result = hint(item.args.[1])
+        }
+        info.detail = if info.result.is-empty() name else "${name}: ${info.result}"
+      },
+      _ -> {
+        for child in item.args { self.declare(child, scope, depth + 1) }
+        return
+      }
+    }
+    if name.is-empty() return
+    if key.text != name {
+      let lo: size = 0
+      let hi = self.tokens.len()
+      while lo < hi {
+        let mid = (lo + hi) / 2
+        if self.tokens.[mid].from < key.from { lo = mid + 1 } else { hi = mid }
+      }
+      for t in self.tokens.drop(lo) {
+        if t.from >= item.end break
+        if t.kind is :word and t.text == name { key = t; break }
+      }
+    }
+    info.key = key
+    let prefix = if scope.is-empty() self.module else husk/qualify(self.module, scope)
+    info.id = "crate::${prefix}::${kind}::$name"
+    info.docs = self.docs(item.site.line)
+    if info.detail.is-empty() { info.detail = name }
+    self.items.append(info)
+    if not (item.op is :binding or item.op is :parameter) {
+      for child in item.args { self.declare(child, name, depth + 1) }
+    }
+  }
+
+  fn index(*self) {
+    self.lines.append(0)
+    for c in self.text { if c == '\n' self.lines.append(it-index + 1) }
+    if husk/lex(self.path, self.text) is {
+      :ok ts -> { self.tokens = ts },
+      :err why -> { self.issue = why; return }
+    }
+    let p = husk/parser.0 | .{ path = self.path, tokens = self.tokens }
+    while not (p.peek().kind is :end) {
+      let start = p.at
+      if p.item(false) is {
+        :ok item -> { self.definitions.append(item); self.declare(item, "", 0) },
+        :err why -> {
+          if self.issue.is-empty() { self.issue = why }
+          // Recover the next declaration even in an incomplete function.
+          p.at = (start + 1).min(self.tokens.len() - 1)
+          while not (p.peek().kind is :end) {
+            let key = p.spelling()
+            if key == "fn" or key == "struct" or key == "enum" or key == "mod" break
+            let _ = p.take()
+          }
+        }
+      }
+    }
+  }
+}
+
+fn index(path: string, text: string, version: size): *document {
+  let memory = arena/init(64 * arena/kb)
+  mem/push-arena(memory)
+  defer { let _ = mem/pop-arena() }
+  let doc = mem/new(document.{
+    memory,
+    path        = path.copied(),
+    uri         = lsp/uri(path).copied(),
+    module      = disk/basename(path).split-once(".").before.copied(),
+    text        = text.copied(),
+    version,
+    lines       = [],
+    tokens      = [],
+    items       = [],
+    definitions = [],
+    issue       = ""
+  })
+  doc.index()
+  doc
+}
+
+fn(test-runtime) husk-document() {
+  let d = index("/tmp/module.hk", "/// desc\nfn add(n: i32) -> i32 {\n let text = \"💡\";\n n\n}", 1)
+  defer d.memory.release()
+  assert-equals(d.issue, "")
+  assert-equals(d.items.len, 3)
+  assert-equals(d.items.[0].detail, "fn add(n: i32) -> i32")
+  assert-equals(d.items.[0].docs, "desc")
+  assert-equals(d.position(d.items.[2].to).character, 16)
+}

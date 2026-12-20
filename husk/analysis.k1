@@ -1,0 +1,268 @@
+ns husk-lsp
+use std/json/json
+use std/json/to-value
+use husk/token
+
+fn diagnostic(d: *document, reason: string): json {
+  let parser = reason.starts-with("HUSK-P")
+  let code = if parser "HUSK-P0001" else "HUSK-T0001"
+  let source = if parser "husk-parser" else "husk-typechecker"
+  let start = reason.split-once(" at ${d.path}:").after ? "1:1: "
+  let parts = start.split-once(": ")
+  let address = parts.before.split-once(":")
+  let row = terminal/number(address.before, 1)
+  let col = terminal/number(address.after ? "1", 1)
+  let message = parts.after ? reason
+  let offset = d.lines.[(row - 1).max(0).min(d.lines.len - 1)]
+  let range = d.extent(offset, offset)
+  for t in d.tokens {
+    if t.line < row or (t.line == row and t.column < col) continue
+    range = d.span-of(t)
+    break
+  }
+  to-value(.{ code, source, message, range, severity = 1 })
+}
+
+ns for server {
+  fn analyze(*self, p: *husk/program, d: *document, prefix: string, dir: string): result[empty, string] {
+    let file = p.include(d.path, prefix, d.text).try
+    for item in file.items {
+      if not (item.op is :module) continue
+      let path = "$dir/${item.text}"
+      let a = self.find("$path.hk")
+      let b = self.find("$path/mod.hk")
+      if a.is-some() and b.is-some() return :err "Ambiguous module ${item.text}"
+      let child = if a is :some doc doc else if b is :some doc doc
+        else return :err "Missing module ${item.text}"
+      let _ = self.analyze(p, child, husk/qualify(prefix, item.text), path).try
+    }
+    :ok
+  }
+
+  fn diagnostics(*self, d: *document): json {
+    if d.issue.non-empty() return :array [diagnostic(d, d.issue)]
+    let p = husk/program.0 | .{ plugin = self.legacy }
+    if self.analyze(p.&, d, "", std/files/dir-of(d.path)) is :err reason {
+      return :array [diagnostic(d, reason)]
+    }
+    if husk/emit(p.&) is :err reason { return :array [diagnostic(d, reason)] }
+    :array []
+  }
+
+  fn publish(*self, d: *document): result[empty, string] {
+    let params = to-value(.{ uri = d.uri, version = d.version, diagnostics = self.diagnostics(d) })
+    if not notification("textDocument/publishDiagnostics", params) return :err "output closed"
+    :ok
+  }
+}
+
+fn category(t: token): size {
+  if t.kind is {
+    :text -> 12,
+    :word -> if keyword(t.text) 11 else 6,
+    :integer or :decimal -> 13,
+    :punct -> if t.text is {
+      "(" or ")" or "{" or "}" or "," or ":" or "::" or ";" or "." or "[" or "]" or "#" -> -1,
+      _ -> 14
+    },
+    :end -> -1
+  }
+}
+
+ns for document {
+  fn semantic(*self): json {
+    let previous: lsp/position = .0
+    let cursor: size = 0
+    let column: size = 0
+    let row: size = 0
+    let data: list[size] = []
+    let next: size = 0
+    for t in self.tokens {
+      let ty = category(t)
+      if ty < 0 continue
+      if row != t.line - 1 {
+        row = t.line - 1
+        cursor = self.lines.[row]
+        column = 0
+      }
+      if t.to > self.line-end(row) continue
+      while next < self.items.len and self.items.[next].key.from < t.from { next = next + 1 }
+      if ty == 6 and next < self.items.len and self.items.[next].key.from == t.from {
+        ty = self.items.[next].category
+      }
+      column = column + unicode/utf16-length(self.text.slice(cursor, t.from))
+      cursor = t.from
+      let len = unicode/utf16-length(self.text.slice(t.from, t.to))
+      data.append(row - previous.line)
+      data.append(if row == previous.line column - previous.character else column)
+      data.append(len)
+      data.append(ty)
+      data.append(0)
+      previous = .{ line = row, character = column }
+    }
+    to-value(.{ data })
+  }
+
+  fn structure(*self, method: string): json {
+    let items: list[json] = []
+    for e in self.items {
+      if method == "textDocument/inlayHint" {
+        if e.category != 6 or e.result.is-empty() continue
+        items.append(to-value(.{
+          position = self.position(e.key.to), label = ": ${e.result}",
+          kind = 1, paddingLeft = false, paddingRight = true
+        }))
+        continue
+      }
+      if e.kind == 13 or e.kind == 26 continue
+      let range = self.extent(e.from, e.to)
+      if method == "textDocument/foldingRange" {
+        if range.start.line == range.end.line continue
+        items.append(to-value(.{
+          startLine      = range.start.line,
+          startCharacter = range.start.character,
+          endLine        = range.end.line,
+          endCharacter   = range.end.character,
+          kind           = "region"
+        }))
+      } else {
+        items.append(to-value(.{
+          name = e.name, detail = e.detail, kind = e.kind, range,
+          selectionRange = self.span-of(e.key)
+        }))
+      }
+    }
+    :array items.as-span()
+  }
+
+  fn selections(*self, params: json): json {
+    let result: list[json] = []
+    let document = to-value(.{ range = self.extent(0, self.text.len()) })
+    for pos in value/elements(value/field(params, "positions")) {
+      require self.byte(pos) is :some at else { continue }
+      let row = self.position(at).line
+      let from = self.lines.[row]
+      let line = self.text.slice(from, self.line-end(row)).drop-right-while(fn c. c == '\n' or c == '\r')
+      let parent = to-value(.{ range = self.extent(from, from + line.len()), parent = document })
+      let range = if self.word(at) is :some token self.span-of(token) else self.extent(at, at)
+      result.append(to-value(.{ range, parent }))
+    }
+    :array result.as-span()
+  }
+
+  fn actions(*self, params: json): json {
+    let results: list[json] = []
+    for item in value/elements(value/nested(params, "context", "diagnostics")) {
+      if value/prop(item, "code") != "HUSK-P0001" continue
+      let msg = value/prop(item, "message")
+      if not (msg.contains-string("`;`") or msg.to-ascii-lower().contains-string("semicolon")) continue
+      let end = value/nested(item, "range", "end")
+      if self.byte(end).is-none() continue
+      let change = to-value(.{ range = .{ start = end, end }, newText = ";" })
+      let edits: json = :object [.{ key = self.uri, value = :array [change] }]
+      results.append(to-value(.{
+        title       = "Insert missing semicolon",
+        kind        = "quickfix",
+        isPreferred = true,
+        diagnostics = json:array [item],
+        edit        = .{ changes = edits }
+      }))
+    }
+    let start: size = -1
+    let end: size = 0
+    let imports: list[string] = []
+    for def in self.definitions {
+      if not (def.op is :import) continue
+      if start < 0 { start = def.site.from }
+      else if self.text.slice(end, def.site.from).trim-ascii-space().non-empty() {
+        // One replacement must never span an unrelated declaration or comment.
+        return :array results.as-span()
+      }
+      end = def.end
+      imports.append(self.text.slice(def.site.from, end).trim-ascii-space())
+    }
+    if imports.len > 1 {
+      let before = string/join(imports, "\n")
+      imports.sort()
+      let unique: list[string] = []
+      for line in imports { if it-index == 0 or line != imports.[it-index - 1] unique.append(line) }
+      let after = string/join(unique, "\n")
+      if before != after {
+        let change = to-value(.{ range = self.extent(start, end), newText = after.concat("\n") })
+        let edits: json = :object [.{ key = self.uri, value = :array [change] }]
+        results.append(to-value(.{
+          title       = "Organize Husk imports",
+          kind        = "source.organizeImports",
+          isPreferred = true,
+          edit        = .{ changes = edits }
+        }))
+      }
+    }
+    :array results.as-span()
+  }
+
+  fn format(*self, params: json, scoped: bool): json {
+    let width = value/number(value/nested(params, "options", "tabSize"), 4).max(1).min(16)
+    let start: size = 0
+    let stop = self.lines.len
+    if scoped {
+      let range = value/field(params, "range")
+      let end = value/field(range, "end")
+      start = value/number(value/nested(range, "start", "line"), 0)
+      stop = value/number(value/field(end, "line"), 0)
+      if stop == start or value/number(value/field(end, "character"), 0) > 0 { stop = stop + 1 }
+      if start < 0 or start >= self.lines.len or stop <= start or stop > self.lines.len return :array []
+    }
+    if self.tokens.is-empty() return :array []
+    let out = string-builder/new()
+    let depth: size = 0
+    let next: size = 0
+    let opaque: size = 0
+    let js = false
+    let js-depth: size = 0
+    for row in 0.until(stop) {
+      let from = self.lines.[row]
+      let to = self.line-end(row)
+      if to == from continue
+      let indent = depth
+      if next < self.tokens.len() and self.tokens.[next].from < to and self.tokens.[next].text == "}" {
+        indent = (depth - 1).max(0)
+      }
+      let preserve = opaque > from or js-depth > 0
+      while next < self.tokens.len() and self.tokens.[next].from < to {
+        let t = self.tokens.[next]
+        next = next + 1
+        if (t.kind is :text) {
+          opaque = t.to
+          if opaque > to { preserve = true }
+          continue
+        }
+        if t.text == "{" {
+          if js or js-depth > 0 { js-depth = js-depth + 1 }
+          else { depth = depth + 1 }
+        }
+        if t.text == "}" {
+          if js-depth > 0 { js-depth = js-depth - 1 }
+          else { depth = (depth - 1).max(0) }
+        }
+        js = t.text == "js"
+      }
+      if row < start continue
+      let line = self.text.slice(from, to)
+      if preserve or js-depth > 0 { out.write(line); continue }
+      let text = line.trim-ascii-space()
+      if text.non-empty() and not text.starts-with("#!") {
+        if indent * width > 65536 return :array []
+        for _i in 0.until(indent * width) { out.write(" ") }
+      }
+      out.write(text)
+      out.write("\n")
+      if out.peek().len() > 4194304 return :array []
+    }
+    let from = self.lines.[start]
+    let to = self.line-end(stop - 1)
+    let formatted = out.build()
+    if formatted == self.text.slice(from, to) return :array []
+    :array [to-value(.{ newText = formatted, range = self.extent(from, to) })]
+  }
+}

@@ -1,0 +1,232 @@
+// The language server owns its overlays. Analysis never runs a script,
+// changes Husk.lock, or passes a workspace path to a module loader.
+ns husk-lsp
+use std/json/json
+use std/json/to-value
+
+let CAPABILITIES: string = std/files/read-to-string("${k1/module-dir()}/husk/capabilities.json").!
+
+fn send(msg: json): bool {
+  let body = std/json/to-string(msg)
+  if body.len() > 16777216 return false
+  std/fd/write-all(.{ raw = 1 }, lsp/frame(body).span-bytes()).is-ok()
+}
+
+fn fail(id: json, code: size, message: string): bool {
+  send(to-value(.{ jsonrpc = "2.0", id, error = .{ code, message } }))
+}
+
+fn notification(method: string, params: json): bool {
+  send(to-value(.{ jsonrpc = "2.0", method, params }))
+}
+
+fn local-path(uri: string): result[string, string] {
+  require lsp/path(uri) is :some name else { return :err "expected a local file URI" }
+  :ok name
+}
+
+ns for server {
+  fn close(*self) {
+    for doc in self.files { doc.memory.release() }
+    for key in self.cancelled { owned/free(key) }
+    self.files.inner-buffer().free-in(heap)
+    self.cancelled.inner-buffer().free-in(heap)
+    owned/free(self.root)
+    owned/free(self.declarations)
+    self.* = .0
+  }
+
+  fn find(*self, path: string): ?*document {
+    for doc in self.files { if doc.path == path return :some doc }
+    :none
+  }
+
+  fn forget(*self, path: string) {
+    for doc in self.files {
+      if doc.path == path {
+        self.files.remove(it-index)
+        doc.memory.release()
+        break
+      }
+    }
+  }
+
+  fn accept(*self, uri: string): result[string, string] {
+    let path = local-path(uri).try
+    if self.root.is-empty() or not path.starts-with("${self.root}/") return :err "file outside workspace"
+    let part = self.root
+    for fragment in path.drop(self.root.len() + 1).split("/") {
+      if fragment == "." or fragment == ".." or fragment.is-empty() return :err "invalid file path"
+      part = "$part/$fragment"
+      if disk/os/kind(part.to-c()) == 2 return :err "symlinked workspace input"
+    }
+    :ok path
+  }
+
+  fn put(*self, path: string, text: string, version: size): result[*document, string] {
+    if text.len() > husk/SOURCE_LIMIT or not std/utf8/is-valid(text.span-bytes()) {
+      return :err "Husk source exceeds 1 MiB or is not UTF-8"
+    }
+    let bytes = text.len()
+    for doc in self.files { if doc.path != path { bytes = bytes + doc.text.len() } }
+    if bytes > 16777216 return :err "workspace source limit exceeded"
+    let old = self.find(path)
+    if self.files.len >= 256 and old.is-none() return :err "workspace file limit exceeded"
+    let next = index(path, text, version)
+    self.forget(path)
+    self.files.append-in(heap, next)
+    :ok next
+  }
+
+  fn scan(*self, path: string, depth: size, remaining: *size) {
+    if depth > 24 or remaining.* <= 0 or self.files.len >= 256 return
+    require std/files/list-dir(path) is :ok entries else { return }
+    let names = list/from-span(entries.as-span())
+    names.sort()
+    for name in names {
+      if remaining.* <= 0 or self.files.len >= 256 break
+      remaining.* = remaining.* - 1
+      if name.starts-with(".") or name == "target" or name == "node_modules" continue
+      let item = "$path/$name"
+      let kind = disk/os/kind(item.to-c())
+      if kind == 1 { self.scan(item, depth + 1, remaining); continue }
+      if kind != 0 or not (name.ends-with(".hk") or name.ends-with(".husk")) continue
+      if self.find(item) is :some previous and previous.version >= 0 continue
+      if disk/read(item, husk/SOURCE_LIMIT) is :ok img { let _ = self.put(item, img.content, -1) }
+    }
+  }
+
+  fn setup(*self, params: json): result[json, string] {
+    let folder = value/arg(value/elements(value/field(params, "workspaceFolders")), 0)
+    let uri = value/str(value/field(folder, "uri"), value/prop(params, "rootUri"))
+    let path = if uri.is-empty() value/str(value/field(params, "rootPath"), ".") else local-path(uri).try
+    let root = disk/canonical(path).try
+    if disk/os/kind(root.to-c()) != 1 return :err "invalid workspace directory"
+    self.close()
+    self.root = owned/copy(root)
+    let options = value/field(params, "initializationOptions")
+    self.legacy = value/prop(options, "semanticProfile") == "legacyJavaScript" or
+      value/prop(options, "looseSemanticProfile") == "legacyJavaScript"
+    let declarations = string-builder/new()
+    for text in value/elements(value/field(options, "declarations")) {
+      declarations.write(value/str(text, ""))
+      declarations.write("\n")
+    }
+    self.declarations = owned/copy(declarations.build())
+    let budget: size = 16384
+    self.scan(root, 0, budget.&)
+    :ok std/json/parse[json](CAPABILITIES).!
+  }
+
+  fn change(*self, path: string, changes: json, version: size): result[*document, string] {
+    require self.find(path) is :some old else { return :err "unknown document" }
+    if version <= old.version return :err "stale document change"
+    let text = old.text
+    let bytes: size = 0
+    for change in value/elements(changes) {
+      let update = value/prop(change, "text")
+      if change.get("range") is :some extent and not (extent is :null) {
+        let lines = list/single[size](0)
+        for c in text { if c == '\n' lines.append(it-index + 1) }
+        let view = old.*
+        view.lines = lines
+        view.text = text
+        require view.byte(value/field(extent, "start")) is :some from else { return :err "invalid edit start" }
+        require view.byte(value/field(extent, "end")) is :some to else { return :err "invalid edit end" }
+        if from > to return :err "reversed edit range"
+        text = "${text.take(from)}$update${text.drop(to)}"
+      } else { text = update }
+      bytes = bytes + text.len()
+      if bytes > 33554432 or text.len() > husk/SOURCE_LIMIT return :err "document changes exceed limit"
+    }
+    self.put(path, text, version)
+  }
+
+  fn notify(*self, method: string, params: json): result[empty, string] {
+    if method == "\$/cancelRequest" {
+      if self.cancelled.len >= 1024 return :err "too many cancelled requests"
+      self.cancelled.append-in(heap, owned/copy(std/json/to-string(value/field(params, "id"))))
+      return :ok
+    }
+    if self.root.is-empty() return :err "Husk language server is not initialized"
+    if method == "workspace/didChangeConfiguration" or method == "workspace/didChangeWatchedFiles" {
+      let profile = value/prop(value/nested(params, "settings", "husk"), "semanticProfile")
+      if profile.non-empty() { self.legacy = profile == "legacyJavaScript" }
+      let budget: size = 16384
+      self.scan(self.root, 0, budget.&)
+      for doc in self.files { if doc.version >= 0 { let _ = self.publish(doc).try } }
+      return :ok
+    }
+    if not method.starts-with("textDocument/") return :ok
+    if self.root.is-empty() return :err "Husk language server is not initialized"
+    let td = value/field(params, "textDocument")
+    let uri = value/prop(td, "uri")
+    let path = self.accept(uri).try
+    let version = value/number(value/field(td, "version"), 0)
+    if method is {
+      "textDocument/didOpen" -> {
+        let doc = self.put(path, value/prop(td, "text"), version).try
+        self.publish(doc)
+      },
+      "textDocument/didChange" -> self.publish(self.change(path, value/field(params, "contentChanges"), version).try),
+      "textDocument/didClose" -> {
+        self.forget(path)
+        if disk/os/kind(path.to-c()) == 0 and disk/read(path, husk/SOURCE_LIMIT) is :ok img {
+          let _ = self.put(path, img.content, -1)
+        }
+        let data = to-value(.{ uri, diagnostics = json:array [] })
+        if not notification("textDocument/publishDiagnostics", data) return :err "output closed"
+        :ok
+      },
+      _ -> :ok
+    }
+  }
+
+  fn dispatch(*self, msg: json): bool {
+    if not (msg is :object _) return fail(:null, -32600, "JSON-RPC message must be an object")
+    let method = value/prop(msg, "method")
+    let params = value/field(msg, "params")
+    if msg.get("id") is :some id {
+      if method.is-empty() return fail(id, -32600, "JSON-RPC request omitted method")
+      let key = std/json/to-string(id)
+      for item in self.cancelled {
+        if item != key continue
+        owned/free(item)
+        self.cancelled.remove(it-index)
+        return fail(id, -32800, "request cancelled")
+      }
+      if self.request(method, params) is {
+        :ok result -> send(to-value(.{ jsonrpc = "2.0", result, id })),
+        :err why -> fail(id, -32603, why)
+      }
+    } else {
+      if self.notify(method, params) is :err reason {
+        return notification("window/logMessage", to-value(.{ type = 1, message = reason }))
+      }
+      true
+    }
+  }
+}
+
+fn serve(): i32 {
+  let app = server.0
+  let input = child/queue.0
+  defer { app.close(); input.destroy() }
+  let data: array[u8, 8192] = .0
+  let mark = mem/current-arena().mark()
+  loop {
+    mem/current-arena().pop-to-mark(mark)
+    if lsp/next(input.&) is {
+      :ok :some msg -> {
+        if value/prop(msg, "method") == "exit" return if app.shutdown 0 else 1
+        if not app.dispatch(msg) return 1
+      },
+      :ok :none -> {
+        let count = std/fd/read(.{ raw = 0 }, data.data-ptr(), 8192).raw
+        if count == 0 and input.view().is-empty() return 0
+        if count <= 0 or not input.append(string/wrap-raw(data.data-ptr(), count)) return 1
+      },
+      :err reason -> { eprintln(reason); return 1 }
+    }
+  }
+}

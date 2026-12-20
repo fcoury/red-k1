@@ -1,0 +1,280 @@
+ns husk-lsp
+use std/json/json
+use std/json/to-value
+use husk/token
+
+type target = { doc: *document, item: entry }
+
+ns for target {
+  fn location(self): json {
+    to-value(.{ uri = self.doc.uri, range = self.doc.span-of(self.item.key) })
+  }
+
+  fn hierarchy(self): json {
+    let e = self.item
+    to-value(.{
+      name           = e.name,
+      kind           = e.kind,
+      uri            = self.doc.uri,
+      range          = self.doc.extent(e.from, e.to),
+      selectionRange = self.doc.span-of(e.key),
+      detail         = e.detail,
+      data           = .{ symbolId = e.id }
+    })
+  }
+}
+
+ns for entry {
+  fn documentation(self): json {
+    if self.docs.is-empty() return :null
+    to-value(.{ kind = "markdown", value = self.docs })
+  }
+
+  fn suggest(self): json {
+    let function = self.kind == 6 or self.kind == 12
+    let snippet: json = if function :str self.name.concat("(\${1})") else :null
+    to-value(.{
+      label            = self.name,
+      kind             = self.completion,
+      detail           = self.detail,
+      documentation    = self.documentation(),
+      insertText       = snippet,
+      insertTextFormat = if function 2 else 1,
+      filterText       = self.name,
+      sortText         = "1-${self.name}",
+      data             = .{ symbolId = self.id }
+    })
+  }
+
+  fn hover(self): json {
+    let value = "```husk\n${self.detail}\n```"
+    if self.docs.non-empty() { value = "$value\n\n${self.docs}" }
+    to-value(.{ contents = .{ kind = "markdown", value } })
+  }
+}
+
+ns for document {
+  fn enclosing(*self, at: size): string {
+    for item in self.items {
+      if item.kind != 12 and item.kind != 6 continue
+      if item.from <= at and at <= item.to return item.name
+    }
+    ""
+  }
+
+  fn lookup(*self, name: string, at: size): ?entry {
+    let scope = self.enclosing(at)
+    let best: ?entry = :none
+    for item in self.items {
+      if item.name != name continue
+      if item.kind == 13 {
+        if item.container != scope or item.key.from > at continue
+        best = :some item
+      } else if best.is-none() { best = :some item }
+    }
+    best
+  }
+}
+
+fn valid-name(name: string): bool {
+  if keyword(name) or name.is-empty() return false
+  require husk/lex("rename", name) is :ok ts else { return false }
+  ts.len() == 2 and ts.[0].kind is :word and ts.[0].text == name
+}
+
+ns for server {
+  fn resolve(*self, d: *document, key: token): ?target {
+    if d.lookup(key.text, key.from) is :some e return :some .{ doc = d, item = e }
+    for other in self.files {
+      if other.path == d.path continue
+      for item in other.items {
+        if item.kind != 13 and item.name == key.text return :some .{ doc = other, item }
+      }
+    }
+    :none
+  }
+
+  fn symbols(*self, query: string): json {
+    let hits: list[target] = []
+    let needle = query.to-ascii-lower()
+    for doc in self.files {
+      for item in doc.items {
+        if needle.non-empty() and (not item.name.to-ascii-lower().contains-string(needle)) and
+           not item.container.to-ascii-lower().contains-string(needle) continue
+        hits.append(.{ doc, item })
+      }
+    }
+    hits.sort-by(fn h. h.item.name)
+    let result: list[json] = []
+    for h in hits {
+      let container: json = if h.item.container.non-empty() :str h.item.container else :null
+      result.append(to-value(.{
+        name          = h.item.name,
+        kind          = h.item.kind,
+        containerName = container,
+        location      = h.location()
+      }))
+    }
+    :array result.as-span()
+  }
+
+  fn complete(*self, d: *document, at: size): json {
+    let prefix = ""
+    if d.word(at) is :some word { prefix = d.text.slice(word.from, at) }
+    let before = d.text.take(at - prefix.len())
+    let qualifier = ""
+    if before.ends-with("::") and d.word(before.len() - 2) is :some key { qualifier = key.text }
+    let items: list[json] = []
+    let hits: list[entry] = []
+    for doc in self.files {
+      for item in doc.items {
+        if not item.name.starts-with(prefix) continue
+        if item.kind == 13 and doc.path != d.path continue
+        if qualifier.non-empty() and item.container != qualifier and doc.module != qualifier continue
+        hits.append(item)
+      }
+    }
+    hits.sort-by(fn e. e.name)
+    for item in hits { items.append(item.suggest()) }
+    if qualifier.is-empty() {
+      let words = "as pub use fn let mut mod struct enum type extern if else while loop match return true false break continue trait impl for in Self static const global js"
+      for word in words.split(" ") {
+        if not word.starts-with(prefix) continue
+        items.append(to-value(.{ label = word, kind = 14, detail = "Husk keyword", sortText = "9-$word" }))
+      }
+    }
+    to-value(.{ isIncomplete = false, items })
+  }
+
+  fn signature(*self, d: *document, at: size): json {
+    let i = d.tokens.len()
+    let level: size = 0
+    let active: size = 0
+    while i > 0 {
+      i = i - 1
+      let t = d.tokens.[i]
+      if t.from >= at or not (t.kind is :punct) continue
+      if t.text == ")" or t.text == "]" or t.text == "}" { level = level + 1 }
+      if t.text == "," and level == 0 { active = active + 1 }
+      if t.text == "(" or t.text == "[" or t.text == "{" {
+        if level > 0 { level = level - 1; continue }
+        if t.text != "(" or i == 0 return :null
+        require self.resolve(d, d.tokens.[i - 1]) is :some found else { return :null }
+        let item = found.item
+        let parameters: list[json] = []
+        for label in item.params { parameters.append(to-value(.{ label })) }
+        let activeParameter = active.min((parameters.len - 1).max(0))
+        let signature = to-value(.{ activeParameter, label = item.detail, parameters, documentation = item.documentation() })
+        return to-value(.{ signatures = json:array [signature], activeParameter, activeSignature = 0 })
+      }
+    }
+    :null
+  }
+
+  fn references(*self, found: target, d: *document, method: string, params: json): result[json, string] {
+    let item = found.item
+    let rename = method == "textDocument/rename"
+    let highlight = method == "textDocument/documentHighlight"
+    let include = value/yes(value/nested(params, "context", "includeDeclaration"), true)
+    let name = value/prop(params, "newName")
+    if rename {
+      if not valid-name(name) return :err "invalid Husk identifier"
+      if name != item.name and found.doc.lookup(name, item.key.from).is-some() {
+        return :err "rename conflicts with an existing declaration"
+      }
+    }
+    let result: list[json] = []
+    let changes: list[{ key: string, value: json }] = []
+    for doc in self.files {
+      if highlight and doc.path != d.path continue
+      if item.kind == 13 and doc.path != found.doc.path continue
+      let edits: list[json] = []
+      for t in doc.tokens {
+        if (not (t.kind is :word)) or t.text != item.name continue
+        require self.resolve(doc, t) is :some candidate else { continue }
+        if candidate.doc.path != found.doc.path or candidate.item.key.from != item.key.from continue
+        let declaration = t.from == item.key.from and doc.path == found.doc.path
+        if declaration and (not include) and (not rename) and (not highlight) continue
+        let range = doc.span-of(t)
+        if rename { edits.append(to-value(.{ range, newText = name })) }
+        else if highlight { result.append(to-value(.{ range, kind = if declaration 3 else 2 })) }
+        else { result.append(to-value(.{ uri = doc.uri, range })) }
+      }
+      if edits.non-empty() { changes.append(.{ key = doc.uri, value = :array edits.as-span() }) }
+    }
+    if rename return :ok to-value(.{ changes = json:object changes.as-span() })
+    :ok (:array result.as-span())
+  }
+
+  fn calls(*self, params: json, incoming: bool): json {
+    let id = value/prop(value/nested(params, "item", "data"), "symbolId")
+    let calls: list[json] = []
+    for doc in self.files {
+      for caller in doc.items {
+        if caller.kind != 12 and caller.kind != 6 continue
+        if (not incoming) and caller.id != id continue
+        let ranges: list[{ other: target, positions: list[lsp/extent] }] = []
+        for t in doc.tokens {
+          if t.from >= caller.to break
+          if t.from <= caller.key.from or not (t.kind is :word) continue
+          if doc.tokens.[it-index + 1].text != "(" continue
+          require self.resolve(doc, t) is :some callee else { continue }
+          if incoming and callee.item.id != id continue
+          let other = if incoming target.{ doc, item = caller } else callee
+          let at = ranges.find-index(fn[other] r. r.other.item.id == other.item.id) ? ranges.len
+          if at == ranges.len { ranges.append(.{ other, positions = [] }) }
+          ranges.[at].positions.append(doc.span-of(t))
+        }
+        for r in ranges {
+          let node = r.other.hierarchy()
+          let fromRanges = r.positions
+          calls.append(if incoming to-value(.{ from = node, fromRanges }) else to-value(.{ to = node, fromRanges }))
+        }
+      }
+    }
+    :array calls.as-span()
+  }
+
+  fn request(*self, method: string, params: json): result[json, string] {
+    if method == "initialize" return self.setup(params)
+    if self.root.is-empty() return :err "Husk language server is not initialized"
+    if method == "shutdown" { self.shutdown = true; return :ok :null }
+    if method == "completionItem/resolve" return :ok params
+    if method == "workspace/diagnostic" return :ok to-value(.{ items = json:array [] })
+    if method == "workspace/symbol" return :ok self.symbols(value/prop(params, "query"))
+    if method == "callHierarchy/incomingCalls" return :ok self.calls(params, true)
+    if method == "callHierarchy/outgoingCalls" return :ok self.calls(params, false)
+    let uri = value/prop(value/field(params, "textDocument"), "uri")
+    let path = self.accept(uri).try
+    require self.find(path) is :some d else { return :err "unknown Husk document" }
+    if method is {
+      "textDocument/diagnostic" -> return :ok to-value(.{ kind = "full", items = self.diagnostics(d) }),
+      "textDocument/documentSymbol" or "textDocument/foldingRange" or "textDocument/inlayHint" ->
+        return :ok d.structure(method),
+      "textDocument/selectionRange" -> return :ok d.selections(params),
+      "textDocument/semanticTokens/full" -> return :ok d.semantic(),
+      "textDocument/formatting" or "textDocument/rangeFormatting" ->
+        return :ok d.format(params, method == "textDocument/rangeFormatting"),
+      "textDocument/codeAction" -> return :ok d.actions(params),
+      "textDocument/documentLink" or "textDocument/colorPresentation" -> return :ok (:array []),
+      _ -> {}
+    }
+    require d.byte(value/field(params, "position")) is :some at else { return :err "invalid position" }
+    if method == "textDocument/completion" return :ok self.complete(d, at)
+    if method == "textDocument/signatureHelp" return :ok self.signature(d, at)
+    let missing: json = if method == "textDocument/references" or method == "textDocument/documentHighlight" or
+      method == "textDocument/prepareCallHierarchy" :array [] else :null
+    require d.word(at) is :some word else { return :ok missing }
+    require self.resolve(d, word) is :some found else { return :ok missing }
+    if method is {
+      "textDocument/hover" -> :ok found.item.hover(),
+      "textDocument/definition" or "textDocument/declaration" or "textDocument/typeDefinition" or
+      "textDocument/implementation" -> :ok found.location(),
+      "textDocument/prepareCallHierarchy" -> :ok (:array [found.hierarchy()]),
+      "textDocument/prepareRename" -> :ok to-value(.{ range = d.span-of(word), placeholder = word.text }),
+      "textDocument/references" or "textDocument/documentHighlight" or "textDocument/rename" ->
+        self.references(found, d, method, params),
+      _ -> :err "unsupported LSP request `$method`"
+    }
+  }
+}
