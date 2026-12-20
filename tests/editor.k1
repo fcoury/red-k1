@@ -267,3 +267,36 @@
     assert-equals(j.path.[0].id, first.data.id)
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) block-order-and-paste-past-eof() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "one\ntwo\nh", :none)
+    keys(a, ["<C-v>", "j", "y", "j", "j", "p"])
+    assert-equals(a.vim.registers.[0].value, "o\nt\n")
+    assert(b.data.text.matches("one\ntwo\nho\n t"))
+    assert-equals(b.data.nodes.[1].changes.len, 1)
+    a.key("u")
+    assert(b.data.text.matches("one\ntwo\nh"))
+    keys(a, ["g", "g", "0", "<C-v>", "j", "d"])
+    let edits = b.data.nodes.[b.data.current].changes
+    assert-equals(edits.len, 2)
+    assert-equals(edits.[0].at, 4)
+    assert-equals(edits.[1].at, 0)
+  }
+
+  fn(test-runtime) exclusive-paragraph-delete-uses-numbered-register() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "foo\n\nbar", :none)
+    keys(a, ["l", "d", "}"])
+    assert(b.data.text.matches("f\n\nbar"))
+    assert-equals(a.vim.registers.[28].value, "oo")
+    assert(a.vim.registers.[37].value.is-empty())
+    keys(a, ["u", "0", "d", "}"])
+    assert(b.data.text.matches("\nbar"))
+    assert(a.vim.registers.[28].lines)
+    assert-equals(a.vim.registers.[28].value, "foo\n")
+  }
+}

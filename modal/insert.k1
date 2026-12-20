@@ -26,6 +26,11 @@ ns for app {
 
   fn finish-insert(*self) {
     let block = self.vim.block-active
+    // Red closes the edit at the original insertion point, before moving
+    // the normal-mode cursor to the counted or rectangular result.
+    let original = self.view().cursor
+    let text = self.text()
+    let after = if original > text.start(text.row(original)) prev-byte(text, original) else original
     let repeats = self.vim.insert-count - 1
     self.vim.insert-count = 0
     if repeats > 0 {
@@ -44,7 +49,7 @@ ns for app {
     else if w.cursor > t.start(t.row(w.cursor)) { w.cursor = prev-byte(t, w.cursor) }
     if t.row(w.cursor) >= t.rows() { w.cursor = t.start(t.rows() - 1) }
     self.normal()
-    let changed = self.commit()
+    let changed = self.commit-at(after.min(t.len()))
     if (not changed) and self.vim.capture.strokes.len > 0 self.keep-change()
   }
 

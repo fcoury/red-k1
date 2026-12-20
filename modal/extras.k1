@@ -70,13 +70,21 @@ fn transformed(text: string, style: string): string {
 }
 
 ns for app {
-  fn destination(*self, position: size, inclusive: bool, lines: bool) {
+  fn destination(*self, position: size, inclusive: bool, lines: bool, numbered: bool) {
     let t = self.text()
     let cursor = self.view().cursor
     if self.op.non-empty() {
       let r = if lines line-target(t, t.row(cursor), t.row(position).min(t.rows() - 1))
               else between(cursor, position)
       if inclusive and not lines { r.to = next-byte(t, r.to) }
+      if (not inclusive) and (not lines) and r.to > r.from and t.start(t.row(r.to)) == r.to {
+        let row = t.row(r.from)
+        if r.from <= first-text(t, row) {
+          r.from = t.start(row)
+          r.lines = true
+        } else { r.to = t.end(t.row(r.to) - 1) }
+      }
+      r.numbered = numbered
       self.operate(self.op, r)
     } else self.moved(position)
     self.reset-keys()
@@ -89,7 +97,7 @@ ns for app {
         self.vim.find = self.vim.find-storage.store(key)
         self.vim.find-dir = direction
       }
-      self.destination(at, direction == "f" or direction == "t", false)
+      self.destination(at, direction == "f" or direction == "t", false, numbered = false)
     } else { self.reset-keys(); self.say("Character not found") }
   }
 
@@ -191,14 +199,15 @@ ns for app {
         self.destination(
           first-text(t, ((count.min(100) * t.rows() + 99) / 100 - 1).max(0)),
           false,
-          true
+          true,
+          numbered = false
         )
-      } else if matching(t, pos) is :some at self.destination(at, true, false)
+      } else if matching(t, pos) is :some at self.destination(at, true, false, numbered = true)
       else { self.say("No matching bracket"); self.reset-keys() }
     } else if key == ")" or key == "(" {
-      self.destination(sentence(t, pos, key == ")", count), false, false)
+      self.destination(sentence(t, pos, key == ")", count), false, false, numbered = true)
     } else if key == "}" or key == "{" {
-      self.destination(paragraph(t, pos, key == "}", count), false, false)
+      self.destination(paragraph(t, pos, key == "}", count), false, false, numbered = true)
     } else if key == "m" and self.op.is-empty() { self.pending = "mark" }
     else if key == "'" or (key.len() == 1 and key.[0].as-u8() == 96) {
       self.pending = if (key == "'") "mark-line" else "mark-byte"
@@ -233,7 +242,7 @@ ns for app {
       self.switch-to(b)
       if self.op.is-empty() self.view().jumps.remember(current)
       let target = if which == "mark-line" first-text(self.text(), self.text().row(mark.byte)) else mark.byte
-      self.destination(target, false, which == "mark-line")
+      self.destination(target, false, which == "mark-line", numbered = false)
     } else self.say("Mark is not set")
     self.reset-keys()
   }

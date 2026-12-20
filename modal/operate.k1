@@ -1,12 +1,12 @@
 ns editor
 
-type target = { from: size, to: size, lines: bool }
+type target = { from: size, to: size, lines: bool, numbered: bool }
 
 fn line-target(t: *doc/text, row: size, other: size): target {
-  .{ from = t.start(row.min(other)), to = t.after(row.max(other)), lines = true }
+  .{ from = t.start(row.min(other)), to = t.after(row.max(other)), lines = true, numbered = false }
 }
 
-fn between(a: size, b: size): target { .{ from = a.min(b), to = a.max(b), lines = false } }
+fn between(a: size, b: size): target { .{ from = a.min(b), to = a.max(b), lines = false, numbered = false } }
 
 fn repeated(s: string, count: size): string {
   if count <= 1 return s
@@ -63,7 +63,8 @@ ns for app {
     if r.lines and op == "c" { end = t.end(last) }
     let old = t.slice(start, end)
     let payload = if r.lines and not old.ends-with("\n") old.concat("\n") else old
-    self.remember(payload, r.lines, false, op == "y")
+    let write: register-write = if op == "y" :yank else if r.numbered :numbered else :remove
+    self.remember(payload, r.lines, false, write)
     if op == "y" {
       self.normal()
       self.moved(start)
@@ -115,6 +116,7 @@ ns for app {
     }
     if op != "y" self.begin(:user)
     let out = string-builder/new()
+    let ranges: list[target] = []
     let insert-at: size = 0
     for row in first.until(last + 1) {
       let base = t.start(row)
@@ -123,11 +125,16 @@ ns for app {
       let r = unicode/at-column(line, hi, tabs)
       let end = unicode/next(line, r, hi, tabs).end
       if row == first { insert-at = base + (if op == "A" end else l) }
-      if row > first out.write("\n")
-      out.write(line.slice(l, end))
-      if op == "d" or op == "c" { let _ = self.edit(base + l, base + end, "") }
+      if op != "I" and op != "A" out.writeln(line.slice(l, end))
+      if op == "d" or op == "c" ranges.append(between(base + l, base + end))
     }
-    if op != "I" and op != "A" self.remember(out.build(), false, true, op == "y")
+    // Retain top-to-bottom register order. Apply the batch from the last
+    // row so every offset still refers to the original document.
+    for i in 0.until(ranges.len) {
+      let r = ranges.[ranges.len - 1 - i]
+      let _ = self.edit(r.from, r.to, "")
+    }
+    if op != "I" and op != "A" self.remember(out.build(), false, true, if op == "y" :yank else :remove)
     self.normal()
     if op == "I" or op == "A" or op == "c" {
       self.vim.block-active = true
@@ -152,7 +159,9 @@ ns for app {
     if pos <= v.block-at or t.row(pos) != v.block-first return
     let ins = t.slice(v.block-at, pos).copied()
     let col = v.block-column
-    for row in (v.block-first + 1).until((v.block-last + 1).min(t.rows())) {
+    let last = v.block-last.min(t.rows() - 1)
+    for i in 0.until(last - v.block-first) {
+      let row = last - i
       let line = t.line(row)
       let rel = unicode/at-column(line, col, self.indent-options().tabs())
       let actual = unicode/column(line, rel, self.indent-options().tabs())
@@ -160,6 +169,41 @@ ns for app {
       let at = t.start(row) + rel
       let _ = self.edit(at, at, text)
     }
+  }
+
+  fn put-block(*self, text: string, row: size, at: size, count: size) {
+    let t = self.text()
+    let tabs = self.indent-options().tabs()
+    let width = unicode/column(t.line(row), at - t.start(row), tabs)
+    let rows = if text.ends-with("\n") text.drop-right(1) else text
+    let insertions: list[{ pos: size, text: string }] = []
+    let extra = string-builder/new()
+    let budget = disk/LIMIT - t.len()
+    for chunk in rows.split("\n") {
+      let r = row + it-index
+      let missing = r >= t.starts.len
+      let line = if missing "" else t.line(r)
+      let offset = unicode/at-column(line, width, tabs)
+      let actual = unicode/column(line, offset, tabs)
+      let pad = if missing width else if chunk.non-empty() and offset == line.len() (width - actual).max(0) else 0
+      budget = budget - pad - chunk.len() * count - (if missing 1 else 0)
+      if budget < 0 { self.warn("Paste exceeds size limit"); return }
+      let bytes = spaces(pad).concat(repeated(chunk, count))
+      if missing { extra.write("\n"); extra.write(bytes) }
+      else insertions.append(.{ pos = t.start(r) + offset, text = bytes })
+    }
+    if extra.peek().non-empty() {
+      let n = insertions.len
+      if n > 0 and insertions.[n - 1].pos == t.len() {
+        let last = insertions.[n - 1].&
+        last.text = last.text.concat(extra.build())
+      } else insertions.append(.{ pos = t.len(), text = extra.build() })
+    }
+    for i in 0.until(insertions.len) {
+      let item = insertions.[insertions.len - 1 - i]
+      let _ = self.edit(item.pos, item.pos, item.text)
+    }
+    self.moved(at)
   }
 
   fn put-register(*self, after: bool, count: size) {
@@ -178,7 +222,7 @@ ns for app {
     if self.visual() {
       let s = self.selection()
       let value = repeated(reg.value, count).copied()
-      self.remember(t.slice(s.from, s.to), s.lines, false, false)
+      self.remember(t.slice(s.from, s.to), s.lines, false, :remove)
       let _ = self.edit(s.from, s.to, value)
       self.normal()
       self.moved(s.from)
@@ -191,17 +235,7 @@ ns for app {
       let start = if after t.after(row) else t.start(row)
       if self.edit(start, start, value) self.moved(first-text(t, (row + (if after 1 else 0)).min(t.rows() - 1)))
     } else if reg.block {
-      let width = unicode/column(t.line(row), at - t.start(row), self.indent-options().tabs())
-      for chunk in reg.value.split("\n") {
-        let r = row + it-index
-        if r >= t.starts.len and not self.edit(t.len(), t.len(), t.newline(t.rows() - 1)) break
-        let line = t.line(r)
-        let offset = unicode/at-column(line, width, self.indent-options().tabs())
-        let pad = (width - unicode/column(line, offset, self.indent-options().tabs())).max(0)
-        let pos = t.start(r) + offset
-        let _ = self.edit(pos, pos, spaces(pad).concat(repeated(chunk, count)))
-      }
-      self.moved(at)
+      self.put-block(reg.value, row, at, count)
     } else {
       let text = repeated(reg.value, count)
       if self.edit(at, at, text) self.moved(prev-byte(t, at + text.len()))

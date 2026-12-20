@@ -2,6 +2,7 @@ ns editor
 
 type stroke = { value: string, paste: bool }
 type tape = { memory: lifetime/region, strokes: list[stroke], bytes: size, truncated: bool }
+type register-write = either(u8) { yank, remove, numbered }
 type register = { storage: lifetime/bytes, value: string, lines: bool, block: bool }
 type vim = {
   capture: tape,
@@ -95,13 +96,14 @@ ns for app {
     r.block = block
   }
 
-  fn remember(*self, text: string, lines: bool, block: bool, yank: bool) {
+  fn remember(*self, text: string, lines: bool, block: bool, action: register-write) {
+    let yank = action is :yank
     let v = self.vim.&
     if v.target == 39 or text.is-empty() return
     let value = if v.append and v.target > 0 v.registers.[v.target].value.concat(text) else text
     if v.target > 0 self.set-register(v.target, value, lines, block)
     else if yank self.set-register(27, value, lines, block)
-    else if lines or text.contains-string("\n") {
+    else if (action is :numbered) or lines or text.contains-string("\n") {
       // Rotation transfers ownership of each slot with its bytes.
       v.registers.[36].storage.release()
       let n: size = 36
