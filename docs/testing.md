@@ -31,6 +31,8 @@ python3 tests/replay.py --red red
 python3 -m unittest discover -s tests -p '*_test.py' -v
 ```
 
+To compare two K1 builds, run `python3 tests/replay.py --k1 bin/red-k1 --compare-k1 /path/to/previous-red-k1`. Each case runs in a new temporary directory at both 80×24 and 160×50. The runner checks saved files, exit status and terminal restoration, then compares the raw streams including styled text and cursor controls. On failure it shows the first differing byte.
+
 Use an isolated copy of [Red's pinned source](https://github.com/codersauce/red/tree/705bf1bd203f49d99aeedd9468bad19a1ffa54bd) to regenerate the per-key fixture. Copy [tools/oracle.rs](../tools/oracle.rs) to that copy's `examples/red_k1_oracle.rs`. From that directory, pass the current fixture as input and write to a new path.
 
 ```fish

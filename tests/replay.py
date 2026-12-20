@@ -3,6 +3,7 @@
 
 Use Python 3.10+ with --red /path/to/red or --k1 /path/to/red-k1.
 Pass case IDs to select a subset. Each runs in its own temporary directory.
+Add --compare-k1 /path/to/baseline to compare two K1 terminal streams.
 """
 
 import argparse
@@ -45,13 +46,20 @@ auto_trigger = false
 """
 
 
-def drain(master, seconds):
+def read_chunk(master, trace):
+    chunk = os.read(master, 65536)
+    if trace is not None:
+        trace.extend(chunk)
+    return chunk
+
+
+def drain(master, seconds, trace=None):
     """Drain output without interpreting or echoing it on the caller's terminal."""
     end = time.monotonic() + seconds
     while (remaining := end - time.monotonic()) > 0:
         if not select.select([master], [], [], remaining)[0]:
             break
-        if not os.read(master, 65536):
+        if not read_chunk(master, trace):
             break
 
 
@@ -62,7 +70,7 @@ def check_file(path, text):
         raise ValueError(f"{path.name} expected {expected!r}, got {actual[:200]!r}")
 
 
-def drive(proc, master, slave, path, steps, log, pause):
+def drive(proc, master, slave, path, steps, log, pause, trace=None):
     # Rust Red exposes a startup span. The K1 editor only needs to enter raw
     # mode and draw on the alternate screen. No test protocol is required.
     deadline = time.monotonic() + 12
@@ -71,7 +79,7 @@ def drive(proc, master, slave, path, steps, log, pause):
         if proc.poll() is not None or time.monotonic() > deadline:
             raise RuntimeError(f"startup failed or timed out (exit {proc.poll()})")
         if select.select([master], [], [], 0.025)[0]:
-            output = (output + os.read(master, 65536))[-262144:]
+            output = (output + read_chunk(master, trace))[-262144:]
         if log is not None:
             if log.exists() and b"startup:interactive:" in log.read_bytes():
                 break
@@ -79,7 +87,7 @@ def drive(proc, master, slave, path, steps, log, pause):
             termios.ECHO | termios.ICANON
         ):
             break
-    drain(master, pause)
+    drain(master, pause, trace)
     for n, step in enumerate(steps, 1):
         if proc.poll() is not None:
             raise RuntimeError(f"editor quit before step {n}")
@@ -90,17 +98,17 @@ def drive(proc, master, slave, path, steps, log, pause):
             if os.write(master, chunk) != len(chunk):
                 raise RuntimeError(f"short terminal write in step {n}")
         if n < len(steps):
-            drain(master, pause)
+            drain(master, pause, trace)
     deadline = time.monotonic() + 8
     while proc.poll() is None:
         if time.monotonic() > deadline:
             raise RuntimeError("editor did not exit after the last step")
-        drain(master, 0.025)
+        drain(master, 0.025, trace)
     if proc.returncode != 0:
         raise RuntimeError(f"exit status {proc.returncode}")
 
 
-def replay(root, case, binary, reference, size, pause):
+def replay(root, case, binary, reference, size, pause, trace=None):
     extension = case.get("extension", "txt")
     if not extension.isalnum():
         raise ValueError(f"Unexpected fixture extension {extension!r}")
@@ -142,7 +150,11 @@ def replay(root, case, binary, reference, size, pause):
             cmd, stdin=slave, stdout=slave, stderr=slave, cwd=root, env=env
         ) as proc:
             try:
-                drive(proc, master, slave, path, case["steps"], log, pause)
+                drive(proc, master, slave, path, case["steps"], log, pause, trace)
+                # poll() can observe exit before the final cursor and mode
+                # resets have been read from the terminal.
+                if trace is not None:
+                    drain(master, 0.01, trace)
             finally:
                 if proc.poll() is None:
                     proc.terminate()
@@ -163,6 +175,27 @@ def replay(root, case, binary, reference, size, pause):
         os.close(slave)
 
 
+def compare_streams(case, baseline, binary, size, pause):
+    traces = []
+    for executable in (baseline, binary):
+        trace = bytearray()
+        with tempfile.TemporaryDirectory(prefix="red-k1-") as tmp:
+            replay(Path(tmp).resolve(), case, executable, False, size, pause, trace)
+        for marker in (b"\x1b[?2026l", b"\x1b[?25h", b"\x1b[?1049l"):
+            if marker not in trace:
+                raise ValueError(f"{executable} missing terminal marker {marker!r}")
+        traces.append(trace)
+    before, after = traces
+    if before == after:
+        return
+    limit = min(len(before), len(after))
+    pos = next((i for i in range(limit) if before[i] != after[i]), limit)
+    raise ValueError(
+        f"{size['columns']}x{size['rows']} output differs at byte {pos}, "
+        f"expected {bytes(before[pos:pos + 64])!r}, got {bytes(after[pos:pos + 64])!r}"
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     which = parser.add_mutually_exclusive_group(required=True)
@@ -173,6 +206,11 @@ def main():
     parser.add_argument(
         "--pause", type=float, default=0.18, help="seconds between chunks"
     )
+    parser.add_argument(
+        "--compare-k1",
+        metavar="BASELINE",
+        help="also compare all terminal bytes against a K1 build at 80x24 and 160x50",
+    )
     parser.add_argument("ids", nargs="*", help="case IDs, default all")
     args = parser.parse_args()
     found = shutil.which(args.red or args.k1)
@@ -181,6 +219,14 @@ def main():
     if not 0 < args.pause <= 10:
         parser.error("choose a pause greater than zero and at most 10 seconds")
     binary = str(Path(found).resolve())
+    baseline = None
+    if args.compare_k1:
+        if args.red:
+            parser.error("--compare-k1 requires --k1")
+        other = shutil.which(args.compare_k1)
+        if not other:
+            parser.error("baseline executable not found")
+        baseline = str(Path(other).resolve())
     suite = json.loads(CASES.read_text(encoding="utf-8"))
     indent = json.loads(CASES.with_name("indent-pty.json").read_text(encoding="utf-8"))
     tabs = json.loads(CASES.with_name("tabs-pty.json").read_text(encoding="utf-8"))
@@ -194,15 +240,20 @@ def main():
     passed = 0
     for name in selected:
         try:
-            with tempfile.TemporaryDirectory(prefix="red-k1-") as tmp:
-                replay(
-                    Path(tmp).resolve(),
-                    cases[name],
-                    binary,
-                    bool(args.red),
-                    suite["reference"],
-                    args.pause,
-                )
+            size = suite["reference"]
+            if baseline:
+                for layout in (size, dict(size, columns=160, rows=50)):
+                    compare_streams(cases[name], baseline, binary, layout, args.pause)
+            else:
+                with tempfile.TemporaryDirectory(prefix="red-k1-") as tmp:
+                    replay(
+                        Path(tmp).resolve(),
+                        cases[name],
+                        binary,
+                        bool(args.red),
+                        size,
+                        args.pause,
+                    )
         except (OSError, RuntimeError, ValueError, termios.error) as exc:
             print(f"FAIL {name}   {exc}", flush=True)
         else:
