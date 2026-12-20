@@ -1,0 +1,196 @@
+ns author
+use std/json/json
+
+type recipe = { name: string, command: string, code: string, test: string }
+
+fn templates(): span[recipe] {
+  let templates: list[recipe] = []
+  let commands: span[string] = [
+    "SayHello", "JumpBuffer", "MarkDocument", "", "GitVersion", "SuggestMessage", "CountBuffers"
+  ]
+  for name in ["command", "picker", "edit", "debounce", "process", "model", "agent"]: span[string] {
+    templates.append(.{
+      name,
+      command = commands.[it-index],
+      code    = catalog/read("lua/templates/$name.lua"),
+      test    = catalog/read("lua/templates/$name.test.lua")
+    })
+  }
+  templates.as-span()
+}
+
+let TEMPLATES: span[recipe] = templates()
+let TWO_BUFFERS: string = catalog/read("lua/templates/two-buffers.json")
+let LUA_CONFIG: string = "{\n  \"runtime.version\": \"Lua 5.5\",\n  \"workspace.library\": [\".red-sdk\"],\n  \"workspace.checkThirdParty\": false\n}\n"
+
+fn template(name: string): result[recipe, string] {
+  for t in TEMPLATES { if t.name == name return :ok t }
+  :err "unknown template $name. Choose command, picker, edit, debounce, process, model, agent"
+}
+
+fn example(name: string, test: bool): result[json, string] {
+  if name.is-empty() {
+    let values: list[json] = []
+    for t in TEMPLATES { values.append(:str t.name) }
+    return :ok :array values.as-span()
+  }
+  if not name.starts-with("@") {
+    let t = template(name).try
+    return :ok :str(if test t.test else t.code)
+  }
+  let id = name.drop(1)
+  if test {
+    let examples: list[string] = []
+    for entry in assets/BUNDLE {
+      if entry.path.starts-with("plugins/$id/tests/") examples.append(entry.contents)
+    }
+    return :ok :str string/join(examples, "\n")
+  }
+  let file = if id.ends-with(".lua") id else "$id.lua"
+  require assets/bundled("plugins/$file") is :some data else { return :err "Unknown bundled plugin: $id" }
+  :ok :str data
+}
+
+fn sdk(args: span[string]): result[json, string] {
+  if args.len() == 1 and args.[0] == "print" return :ok :str catalog/DECLARATIONS
+  let dir = if args.len() == 1 and args.[0] == "path" {
+    "${config/directory()}/sdk/lua/${catalog/SDK_VERSION}"
+  } else if args.len() == 2 and args.[0] == "export" {
+    "${args.[1]}/.red-sdk"
+  } else { return :err "Usage: red-k1 plugin sdk print | path | export DIR" }
+  let _ = assets/ensure-dir(dir).try
+  let path = "$dir/red.lua"
+  let data = catalog/DECLARATIONS
+  let rc = disk/os/checkpoint(path.to-c(), data.data-ptr(), data.len())
+  if rc < 0 return :err disk/message(rc)
+  :ok :str dir
+}
+
+fn adapt(code: string, from: string, to: string): string {
+  if from.is-empty() code else string/join(code.split(from).to-list(), to)
+}
+
+fn create(path: string, name: string): result[json, string] {
+  let t = template(name).try
+  let id = disk/basename(path)
+  if not assets/valid(id) return :err "Expected a new directory name"
+  if id.len() > 128 or id.starts-with(".") return :err "Invalid plugin ID"
+  for c in id {
+    if not (c.is-ascii-letter() or (c >= '0' and c <= '9') or c == '-' or c == '_') {
+      return :err "Invalid plugin ID"
+    }
+  }
+  if disk/os/kind(path.to-c()) != -2 return :err "$path already exists"
+  let words: list[string] = []
+  for word in id.map(fn c. if (c == '-') '_' else c).split("_") {
+    if word.non-empty() words.append(word.capitalize-ascii())
+  }
+  let title = string/join(words, " ")
+  let command = string/join(words, "")
+  if command.is-empty() return :err "Invalid plugin ID"
+  let manifest = "[plugin]\nid = \"$id\"\nname = \"$title\"\nversion = \"0.1.0\"\nred_api = \"^0.23.0\"\nentry = \"init.lua\"\n"
+  let parent = std/files/dir-of(path)
+  let _ = assets/ensure-dir(parent).try
+  let stage = "$parent/.red-new-${disk/os/pid()}-${std/sys/random(2147483647)}"
+  if std/files/make-dir(stage) is :err _ return :err "Cannot create plugin under $parent"
+  let files: list[assets/asset] = [
+    .{ path = "red-plugin.toml", contents = manifest },
+    .{ path = "init.lua", contents = adapt(t.code, t.command, command) },
+    .{ path = "tests/main.lua", contents = adapt(t.test, t.command, command) },
+    .{ path = ".red-sdk/red.lua", contents = catalog/DECLARATIONS },
+    .{ path = ".gitignore", contents = ".red-sdk/\n" },
+    .{ path = ".luarc.json", contents = LUA_CONFIG }
+  ]
+  if name == "picker" files.append(.{ path = "tests/two-buffers.json", contents = TWO_BUFFERS })
+  let complete = false
+  defer {
+    if not complete {
+      for file in files { let _ = std/files/remove("$stage/${file.path}") }
+      let _ = std/files/remove-dir("$stage/tests")
+      let _ = std/files/remove-dir("$stage/.red-sdk")
+      let _ = std/files/remove-dir(stage)
+    }
+  }
+  for file in files {
+    let output = assets/plan-file(stage, file, false).try
+    let _ = output.publish().try
+  }
+  if disk/os/kind(path.to-c()) != -2 or std/files/rename(stage, path) is :err _ {
+    return :err "Failed to create $path"
+  }
+  complete = true
+  :ok :object [
+    .{ key = "command", value = if t.command.is-empty() :null else :str command },
+    .{ key = "next", value = :str "red-k1 plugin test $path" },
+    .{ key = "path", value = :str path },
+    .{ key = "template", value = :str name }
+  ]
+}
+
+fn message(data: json): string {
+  if data is :str text return text.drop-right-while(fn c. c.is-ascii-space())
+  if data is :array items {
+    let lines: list[string] = []
+    for item in items {
+      if item is :str s lines.append(s)
+      else {
+        let name = value/prop(item, "symbol")
+        lines.append("$name${editor/spaces(36 - name.len())} ${value/prop(item, "description")}")
+      }
+    }
+    return string/join(lines, "\n")
+  }
+  if data.get("signature") is :some signature {
+    let out = string-builder/new()
+    out.write("${value/str(signature, "")}\n${value/prop(data, "description")}\nPhase: ${value/prop(data, "phase")}")
+    if value/yes(value/field(data, "suspends"), false) out.write(" · suspends the current handler")
+    if value/yes(value/field(data, "callback"), false) {
+      out.write("\nA trailing function receives (payload, request_id); the call returns its request ID.")
+    }
+    if data.get("permission") is :some p and p is :str name out.write("\nRequires $name")
+    if data.get("example") is :some ex and ex is :str body out.write("\n\n$body")
+    return out.build()
+  }
+  if data.get("next") is :some next and next is :str command {
+    return "Created ${value/prop(data, "path")}\nRun $command"
+  }
+  std/json/to-string-pretty(data, 2)
+}
+
+fn dispatch(args: span[string]): result[json, string] {
+  if args.is-empty() return :err "Expected a plugin subcommand"
+  let tail = args.drop(1)
+  if args.[0] is {
+    "api" -> catalog/api(tail),
+    "sdk" -> sdk(tail),
+    "new" -> {
+      if tail.len() == 1 return create(tail.[0], "command")
+      if tail.len() == 3 and tail.[1] == "--template" return create(tail.[0], tail.[2])
+      if tail.len() == 3 and tail.[0] == "--template" return create(tail.[2], tail.[1])
+      :err "Usage: red-k1 plugin new PATH [--template NAME]"
+    },
+    "example" -> {
+      let test = tail.find-index(fn s. s == "--test").is-some()
+      let name = ""
+      for piece in tail { if piece != "--test" { name = piece } }
+      example(name, test)
+    },
+    _ -> :err "Unknown plugin subcommand"
+  }
+}
+
+fn run(args: span[string]): i32 {
+  let machine = false
+  let tokens: list[string] = []
+  for arg in args { if arg == "--json" { machine = true } else tokens.append(arg) }
+  let result = dispatch(tokens.as-span())
+  if machine {
+    let status = if result is {
+      :ok data -> "\"data\":${std/json/to-string(data)},\"ok\":true",
+      :err reason -> "\"diagnostic\":{\"code\":\"plugin_check_failed\",\"message\":${value/quote(reason)}},\"ok\":false"
+    }
+    println("{$status,\"host_api\":\"0.23.0\",\"lua\":\"5.5\",\"red_version\":\"0.16.3\",\"schema_version\":1}")
+  } else if result is :ok data println(message(data))
+  if result is :err reason { eprintln("Error: $reason"); return 1 }
+  0
+}

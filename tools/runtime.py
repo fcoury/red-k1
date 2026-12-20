@@ -18,6 +18,10 @@ def sync(red, check):
             "themes",
             "plugins/*.lua",
             "src/plugin/host_api.json",
+            "src/plugin/lua/templates",
+            "src/plugin/lua/values.lua",
+            "src/plugin/lua/sdk.lua",
+            "src/queries/felix",
             "default_config.toml",
         ],
         cwd=red,
@@ -25,7 +29,7 @@ def sync(red, check):
     ).splitlines()
     for name in inputs:
         source = red / name
-        output = destination / name.removeprefix("src/plugin/")
+        output = destination / name.removeprefix("src/plugin/").removeprefix("src/")
         if source.suffix in (".json", ".lua") and name.startswith(
             ("themes/", "plugins/")
         ):

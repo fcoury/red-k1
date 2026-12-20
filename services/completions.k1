@@ -1,0 +1,24 @@
+ns completions
+
+fn scripts(): span[{ name: string, source: string }] {
+  let out: list[{ name: string, source: string }] = []
+  for name in ["bash", "zsh", "fish", "powershell", "elvish"]: span[string] {
+    out.append(.{ name, source = catalog/read("completions/$name") })
+  }
+  out.as-span()
+}
+
+let SCRIPTS: span[{ name: string, source: string }] = scripts()
+
+fn run(args: span[string]): i32 {
+  if args.len() == 1 {
+    for script in SCRIPTS {
+      if script.name == args.[0] {
+        if std/fd/write-all(.{ raw = 1 }, script.source.span-bytes()).is-ok() return 0
+        return 1
+      }
+    }
+  }
+  eprintln("Usage: red-k1 completions <bash|zsh|fish|powershell|elvish>")
+  2
+}
