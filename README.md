@@ -65,6 +65,8 @@ Starting without files restores the last completed workspace for that directory.
 
 `:SessionSave work` writes a Red schema 2 file at `workspace-work.json` in the K1 state directory. Use a separate temporary Red home to [test the return trip](docs/testing.md#check-snapshot-compatibility).
 
+Use `red-k1 plugin list` to see installed packages. `red-k1 plugin install --path DIR` links a local checkout. `red-k1 plugin catalog` lists available language packs. Installation can add commands that run with your user permissions. Review packages before enabling them. Use `red-k1 language trust NAME` only after reviewing the native grammar. A different digest requires a fresh approval.
+
 Use `--runtime-files` to see which plugins and themes come from user settings, `RED_RUNTIME` or the bundled catalog. Run `--eject themes/nord.json` to customize a copy. Lua ejection includes the plugin’s modules. Use `plugin api list` to explore the Red 0.23.0 catalog and `plugin api describe editor.info` to inspect a call. The live host is still incomplete.
 
 Run an existing plugin's checks, or try a new package in a disposable editor.

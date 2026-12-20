@@ -1,6 +1,7 @@
 """Fixture for deliberately delayed, stale, unsafe and rejected LSP responses."""
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -48,6 +49,21 @@ def main():
                     "textDocumentSync": {"change": 2, "save": {"includeText": True}},
                 }
             }
+        elif method == "initialized" and os.environ.get("RED_TEST_SETTINGS") == "yes":
+            send(
+                {
+                    "id": "config-test",
+                    "method": "workspace/configuration",
+                    "params": {
+                        "items": [
+                            {"section": "demo.nested"},
+                            {"section": "demo.flat"},
+                            {"section": "absent"},
+                            {},
+                        ]
+                    },
+                }
+            )
         elif method == "textDocument/didOpen":
             uri = doc["uri"]
             send(
@@ -89,7 +105,7 @@ def main():
             result = {"contents": {"kind": "plaintext", "value": "example function"}}
         elif method == "textDocument/definition":
             result = {"uri": uri, "range": change(2, 2, "")["range"]}
-        if "id" in msg:
+        if "id" in msg and method:
             send({"id": msg["id"], "result": result})
 
 

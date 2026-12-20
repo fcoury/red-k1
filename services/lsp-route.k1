@@ -1,0 +1,71 @@
+ns lsp
+use std/json/json
+
+type route = { server: string, language: string, spec: json, root: string, configured: bool }
+
+fn selector(item: json, file: string, extension: string): size {
+  for name in value/elements(value/field(item, "filenames")) {
+    if value/str(name, "") == file return 2
+  }
+  if extension.is-empty() return 0
+  for suffix in value/elements(value/field(item, "file_extensions")) {
+    let ext = value/str(suffix, "").drop-while(fn c. c == '.')
+    if ext.to-ascii-lower() == extension return 1
+  }
+  0
+}
+
+// The process belongs to a server and a project root. The LSP language ID
+// belongs to a document, so one TypeScript server can serve JS and TSX.
+fn resolve(a: *editor/app, b: *editor/item): route {
+  let id = b.syntax.lang
+  let local = value/field(value/nested(a.config, "languages", id), "lsp")
+  let servers = value/nested(a.config, "lsp", "servers")
+  let overrides = value/nested(a.explicit, "lsp", "servers")
+  let file = disk/basename(b.file.path)
+  let ext = ""
+  for part in file.split(".") { if it-index > 0 { ext = part.to-ascii-lower() } }
+  let name = value/str(value/field(local, "server"), id)
+  let spec = value/field(servers, name)
+  let code = value/prop(spec, "language_id")
+  if not local is :null {
+    if local.get("command").is-some() and overrides.get(name).is-none() { spec = local }
+    code = id
+  } else if servers is :object entries {
+    let best: size = 0
+    for entry in entries {
+      let documents = value/elements(value/field(entry.value, "documents"))
+      if documents.is-empty() { documents = [entry.value] }
+      for doc in documents {
+        let score = selector(doc, file, ext)
+        if score == 0 continue
+        if entry.key == id { score = score + 2 }
+        if overrides.get(entry.key).is-some() { score = score + 4 }
+        if score <= best continue
+        best = score
+        name = entry.key
+        code = value/prop(doc, "language_id")
+        spec = entry.value
+      }
+    }
+  }
+  let markers = value/field(spec, "root_markers")
+  let root = if value/elements(markers).is-empty() a.root else formatter/root(b.file.path, markers)
+  .{
+    server     = name,
+    language   = if code.is-empty() id else code,
+    spec,
+    root,
+    configured = overrides.get(name).is-some() or local.get("command").is-some()
+  }
+}
+
+fn section(data: json, name: json): json {
+  require name is :str key else { return data }
+  let result = data
+  for part in key.split(".") {
+    require result.get(part) is :some next else { return value/field(data, key) }
+    result = next
+  }
+  result
+}

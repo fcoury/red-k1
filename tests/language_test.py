@@ -75,6 +75,59 @@ class LanguageTest(unittest.TestCase):
         e.wait(lambda: log.exists() and "didOpen" in log.read_text())
         return e, log
 
+    def test_shared_server_routes_document_ids_and_replies_to_settings(self):
+        project = self.root / "one"
+        folder = project / "src"
+        folder.mkdir(parents=True)
+        (project / "project.cfg").write_text("marker\n")
+        (folder / "first.js").write_text("function test() {}\n")
+        (folder / "second.tsx").write_text("const x = <Test/>\n")
+        cfg = self.root / "config/red-k1/config.toml"
+        cfg.parent.mkdir(parents=True)
+        log = project / "events.jsonl"
+        argv = [str(SERVER.with_name("service_fixture.py")), "events.jsonl"]
+        cfg.write_text(
+            "[lsp.servers.shared]\n"
+            f"command={json.dumps(sys.executable)}\nargs={json.dumps(argv)}\n"
+            'env={RED_TEST_SETTINGS="yes"}\nworkspace_name="Example"\n'
+            'root_markers=["project.cfg"]\ninitialization_options={mode="demo"}\n'
+            'settings={demo={nested=12}, "demo.flat"=true}\n'
+            'documents=[{language_id="javascript",file_extensions=["js"]},'
+            '{language_id="typescriptreact",file_extensions=["tsx"]}]\n'
+        )
+        e = Editor(self.root, ["one/src/first.js", "one/src/second.tsx"])
+        self.addCleanup(e.close)
+
+        def ready():
+            if not log.exists():
+                return False
+            data = log.read_text()
+            return data.count("didOpen") >= 2 and "config-test" in data
+
+        e.wait(ready)
+        rows = [json.loads(line) for line in log.read_text().splitlines()]
+        init = [m["params"] for m in rows if m.get("method") == "initialize"]
+        self.assertEqual(len(init), 1)
+        self.assertEqual(init[0]["rootUri"], project.as_uri())
+        self.assertEqual(init[0]["workspaceFolders"][0]["name"], "Example")
+        self.assertEqual(init[0]["initializationOptions"], {"mode": "demo"})
+        self.assertEqual(
+            [
+                m["params"]["textDocument"]["languageId"]
+                for m in rows
+                if m.get("method") == "textDocument/didOpen"
+            ],
+            ["javascript", "typescriptreact"],
+        )
+        reply = next(m for m in rows if m.get("id") == "config-test")
+        self.assertEqual(
+            reply["result"],
+            [12, True, None, {"demo": {"nested": 12}, "demo.flat": True}],
+        )
+        e.send(":LspRestart\r")
+        e.wait(lambda: log.read_text().count("didOpen") == 4)
+        e.quit()
+
     def test_format_on_save_and_wait_before_quit(self):
         e, log = self.fixture()
         e.quit(":wq\r")

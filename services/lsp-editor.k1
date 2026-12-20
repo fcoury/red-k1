@@ -4,9 +4,10 @@ use std/json/json
 ns for app {
   fn attach-language(*self, b: *item, explicit: bool) {
     if b.file.path.is-empty() or b.readonly return
-    let lang = b.syntax.lang
+    let route = lsp/resolve(self, b)
+    let lang = route.server
     let cfg = value/field(self.config, "lsp")
-    let spec = value/nested(cfg, "servers", lang)
+    let spec = route.spec
     if (not value/yes(value/field(cfg, "enabled"), true)) or (not value/yes(value/field(spec, "enabled"), true)) {
       if explicit self.warn("Language server disabled in settings")
       return
@@ -16,29 +17,33 @@ ns for app {
       return
     }
     for s in self.servers {
-      if s.lang == lang and not s.failed {
+      if s.lang == lang and s.root == route.root and not s.failed {
+        if b.language.server is :some old and old.as[ptr] != s.as[ptr] b.language.close()
         b.language.server = :some s
+        owned/set(b.language.language-id.&, route.language)
         if explicit self.say("${s.command} already running")
         return
       }
     }
     if not explicit {
-      let configured = value/prop(value/nested(value/field(self.explicit, "lsp"), "servers", lang), "command")
       // Imported defaults refer to optional tools. Do not start a missing
       // server or recursively invoke our own editor as a language server.
-      if configured.is-empty() and (lang == "husk" or diagnostics/executable(value/prop(spec, "command")).is-none()) return
+      if (not route.configured) and (lang == "husk" or diagnostics/executable(value/prop(spec, "command")).is-none()) return
     }
     if self.servers.len >= 32 {
       self.warn("Server limit reached. Use :LspStop")
       return
     }
-    if lsp/spawn(lang, spec, self.root) is {
+    if lsp/spawn(lang, spec, route.root) is {
       :ok server -> {
         self.servers.append-in(heap, server)
         for open in self.buffers {
-          if open.syntax.lang == lang and open.file.path.non-empty() and open.data.text.len() <= 8388608 {
+          if open.file.path.is-empty() or open.readonly or open.data.text.len() > 8388608 continue
+          let other = lsp/resolve(self, open)
+          if other.server == lang and other.root == route.root {
             open.language.close()
             open.language.server = :some server
+            owned/set(open.language.language-id.&, other.language)
           }
         }
         self.say("Starting ${server.command}")
