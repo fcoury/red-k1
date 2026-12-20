@@ -1,0 +1,248 @@
+// The built-in registry is exported from the pinned Red source. Plugin
+// commands and effective shortcuts are joined when the picker opens.
+ns commands
+use std/json/json
+use editor/app
+
+type definition = {
+  id: string,
+  title: string,
+  category: string,
+  description: string,
+  colon: ?string,
+  aliases: span[string],
+  action: json,
+  icon: string
+}
+
+let BUILTINS: span[definition] = std/json/parse[span[definition]](catalog/read("commands.json")).!
+let MODES: span[string] = ["normal", "insert", "visual", "visual_line", "visual_block", "command"]
+let TITLES: span[string] = ["Normal", "Insert", "Visual", "Visual line", "Visual block", "Command"]
+let MODE_IDS: span[string] = ["Normal", "Insert", "Visual", "VisualLine", "VisualBlock", "Command"]
+
+type binding = {
+  mode: size,
+  sequence: string,
+  signature: string,
+  order: string,
+  action: json
+}
+
+type row = {
+  spec: definition,
+  signature: string,
+  shortcuts: span[string],
+  primary: string,
+  order: string
+}
+
+fn display-key(name: string): string { if (name == " ") "Space" else name }
+
+fn signature(v: json): string {
+  if v is :array items {
+    if bindings/repeated(items) return signature(items.[1])
+    if items.len() == 1 return std/json/to-string(items.[0])
+    return ""
+  }
+  std/json/to-string(v)
+}
+
+fn flatten(mode: size, group: json, keys: string, depth: size, out: *list[binding]) {
+  require group is :object fields else { return }
+  for item in fields {
+    let key = display-key(item.key)
+    let sequence = if keys.is-empty() key else "$keys $key"
+    if item.value is :object _ and not bindings/single(item.value) {
+      flatten(mode, item.value, sequence, depth + 1, out)
+    } else {
+      let order = "$mode ${depth + 100} $sequence"
+      out.append(.{ mode, sequence, order, signature = signature(item.value), action = item.value })
+    }
+  }
+}
+
+fn keymap(a: *app): span[binding] {
+  let keys = value/field(a.config, "keys")
+  if keys is :null { keys = value/field(config/BUILTIN, "keys") }
+  if a.packages.non-empty() { keys = bindings/merge(keys, value/field(a.explicit, "keys")) }
+  let entries: list[binding] = []
+  for mode in MODES { flatten(it-index, value/field(keys, mode), "", 0, entries.&) }
+  entries.sort-by(fn item. item.order)
+  entries.as-span()
+}
+
+fn humanize(name: string): string {
+  let out = string-builder/new()
+  let previous: char = '\0'
+  for c in name {
+    if c == '_' or c == '-' { out.write(" "); previous = ' '; continue }
+    if c.is-ascii-upper() and previous.is-ascii-lower() out.write(" ")
+    out.write-char(c)
+    previous = c
+  }
+  out.build()
+}
+
+fn plugin(a: *app, owner: string, spec: json): definition {
+  let name = value/prop(spec, "name")
+  let title = value/prop(spec, "title")
+  let category = value/prop(spec, "category")
+  let aliases: list[string] = []
+  for item in value/elements(value/field(spec, "aliases")) {
+    if item is :str alias aliases.append(alias)
+  }
+  .{
+    id          = "plugin.$owner.$name",
+    title       = if title.non-empty() title else humanize(name),
+    category    = if category.non-empty() category else owner,
+    description = value/prop(spec, "description"),
+    colon       = if ex/built-in(a, name) :none else :some ":$name",
+    aliases     = aliases.as-span(),
+    action      = std/json/to-value(.{ PluginCommand = name }),
+    icon        = "Command"
+  }
+}
+
+fn add(rows: *list[row], spec: definition, keys: span[binding]) {
+  let name = signature(spec.action)
+  let options: list[string] = []
+  for key in keys {
+    if key.signature != name continue
+    let text = if key.mode == 0 { key.sequence } else { "${TITLES.[key.mode]}: ${key.sequence}" }
+    options.append(text)
+  }
+  let primary = if options.len == 0 { "" } else if options.len == 1 {
+    options.[0]
+  } else { "${options.[0]} +${options.len - 1}" }
+  let order = "${spec.category}\0${spec.title}\0${spec.id}"
+  rows.append(.{ spec, signature = name, shortcuts = options.as-span(), primary, order })
+}
+
+fn collect(a: *app, keys: span[binding]): span[row] {
+  let rows: list[row] = []
+  for spec in BUILTINS {
+    if spec.id == "copy_between_registers" and not a.hx.enabled continue
+    add(rows.&, spec, keys)
+  }
+  if catalog/PLUGINS is :object bundled {
+    for entry in bundled {
+      if value/nested(a.config, "plugins", entry.key) is :null continue
+      if a.workers.find-index(fn[entry] w. w.name == entry.key and w.ready).is-some() continue
+      if value/nested(a.explicit, "plugins", entry.key) is :str file and
+         file != "${entry.key}.lua" and file != "${entry.key}.hk" continue
+      for cmd in value/elements(value/field(entry.value, "commands")) {
+        if value/yes(value/field(cmd, "visible"), true) add(rows.&, plugin(a, entry.key, cmd), keys)
+      }
+    }
+  }
+  for package in a.packages {
+    if a.workers.find-index(fn[package] w. w.path == package.root and w.ready).is-some() continue
+    for command in package.commands() {
+      if command is :str name {
+        let data = std/json/to-value(.{ name })
+        add(rows.&, plugin(a, package.id.copied(), data), keys)
+      }
+    }
+  }
+  for worker in a.workers {
+    if (not worker.ready) or worker.failed continue
+    // Workers can exit or reload before the user confirms a command.
+    // Make the entire declaration graph part of the current picker.
+    let data = std/json/parse[json](std/json/to-string(worker.specifications)).!
+    let owner = worker.name.copied()
+    for cmd in value/elements(data) {
+      if value/yes(value/field(cmd, "visible"), true) add(rows.&, plugin(a, owner, cmd), keys)
+    }
+  }
+  rows.sort-by(fn item. item.order)
+  rows.as-span()
+}
+
+fn best(prior: ?size, value: ?size): ?size {
+  if value is :some n and n > (prior ? -32768) return value
+  prior
+}
+
+ns for row {
+  fn match-token(*self, token: string): ?size {
+    let spec = self.spec
+    let colon = spec.colon ? ""
+    if token.starts-with(":") return skim/field(colon, token, 5000)
+    let shortcut = token.to-ascii-lower() == "space" or token.starts-with("Ctrl-") or
+                   token.starts-with("Alt-") or token.starts-with("Shift-")
+    let score: ?size = :none
+    if not shortcut {
+      score = skim/field(spec.title, token, 5000)
+      score = best(score, skim/field(spec.category, token, 4500))
+      score = best(score, skim/field(colon, token, 4000))
+      for alias in spec.aliases { score = best(score, skim/field(alias, token, 3500)) }
+    }
+    for text in self.shortcuts {
+      score = best(score, skim/field(text, token, if shortcut 4500 else 2500))
+    }
+    score
+  }
+
+  fn score(*self, query: string): ?size {
+    let result: size = 0
+    for token in query.split-by-ascii-space() {
+      result = result + self.match-token(token).try
+    }
+    :some result
+  }
+}
+
+let LABELS: json = std/json/parse[json](catalog/read("action-labels.json")).!
+
+type shortcut = {
+  key: string,
+  group: string,
+  label: string,
+  description: string,
+  mode: size,
+  action: json,
+  order: string
+}
+
+fn action-label(v: json): string {
+  if v is :array items {
+    if bindings/repeated(items) return action-label(items.[1])
+    if items.len() == 3 and value/str(items.[0], "") == "MoveToTop" and
+       value/prop(items.[1], "EnterMode") == "VisualLine" and value/str(items.[2], "") == "MoveToBottom" {
+      return "Select all"
+    }
+    let labels: list[string] = []
+    for item in items { labels.append(action-label(item)) }
+    return string/join(labels.as-span(), " then ")
+  }
+  if LABELS.get(std/json/to-string(v)) is :some :str known return known
+  if v is :object fields and fields.len() == 1 return humanize(fields.[0].key)
+  humanize(value/str(v, ""))
+}
+
+fn shortcuts(rows: span[row], keys: span[binding]): span[shortcut] {
+  let out: list[shortcut] = []
+  for key in keys {
+    let category = "Bindings"
+    let label = ""
+    let description = ""
+    for item in rows {
+      if item.signature != key.signature continue
+      category = item.spec.category
+      label = item.spec.title
+      description = item.spec.description
+      break
+    }
+    if label.is-empty() { label = action-label(key.action) }
+    let mode = key.mode
+    let group = "Editor · ${MODE_IDS.[mode]} · $category"
+    out.append(.{
+      label, group, mode, description,
+      key    = key.sequence,
+      order  = "$group\0$label\0${key.sequence}",
+      action = key.action
+    })
+  }
+  out.sort-by(fn item. item.order)
+  out.as-span()
+}

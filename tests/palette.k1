@@ -1,0 +1,94 @@
+// Rust randomizes the order of its maps. Compare the displayed order
+// explicitly and compare every search score by command ID.
+ns palette-tests
+use std/json/json
+
+let EXPECTED: json = std/json/parse[json](
+  std/files/read-to-string("${k1/module-dir()}/tests/parity/palette.json").!
+).!
+
+fn check-items(items: span[commands/row]): size {
+  let expected = value/elements(value/field(EXPECTED, "rows"))
+  let problems: size = 0
+  if items.len() != expected.len() {
+    eprintln("rows ${items.len()} vs ${expected.len()}")
+    problems = problems + 1
+  }
+  for item in items {
+    let box = item.spec
+    let reference = value/arg(expected, it-index)
+    if value/prop(reference, "id") != box.id {
+      if problems < 10 eprintln("order $it-index: ${box.id} vs ${value/prop(reference, "id")}")
+      problems = problems + 1
+      continue
+    }
+    let fields = std/json/to-value(.{
+      label       = box.title, category = box.category, description = box.description,
+      aliases     = box.aliases, colon = box.colon, shortcuts = item.shortcuts, primary = item.primary
+    })
+    if fields is :object pairs {
+      for pair in pairs {
+        let observed = std/json/to-string(pair.value)
+        let expected = std/json/to-string(value/field(reference, pair.key))
+        if observed != expected {
+          if problems < 10 eprintln("${box.id} ${pair.key}: $observed vs $expected")
+          problems = problems + 1
+        }
+      }
+    }
+  }
+  problems
+}
+
+fn check-scores(items: span[commands/row]): size {
+  let failures: size = 0
+  require value/field(EXPECTED, "scores") is :object queries else { return 1 }
+  let mark = mem/current-arena().mark()
+  for q in queries {
+    for index in 0.until(items.len()) {
+      let item = items.[index].&
+      let wanted = value/number(value/field(q.value, item.spec.id), -1)
+      let actual = item.score(q.key) ? -1
+      if actual != wanted {
+        if failures < 15 eprintln("query ${q.key}, ${item.spec.id}: $actual vs $wanted")
+        failures = failures + 1
+      }
+      mem/current-arena().pop-to-mark(mark)
+    }
+  }
+  failures
+}
+
+fn(test-runtime) registry-and-filter-scores() {
+  let a = editor/new()
+  defer editor/destroy(a)
+  a.config = config/BUILTIN
+  let entries = commands/collect(a, commands/keymap(a))
+  let rows = check-items(entries)
+  let scores = check-scores(entries)
+  assert-equals(rows, 0)
+  assert-equals(scores, 0)
+}
+
+fn(test-runtime) default-shortcut-catalog() {
+  let a = editor/new()
+  defer editor/destroy(a)
+  a.config = config/BUILTIN
+  let keymap = commands/keymap(a)
+  let entries = commands/collect(a, keymap)
+  let shortcuts = commands/shortcuts(entries, keymap)
+  let rows = value/elements(value/field(EXPECTED, "shortcuts"))
+  assert-equals(shortcuts.len(), rows.len())
+  let differences: size = 0
+  for item in shortcuts {
+    let wanted = rows.[it-index]
+    if item.group != value/prop(wanted, "group") or item.key != value/prop(wanted, "key") or
+       item.label != value/prop(wanted, "label") or item.description != value/prop(wanted, "description") {
+      if differences < 10 {
+        eprintln("${it-index}: ${item.group} ${item.key} ${item.label} vs ${std/json/to-string(wanted)}")
+      }
+      differences = differences + 1
+    }
+  }
+  assert-equals(differences, 0)
+}

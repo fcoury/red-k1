@@ -1,0 +1,105 @@
+// Score-only port of SkimMatcherV2 from fuzzy-matcher 0.3.7.
+// See licenses/fuzzy-matcher.txt. The palette needs only the best score,
+// so retaining a backtracking path for each label would waste frame space.
+ns skim
+
+type point = { matched: size, gap: size, consecutive: size }
+let NONE: point = .{ matched = -32768, gap = -32768, consecutive = 0 }
+
+fn upper(cp: i32): bool { cp >= 65 and cp <= 90 }
+fn folded(cp: i32): i32 { if upper(cp) cp + 32 else cp }
+
+fn boundary(prev: i32, cp: i32): size {
+  if prev is {
+    0 or 32 or 47 or 92 or 124 or 40 or 41 or 91 or 93 or 123 or 125 -> 8,
+    _ -> {
+      if (prev >= 33 and prev <= 39) or (prev >= 42 and prev <= 46) or
+         (prev >= 58 and prev <= 64) or (prev >= 94 and prev <= 96) or prev == 126 return 7
+      if upper(cp) and not upper(prev) return 6
+      0
+    }
+  }
+}
+
+fn score(text: string, query: string): ?size {
+  if query.is-empty() return :some 0
+  if text.len() < query.len() return :none
+  let sensitive = editor/has-uppercase(query)
+  let width = text.len() + 1
+  let chars = buffer/allocate[i32](width)
+  let bonuses = buffer/allocate[size](width)
+  let n: size = 0
+  let previous: i32 = 0
+  for cp in std/utf8/code-points(text) {
+    let c = cp.i()
+    chars.[n] = c
+    bonuses.[n] = boundary(previous, c) * (if n == 0 2 else 1)
+    n = n + 1
+    previous = c
+  }
+  let stride = n + 1
+  let cells = buffer/filled(stride * 2, NONE)
+  for col in 0.until(stride) { cells.[col].gap = -1 }
+  let from: size = 0
+  let last: size = 0
+  let best: size = -32768
+  for ch in std/utf8/code-points(query) {
+    let target = ch.i()
+    let row = stride - last
+    let next: size = -1
+    cells.[row + from] = NONE
+    best = -32768
+    for col in from.until(n) {
+      let c = chars.[col]
+      let here = cells.[row + col + 1].&
+      let left = cells.[row + col].&
+      if c == target or ((not sensitive) and folded(c) == folded(target)) {
+        if next < 0 { next = col + 1 }
+        let diagonal = cells.[last + col]
+        let bonus = bonuses.[col]
+        // The previous match and the best gapped alignment are distinct
+        // states. A gap costs four on entry and one per extra character.
+        left.consecutive = left.consecutive.max(bonus).max(4)
+        let paired = diagonal.matched + left.consecutive
+        let skipped = diagonal.gap + bonus
+        here.matched = paired.max(skipped) + (if c == target 16 else 14)
+        best = best.max(here.matched)
+      } else {
+        here.matched = -32768
+        here.consecutive = 0
+      }
+      here.gap = (left.matched - 4).max(left.gap - 1)
+    }
+    if next < 0 return :none
+    last = row
+    from = next
+  }
+  :some best
+}
+
+fn field(text: string, token: string, weight: size): ?size {
+  if text.is-empty() return :none
+  let mark = mem/current-arena().mark()
+  defer mem/current-arena().pop-to-mark(mark)
+  let lower = text.to-ascii-lower()
+  let needle = token.to-ascii-lower()
+  let contains = lower.contains-string(needle)
+  if (not contains) and std/utf8/count-code-points(token) <= 3 {
+    let word = true
+    for cp in std/utf8/code-points(token) {
+      if cp.i() == 95 or not editor/keyword-char(cp.i()) { word = false; break }
+    }
+    if word return :none
+  }
+  let bonus: size = if lower == needle { 3000 }
+    else if lower.starts-with(needle) { 1500 } else if contains { 750 } else 0
+  :some(weight + bonus + score(text, token).try)
+}
+
+fn(test-runtime) prefix-score() {
+  assert(score("Command", "Cmd").is-some())
+  assert(score("command", "Cmd").is-none())
+  assert(score("λ → Snow", "λS").is-some())
+  assert(field("command", "cmd", 5000).is-none())
+  assert(field("Command", "command", 5000).! > field("Command bar", "command", 5000).!)
+}

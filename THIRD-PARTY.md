@@ -5,8 +5,8 @@ The original editor, test inputs, Lua examples, logo and themed presentation der
 | Component | Version or source | License files |
 |---|---|---|
 | Linux desktop icons and macOS disk image background | [Red release assets at 705bf1bd](https://github.com/codersauce/red/tree/705bf1bd203f49d99aeedd9468bad19a1ffa54bd/packaging/revide) | [Red](LICENSE) |
-| [K1](https://github.com/kolemannix/k1) and core support routines | v2026.12.02 | Linux desktop icons and macOS disk image background | [Red release assets at 705bf1bd](https://github.com/codersauce/red/tree/705bf1bd203f49d99aeedd9468bad19a1ffa54bd/packaging/revide) | [Red](LICENSE) |
-| [K1](licenses/k1.txt), [musl](licenses/musl.txt), [Ryu](licenses/ryu.txt), [libbacktrace](licenses/libbacktrace.txt) |
+| [K1](https://github.com/kolemannix/k1) and core support routines | v2026.12.02 | [K1](licenses/k1.txt), [musl](licenses/musl.txt), [Ryu](licenses/ryu.txt), [libbacktrace](licenses/libbacktrace.txt) |
+| [Skim matching algorithm](https://github.com/lotabout/fuzzy-matcher) | K1 port of fuzzy-matcher 0.3.7 scoring | [MIT](licenses/fuzzy-matcher.txt) |
 | [libuv](https://github.com/libuv/libuv) | K1's vendored 1.52.1 | [libuv](licenses/libuv.txt), [additional notices](licenses/libuv-extra.txt) |
 | [utf8proc](https://github.com/JuliaStrings/utf8proc) | v2.12.0 | [utf8proc and Unicode data](licenses/utf8proc.md) |
 | [tomlc17](https://github.com/cktan/tomlc17) | 93f6a3e | [tomlc17](licenses/tomlc17.txt) |
