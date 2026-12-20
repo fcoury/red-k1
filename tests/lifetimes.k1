@@ -459,3 +459,53 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) husk-overlay-and-cancellation-replacement() {
+    let before = lifetime/census/live
+    let server = husk-lsp/server.0
+    let file = "/tmp/overlay.hk"
+    server.cancelled.add("pinned")
+    let high: size = 0
+    for version in 0.until(512) {
+      let mark = mem/current-arena().mark()
+      let previous = server.find(file)
+      let path = if previous is :some old old.path else file
+      let _ = server.put(path, "fn f() -> i32 { $version }", version).!
+      let key = "request-$version"
+      server.cancelled.add(key)
+      assert(server.cancelled.remove(key))
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(server.files.len, 1)
+      assert-equals(server.find(file).!.text, "fn f() -> i32 { $version }")
+      assert(server.cancelled.contains("pinned"))
+      assert-equals(lifetime/census/live, before + 3)
+      let held = server.cancelled.memory.reserved() + server.memory.reserved()
+      if version < 256 { high = high.max(held) } else assert(held <= high)
+    }
+    server.forget(file)
+    assert-equals(lifetime/census/live, before + 2)
+    server.close()
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) husk-repl-rollback-and-reset() {
+    let before = lifetime/census/live
+    let state = husk/session.0
+    for 0.until(8) {
+      let mark = mem/current-arena().mark()
+      let _ = state.submit("fn double(n: i32) -> i32 { n * 2 }").!
+      let _ = state.submit("let n = double(2);").!
+      mem/current-arena().pop-to-mark(mark)
+      let bytes = state.bytes
+      assert(state.submit("{ n += 1; let z = 4 / 0; }") is :err _)
+      assert-equals(state.bytes, bytes)
+      assert-equals(state.history.len, 2)
+      assert-equals(state.locals.[0].name, "n")
+      let _ = state.submit("let x = double(n);").!
+      assert-equals(state.locals.[1].name, "x")
+      state.close()
+      assert-equals(lifetime/census/live, before)
+    }
+  }
+}

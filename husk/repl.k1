@@ -5,6 +5,8 @@ ns husk
 
 type submission = { code: string, define: bool }
 type session = {
+  memory: lifetime/region,
+  source: lifetime/bytes,
   vm: ptr,
   declarations: string,
   locals: list[local],
@@ -84,15 +86,8 @@ ns for compiler {
 ns for session {
   fn close(*self) {
     if self.vm != ptr/null lua/vm/close(self.vm)
-    owned/free(self.declarations)
-    for item in self.history { owned/free(item.code) }
-    for v in self.locals {
-      owned/free(v.name)
-      owned/free(v.value.ty)
-      owned/free(v.value.code)
-    }
-    self.locals.inner-buffer().free-in(heap)
-    self.history.inner-buffer().free-in(heap)
+    self.source.release()
+    self.memory.release()
     self.* = .0
   }
 
@@ -142,12 +137,15 @@ ns for session {
       for accepted in self.history { let _ = self.eval(accepted, true).try }
       return :err reason
     }
-    if define { owned/set(self.declarations.&, defs) }
+    // Only successful submissions join the replay log. Replace the
+    // accumulated source without keeping every previous prefix.
+    let a = self.memory.space()
+    if define { self.declarations = self.source.store(defs) }
     for v in c.locals.as-span().drop(self.locals.len) {
-      let value = val(owned/copy(v.value.code), owned/copy(v.value.ty))
-      self.locals.append-in(heap, .{ name = owned/copy(v.name), value })
+      let value = val(v.value.code.copied-in(a), v.value.ty.copied-in(a))
+      self.locals.append-in(a, .{ name = v.name.copied-in(a), value })
     }
-    self.history.append-in(heap, .{ code = owned/copy(code), define })
+    self.history.append-in(a, .{ code = code.copied-in(a), define })
     self.bytes = self.bytes + code.len()
     self.slot = c.slot
     :ok

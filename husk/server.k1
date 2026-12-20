@@ -27,12 +27,9 @@ fn local-path(uri: string): result[string, string] {
 
 ns for server {
   fn close(*self) {
-    for doc in self.files { doc.memory.release() }
-    for key in self.cancelled { owned/free(key) }
-    self.files.inner-buffer().free-in(heap)
-    self.cancelled.inner-buffer().free-in(heap)
-    owned/free(self.root)
-    owned/free(self.declarations)
+    for doc in self.files { lifetime/release(doc.memory) }
+    self.cancelled.release()
+    self.memory.release()
     self.* = .0
   }
 
@@ -45,7 +42,7 @@ ns for server {
     for doc in self.files {
       if doc.path == path {
         self.files.remove(it-index)
-        doc.memory.release()
+        lifetime/release(doc.memory)
         break
       }
     }
@@ -74,7 +71,7 @@ ns for server {
     if self.files.len >= 256 and old.is-none() return :err "workspace file limit exceeded"
     let next = index(path, text, version)
     self.forget(path)
-    self.files.append-in(heap, next)
+    self.files.append-in(self.memory.space(), next)
     :ok next
   }
 
@@ -103,7 +100,7 @@ ns for server {
     let root = disk/canonical(path).try
     if disk/os/kind(root.to-c()) != 1 return :err "invalid workspace directory"
     self.close()
-    self.root = owned/copy(root)
+    self.root = root.copied-in(self.memory.space())
     let options = value/field(params, "initializationOptions")
     self.legacy = value/prop(options, "semanticProfile") == "legacyJavaScript" or
       value/prop(options, "looseSemanticProfile") == "legacyJavaScript"
@@ -112,7 +109,7 @@ ns for server {
       declarations.write(value/str(text, ""))
       declarations.write("\n")
     }
-    self.declarations = owned/copy(declarations.build())
+    self.declarations = declarations.build().copied-in(self.memory.space())
     let budget: size = 16384
     self.scan(root, 0, budget.&)
     :ok std/json/parse[json](CAPABILITIES).!
@@ -144,8 +141,8 @@ ns for server {
 
   fn notify(*self, method: string, params: json): result[empty, string] {
     if method == "\$/cancelRequest" {
-      if self.cancelled.len >= 1024 return :err "too many cancelled requests"
-      self.cancelled.append-in(heap, owned/copy(std/json/to-string(value/field(params, "id"))))
+      if self.cancelled.items.len >= 1024 return :err "too many cancelled requests"
+      self.cancelled.add(std/json/to-string(value/field(params, "id")))
       return :ok
     }
     if self.root.is-empty() return :err "Husk language server is not initialized"
@@ -189,12 +186,7 @@ ns for server {
     if msg.get("id") is :some id {
       if method.is-empty() return fail(id, -32600, "JSON-RPC request omitted method")
       let key = std/json/to-string(id)
-      for item in self.cancelled {
-        if item != key continue
-        owned/free(item)
-        self.cancelled.remove(it-index)
-        return fail(id, -32800, "request cancelled")
-      }
+      if self.cancelled.remove(key) return fail(id, -32800, "request cancelled")
       if self.request(method, params) is {
         :ok result -> send(to-value(.{ jsonrpc = "2.0", result, id })),
         :err why -> fail(id, -32603, why)

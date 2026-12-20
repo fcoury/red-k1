@@ -36,9 +36,10 @@ type document = {
 }
 
 type server = {
+  memory: lifetime/region,
   root: string,
   files: list[*document],
-  cancelled: list[string],
+  cancelled: lifetime/names,
   shutdown: bool,
   legacy: bool,
   declarations: string
@@ -217,7 +218,7 @@ ns for document {
 }
 
 fn index(path: string, text: string, version: size): *document {
-  let memory = arena/init(64 * arena/kb)
+  let memory = lifetime/create(64 * arena/kb)
   mem/push-arena(memory)
   defer { let _ = mem/pop-arena() }
   let doc = mem/new(document.{
@@ -239,7 +240,7 @@ fn index(path: string, text: string, version: size): *document {
 
 fn(test-runtime) husk-document() {
   let d = index("/tmp/module.hk", "/// desc\nfn add(n: i32) -> i32 {\n let text = \"💡\";\n n\n}", 1)
-  defer d.memory.release()
+  defer lifetime/release(d.memory)
   assert-equals(d.issue, "")
   assert-equals(d.items.len, 3)
   assert-equals(d.items.[0].detail, "fn add(n: i32) -> i32")
