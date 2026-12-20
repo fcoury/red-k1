@@ -1,0 +1,294 @@
+// The same editor handles real and scripted keys. A fixture controls the
+// clock and every external reply. A process declaration never spawns a shell.
+ns author
+use std/json/json
+
+fn try-command(args: span[string]): result[json, string] {
+  let positional: list[string] = []
+  let job: json = :object []
+  let typed: json = :null
+  let i: size = 0
+  while i < args.len() {
+    let token = args.[i]
+    i = i + 1
+    if token == "--fixture" or token == "--args" {
+      if i >= args.len() return :err "$token needs a value"
+      let data = if token == "--args" args.[i] else disk/read(args.[i], LIMIT).try.content
+      require std/json/parse[json](data) is :ok input else { return :err "Invalid JSON for $token" }
+      if not input is :object _ return :err "$token needs a JSON object"
+      if token == "--fixture" { job = input } else { typed = input }
+      i = i + 1
+    } else positional.append(token)
+  }
+  if positional.len == 0 return :err "Expected a plugin name or path"
+  if positional.len > 1 { job = value/with-field(job, "command", :str positional.[1]) }
+  if positional.len > 2 {
+    if not typed is :null return :err "Choose NAME=VALUE or --args"
+    typed = :str string/join(positional.as-span().drop(2), " ")
+  }
+  if not typed is :null { job = value/with-field(job, "args", typed) }
+  isolated("try", positional.[0], std/json/to-string(job))
+}
+
+fn run-tests(p: ptr, name: string): result[json, string] {
+  let more = lua/invoke(p, "start_tests", "").try
+  loop {
+    if more.get("result") is :some report return :ok report
+    require more.get("fixture") is :some input else { return :err "Expected a fixture" }
+    let report = run-fixture(p, name, input).try
+    more = lua/invoke(p, "next_test", std/json/to-string(report)).try
+  }
+}
+
+type alarm = { id: string, due: size, active: bool }
+type process = { id: string, command: string, live: bool }
+type fixture = {
+  p: ptr,
+  a: *editor/app,
+  w: *plugins/worker,
+  deferred: list[string],
+  allowed: span[json],
+  processes: list[process],
+  timers: list[alarm],
+  now: size,
+  calls: list[string],
+  storage: json,
+  report: json
+}
+
+fn validate(data: json, keys: span[string]): result[empty, string] {
+  require data is :object items else { return :err "Expected a fixture object" }
+  for item in items {
+    if keys.find-index(fn[item] name. name == item.key).is-none() return :err "Unknown fixture field ${item.key}"
+  }
+  :ok
+}
+
+fn run-fixture(p: ptr, name: string, input: json): result[json, string] {
+  let _ = validate(input, ["buffers", "command", "args", "steps", "defer", "processes"]).try
+  for key in ["buffers", "steps", "processes", "defer"]: span[string] {
+    if input.get(key) is :some field and not field is :array _ return :err "Expected an array for $key"
+  }
+  if input.get("command") is :some cmd and not (cmd is :null or cmd is :str _) return :err "Invalid command"
+  let buffers = value/elements(value/field(input, "buffers"))
+  let steps = value/elements(value/field(input, "steps"))
+  if buffers.len() > 64 or steps.len() > 256 return :err "fixture supports 64 buffers and 256 steps"
+  let a = editor/new()
+  defer editor/destroy(a)
+  a.config = config/BUILTIN.merge(config/parse("disable_ai=true\n[lsp]\nenabled=false").!)
+  a.options = config/settings(a.config)
+  for buffer in buffers {
+    let _ = validate(buffer, ["name", "text"]).try
+    require buffer.get("name") is :some key and key is :str file else { return :err "Missing buffer name" }
+    if file.starts-with("~") or file.is-empty() return :err "buffer names must be workspace relative"
+    for part in file.split("/") {
+      if not assets/valid(part) return :err "buffer names must be workspace relative"
+    }
+    if buffer.get("text") is :some data and not data is :str _ return :err "Invalid buffer text"
+    let text = value/prop(buffer, "text")
+    let _ = a.install(file, text, :none)
+  }
+  if a.buffers.len == 0 { let _ = a.install("", "\n", :none) }
+  a.switch-to(a.buffers.[0])
+  a.view().alternate = 0
+  a.layout()
+  let w = heap.new(plugins/worker.0 | .{
+    ready   = true,
+    pending = 1,
+    path    = owned/copy("fixture:$name"),
+    name    = owned/copy(name)
+  })
+  a.workers.append-in(heap, w)
+  let f: fixture = .{
+    p, a, w,
+    allowed   = value/elements(value/field(input, "processes")),
+    deferred  = [],
+    processes = [],
+    timers    = [],
+    calls     = [],
+    now       = 0,
+    report    = :null,
+    storage   = :object []
+  }
+  for entry in value/elements(value/field(input, "defer")) {
+    let field = value/str(entry, "")
+    require catalog/find(field) is :some spec else { return :err "unknown request $field" }
+    let host = value/prop(spec, "host")
+    if not sdk/is-request(host) return :err "unknown request $field"
+    f.deferred.append(host)
+  }
+  let _ = lua/call(p, "reset_runtime", "").try
+  let _ = f.dispatch(std/json/to-string(.{
+    activate = true,
+    pane     = .{ phase = "idle", queued = json:array [], backend = "codex" }
+  })).try
+  if input.get("command") is :some cmd and cmd is :str command {
+    let args = value/field(input, "args")
+    let _ = f.dispatch(std/json/to-string(.{ command, args })).try
+  }
+  for step in steps { let _ = f.step(step).try }
+  let frame = editor/paint(a)
+  let lines: list[json] = []
+  for y in 0.until(frame.rows) { lines.append(:str frame.row-text(y)) }
+  let b = a.active()
+  let active: json = if b.file.path.non-empty() :str b.file.path else :null
+  let count: size = 0
+  for timer in f.timers { if timer.active { count = count + 1 } }
+  :ok value/record(.{
+    active,
+    buffer_id = b.data.id,
+    calls     = f.calls.as-span(),
+    dialog    = a.mode is :picker or w.dialog.non-empty(),
+    finished  = value/yes(value/field(f.report, "finished"), false),
+    pending   = value/field(f.report, "pending"),
+    result    = value/field(f.report, "result"),
+    revision  = b.data.revision,
+    screen    = lines.as-span(),
+    text      = a.text().contents(),
+    timers    = count
+  })
+}
+
+ns for fixture {
+  fn dispatch(*self, input: string): result[empty, string] {
+    self.w.from-id = self.a.active().data.id
+    self.w.from-revision = self.a.active().data.revision
+    let message = input
+    loop {
+      let frame = lua/invoke(self.p, "step_runtime", message).try
+      let method = value/prop(frame, "method")
+      if method.is-empty() {
+        for name in value/elements(value/field(frame, "calls")) {
+          self.calls.append(value/str(name, ""))
+        }
+        if self.calls.len > 4096 return :err "fixture exceeded 4096 calls"
+        self.report = frame
+        return :ok
+      }
+      let args = value/elements(value/field(frame, "args"))
+      let id = value/number(value/field(frame, "id"), 0)
+      if plugins/matches(self.deferred, method) {
+        message = "{\"wait\":true}"
+      } else {
+        let reply = self.respond(method, args, id).try
+        message = std/json/to-string(.{ value = reply })
+      }
+    }
+  }
+
+  fn respond(*self, method: string, args: span[json], id: size): result[json, string] {
+    let first = value/arg(args, 0)
+    if method is {
+      "GetStorage" -> {
+        let data = value/field(self.storage, value/str(first, ""))
+        return :ok std/json/to-value(.{ value = data })
+      },
+      "SetStorage" -> {
+        self.storage = value/with-field(self.storage, value/str(first, ""), value/arg(args, 1))
+        return :ok :null
+      },
+      "MonotonicTime" -> { return :ok :int self.now },
+      "SetTimeout" -> {
+        let duration = value/number(first, -1)
+        if duration < 0 or duration > 2147483647 return :err "invalid timeout"
+        let token = "fixture-${self.timers.len + 1}"
+        self.timers.append(.{ id = token, due = self.now + duration, active = true })
+        return :ok :str token
+      },
+      "CancelTimeout" -> {
+        for i in 0.until(self.timers.len) {
+          let t = self.timers.[i].&
+          if t.id == value/str(first, "") { t.active = false }
+        }
+        return :ok :null
+      },
+      "SpawnProcess" -> {
+        let command = value/prop(first, "command")
+        if self.allowed.find-index(fn[command] item. value/str(item, "") == command).is-none() {
+          return :err "add \"$command\" to the fixture processes list"
+        }
+        let token = "mock-${self.processes.len + 1}"
+        self.processes.append(.{ id = token, command, live = true })
+        return :ok :str token
+      },
+      "KillProcess" -> {
+        for i in 0.until(self.processes.len) {
+          let proc = self.processes.[i].&
+          if proc.id == value/str(first, "") { proc.live = false }
+        }
+        return :ok :null
+      },
+      _ -> {}
+    }
+    sdk/host(self.a, self.w, method, args, id)
+  }
+
+  fn advance(*self, duration: size): result[empty, string] {
+    if duration < 0 or duration > 2147483647 return :err "invalid advance_ms"
+    self.now = self.now + duration
+    let due: list[alarm] = []
+    for i in 0.until(self.timers.len) {
+      let t = self.timers.[i].&
+      if t.active and t.due <= self.now {
+        t.active = false
+        due.append(t.*)
+      }
+    }
+    while due.len > 0 {
+      let i: size = 0
+      for t in due {
+        if t.due < due.[i].due or (t.due == due.[i].due and t.id.compare(due.[i].id) is :less) { i = it-index }
+      }
+      let token = due.[i].id
+      due.[i] = due.[due.len - 1]
+      due.len = due.len - 1
+      let _ = self.dispatch(std/json/to-string(.{
+        event = "timeout:callback", payload = .{ timer_id = token }
+      })).try
+    }
+    :ok
+  }
+
+  fn step(*self, step: json): result[empty, string] {
+    if step.get("advance_ms") is :some ms {
+      let _ = validate(step, ["advance_ms"]).try
+      return self.advance(value/number(ms, -1))
+    }
+    if step.get("process") is :some name and name is :str command {
+      let _ = validate(step, ["process", "value"]).try
+      for i in 0.until(self.processes.len) {
+        let process = self.processes.[i].&
+        if process.command != command or not process.live continue
+        let data = value/field(step, "value")
+        let kind = value/prop(data, "type")
+        if kind != "stdout" and kind != "stderr" and kind != "exit" and kind != "error" {
+          return :err "invalid process event"
+        }
+        if kind == "exit" { process.live = false }
+        let payload = value/with-field(data, "process_id", :str process.id)
+        return self.dispatch(std/json/to-string(.{ event = "process:${process.id}", payload }))
+      }
+      return :err "process is not active"
+    }
+    if step.get("key") is :some name and name is :str key {
+      let _ = validate(step, ["key"]).try
+      let response = sdk/dialog-key(self.a, self.w, key).try
+      if response.non-empty() return self.dispatch(response)
+      return :ok
+    }
+    if step.get("reload") is :some flag {
+      let _ = validate(step, ["reload"]).try
+      if value/yes(flag, false) {
+        let _ = self.dispatch("{\"deactivate\":true}").try
+        let _ = lua/call(self.p, "reset_runtime", "").try
+        return self.dispatch("{\"activate\":true}")
+      }
+      return :ok
+    }
+    if step.get("command").is-some() { let _ = validate(step, ["command", "args"]).try }
+    else if step.get("event").is-some() { let _ = validate(step, ["event", "payload"]).try }
+    else if step.get("reply").is-some() { let _ = validate(step, ["reply", "index", "value"]).try }
+    else return :err "Unknown fixture step"
+    self.dispatch(std/json/to-string(step))
+  }
+}

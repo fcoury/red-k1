@@ -1,0 +1,198 @@
+// SDK snapshots use character positions. File storage and layout use bytes
+// so we convert only at the boundary and retain the LSP UTF-16 column too.
+ns sdk
+use std/json/json
+use editor/app
+
+fn index-of(a: *app, id: size): size {
+  for b in a.buffers { if b.data.id == id return it-index }
+  -1
+}
+
+fn name(a: *app, b: *editor/item): string {
+  if b.file.path.is-empty() "[No Name]" else editor/display-name(a.root, b.file.path)
+}
+
+fn rgb(value: string): json {
+  let parts = value.split(";").to-list()
+  if parts.len != 3 return :null
+  value/record(.{ Rgb = .{
+    r = terminal/number(parts.[0], 0),
+    g = terminal/number(parts.[1], 0),
+    b = terminal/number(parts.[2], 0)
+  } })
+}
+
+fn theme(a: *app): json {
+  let colors: list[{ key: string, value: json }] = []
+  for item in screen/STYLE_KEYS {
+    let code = a.palette.rgb.[item.role.enum-value().as-size()]
+    if code.is-empty() { code = screen/color(item.role, a.options.light) }
+    colors.append(.{ key = item.name, value = rgb(code) })
+  }
+  let selected = if a.palette.name.non-empty() a.palette.name
+                 else if a.options.light "red-light.json" else "red.json"
+  if assets/bundled("themes/$selected") is :some text and screen/decode-theme(selected, text, []) is :ok source {
+    if value/field(source, "colors") is :object entries {
+      for entry in entries {
+        if screen/rgb-code(value/str(entry.value, "")) is :some code {
+          if colors.find-index(fn[entry] old. old.key == entry.key).is-none() {
+            colors.append(.{ key = entry.key, value = rgb(code) })
+          }
+        }
+      }
+    }
+  }
+  let values: json = :object colors.as-span()
+  let fg = value/field(values, "editor.foreground")
+  let bg = value/field(values, "editor.background")
+  let style = .{ fg, bg, bold = false, italic = false }
+  let muted = .{ fg = value/field(values, "descriptionForeground"), bg, bold = false, italic = false }
+  value/record(.{
+    style,
+    colors       = values,
+    gutter_style = muted,
+    ui_style     = .{ muted, popup_title = style, popup_border = muted, popup = style, panel = style }
+  })
+}
+
+fn editor-info(a: *app, request: size): json {
+  let v = a.view()
+  let t = a.text()
+  let pos = t.position(v.cursor)
+  let layout = editor/measure(a, a.focus)
+  let buffers: list[json] = []
+  for b in a.buffers {
+    let id = b.data.id
+    let active = id == v.buffer-id
+    let cursor = if active v.cursor else b.cursor
+    let position = b.data.text.position(cursor)
+    let path: json = if b.file.path.is-empty() :null else :str b.file.path
+    let title = name(a, b)
+    buffers.append(value/record(.{
+      id,
+      name         = title,
+      path,
+      display_path = title,
+      line         = position.row,
+      column       = position.scalar,
+      active,
+      alternate    = id == v.alternate,
+      dirty        = b.data.dirty,
+      conflict     = b.conflict
+    }))
+  }
+  value/record(.{
+    request_id = request,
+    buffers    = buffers.as-span(),
+    cx         = pos.scalar,
+    cy         = pos.row,
+    vtop       = t.row(v.top),
+    vleft      = v.left,
+    vx         = layout.gutter,
+    skipcol    = v.skip,
+    wrap       = a.options.wrap,
+    size       = [a.cols, a.rows]: span[size],
+    theme      = theme(a)
+  })
+}
+
+fn windows(a: *app): json {
+  let result: list[json] = []
+  a.layout()
+  for id in a.windows() {
+    let v = a.panes.[id].view
+    require a.lookup(v.buffer-id) is :some b else { continue }
+    let t = b.data.text.&
+    let pos = t.position(v.cursor)
+    let lsp-pos = lsp/locate(t, v.cursor)
+    let title = name(a, b)
+    let layout = editor/measure(a, id)
+    let components = title.split("/").to-list()
+    result.append(value/record(.{
+      id,
+      window_id             = id,
+      active                = id == a.focus,
+      bounds                = v.area,
+      x                     = v.area.x,
+      y                     = v.area.y,
+      width                 = v.area.width,
+      height                = v.area.height,
+      content_top           = layout.y,
+      content_width         = layout.width,
+      content_height        = layout.height,
+      content_bounds        = .{ x = v.area.x, y = layout.y, width = layout.width, height = layout.height },
+      name                  = title,
+      file                  = b.file.path,
+      buffer_path           = b.file.path,
+      buffer_index          = index-of(a, v.buffer-id),
+      document_id           = v.buffer-id,
+      breadcrumb_components = components.as-span(),
+      revision              = b.data.revision,
+      cursor                = .{ x = pos.scalar, y = pos.row, lsp_character = lsp-pos.character },
+      lsp_position          = lsp-pos,
+      viewport              = .{ top = t.row(v.top), left = v.left },
+      vleft                 = v.left,
+      vtop                  = t.row(v.top)
+    }))
+  }
+  value/record(.{ windows = result.as-span() })
+}
+
+fn viewport(a: *app, request: size): json {
+  let v = a.view()
+  let t = a.text()
+  let b = a.active()
+  let pos = t.position(v.cursor)
+  let lsp-pos = lsp/locate(t, v.cursor)
+  let layout = editor/measure(a, a.focus)
+  let rows: list[json] = []
+  let key = string-builder/new()
+  let tabs = b.indentation.tabstop
+  for segment in layout.lines {
+    let line = segment.row
+    let first = t.start(line)
+    let text = t.slice(segment.start, segment.end)
+    let leading = t.line(line).take-while(fn c. c == ' ' or c == '\t')
+    let indent = unicode/column(leading, leading.len(), tabs)
+    key.write("$line:$indent:${if leading.len() == t.line(line).len() 1 else 0};")
+    rows.append(value/record(.{
+      line,
+      text,
+      screen_row     = it-index,
+      first_segment  = segment.start == first,
+      indent_width   = indent,
+      visual_offset  = segment.column,
+      start_col      = segment.column,
+      end_col        = segment.column + unicode/column(text, text.len(), tabs),
+      start_grapheme = t.position(segment.start).scalar,
+      end_grapheme   = t.position(segment.end).scalar
+    }))
+  }
+  value/record(.{
+    request_id      = request,
+    window_id       = a.focus,
+    buffer_index    = index-of(a, v.buffer-id),
+    revision        = b.data.revision,
+    file            = b.file.path,
+    line_count      = t.rows(),
+    content_start   = layout.gutter,
+    content_top     = layout.y,
+    content_width   = layout.width,
+    height          = layout.height,
+    width           = v.area.width,
+    wrap            = a.options.wrap,
+    vtop            = t.row(v.top),
+    vleft           = v.left,
+    skipcol         = v.skip,
+    indentation_key = key.build(),
+    indentation     = .{ shift_width = b.indentation.shiftwidth, tab_width = tabs },
+    cursor          = .{
+      x             = pos.scalar,
+      y             = pos.row,
+      lsp_character = lsp-pos.character,
+      screen_row    = layout.cursor-line
+    },
+    rows            = rows.as-span()
+  })
+}

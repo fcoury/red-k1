@@ -12,3 +12,20 @@ fn elements(j: json): span[json] { if j is :array arr arr else [] }
 fn prop(j: json, name: string): string { str(field(j, name), "") }
 fn nested(j: json, a: string, b: string): json { field(field(j, a), b) }
 fn quote(s: string): string { std/json/to-string(s) }
+
+// These records are assembled from validated K1 values. External input still
+// needs a fallible parse before any field is trusted.
+fn record[T](data: T): json { std/json/parse[json](std/json/to-string(data)).! }
+
+fn with-field(data: json, key: string, v: json): json {
+  let items: list[{ key: string, value: json }] = []
+  if data is :object entries {
+    for entry in entries { if entry.key != key items.append(entry) }
+  }
+  items.append(.{ key, value = v })
+  :object items.as-span()
+}
+
+fn arg(args: span[json], index: size): json {
+  if index < args.len() args.[index] else :null
+}

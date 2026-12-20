@@ -151,6 +151,12 @@ fn message(data: json): string {
     if data.get("example") is :some ex and ex is :str body out.write("\n\n$body")
     return out.build()
   }
+  if data.get("passed") is :some passed {
+    let out = string-builder/new()
+    for test in value/elements(value/field(data, "tests")) { out.write("✓ ${value/str(test, "")}\n") }
+    out.write("${value/number(passed, 0)} passed")
+    return out.build()
+  }
   if data.get("next") is :some next and next is :str command {
     return "Created ${value/prop(data, "path")}\nRun $command"
   }
@@ -162,7 +168,8 @@ fn dispatch(args: span[string]): result[json, string] {
   let tail = args.drop(1)
   if args.[0] is {
     "api" -> catalog/api(tail),
-    "check" -> {
+    "try" -> try-command(tail),
+    "check" or "test" -> {
       if tail.len() > 1 return :err "Expected one plugin path"
       isolated(args.[0], if tail.is-empty() "." else tail.[0], "{}")
     },

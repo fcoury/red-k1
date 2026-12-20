@@ -71,6 +71,14 @@ fn draw-status(a: *app, f: *frame, w: *window, b: *item, active: bool) {
 fn draw-header(a: *app, f: *frame, w: *window, b: *item, active: bool) {
   let area = w.area
   f.fill(area.x, area.y, area.width, :active)
+  if active {
+    for worker in a.workers {
+      if worker.window-bar.non-empty() {
+        let _ = f.label(area.x + 1, area.y, area.width - 1, worker.window-bar, :bright, :active, true)
+        return
+      }
+    }
+  }
   let tone: role = if b.data.dirty :amber else if active :accent else :edge
   let _ = f.label(area.x, area.y, area.width, " ● ", tone, :active, true)
   let path = display-name(a.root, b.file.path)
@@ -262,6 +270,16 @@ fn paint(a: *app): frame {
   draw-pane(a, f.&, 0)
   draw-tree(a, f.&)
   footer(a, f.&)
+  let y = f.rows - 3
+  for worker in a.workers {
+    if worker.overlay.is-empty() continue
+    for line in worker.overlay.split("\n") {
+      if y < 0 break
+      let width = unicode/column(line, line.len(), 1).min(f.cols)
+      let _ = f.label((f.cols - width - 1).max(0), y, width, line, :text, :panel, false)
+      y = y - 1
+    }
+  }
   if (a.mode is :picker) draw-picker(a, f.&)
   if a.splash { intro(a, f.&) }
   if (a.mode is :help) draw-info(a, f.&)

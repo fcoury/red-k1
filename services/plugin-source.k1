@@ -195,3 +195,19 @@ fn prepare(p: ptr, data: string): result[json, string] {
   require std/json/parse[json](encoded) is :ok report else { return :err "Invalid plugin declarations" }
   :ok report
 }
+
+let DRIVER: string = std/files/read-to-string("${k1/module-dir()}/plugins/driver.lua").!
+
+fn load-driver(p: ptr): result[empty, string] {
+  if vm/load(p, DRIVER.data-ptr(), DRIVER.len(), "driver".to-c()) == 0 {
+    return :err result-text(p).copied()
+  }
+  :ok
+}
+
+fn invoke(p: ptr, name: string, data: string): result[json, string] {
+  let raw = call(p, name, data).try
+  if raw.len() > plugins/FRAME_LIMIT return :err "Plugin frame too large"
+  require std/json/parse[json](raw) is :ok reply else { return :err "Invalid Lua response" }
+  :ok reply
+}

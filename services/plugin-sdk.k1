@@ -1,0 +1,261 @@
+// Host actions use the caller's worker identity. No method can select a
+// different plugin's panel, storage or edit transaction.
+ns sdk
+use std/json/json
+use editor/app
+use plugins/worker
+
+fn is-request(name: string): bool {
+  for call in value/elements(value/field(catalog/HOST, "calls")) {
+    if value/prop(call, "name") == name return value/prop(call, "kind") == "request"
+  }
+  false
+}
+
+fn dialog-key(a: *app, w: *worker, key: string): result[string, string] {
+  let token = if key is {
+    "Enter" -> "<Enter>", "Escape" or "Esc" -> "<Esc>", "Up" -> "<Up>", "Down" -> "<Down>",
+    "Backspace" -> "<BS>", "Tab" -> "<Tab>", _ -> {
+      if std/utf8/count-code-points(key) != 1 return :err "unsupported fixture key $key"
+      key
+    }
+  }
+  if w.dialog.non-empty() {
+    if token == "<Esc>" or token == "<Enter>" {
+      let dialog = if (token == "<Esc>") "cancelled" else "selected"
+      let result: json = if token == "<Esc>" :null else :str w.input
+      let reply = std/json/to-string(.{ dialog, id = w.dialog, value = result })
+      owned/set(w.dialog.&, "")
+      owned/set(w.input.&, "")
+      a.say("")
+      return :ok reply
+    }
+    if token == "<BS>" {
+      owned/set(w.input.&, w.input.take(unicode/previous(w.input, w.input.len())))
+    } else if token.len() == key.len() owned/set(w.input.&, w.input.concat(token))
+    a.say(w.input)
+    return :ok ""
+  }
+  if not a.mode is :picker return :err "key $key requires an open dialog"
+  let picker = a.chooser.&
+  if not picker.kind is :plugin { a.picker-key(token); return :ok "" }
+  let id = picker.tag.copied()
+  let current = if picker.current() is :some row row.payload.copied() else "null"
+  if token == "<Esc>" or token == "<Enter>" {
+    if token == "<Enter>" and current == "null" return :ok ""
+    let event = if (token == "<Enter>") "selected" else "cancelled"
+    let data = if token == "<Enter>" current else "null"
+    picker.close()
+    a.normal()
+    return :ok "{\"id\":${value/quote(id)},\"dialog\":\"$event\",\"value\":$data}"
+  }
+  let query = a.prompt.copied()
+  a.picker-key(token)
+  if a.prompt != query return :ok std/json/to-string(.{ id, dialog = "query", value = a.prompt })
+  if picker.current() is :some row and row.payload != current {
+    return :ok "{\"id\":${value/quote(id)},\"dialog\":\"changed\",\"value\":${row.payload}}"
+  }
+  :ok ""
+}
+
+fn document(a: *app, w: *worker, method: string, params: json): result[json, string] {
+  let b = a.active()
+  let input = params
+  if params.get("expected_revision") is :some revision and value/number(revision, -1) >= 0 {
+    input = value/with-field(input, "expected_revision", :str std/json/to-string(revision))
+  }
+  if params.get("transaction_id") is :some transaction and value/number(transaction, -1) >= 0 {
+    input = value/with-field(input, "transaction_id", :str std/json/to-string(transaction))
+  }
+  let reply = if a.plugin-document(w, "red/$method", input) is {
+    :ok raw -> std/json/parse[json](raw).!,
+    :err reason -> { return :ok value/record(.{ ok = false, error = reason, message = reason }) }
+  }
+  if method == "DocumentSnapshot" {
+    let doc = reply.merge(value/record(.{
+      revision = b.data.revision, buffer_index = index-of(a, b.data.id)
+    }))
+    return :ok value/record(.{ ok = true, document = doc })
+  }
+  :ok reply.merge(value/record(.{ ok = true, revision = b.data.revision }))
+}
+
+fn text-of(item: json): string {
+  if item is :str s return s
+  if item is :array row return value/str(value/arg(row, 0), "")
+  value/prop(item, "text")
+}
+
+fn lines(items: json, separator: string): string {
+  let text: list[string] = []
+  for item in value/elements(items) {
+    let label = text-of(item)
+    if label.non-empty() text.append(label)
+    else if item is :array parts {
+      for part in parts { text.append(text-of(part)) }
+    }
+  }
+  string/join(text, separator)
+}
+
+fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result[json, string] {
+  let first = value/arg(args, 0)
+  let second = value/arg(args, 1)
+  let third = value/arg(args, 2)
+  let text = value/str(first, "")
+  let b = a.active()
+  let v = a.view()
+  let t = a.text()
+  if method is {
+    "Print" -> a.say(text),
+    "PrintWarning" -> a.warn(text),
+    "ClearSearchHighlight" -> { a.search.hidden = true },
+    "GetEditorInfo" or "editor_info" -> { return :ok editor-info(a, id) },
+    "GetWindows" or "windows" -> { return :ok windows(a) },
+    "GetViewportLayout" or "viewport_layout" -> { return :ok viewport(a, id) },
+    "GetCursorPosition" -> {
+      let pos = t.position(v.cursor)
+      return :ok value/record(.{ x = pos.scalar, y = pos.row })
+    },
+    "GetCursorDisplayColumn" -> {
+      let row = t.row(v.cursor)
+      let column = unicode/column(t.line(row), v.cursor - t.start(row), b.indentation.tabstop)
+      return :ok value/record(.{ column, y = row })
+    },
+    "GetBufferText" -> { return :ok value/record(.{ text = t.contents() }) },
+    "GetSelection" -> {
+      if a.visual() {
+        let start = v.anchor.min(v.cursor)
+        let stop = v.anchor.max(v.cursor)
+        let end = if stop < t.len() unicode/next(t.contents(), stop, 0, 4).end else stop
+        return :ok value/record(.{ text = t.slice(start, end) })
+      }
+    },
+    "DocumentSnapshot" or "DocumentApply" or "DocumentUndo" -> {
+      return document(a, w, method, first)
+    },
+    "EditHistory" -> {
+      let entries: span[json] = []
+      return :ok value/record(.{ scope = text, entries, total = entries.len(), request_id = id })
+    },
+    "GetConfig" -> {
+      let setting = if text is {
+        "cwd" -> json:str a.root, "startup_file_count" -> json:int a.buffers.len,
+        "" -> a.config, _ -> value/field(a.config, text)
+      }
+      return :ok value/record(.{ value = setting })
+    },
+    "GetStorage" or "SetStorage" -> {
+      let params = value/record(.{ key = text, value = second })
+      let action = if (method == "GetStorage") "red/StorageGet" else "red/StorageSet"
+      let raw = a.plugin-storage(w, action, params).try
+      if method == "GetStorage" {
+        let data = std/json/parse[json](raw).!
+        return :ok value/record(.{ value = data })
+      }
+    },
+    "OpenBufferById" -> {
+      require a.lookup(value/number(first, -1)) is :some target else { return :err "Closed buffer" }
+      a.switch-to(target)
+      w.from-id = target.data.id
+      w.from-revision = target.data.revision
+    },
+    "OpenThemeBrowser" -> a.begin-picker(:themes, ""),
+    "OpenPicker" -> {
+      let handle = "picker-$id"
+      for item in value/elements(second) {
+        let path = value/str(value/nested(item, "preview", "path"), "")
+        if path.non-empty() and w.path.starts-with("fixture:") {
+          if path.starts-with("/") or path.starts-with("~") return :err "Preview is outside the fixture workspace"
+          for part in path.split("/") {
+            if part == ".." return :err "Preview is outside the fixture workspace"
+          }
+        }
+      }
+      a.plugin-picker(w, value/record(.{ id = handle, title = text, items = second, options = third }))
+      return :ok :str handle
+    },
+    "ClosePicker" -> {
+      if a.mode is :picker and a.chooser.tag == text and a.chooser.owner == w.path {
+        a.chooser.close()
+        a.normal()
+      }
+    },
+    "UpdatePickerStatus" or "UpdatePickerBusy" or "UpdatePickerBadges" -> {
+      let p = a.chooser.&
+      if a.mode is :picker and p.tag == text and p.owner == w.path {
+        if method == "UpdatePickerStatus" owned/set(p.status.&, value/str(second, ""))
+        else if method == "UpdatePickerBadges" owned/set(p.badges.&, lines(second, " "))
+        else { p.busy = value/yes(second, false) }
+      }
+    },
+    "UpdatePickerQuery" or "UpdatePickerItems" or "UpdatePickerSelection" -> {
+      if a.mode is :picker and a.chooser.tag == text and a.chooser.owner == w.path {
+        if method == "UpdatePickerItems" {
+          let options = .{
+            status          = a.chooser.status,
+            busy            = a.chooser.busy,
+            external_filter = a.chooser.external-filter
+          }
+          let params = value/record(.{ id = text, title = a.chooser.title, items = second, options })
+          let before = a.prompt.copied()
+          a.plugin-picker(w, params)
+          a.start-prompt(:picker, before)
+          a.filter-picker()
+        } else if method == "UpdatePickerQuery" {
+          a.start-prompt(:picker, value/str(second, ""))
+          a.filter-picker()
+        } else {
+          for hit in a.chooser.hits {
+            let item = a.chooser.entries.[hit.index]
+            if std/json/parse[json](item.payload) is :ok row and value/prop(row, "id") == value/str(second, "") {
+              a.chooser.index = it-index
+              break
+            }
+          }
+        }
+      }
+    },
+    "OpenInput" or "OpenConfirm" or "OpenComposer" -> {
+      owned/set(w.dialog.&, "input-$id")
+      owned/set(w.input.&, value/str(second, ""))
+      a.say("$text: ${w.input}")
+      return :ok :str w.dialog
+    },
+    "OpenWorkspace" or "CreatePanel" or "CreateTextPanel" -> {
+      owned/set(w.panel-id.&, text)
+      owned/set(w.panel-title.&, value/prop(second, "title"))
+      if method == "OpenWorkspace" a.show-info(w.panel-title, w.panel-text)
+    },
+    "UpdateWorkspace" or "UpdatePanel" or "UpdateTextPanel" or "UpdateTreePanel" -> {
+      let rows = if second is :array _ second else value/field(second, "rows")
+      owned/set(w.panel-text.&, lines(rows, "\n"))
+      if a.mode is :help and a.info.title == w.panel-title a.show-info(w.panel-title, w.panel-text)
+    },
+    "CloseWorkspace" or "ClosePanel" or "FocusEditor" -> {
+      if a.mode is :help and a.info.title == w.panel-title a.normal()
+    },
+    "FocusPanel" -> a.show-info(w.panel-title, w.panel-text),
+    "SetPanelStatus" or "SetTextPanelStatus" -> {
+      if w.panel-id == text owned/set(w.statusline.&, value/str(second, ""))
+    },
+    "UpdateOverlay" -> owned/set(w.overlay.&, lines(second, "\n")),
+    "RemoveOverlay" -> owned/set(w.overlay.&, ""),
+    "UpdateWindowBar" -> owned/set(w.window-bar.&, lines(third, "")),
+    "CloseWindowBar" -> owned/set(w.window-bar.&, ""),
+    "SetDecorations" -> owned/set(w.decorations.&, std/json/to-string(second)),
+    "ClearDecorations" -> owned/set(w.decorations.&, ""),
+    "trim" -> { return :ok :str text.trim-ascii-space() },
+    "lower" -> { return :ok :str editor/transformed(text, "gu") },
+    "is_whitespace" -> { return :ok :bool text.trim-ascii-space().is-empty() },
+    "utf8_byte_to_char_index" -> {
+      let offset = unicode/floor(text, value/number(second, 0).min(text.len()).max(0))
+      return :ok :int std/utf8/count-code-points(text.take(offset))
+    },
+    "is_light_color" -> { return :ok :bool light(first) },
+    "blend_color" -> { return :ok blend(first, second, third) },
+    "Refresh" or "log" or "CreateOverlay" or "CreateWindowBar" -> {},
+    _ -> { return :err "$method requires a live service. For a request, list it in the fixture's defer array and supply a reply step" }
+  }
+  :ok :null
+}

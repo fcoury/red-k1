@@ -1,0 +1,49 @@
+ns sdk
+use std/json/json
+use std/math/pow
+
+type channels = { r: size, g: size, b: size }
+
+fn channels-of(v: json): ?channels {
+  let value = v
+  if v is :str text {
+    let code = screen/rgb-code(text.take(7)).try
+    value = rgb(code)
+  }
+  let color = value.get("Rgb") ? value/field(value, "Rgba")
+  let c: channels = .{
+    r = value/number(value/field(color, "r"), -1),
+    g = value/number(value/field(color, "g"), -1),
+    b = value/number(value/field(color, "b"), -1)
+  }
+  if c.r < 0 or c.r > 255 or c.g < 0 or c.g > 255 or c.b < 0 or c.b > 255 return :none
+  :some c
+}
+
+fn linear(n: size): f64 {
+  let f = n.to-f64() / 255.0
+  if f <= 0.04045 f / 12.92 else ((f + 0.055) / 1.055).pow(2.4)
+}
+
+fn light(color: json): bool {
+  require channels-of(color) is :some c else { return false }
+  0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b) > 0.5
+}
+
+fn mix(fg: size, bg: size, amount: f64): size {
+  (bg.to-f64() + (fg - bg).to-f64() * amount + 0.5).trunc[size]
+}
+
+fn blend(first: json, second: json, amount: json): json {
+  require channels-of(first) is :some fg and channels-of(second) is :some bg else { return first }
+  let opacity: f64 = if amount is {
+    :float f -> f, :int n -> n.to-f64(), :uint n -> n.to-f64(), _ -> 0.42
+  }
+  if opacity < 0.0 { opacity = 0.0 }
+  if opacity > 1.0 { opacity = 1.0 }
+  std/json/to-value(.{ Rgb = .{
+    r = mix(fg.r, bg.r, opacity),
+    g = mix(fg.g, bg.g, opacity),
+    b = mix(fg.b, bg.b, opacity)
+  } })
+}

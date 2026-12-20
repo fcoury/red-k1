@@ -1,4 +1,4 @@
-"""The public plugin API is data. Test lookup independently of plugin execution."""
+"""Exercise offline SDK discovery, validation and supervised editor fixtures."""
 
 import json
 from pathlib import Path
@@ -73,6 +73,8 @@ class PluginCatalogTest(unittest.TestCase):
             data = self.data("new", str(plugin), "--template", name)
             self.assertEqual(data["template"], name)
             self.assertEqual((plugin / ".red-sdk/red.lua").read_bytes(), sdk)
+            expected = 2 if name in ("picker", "model") else 1
+            self.assertEqual(self.data("test", plugin)["passed"], expected)
             self.assertIn("red.test", (plugin / "tests/main.lua").read_text())
             self.assertNotEqual(
                 self.cli("plugin", "new", str(plugin), check=False).returncode, 0
@@ -139,6 +141,62 @@ class PluginCatalogTest(unittest.TestCase):
         self.assertNotEqual(
             self.cli("--plugin-author", "check", script, check=False).returncode, 0
         )
+
+    def test_bundled_scenarios_and_editor_state(self):
+        cases = json.loads((ROOT / "tests/parity/plugins.json").read_text())
+        self.assertEqual(len(cases), 13)
+        self.assertEqual(sum(len(row["tests"]) for row in cases.values()), 39)
+        fixture = self.root / "input.json"
+        for name, case in cases.items():
+            with self.subTest(plugin=name):
+                tests = self.data("test", name)
+                self.assertEqual(tests["tests"], case["tests"])
+                self.assertEqual(tests["passed"], len(case["tests"]))
+                fixture.write_text(json.dumps(case["fixture"]))
+                actual = self.data("try", name, "--fixture", fixture)
+                self.assertEqual(len(actual.pop("screen")), 24)
+                self.assertEqual(actual, case["expected"])
+
+    def test_try_arguments_dialogs_and_revisions(self):
+        self.data("new", "hello")
+        for options in (["name=Lua"], ["--args", '{"name":"Lua"}']):
+            state = self.data("try", "hello", "Hello", *options)
+            self.assertEqual(state["result"], "Hello, Lua")
+            self.assertIn("Hello, Lua", "\n".join(state["screen"]))
+        for invalid in (["name=a", "name=b"], ["--args", '{"name":21}'], ["other=x"]):
+            result = self.cli("plugin", "try", "hello", "Hello", *invalid, check=False)
+            self.assertNotEqual(result.returncode, 0)
+        self.data("new", "mark", "--template", "edit")
+        spec = {"buffers": [{"name": "doc.md", "text": "雪"}]}
+        fixture = self.root / "doc.json"
+        fixture.write_text(json.dumps(spec))
+        state = self.data("try", "mark", "Mark", "--fixture", fixture)
+        self.assertEqual((state["revision"], state["text"]), (1, "✓ 雪"))
+        spec["steps"] = [{"command": "UnmarkDocument"}]
+        fixture.write_text(json.dumps(spec))
+        state = self.data("try", "mark", "Mark", "--fixture", fixture)
+        self.assertEqual((state["revision"], state["text"]), (2, "雪"))
+        self.assertFalse((self.root / "doc.md").exists())
+
+    def test_fixture_blocks_real_services_and_escaped_paths(self):
+        self.data("new", "probe", "--template", "process")
+        result = self.cli("plugin", "try", "probe", "Probe", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("processes", result.stderr)
+        path = self.root / "fixture.json"
+        for spec in (
+            {"buffers": [{"name": "../private"}]},
+            {"buffers": [{"name": "/outside"}]},
+            {"buffers": [{"name": "a"}] * 65},
+            {"steps": [{"key": ":"}]},
+            {"steps": [{"advance_ms": 1}] * 257},
+            {"steps": [{"reply": "GetConfig", "value": {}}]},
+            {"steps": [{"event": "x", "unrelated": True}]},
+            {"defer": ["Print"]},
+        ):
+            path.write_text(json.dumps(spec))
+            result = self.cli("plugin", "try", "probe", "--fixture", path, check=False)
+            self.assertNotEqual(result.returncode, 0)
 
     def test_shell_completions(self):
         for shell in ("bash", "zsh", "fish", "powershell", "elvish"):

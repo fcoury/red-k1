@@ -52,7 +52,7 @@ fn read-job(): result[json, string] {
 }
 
 fn execute(op: string, path: string): result[json, string] {
-  let _ = read-job().try
+  let job = read-job().try
   let pkg = lua/package-at(path).try
   let p = lua/vm/create()
   if p == ptr/null return :err "Cannot create Lua VM"
@@ -60,6 +60,9 @@ fn execute(op: string, path: string): result[json, string] {
   let report = lua/prepare(p, pkg.encode()).try
   let _ = pkg.validate(p, report).try
   if op == "check" return :ok report
+  let _ = lua/load-driver(p).try
+  if op == "test" return run-tests(p, pkg.id)
+  if op == "try" return run-fixture(p, pkg.id, job)
   :err "Unsupported worker job"
 }
 
