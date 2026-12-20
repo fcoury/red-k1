@@ -1,0 +1,201 @@
+// Named workspaces and crash checkpoints write the same schema Rust Red
+// reads. Unknown metadata survives a round trip without activating a plugin,
+// reconnecting to a provider or replaying an imported command.
+ns workspace
+use std/json/json
+
+type state = {
+  preserved: string,
+  generation: size,
+  resumed: bool,
+  directory: string,
+  signature: string,
+  last-write: u64
+}
+
+ns for state {
+  fn destroy(*self) {
+    owned/free(self.preserved)
+    owned/free(self.directory)
+    owned/free(self.signature)
+    self.* = .0
+  }
+
+  fn fields(*self): json {
+    if self.preserved.is-empty() return :object []
+    std/json/parse[json](self.preserved).!
+  }
+
+  fn keep(*self, data: json) {
+    let extras: list[{ key: string, value: json }] = []
+    if data is :object fields {
+      for field in fields {
+        if field.key is {
+          "buffers" or "window_layout" or "cwd" or "version" or "generation" or
+          "saved_at_ms" or "current_buffer_index" or "format" -> continue,
+          _ -> extras.append(field)
+        }
+      }
+    }
+    owned/set(self.preserved.&, std/json/to-string(json:object extras.as-span()))
+    self.generation = value/number(value/field(data, "generation"), 0).max(0).min(1000000000000)
+    self.resumed = true
+  }
+}
+
+fn branch(n: size): json { if n == 0 :null else :int(n - 1) }
+
+fn transaction(tx: *doc/transaction, index: size): json {
+  std/json/to-value(.{
+    id              = tx.id,
+    timestamp_ms    = tx.timestamp-ms,
+    origin          = history/origin(tx),
+    label           = tx.label,
+    edits           = history/edits(tx),
+    before_cursor   = tx.before-location,
+    after_cursor    = tx.after-location,
+    before_revision = tx.parent,
+    after_revision  = index
+  })
+}
+
+fn undo-tree(d: *doc/document, cursor: size): json {
+  let nodes: list[json] = []
+  let roots: span[size] = []
+  let selected: list[{ key: string, value: json }] = []
+  let snapshot = d.recording and d.pending.changes.len > 0
+  let current = if snapshot d.nodes.len else d.current
+  for i in 0.until(d.nodes.len) {
+    let tx = d.nodes.[i].&
+    let children: list[size] = []
+    let child = tx.last-child
+    while child != 0 {
+      children.append(child - 1)
+      child = d.nodes.[child].prev
+    }
+    if snapshot and i == d.current children.append(current - 1)
+    children.sort()
+    let chosen = if snapshot and i == d.current current else tx.selected
+    if chosen > 0 {
+      let slot = children.as-span().find-index(fn[chosen] id. id == chosen - 1) ? 0
+      let key = if i == 0 ROOT_KEY else "${i - 1}"
+      selected.append(.{ key, value = :int slot })
+    }
+    if i == 0 { roots = children.as-span(); continue }
+    nodes.append(std/json/to-value(.{
+      transaction = transaction(tx, i),
+      parent      = branch(tx.parent),
+      children    = children.as-span()
+    }))
+  }
+  // A checkpoint in the middle of Insert mode is recoverable as a single
+  // undo step. Snapshot a copy without closing the live edit group.
+  if snapshot {
+    let pending = d.pending | .{
+      id             = doc/transaction-id(),
+      parent         = d.current,
+      timestamp-ms   = (std/time/unix-nanos() / 1000000).i(),
+      after-location = d.text.caret-at(cursor)
+    }
+    nodes.append(std/json/to-value(.{
+      transaction = transaction(pending.&, current),
+      parent      = branch(d.current),
+      children    = json:array []
+    }))
+  }
+  let saved = if not d.dirty current
+              else if d.saved-index < 0 or d.saved-index == current nodes.len + 1
+              else d.saved-index
+  std/json/to-value(.{
+    nodes              = nodes.as-span(),
+    root_children      = roots,
+    root_revision      = 0,
+    current            = branch(current),
+    branch_selection   = json:object selected.as-span(),
+    active_transaction = json:null,
+    current_revision   = current,
+    saved_revision     = saved,
+    next_revision      = nodes.len.max(saved) + 1,
+    max_nodes          = doc/MAX_NODES
+  })
+}
+
+fn split(a: *editor/app, id: size): json {
+  let p = a.panes.[id]
+  if p.first != 0 {
+    let first = split(a, p.first)
+    let second = split(a, p.second)
+    let ratio = if p.ratio > 0.0 p.ratio else 0.5
+    if p.vertical return std/json/to-value(.{ kind = "vertical", ratio, left = first, right = second })
+    return std/json/to-value(.{ kind = "horizontal", ratio, top = first, bottom = second })
+  }
+  let w = p.view
+  let b = a.lookup(w.buffer-id).!
+  let t = b.data.text.&
+  let cursor = t.caret-at(w.cursor)
+  let top = t.row(w.top).min(cursor.y)
+  let first = t.line(top)
+  let skipped = unicode/column(first, w.skip.min(first.len()), b.indentation.tabstop)
+  std/json/to-value(.{
+    kind         = "window",
+    buffer_index = sdk/index-of(a, w.buffer-id),
+    vtop         = top,
+    vleft        = w.left,
+    skipcol      = skipped,
+    wrap         = w.wrap ? a.options.wrap,
+    cx           = cursor.x,
+    cy           = cursor.y - top,
+    vx           = a.gutter(w.area.width, t.rows()),
+    scroll_lines  = w.scroll-lines,
+    scroll_height = w.scroll-height
+  })
+}
+
+fn capture(a: *editor/app, generation: size): result[string, string] {
+  if a.buffers.len > 256 return :err "Too many buffers for one snapshot"
+  let buffers: list[json] = []
+  let bytes: size = 0
+  for b in a.buffers {
+    let d = b.data.&
+    let active = a.view().buffer-id == d.id
+    let at = if active a.view().cursor else b.cursor
+    let pos = d.text.caret-at(at)
+    let top = if active d.text.row(a.view().top) else 0
+    let path: json = if b.file.path.is-empty() :null else :str b.file.path
+    let disk: json = if b.file.present and d.saved.len() <= 8388608 :str d.saved else :null
+    bytes = bytes + d.text.len() + d.saved.len() + d.history-bytes
+    if bytes > MAX_BYTES return :err "Workspace exceeds snapshot limit"
+    buffers.append(std/json/to-value(.{
+      index          = it-index,
+      path,
+      contents       = d.text.contents(),
+      saved_contents = d.saved,
+      dirty          = d.dirty,
+      revision       = d.revision,
+      cursor_x       = pos.x,
+      cursor_y       = pos.y,
+      viewport_top   = top,
+      undo_history   = undo-tree(d, at),
+      disk_contents  = disk,
+      existed        = b.file.present,
+      readonly       = b.readonly
+    }))
+  }
+  let focused: size = 0
+  for id in a.windows() { if id == a.focus { focused = it-index } }
+  let current = std/json/to-value(.{
+    version              = 2,
+    generation,
+    cwd                  = a.root,
+    saved_at_ms          = (std/time/unix-nanos() / 1000000).i(),
+    buffers              = buffers.as-span(),
+    current_buffer_index = sdk/index-of(a, a.view().buffer-id),
+    window_layout        = .{ active_window_id = focused, root = split(a, 0) }
+  })
+  let data = a.session.fields().merge(current)
+  let out = std/json/to-string(data)
+  if out.len() > MAX_BYTES return :err "Workspace exceeds snapshot limit"
+  :ok out
+}
+
+fn snapshot(a: *editor/app): result[string, string] { capture(a, a.session.generation + 1) }

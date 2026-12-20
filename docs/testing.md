@@ -45,6 +45,10 @@ Copy [tools/wire-check.rs](../tools/wire-check.rs) to `examples/red_k1_wire.rs` 
 python3 tests/parity/wire.py .cache/reference/target/release/red .cache/reference/target/debug/examples/red_k1_wire
 ```
 
+## Check snapshot compatibility
+
+`python3 tests/parity/roundtrip.py .cache/reference/target/release/red` creates a Rust owner in a temporary project, types a Unicode draft, then imports the dirty snapshot into K1. K1 undoes and redoes the draft, adds another edit and saves a new named workspace. The test copies the new file into the isolated Red home, runs the Rust terminal with `--resume`, traverses the history and checks the written file bytes.
+
 ## Compare plugin runs
 
 Use the same input file to check either executable. Each check runs the plugins' own Lua assertions and compares the scripted editor reports, including request IDs, revisions, open dialogs and screen text. The reports do not contain terminal colors. The seven generated packages add nine more tests.

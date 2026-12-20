@@ -7,11 +7,18 @@ fn bool-option(key: string, out: *bool): bool {
 }
 
 ns for app {
+  fn set-wrap(*self, enabled: bool) {
+    if self.windows().len == 1 {
+      self.options.wrap = enabled
+      self.view().wrap = :none
+    } else { self.view().wrap = :some enabled }
+  }
+
   fn set-option(*self, arg: string) {
     let s = self.options.&
     let indent = self.indent-options()
     if arg.is-empty() {
-      self.say("tabstop=${indent.tabstop}  shiftwidth=${indent.shiftwidth}  wrap=${s.wrap}  number=${s.number}")
+      self.say("tabstop=${indent.tabstop}  shiftwidth=${indent.shiftwidth}  wrap=${self.view().wrap ? s.wrap}  number=${s.number}")
       return
     }
     for text in arg.split-by-ascii-space() {
@@ -19,12 +26,16 @@ ns for app {
       let name = pair.before
       let key = if name.starts-with("no") name.drop(2) else if name.starts-with("inv") name.drop(3) else name
       if key.ends-with("!") or key.ends-with("?") { key = key.drop-right(1) }
+      if key == "wrap" {
+        let on = self.view().wrap ? s.wrap
+        if bool-option(name, on.&) self.set-wrap(on) else self.say("wrap=$on")
+        continue
+      }
       let option: ?*bool = if key is {
         "nu" or "number" -> :some s.number.&,
         "rnu" or "relativenumber" -> :some s.relative.&,
         "ic" or "ignorecase" -> :some s.ignorecase.&,
         "scs" or "smartcase" -> :some s.smartcase.&,
-        "wrap" -> :some s.wrap.&,
         "et" or "expandtab" -> :some indent.expandtab.&,
         "ai" or "autoindent" -> :some indent.autoindent.&,
         "ro" or "readonly" -> :some self.active().readonly.&,
