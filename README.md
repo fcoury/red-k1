@@ -4,6 +4,8 @@ A standalone rewrite of [Red](https://github.com/codersauce/red) in [K1](https:/
 
 **0.1 is a preview.** You can edit projects, use Vim or selection-first Helix controls, and try language servers and approved inline edits. Keep Rust Red available for workflows that need its full plugin host, agent pane, or desktop features. See the [compatibility guide](docs/compatibility.md) for tested behavior and limitations.
 
+The [port plan](docs/port-plan.md) starts with project-wide K1 style and comment review, then defines how to verify full parity with Rust Red and Revide.
+
 ## Open a project
 
 Run the binary from a project directory. A directory argument opens the project tree.
