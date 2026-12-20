@@ -1,0 +1,129 @@
+// The action names are wire data. Only variants that Rust accepts from
+// settings belong here. Internal events must never become user bindings.
+ns bindings
+use std/json/json
+
+let SCHEMA: json = std/json/parse[json](catalog/read("actions.json")).!
+let ACTIONS: json = value/field(SCHEMA, "actions")
+let ALIASES: json = value/field(SCHEMA, "aliases")
+let MODES: span[string] = ["Normal", "Insert", "Visual", "VisualLine", "VisualBlock", "Command", "Search"]
+
+fn canonical(name: string): string {
+  value/str(value/field(ALIASES, name), name)
+}
+
+fn accepts(text: json, choices: span[string]): bool {
+  require text is :str name else { return false }
+  choices.find-index(fn[name] s. s == name).is-some()
+}
+
+fn argument(kind: string, v: json): bool {
+  if kind.contains-string(", ") {
+    require v is :array args else { return false }
+    let types = kind.split(", ").to-list()
+    if args.len() != types.len return false
+    for ty in types {
+      if not argument(ty, args.[it-index]) return false
+    }
+    return true
+  }
+  if kind is {
+    "" or "unit" -> false,
+    "String" or "Option<String>" -> v is :str _,
+    "char" -> v is :str s and std/utf8/count-code-points(s) == 1,
+    "bool" -> v is :bool _,
+    "u16" -> { let n = value/number(v, -1); n >= 0 and n <= 65535 },
+    "u64" or "usize" -> value/number(v, -1) >= 0,
+    "i64" or "Option<i32>" -> v is :int _ or v is :uint _,
+    "Mode" -> accepts(v, MODES),
+    "SearchDirection" -> accepts(v, ["Forward", "Backward"]),
+    "CaseTransform" -> accepts(v, ["Lower", "Upper", "Toggle"]),
+    "SubstituteDecision" -> accepts(v, ["Yes", "No", "All", "Quit", "Last"]),
+    "TutorialTrack" -> accepts(v, ["guided", "quick"]),
+    "AgentUnsavedChoice" -> accepts(v, ["keep_unsaved", "save_all", "decline"]),
+    "crate::window_types::Direction" -> accepts(v, ["Left", "Right", "Up", "Down"]),
+    "Vec<String>" or "Vec<usize>" -> {
+      require v is :array items else { return false }
+      for item in items {
+        if not argument(kind.slice(4, kind.len() - 1), item) return false
+      }
+      true
+    },
+    "Box<KeyAction>" -> valid(v),
+    "Value" -> true,
+    "record" or "TextRange" or "StatuslineConfig" or "PluginLocation" or
+    "Box<LspCommand>" or "ProgressParams" or "SubstituteCommand" -> v is :object _,
+    _ -> v is :str _ or v is :object _
+  }
+}
+
+fn single(v: json): bool {
+  if v is :str name return value/prop(ACTIONS, canonical(name)) == "unit"
+  require v is :object fields and fields.len() == 1 else { return false }
+  let field = fields.[0]
+  argument(value/prop(ACTIONS, canonical(field.key)), field.value)
+}
+
+fn repeated(items: span[json]): bool {
+  items.len() == 2 and argument("u16", items.[0])
+}
+
+fn valid(v: json): bool {
+  if single(v) return true
+  if v is :array items {
+    if repeated(items) return valid(items.[1])
+    for item in items { if not single(item) return false }
+    return true
+  }
+  if v is :object entries {
+    for entry in entries { if not valid(entry.value) return false }
+    return true
+  }
+  false
+}
+
+fn normalized(v: json): json {
+  if v is :str name return :str canonical(name)
+  if single(v) return v
+  if v is :array items {
+    let out: list[json] = []
+    for item in items { out.append(normalized(item)) }
+    return :array out.as-span()
+  }
+  if v is :object entries {
+    let out: list[{ key: string, value: json }] = []
+    for field in entries { out.append(.{ key = field.key, value = normalized(field.value) }) }
+    return :object out.as-span()
+  }
+  v
+}
+
+// Two prefix tables extend one another. A tagged action replaces all the
+// previous fields even if the two actions happen to use the same payload.
+fn merge(previous: json, patch: json): json {
+  if single(previous) or single(patch) return patch
+  require previous is :object _ and patch is :object entries else { return patch }
+  let out = previous
+  for field in entries {
+    let child = merge(value/field(previous, field.key), field.value)
+    out = value/with-field(out, field.key, child)
+  }
+  out
+}
+
+fn(test-runtime) key-action-shapes() {
+  let cfg = value/field(config/BUILTIN, "keys")
+  assert(valid(cfg))
+  assert(valid(:str "YankCodeBlock"))
+  assert-equals(value/str(normalized(:str "YankCodeBlock"), ""), "yank-code-block")
+  assert(not valid(:str "Quit"))
+  assert(not valid(:str "VimletInput"))
+  assert(valid(:array [:int 12, :str "Save"]))
+  assert(not valid(:array [:int -1, :str "Save"]))
+  let old = config/parse("x = { Quit = false }\ng = { x = 'Save' }").!
+  let replacement = config/parse("x = { EnterMode = 'Normal' }\ng = { y = 'MoveDown' }").!
+  let result = merge(old, replacement)
+  assert(value/field(result, "x").get("Quit").is-none())
+  assert-equals(value/str(value/nested(result, "g", "x"), ""), "Save")
+  assert-equals(value/str(value/nested(result, "g", "y"), ""), "MoveDown")
+}
