@@ -78,6 +78,68 @@ class PluginCatalogTest(unittest.TestCase):
                 self.cli("plugin", "new", str(plugin), check=False).returncode, 0
             )
 
+    def test_check_every_bundled_plugin(self):
+        entries = sorted((ROOT / "runtime/plugins").glob("*.lua"))
+        self.assertEqual(len(entries), 13)
+        for entry in entries:
+            with self.subTest(name=entry.stem):
+                info = self.data("check", "@" + entry.stem)
+                self.assertEqual(info["id"], entry.stem)
+                self.assertEqual(info["entry"], "red-bundled:///plugins/" + entry.name)
+                self.assertTrue(info["test_files"])
+                for command in info["commands"]:
+                    self.assertGreater(command["line"], 0)
+                    self.assertIn("red-bundled:///plugins/", command["source"])
+
+    def test_check_static_calls_and_declaration_locations(self):
+        plugin = self.root / "sample"
+        self.data("new", plugin)
+        self.assertEqual(self.data("check", plugin)["commands"][0]["name"], "Sample")
+        source = plugin / "init.lua"
+        for call in (
+            "ctx.editor.ifno()",
+            "ctx.editor.info(1, 2)",
+            "ctx.ui.message(true)",
+        ):
+            with self.subTest(call=call):
+                source.write_text(
+                    'local red = require("red")\n'
+                    'red.command { name = "Broken", run = function(ctx)\n'
+                    f"  {call}\n"
+                    "end }\n"
+                )
+                result = self.cli("plugin", "check", source, "--json", check=False)
+                self.assertNotEqual(result.returncode, 0)
+                diagnostic = json.loads(result.stdout)["diagnostic"]
+                self.assertEqual(diagnostic["line"], 3)
+                self.assertEqual(diagnostic["column"], 3)
+                self.assertEqual(Path(diagnostic["path"]).resolve(), source.resolve())
+
+    def test_private_worker_limits_and_module_resolution(self):
+        script = self.root / "local.lua"
+        script.write_text(
+            'assert(not os and not io and not package and not debug)\nrequire("commands")'
+        )
+        modules = script.with_suffix("")
+        modules.mkdir()
+        module = modules / "commands.lua"
+        module.write_text('require("red").command {name = "Run", run = function() end}')
+        self.assertEqual(self.data("check", script)["commands"][0]["name"], "Run")
+        module.unlink()
+        module.symlink_to(script)
+        self.assertNotEqual(
+            self.cli("plugin", "check", script, check=False).returncode, 0
+        )
+        module.unlink()
+        for code in ('require("../secret")', "while true do end", "io.open('foo')"):
+            script.write_text(code)
+            self.assertNotEqual(
+                self.cli("plugin", "check", script, check=False).returncode, 0
+            )
+        self.assertNotEqual(
+            self.cli("--plugin-author", "check", script, check=False).returncode, 0
+        )
+
     def test_shell_completions(self):
         for shell in ("bash", "zsh", "fish", "powershell", "elvish"):
             script = self.cli("completions", shell).stdout

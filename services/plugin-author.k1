@@ -162,6 +162,10 @@ fn dispatch(args: span[string]): result[json, string] {
   let tail = args.drop(1)
   if args.[0] is {
     "api" -> catalog/api(tail),
+    "check" -> {
+      if tail.len() > 1 return :err "Expected one plugin path"
+      isolated(args.[0], if tail.is-empty() "." else tail.[0], "{}")
+    },
     "sdk" -> sdk(tail),
     "new" -> {
       if tail.len() == 1 return create(tail.[0], "command")
@@ -179,6 +183,25 @@ fn dispatch(args: span[string]): result[json, string] {
   }
 }
 
+fn diagnostic(reason: string): string {
+  let fields: list[{ key: string, value: json }] = [
+    .{ key = "code", value = :str "plugin_check_failed" },
+    .{ key = "message", value = :str reason }
+  ]
+  let re = pattern/compile("([^\\n]+?\\.lua):(\\d+):(?:(\\d+):)?", false).!
+  defer re.destroy()
+  if re.find(reason, 0).is-some() {
+    for key in ["path", "line", "column"]: span[string] {
+      if re.group(reason, it-index + 1) is :some hit {
+        let s = reason.slice(hit.from, hit.to)
+        let v: json = if it-index == 0 :str s else :int terminal/number(s, 0)
+        fields.append(.{ key, value = v })
+      }
+    }
+  }
+  std/json/to-string(json:object fields.as-span())
+}
+
 fn run(args: span[string]): i32 {
   let machine = false
   let tokens: list[string] = []
@@ -187,7 +210,7 @@ fn run(args: span[string]): i32 {
   if machine {
     let status = if result is {
       :ok data -> "\"data\":${std/json/to-string(data)},\"ok\":true",
-      :err reason -> "\"diagnostic\":{\"code\":\"plugin_check_failed\",\"message\":${value/quote(reason)}},\"ok\":false"
+      :err reason -> "\"diagnostic\":${diagnostic(reason)},\"ok\":false"
     }
     println("{$status,\"host_api\":\"0.23.0\",\"lua\":\"5.5\",\"red_version\":\"0.16.3\",\"schema_version\":1}")
   } else if result is :ok data println(message(data))

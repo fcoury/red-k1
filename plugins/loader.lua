@@ -1,0 +1,187 @@
+-- Trusted Lua bridge. The plugin receives only the bindings installed below.
+-- The host owns every file it can require and every operation it can request.
+local null, arrays = {}, setmetatable({}, { __mode = "k" })
+local function array(t)
+    t = t or {}
+    arrays[t] = true
+    return t
+end
+
+-- json.lua represents an empty table as []. Red distinguishes an empty
+-- object, an empty sequence and an explicit JSON null at the wire boundary.
+local function encode(v, seen, depth)
+    if v == null or v == nil then return "null" end
+    if type(v) ~= "table" then return json.encode(v) end
+    seen, depth = seen or {}, depth or 0
+    assert(not seen[v] and depth <= 64, "Cyclic or excessively nested value")
+    seen[v] = true
+    local out = {}
+    local seq = arrays[v] or rawget(v, 1) ~= nil
+    if seq then
+        for key in pairs(v) do
+            assert(math.type(key) == "integer" and key > 0 and key <= #v, "Invalid array index")
+        end
+        for i = 1, #v do out[i] = encode(v[i], seen, depth + 1) end
+    else
+        for key, value in pairs(v) do
+            assert(type(key) == "string", "Expected string object key")
+            out[#out + 1] = json.encode(key) .. ":" .. encode(value, seen, depth + 1)
+        end
+    end
+    seen[v] = nil
+    local body = table.concat(out, ",")
+    if seq then return "[" .. body .. "]" end
+    return "{" .. body .. "}"
+end
+
+local schema = json.decode(host_schema)
+local function bindings()
+    local red, decl, bind, finish, seal = assert(load(red_sdk, "@red/sdk.lua", "t"))()
+    for _, call in ipairs(schema.calls) do bind(call.lua, call.kind, call.name) end
+    for _, helper in ipairs(schema.lua_helpers) do
+        if helper.native then bind(helper.name, "helper", helper.native) end
+    end
+    red.state, red.array, red.host_version = {}, array, schema.version
+    red.json = { null = null, encode = encode, decode = json.decode }
+    red.util = assert(load(red_values, "@red/values.lua", "t"))(red)
+    finish()
+    return red, decl, seal
+end
+
+local sources = {}
+function loaded_sources()
+    return encode(sources)
+end
+
+local types = { integer=true, number=true, boolean=true, string=true, object=true, array=true }
+local function check_type(name)
+    assert(type(name) == "string" and types[name:gsub("%?$", "")], "Unknown argument type " .. tostring(name))
+end
+
+local function instance(package, entry)
+    local red, decl, seal = bindings()
+    local env = {
+        assert = assert, error = error, ipairs = ipairs, pairs = pairs, next = next,
+        select = select, tonumber = tonumber, tostring = tostring, type = type,
+        rawequal = rawequal, rawget = rawget, _VERSION = _VERSION,
+    }
+    for name, lib in pairs({ math = math, table = table, string = string, utf8 = utf8 }) do
+        env[name] = {}
+        for key, value in pairs(lib) do
+            if key ~= "dump" then env[name][key] = value end
+        end
+    end
+    local loaded, loading, sealed = { red = red }, {}, false
+    local function execute(src)
+        sources[src.path] = true
+        local chunk, err = load(src.source, "@" .. src.path, "t", env)
+        if not chunk then error(err, 0) end
+        return chunk()
+    end
+    function env.require(name)
+        assert(type(name) == "string" and #name > 0 and #name <= 128 and name:match("^[%w_.]+$")
+            and not (name:find("%.%.") or name:match("^%.") or name:match("%.$")), "Invalid module name")
+        if loaded[name] ~= nil then return loaded[name] end
+        assert(not sealed, "require modules while loading the plugin")
+        assert(not loading[name], "Circular module dependency: " .. name)
+        local src = assert(package.modules[name], "Unknown module: " .. name)
+        loading[name] = true
+        local value = execute(src)
+        loaded[name] = value == nil and true or value
+        loading[name] = nil
+        return loaded[name]
+    end
+    execute(entry)
+    sealed = true
+    seal()
+    local commands = {}
+    local info = { id = package.id, entry = entry.path, commands = array(), events = array(),
+                   hooks = array(), tests = array(), test_files = array() }
+    assert(#decl.commands <= 2048, "Too many commands")
+    for _, spec in ipairs(decl.commands) do
+        assert(type(spec.name) == "string" and spec.name ~= "" and #spec.name < 128
+            and not spec.name:find("%s"), "Invalid command name")
+        local count = 0
+        for key, ty in pairs(spec.args or {}) do
+            count = count + 1
+            assert(type(key) == "string" and key:match("^[%w_]+$"), "Invalid argument name " .. tostring(key))
+            check_type(ty)
+        end
+        assert(count <= 32, "Too many arguments")
+        if spec.result then check_type(spec.result) end
+        assert(not spec.agent or spec.result, "agent commands require a result type")
+        local function register(name)
+            assert(not commands[name], "Duplicate command " .. name)
+            commands[name] = spec
+        end
+        register(spec.name)
+        -- Aliases are search terms and can overlap between commands.
+        local path, line = source_location(spec.run)
+        info.commands[#info.commands + 1] = {
+            name = spec.name, title = spec.title or null, aliases = array(spec.aliases),
+            description = spec.description or null, category = spec.category or null,
+            arguments = spec.arguments or (spec.args ~= nil and next(spec.args) ~= nil),
+            args = spec.args or {}, result = spec.result or null, agent = spec.agent == true,
+            completions = array(spec.completions), source = path, line = line,
+            scope = spec.scope or "editor", visible = spec.visible ~= false,
+        }
+    end
+    for _, item in ipairs(decl.events) do info.events[#info.events + 1] = item.name end
+    for _, item in ipairs(decl.tests) do info.tests[#info.tests + 1] = item.name end
+    local hooks = {}
+    for _, item in ipairs(decl.lifecycle) do
+        local name = item.name
+        assert(name == "activate" or name == "deactivate" or name == "state_export"
+            or name == "state_import" or name == "before_exit", "Unknown lifecycle hook " .. name)
+        assert(not hooks[name], "Duplicate lifecycle hook " .. name)
+        hooks[name] = item.run
+        info.hooks[#info.hooks + 1] = name
+    end
+    table.sort(info.hooks)
+    return { red = red, decl = decl, commands = commands, info = info, hooks = hooks }
+end
+
+local package, active
+function prepare(input)
+    package = json.decode(input)
+    active = instance(package, package.entry)
+    local report = active.info
+    for _, file in ipairs(package.tests) do
+        local test = instance(package, file)
+        report.test_files[#report.test_files + 1] = { source = file.label, names = test.info.tests }
+    end
+    return encode(report)
+end
+
+-- A red.test function yields its fixture to K1. The editor returns an observed
+-- state before the Lua assertion resumes. Every t:run gets a fresh editor.
+local test_thread
+function start_tests()
+    test_thread = coroutine.create(function()
+        local driver = {}
+        function driver:run(fixture)
+            return coroutine.yield({ fixture = fixture })
+        end
+        local names = array()
+        local function run(tests)
+            for _, spec in ipairs(tests) do
+                spec.run(driver)
+                names[#names + 1] = spec.name
+            end
+        end
+        run(active.decl.tests)
+        for _, file in ipairs(package.tests) do run(instance(package, file).decl.tests) end
+        assert(#names > 0, "no red.test declarations found. Add a test under tests/ or next to the command")
+        return { result = { id = package.id, passed = #names, tests = names } }
+    end)
+    return next_test("")
+end
+
+function next_test(result)
+    local ok, value = coroutine.resume(test_thread, result ~= "" and json.decode(result) or nil)
+    if not ok then error(value, 0) end
+    return encode(value)
+end
+
+return { encode = encode, array = array, null = null, instance = instance, bindings = bindings,
+         active = function() return active end, package = function() return package end }

@@ -1,0 +1,75 @@
+// Run untrusted Lua in a disposable working directory. The parent only
+// accepts one bounded JSON response, even when the VM fails unexpectedly.
+ns author
+use std/json/json
+
+let LIMIT: size = 4 * 1024 * 1024
+fn(extern) mkdtemp(path: *u8): ptr
+
+fn isolated(op: string, input: string, job: string): result[json, string] {
+  if job.len() > LIMIT return :err "draft job exceeds 4 MiB"
+  let path = if input.starts-with("@") input else disk/canonical(input).try
+  let temp = std/sys/env("TMPDIR") ? "/tmp"
+  let template = "$temp/red-plugin-XXXXXX".to-c()
+  if mkdtemp(template) == ptr/null return :err "Cannot create a temporary workspace"
+  let dir = string/from-c(template)
+  defer { let _ = std/files/remove-dir(dir) }
+  let env: span[string] = [
+    "HOME=$dir", "XDG_CONFIG_HOME=$dir", "XDG_STATE_HOME=$dir", "XDG_CACHE_HOME=$dir",
+    "XDG_DATA_HOME=$dir", "TMPDIR=$dir", "RED_PLUGIN_WORKER=1"
+  ]
+  let worker = child/spawn([std/sys/exe-path(), "--plugin-author", op, path], dir, :some env).try
+  defer worker.destroy()
+  worker.close-after-write = true
+  if not worker.send(job) return :err "Cannot write plugin job"
+  let start = std/time/read-cpu-counter()
+  while not worker.done() {
+    worker.pump()
+    if worker.failed or worker.incoming.view().len() > LIMIT return :err "Invalid or oversized worker response"
+    if std/time/elapsed-ms(start) > 15000 return :err "plugin fixture exceeded its 15 second deadline"
+    if not worker.done() std/thread/sleep-ms(2)
+  }
+  let response = worker.incoming.view().copied()
+  if worker.status != 0 return :err "fixture worker exited unexpectedly"
+  require std/json/parse[json](response) is :ok report else { return :err "Malformed worker response" }
+  if report.get("error") is :some error return :err value/str(error, "Plugin failed")
+  :ok report
+}
+
+fn read-job(): result[json, string] {
+  let buf: array[u8, 8192] = .0
+  let input: list[u8] = []
+  loop {
+    let n = std/fd/read(.{ raw = 0 }, buf.data-ptr(), 8192).raw
+    if n == 0 break
+    if n < 0 or input.len + n > LIMIT return :err "Invalid worker input"
+    input.append-span(string/wrap-raw(buf.data-ptr(), n).span-bytes())
+  }
+  require std/json/parse[json](string/wrap-bytes(input.as-span())) is :ok data else {
+    return :err "Invalid worker job"
+  }
+  :ok data
+}
+
+fn execute(op: string, path: string): result[json, string] {
+  let _ = read-job().try
+  let pkg = lua/package-at(path).try
+  let p = lua/vm/create()
+  if p == ptr/null return :err "Cannot create Lua VM"
+  defer lua/vm/close(p)
+  let report = lua/prepare(p, pkg.encode()).try
+  let _ = pkg.validate(p, report).try
+  if op == "check" return :ok report
+  :err "Unsupported worker job"
+}
+
+fn worker(op: string, path: string): i32 {
+  if (std/sys/env("RED_PLUGIN_WORKER") ? "") != "1" return 2
+  let payload = if execute(op, path) is {
+    :ok data -> std/json/to-string(data),
+    :err reason -> std/json/to-string(.{ error = reason })
+  }
+  if payload.len() > LIMIT println("{\"error\":\"worker result exceeds 4 MiB\"}")
+  else println(payload)
+  0
+}

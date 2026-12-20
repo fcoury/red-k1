@@ -1,0 +1,107 @@
+// Only inspect direct SDK calls. A dynamic expression or the last call in a
+// Lua argument list can produce multiple results at runtime.
+ns lua
+use std/json/json
+
+fn validate-call(node: syntax/node, source: string): result[empty, string] {
+  let name = syntax/field(node, "name")
+  if name.id == ptr/null return :ok
+  let text = source.slice(syntax/ts/start(name).as-size(), syntax/ts/end(name).as-size())
+  if not (text.starts-with("ctx.") or text.starts-with("red.")) return :ok
+  let symbol = text.drop(4)
+  for c in symbol {
+    if not (c.is-ascii-letter() or (c >= '0' and c <= '9') or c == '.' or c == '_') return :ok
+  }
+  for prefix in ["state.", "util.", "tree.", "diff."]: span[string] {
+    if symbol.starts-with(prefix) return :ok
+  }
+  require catalog/find(symbol) is :some spec else { return :err catalog/suggestion(symbol) }
+  let args = syntax/field(node, "arguments")
+  if args.id == ptr/null or symbol == "configure" or symbol == "log" return :ok
+  let kinds: list[string] = []
+  for i in 0.until(syntax/ts/count(args).as-size()) {
+    let kind = syntax/kind(syntax/ts/child(args, i.low[u32]))
+    if kind != "comment" kinds.append(kind)
+  }
+  if kinds.len > 0 {
+    let last = kinds.[kinds.len - 1]
+    if last == "vararg_expression" or last == "function_call" return :ok
+  }
+  let params = value/elements(value/field(spec, "params"))
+  let required: size = 0
+  for param in params {
+    if not value/yes(value/field(param, "optional"), false) { required = required + 1 }
+  }
+  let max = params.len() + if value/yes(value/field(spec, "callback"), false) 1 else 0
+  if kinds.len < required or kinds.len > max {
+    return :err "expected ${catalog/signature(spec)}, found ${kinds.len} arguments"
+  }
+  for param in params.take(kinds.len) {
+    let actual = if kinds.[it-index] is {
+      "true" or "false" -> "boolean", "number" -> "number", "string" -> "string",
+      "table_constructor" -> "table", _ -> continue
+    }
+    let ty = value/prop(param, "ty")
+    let expected = if ty is {
+      "integer" -> "number", "string" or "number" or "boolean" -> ty,
+      "any" or "T" -> continue, _ -> "table"
+    }
+    if expected != actual return :err "$symbol expects $ty for ${value/prop(param, "name")}, got $actual"
+  }
+  :ok
+}
+
+fn validate-file(path: string, source: string): result[empty, string] {
+  let state = syntax/state/create("lua")
+  defer state.destroy()
+  if state.parser == ptr/null return :err "Cannot start Lua parser"
+  syntax/ts/timeout(state.parser, 1000000)
+  state.tree = syntax/ts/parse(state.parser, ptr/null, source.data-ptr(), source.len().low[u32])
+  if state.tree == ptr/null return :err "Cannot parse Lua source"
+  let stack: list[syntax/node] = [syntax/ts/root(state.tree)]
+  while stack.len > 0 {
+    let node = stack.[stack.len - 1]
+    stack.len = stack.len - 1
+    if syntax/kind(node) == "function_call" {
+      if validate-call(node, source) is :err reason {
+        let line: size = 1
+        let column: size = 1
+        for byte in source.take(syntax/ts/start(node).as-size()) {
+          if byte == '\n' { line = line + 1; column = 1 }
+          else { column = column + 1 }
+        }
+        return :err "$path:$line:$column: $reason"
+      }
+    }
+    let count = syntax/ts/count(node)
+    while count > 0 {
+      count = count - 1
+      stack.append(syntax/ts/child(node, count))
+    }
+  }
+  :ok
+}
+
+ns for package {
+  fn validate(*self, p: ptr, report: json): result[empty, string] {
+    for declared in self.declared {
+      let command = value/str(declared, "")
+      let found = false
+      for spec in value/elements(value/field(report, "commands")) {
+        if value/prop(spec, "name") == command { found = true; break }
+      }
+      if not found return :err "manifest lists unavailable command $command"
+    }
+    let raw = call(p, "loaded_sources", "").try
+    require std/json/parse[json](raw) is :ok sources else { return :err "Invalid source list" }
+    let _ = validate-file(self.entry.path, self.entry.source).try
+    for module in self.modules {
+      let path = value/prop(module.value, "path")
+      if sources.get(path).is-some() {
+        let _ = validate-file(path, value/prop(module.value, "source")).try
+      }
+    }
+    for test in self.tests { let _ = validate-file(test.path, test.source).try }
+    :ok
+  }
+}

@@ -26,17 +26,37 @@ static void stop_loop(lua_State *s, lua_Debug *ar) {
     (void)ar;
     luaL_error(s, "plugin instruction limit exceeded");
 }
+/* Only the trusted loader needs source locations. Expose neither the debug
+ * library nor access to a function's environment to the plugin. */
+static int source_location(lua_State *s) {
+    luaL_checktype(s, 1, LUA_TFUNCTION);
+    lua_Debug info;
+    lua_pushvalue(s, 1);
+    if (!lua_getinfo(s, ">S", &info)) return 0;
+    lua_pushstring(s, info.source[0] == '@' ? info.source + 1 : info.source);
+    lua_pushinteger(s, info.linedefined);
+    return 2;
+}
+
 lua_State *rk_lua_worker(void) {
     lua_State *s = lua_newstate(bounded_alloc, NULL, luaL_makeseed(NULL));
     if (!s) return NULL;
     luaL_requiref(s, "_G", luaopen_base, 1);
+    luaL_requiref(s, LUA_COLIBNAME, luaopen_coroutine, 1);
     luaL_requiref(s, LUA_TABLIBNAME, luaopen_table, 1);
     luaL_requiref(s, LUA_MATHLIBNAME, luaopen_math, 1);
     luaL_requiref(s, LUA_STRLIBNAME, luaopen_string, 1);
     luaL_requiref(s, LUA_UTF8LIBNAME, luaopen_utf8, 1);
     lua_settop(s, 0);
+    lua_pushcfunction(s, source_location);
+    lua_setglobal(s, "source_location");
     return s;
 }
+void rk_lua_source(lua_State *s, const char *src, size_t n, const char *name) {
+    lua_pushlstring(s, src, n);
+    lua_setglobal(s, name);
+}
+
 int rk_lua_load(lua_State *s, const char *src, size_t n, const char *name) {
     if (luaL_loadbufferx(s, src, n, name, "t") || lua_pcall(s, 0, 1, 0)) return 0;
     lua_setglobal(s, name);

@@ -1,0 +1,197 @@
+// Resolve a plugin's source graph before loading any Lua. The VM sees an
+// immutable table of module sources and never receives a filesystem handle.
+ns lua
+use std/json/json
+
+type file = { path: string, label: string, source: string }
+type package = {
+  id: string,
+  entry: file,
+  modules: list[{ key: string, value: json }],
+  tests: list[file],
+  declared: span[json],
+  bytes: size
+}
+
+fn source-file(path: string, label: string, data: string): result[file, string] {
+  if data.len() > 4194304 or not std/utf8/is-valid(data.span-bytes()) {
+    return :err "Expected a UTF-8 Lua file up to 4 MiB: $path"
+  }
+  :ok .{ path, label, source = data }
+}
+
+ns for package {
+  fn add(*self, relative: string, entry: file): result[empty, string] {
+    self.bytes = self.bytes + entry.source.len()
+    if self.bytes > 8388608 or self.modules.len + self.tests.len >= 255 {
+      return :err "Plugin source graph exceeds limit"
+    }
+    if relative.starts-with("tests/") {
+      if relative.drop(6).contains('/') return :ok
+      if self.tests.len >= 128 return :err "Too many plugin test files"
+      self.tests.append(entry)
+    } else {
+      let name = relative.drop-right(4).map(fn c. if (c == '/') '.' else c)
+      let value: json = :object [
+        .{ key = "source", value = :str entry.source },
+        .{ key = "path", value = :str entry.path }
+      ]
+      self.modules.append(.{ key = name, value })
+    }
+    :ok
+  }
+
+  fn scan(*self, root: string, rel: string, depth: size): result[empty, string] {
+    if depth > 24 return :err "Too many nested module directories"
+    let dir = if rel.is-empty() root else "$root/$rel"
+    require std/files/list-dir(dir) is :ok entries else { return :err "Cannot list $dir" }
+    let names = list/from-span(entries.as-span())
+    names.sort()
+    for name in names {
+      if name.starts-with(".") or name == "node_modules" continue
+      let part = if rel.is-empty() name else "$rel/$name"
+      let path = "$root/$part"
+      if path == self.entry.path continue
+      let kind = disk/os/kind(path.to-c())
+      if kind == 1 {
+        let _ = self.scan(root, part, depth + 1).try
+      } else if name.ends-with(".lua") {
+        if kind != 0 return :err "Expected a regular Lua source file: $path"
+        let src = disk/read(path, 4194304).try
+        let _ = self.add(part, source-file(path, path, src.content).try).try
+      } else if kind == 2 and name == "tests" return :err "Invalid test directory"
+    }
+    :ok
+  }
+
+  fn encode(*self): string {
+    let modules: json = :object self.modules.as-span()
+    std/json/to-string(.{
+      id      = self.id,
+      entry   = self.entry,
+      modules,
+      tests   = self.tests.as-span()
+    })
+  }
+}
+
+fn bundled(name: string): result[package, string] {
+  if not plugins/permitted(name) return :err "Expected a bundled plugin name"
+  let root = "plugins/$name"
+  require assets/bundled("$root.lua") is :some data else { return :err "Unknown bundled plugin: $name" }
+  let path = "red-bundled:///$root.lua"
+  let pkg = package.0 | .{ id = name, entry = source-file(path, path, data).try, bytes = data.len() }
+  for item in assets/BUNDLE {
+    if not item.path.starts-with("$root/") continue
+    let file = source-file("red-bundled:///${item.path}", item.path.drop(8), item.contents).try
+    let _ = pkg.add(item.path.drop(root.len() + 1), file).try
+  }
+  :ok pkg
+}
+
+// The published APIs are all 0.N.0. A conjunction of semver comparators
+// selects a contiguous range, so checking the previous release rules out
+// manifests that also claim support for a pre-Lua host.
+fn accepts-api(requirement: string, minor: size): bool {
+  if requirement.is-empty() return false
+  for clause in requirement.split(",") {
+    let text = clause.trim-ascii-space()
+    let op = text.take-while(fn c. c == '<' or c == '>' or c == '=' or c == '^' or c == '~')
+    let rest = text.drop(op.len()).trim-ascii-space()
+    if rest == "*" or rest == "x" or rest == "X" continue
+    let parts = rest.split(".").to-list()
+    if parts.len == 0 or parts.len > 3 return false
+    let target: span[size] = [0, minor, 0]
+    let relation: size = 0
+    for part in parts {
+      if part == "x" or part == "X" or part == "*" break
+      let number = terminal/number(part, -1)
+      if number < 0 or (part.len() > 1 and part.starts-with("0")) return false
+      if relation == 0 { relation = target.[it-index] - number }
+    }
+    let matches = if op is {
+      ">" -> relation > 0, "<" -> relation < 0, ">=" -> relation >= 0, "<=" -> relation <= 0,
+      "=" or "^" or "~" or "" -> relation == 0, _ -> false
+    }
+    if not matches return false
+  }
+  true
+}
+
+fn package-at(input: string): result[package, string] {
+  if input.starts-with("@") return bundled(input.drop(1))
+  let path = disk/canonical(input).try
+  let dir = if disk/os/kind(path.to-c()) == 1 path else std/files/dir-of(path)
+  let root = dir
+  while disk/os/kind("$root/red-plugin.toml".to-c()) != 0 {
+    let parent = std/files/dir-of(root)
+    if root == parent or parent.is-empty() break
+    root = parent
+  }
+  let manifest = "$root/red-plugin.toml"
+  let declared: span[json] = []
+  let id = ""
+  if disk/os/kind(manifest.to-c()) == 0 {
+    dir = root
+    let data = config/parse(disk/read(manifest, 1048576).try.content).try
+    let info = value/field(data, "plugin")
+    id = value/prop(info, "id")
+    if value/number(value/field(data, "schema_version"), 1) != 1 return :err "Unsupported plugin manifest schema"
+    if value/prop(info, "name").trim-ascii-space().is-empty() return :err "Plugin name is empty"
+    if value/prop(info, "version").is-empty() return :err "Expected a plugin version"
+    let api = value/prop(info, "red_api").trim-ascii-space()
+    if (not accepts-api(api, 23)) or accepts-api(api, 22) {
+      return :err "Lua packages require red_api = \"^0.23.0\" or later"
+    }
+    if info.get("husk_manifest").is-some() return :err "Choose one script entrypoint"
+    declared = value/elements(value/nested(data, "activation", "commands"))
+    let entry = value/prop(info, "entry")
+    if not entry.ends-with(".lua") return :err "Expected a local Lua entry"
+    let parent = dir
+    for part in entry.split("/") {
+      if not assets/valid(part) return :err "Expected a local Lua entry"
+      parent = "$parent/$part"
+      if disk/os/kind(parent.to-c()) == 2 return :err "Invalid Lua source path"
+    }
+    let file = "$dir/$entry"
+    if path != file and path != manifest and path != dir return :err "Expected the declared plugin entry"
+    path = file
+  } else {
+    if path == dir {
+      path = if disk/os/kind("$dir.lua".to-c()) == 0 "$dir.lua" else "$dir/init.lua"
+    }
+    if not path.ends-with(".lua") return :err "Expected a Lua entry or package directory"
+    if disk/basename(path) != "init.lua" { dir = path.drop-right(4) }
+    id = disk/basename(dir)
+  }
+  if not plugins/permitted(id) return :err "Invalid plugin name"
+  let data = disk/read(path, 4194304).try.content
+  let result = package.0 | .{ id, declared, entry = source-file(path, path, data).try, bytes = data.len() }
+  if disk/os/kind(dir.to-c()) == 1 {
+    let _ = result.scan(dir, "", 0).try
+  } else if disk/os/kind(dir.to-c()) == 2 return :err "Invalid module directory"
+  :ok result
+}
+
+let LOADER: string = std/files/read-to-string("${k1/module-dir()}/plugins/loader.lua").!
+let PUBLIC_SDK: string = catalog/read("lua/sdk.lua")
+let UTIL: string = catalog/read("lua/values.lua")
+let HOST_SCHEMA: string = catalog/read("host_api.json")
+
+fn call(p: ptr, name: string, data: string): result[string, string] {
+  if vm/call(p, name.to-c(), data.data-ptr(), data.len()) == 0 return :err result-text(p).copied()
+  :ok result-text(p).copied()
+}
+
+fn prepare(p: ptr, data: string): result[json, string] {
+  vm/source(p, PUBLIC_SDK.data-ptr(), PUBLIC_SDK.len(), "red_sdk".to-c())
+  vm/source(p, UTIL.data-ptr(), UTIL.len(), "red_values".to-c())
+  vm/source(p, HOST_SCHEMA.data-ptr(), HOST_SCHEMA.len(), "host_schema".to-c())
+  if vm/load(p, JSON_SOURCE.data-ptr(), JSON_SOURCE.len(), "json".to-c()) == 0 or
+     vm/load(p, LOADER.data-ptr(), LOADER.len(), "loader".to-c()) == 0 {
+    return :err result-text(p).copied()
+  }
+  let encoded = call(p, "prepare", data).try
+  require std/json/parse[json](encoded) is :ok report else { return :err "Invalid plugin declarations" }
+  :ok report
+}
