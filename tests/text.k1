@@ -30,7 +30,9 @@
     let initial = "é\r\nline\n"
     let d = doc/document/new(9, initial)
     defer d.destroy()
-    let flat = owned/copy(initial)
+    let retained = lifetime/bytes.0
+    defer retained.release()
+    let flat = initial
     let examples: span[string] = #static ["", "x", "💡", "a\nb\n", "\r", "\n", "\r\n", "é", "🧑🏽‍💻"]
     for 0.until(4000) {
       let mark = mem/current-arena().mark()
@@ -39,8 +41,8 @@
       let stop = from + random(state.&, flat.len() - from + 1)
       while not d.text.is-boundary(stop) { stop = stop - 1 }
       let add = examples.[random(state.&, examples.len())]
-      let old = flat
-      flat = owned/copy("${old.take(from)}$add${old.drop(stop)}")
+      let old = flat.copied()
+      flat = retained.store("${old.take(from)}$add${old.drop(stop)}")
       d.begin(from, :user)
       let _ = d.replace(d.revision, from, stop, add)
       if d.commit(from + add.len()) {
@@ -50,10 +52,8 @@
         let _ = d.replay(true).!
       }
       verify(d.text.&, flat)
-      owned/free(old)
       mem/current-arena().pop-to-mark(mark)
     }
-    owned/free(flat)
     while d.current > 0 { let _ = d.replay(false).! }
     assert(d.text.matches(initial))
   }
