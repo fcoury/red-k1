@@ -59,6 +59,7 @@ fn location(t: *doc/text, byte: size): point {
 // Indexed by buffer identity via its owner. An untracked change (undo or
 // reload) invalidates the tree. Reuse requires a complete revision chain.
 type state = {
+  memory: lifetime/region,
   lang: string,
   parser: ptr,
   language: ptr,
@@ -77,7 +78,8 @@ ns for state {
 
   fn create-for(lang: string, language: ptr): state {
     // A modeline or user rule can supply a name borrowed from the input.
-    let s = state.0 | .{ lang = owned/copy(lang), revision = -1, tracked = -1 }
+    let s = state.0 | .{ revision = -1, tracked = -1 }
+    if lang.non-empty() { s.lang = lang.copied-in(s.memory.space()) }
     s.language = language
     if language != ptr/null {
       let parser = ts/parser()
@@ -106,7 +108,7 @@ ns for state {
     // The language tables are static storage inside the shared library.
     // They must outlive the last parser, tree and compiled query.
     if self.library != ptr/null grammar/os/close(self.library)
-    owned/free(self.lang)
+    self.memory.release()
     self.* = .0
   }
 

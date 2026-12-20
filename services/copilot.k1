@@ -5,6 +5,7 @@ use std/json/json
 fn(extern("fnmatch")) glob(pattern: *u8, path: *u8, options: i32): i32
 
 type copilot = {
+  completion: lifetime/region,
   enabled: bool,
   server: ?*lsp/server,
   document: lsp/attachment,
@@ -21,7 +22,8 @@ type copilot = {
 
 ns for copilot {
   fn clear(*self) {
-    owned/set(self.suggestion.&, "")
+    self.completion.release()
+    self.suggestion = ""
     self.preview = false
     self.wanted = false
     self.message-id = 0
@@ -30,8 +32,7 @@ ns for copilot {
   fn close(*self) {
     self.document.close()
     if self.server is :some s { s.shutdown() }
-    owned/free(self.suggestion)
-    owned/free(self.path)
+    self.completion.release()
     self.* = .0
   }
 }
@@ -91,9 +92,8 @@ ns for app {
     c.clear()
     if c.path != path or c.id != b.data.id {
       c.document.close()
-      c.document.server = c.server
-      owned/set(c.server.!.language-id.&, b.syntax.lang)
-      owned/set(c.path.&, path)
+      c.document.attach(c.server.!, b.syntax.lang)
+      c.path = path.copied-in(c.document.identity.space())
     }
     c.id = b.data.id
     c.revision = b.data.revision
@@ -124,7 +124,8 @@ ns for app {
         text = text.drop(prefix.len())
       }
       if text.is-empty() continue
-      owned/set(c.suggestion.&, text)
+      c.completion.reset()
+      c.suggestion = text.copied-in(c.completion.space())
       let preview = text.split-once("\n")
       let more = if preview.after.is-some() " …" else ""
       self.say("Ctrl-L accept · F4 inspect · ${preview.before}$more")

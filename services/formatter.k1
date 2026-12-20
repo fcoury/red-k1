@@ -5,6 +5,7 @@ use std/json/json
 
 let MAX_OUTPUT: size = 16 * 1024 * 1024
 type job = {
+  memory: lifetime/region,
   child: child/process,
   name: string,
   path: string,
@@ -20,8 +21,7 @@ type job = {
 ns for job {
   fn destroy(*self) {
     self.child.destroy()
-    owned/free(self.name)
-    owned/free(self.path)
+    self.memory.release()
     self.* = .0
   }
 }
@@ -107,10 +107,13 @@ fn launch(a: *editor/app, path: string, saving: bool, close: bool): result[?job,
     child.destroy()
     return :err "Formatter input too large"
   }
+  let memory = lifetime/region.0
+  let storage = memory.space()
   :ok :some .{
+    memory,
     child,
-    name       = owned/copy(name),
-    path       = owned/copy(path),
+    name       = name.copied-in(storage),
+    path       = path.copied-in(storage),
     buffer-id  = b.data.id,
     revision   = b.data.revision,
     generation = b.generation,

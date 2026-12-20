@@ -1,6 +1,7 @@
 ns editor
 
 type git-job = {
+  memory: lifetime/region,
   proc: child/process,
   root: string,
   action: string,
@@ -11,8 +12,7 @@ type git-job = {
 
 fn stop-git(job: *git-job) {
   job.proc.destroy()
-  owned/free(job.root)
-  owned/free(job.path)
+  job.memory.release()
   job.* = .0
 }
 
@@ -68,11 +68,14 @@ ns for app {
     if job.proc.pid > 0 { self.warn("Git request in progress"); return }
     if child/start(args.as-span()) is {
       :ok proc -> {
+        let memory = lifetime/region.0
+        let a = memory.space()
         job.* = .{
+          memory,
           proc,
           action,
-          path    = owned/copy(target),
-          root    = owned/copy(root),
+          path    = target.copied-in(a),
+          root    = root.copied-in(a),
           from    = b.data.id,
           started = std/time/read-cpu-counter()
         }

@@ -18,9 +18,7 @@ ns for app {
     }
     for s in self.servers {
       if s.lang == lang and s.root == route.root and not s.failed {
-        if b.language.server is :some old and old.as[ptr] != s.as[ptr] b.language.close()
-        b.language.server = :some s
-        owned/set(b.language.language-id.&, route.language)
+        b.language.attach(s, route.language)
         if explicit self.say("${s.command} already running")
         return
       }
@@ -41,8 +39,7 @@ ns for app {
           let other = lsp/resolve(self, open)
           if other.server == lang and other.root == route.root {
             open.language.close()
-            open.language.server = :some server
-            owned/set(open.language.language-id.&, other.language)
+            open.language.attach(server, other.language)
           }
         }
         self.say("Starting ${server.command}")
@@ -81,11 +78,12 @@ ns for app {
         let row = b.data.text.row(byte)
         let detail = value/prop(d, "message")
         let size = unicode/floor(detail, 8192.min(detail.len()))
-        att.diagnostics.append-in(heap, .{
+        let memory = att.messages.space()
+        att.diagnostics.append-in(memory, .{
           line     = row,
           column   = byte - b.data.text.start(row),
           severity = value/number(value/field(d, "severity"), 3),
-          message  = owned/copy(detail.take(size))
+          message  = detail.take(size).copied-in(memory)
         })
         if att.diagnostics.len == 4096 break
       }
@@ -272,7 +270,7 @@ ns for app {
       for open in self.buffers {
         if open.language.server is :some attached and attached.as[ptr] == s.as[ptr] {
           open.language.publish(open.data.&, open.file.path)
-          s.versions.append-in(heap, .{
+          s.versions.append-in(s.memory.space(), .{
             id         = open.data.id,
             generation = open.generation,
             revision   = open.data.revision

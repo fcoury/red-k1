@@ -24,6 +24,8 @@ type request = {
 }
 type version = { id: size, generation: size, revision: size }
 type server = {
+  owner: lifetime/region,
+  memory: lifetime/region,
   versions: list[version],
   lang: string,
   root: string,
@@ -45,6 +47,9 @@ type server = {
 }
 type diagnostic = { line: size, column: size, severity: size, message: string }
 type attachment = {
+  identity: lifetime/region,
+  messages: lifetime/region,
+  shadow: lifetime/bytes,
   server: ?*server,
   language-id: string,
   uri: string,
@@ -82,15 +87,17 @@ fn spawn(lang: string, config: json, root: string): result[*server, string] {
   let env = formatter/environment(value/field(config, "env"), "", root).try
   let process = child/spawn(args.as-span(), root, env).try
   let language = value/str(value/field(config, "language_id"), lang)
-  let srv: *server = heap.new(server.0 | .{
-    lang        = owned/copy(lang),
-    root        = owned/copy(root),
-    settings    = owned/copy(std/json/to-string(value/field(config, "settings"))),
-    command     = owned/copy(args.[0]),
-    language-id = owned/copy(language),
-    child       = process,
-    started     = std/time/read-cpu-counter()
-  })
+  let owner = lifetime/region.0
+  let srv = owner.pin(server.0)
+  let a = srv.memory.space()
+  srv.owner = owner
+  srv.lang = lang.copied-in(a)
+  srv.root = root.copied-in(a)
+  srv.settings = std/json/to-string(value/field(config, "settings")).copied-in(a)
+  srv.command = args.[0].copied-in(a)
+  srv.language-id = language.copied-in(a)
+  srv.child = process
+  srv.started = std/time/read-cpu-counter()
   let project = uri(root)
   let params = .{
     processId             = disk/os/pid(),
@@ -178,20 +185,27 @@ ns for server {
       }
     }
     self.child.destroy()
-    self.versions.inner-buffer().free-in(heap)
-    owned/free(self.lang)
-    owned/free(self.root)
-    owned/free(self.settings)
-    owned/free(self.language-id)
-    owned/free(self.command)
-    heap.free-t(self)
+    self.memory.release()
+    self.owner.release()
   }
 }
 
 ns for attachment {
+  fn attach(*self, server: *server, language: string) {
+    if self.server is :some previous and previous.as[ptr] != server.as[ptr] self.close()
+    self.server = :some server
+    if self.language-id == language return
+    let next = lifetime/region.0
+    let a = next.space()
+    self.language-id = language.copied-in(a)
+    self.uri = self.uri.copied-in(a)
+    self.identity.release()
+    self.identity = next
+  }
+
   fn clear-diagnostics(*self) {
-    for d in self.diagnostics { owned/free(d.message) }
-    self.diagnostics.clear()
+    self.diagnostics = .0
+    self.messages.reset()
   }
 
   fn close(*self) {
@@ -201,11 +215,9 @@ ns for attachment {
         std/json/to-string(.{ textDocument = .{ uri = self.uri } })
       )
     }
-    self.clear-diagnostics()
-    self.diagnostics.inner-buffer().free-in(heap)
-    owned/free(self.mirror)
-    owned/free(self.language-id)
-    owned/free(self.uri)
+    self.messages.release()
+    self.shadow.release()
+    self.identity.release()
     self.* = .0
   }
 
@@ -216,7 +228,7 @@ ns for attachment {
     let text = d.text.contents()
     let version = d.revision + 1
     if self.uri.is-empty() {
-      self.uri = owned/copy(uri(path))
+      self.uri = uri(path).copied-in(self.identity.space())
       let id = if self.language-id.is-empty() srv.language-id else self.language-id
       let doc = .{ uri = self.uri, languageId = id, version, text }
       srv.notify("textDocument/didOpen", std/json/to-string(.{ textDocument = doc }))
@@ -230,7 +242,7 @@ ns for attachment {
       )
     }
     self.revision = d.revision
-    if srv.sync == 2 owned/set(self.mirror.&, text)
+    if srv.sync == 2 { self.mirror = self.shadow.store(text) }
     if self.save-pending {
       let doc = .{ uri = self.uri }
       let args = if srv.save-text std/json/to-string(.{ textDocument = doc, text = d.saved })

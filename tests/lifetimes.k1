@@ -257,3 +257,39 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) server-restart-detaches-mirrors-and-diagnostics() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("example.txt", "λ\n", :none)
+    let spec = std/json/to-value(.{ command = "cat" })
+    let baseline = lifetime/census/live
+    for i in 0.until(12) {
+      let mark = mem/current-arena().mark()
+      let server = lsp/spawn("test", spec, ".").!
+      a.servers.append-in(a.registry.space(), server)
+      let att = b.language.&
+      att.attach(server, "text")
+      server.ready = true
+      server.sync = 2
+      att.publish(b.data.&, b.file.path)
+      let diagnostic = std/json/to-value(.{
+        range = .{ start = lsp/position.0 }, severity = 2, message = "note $i"
+      })
+      let params = std/json/to-value(.{ uri = att.uri, diagnostics = std/json/json:array [diagnostic] })
+      for 0.until(32) { a.diagnostics(server, params) }
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(att.mirror, "λ\n")
+      assert-equals(att.diagnostics.len, 1)
+      assert-equals(att.diagnostics.[0].message, "note $i")
+      assert(att.messages.memory.!.extra-chunks.is-null())
+      server.failed = true
+      a.stop-languages()
+      assert(att.server.is-none())
+      assert-equals(lifetime/census/live, baseline)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}
