@@ -3,7 +3,11 @@ ns agent
 use std/json/json
 
 type stage = either(u8) { idle, compose, waiting, answer, proposal, failed }
+// The target, prompt and provider identifiers live through review. Only the
+// current answer can be replaced many times while the same turn is active.
 type request = {
+  memory: lifetime/region,
+  answer: lifetime/bytes,
   stage,
   inline: bool,
   provider: string,
@@ -69,21 +73,14 @@ fn compatible(msg: json): bool {
 ns for request {
   fn destroy(*self) {
     self.child.destroy()
-    owned/free(self.path)
-    owned/free(self.original)
-    owned/free(self.prompt)
-    owned/free(self.response)
-    owned/free(self.replacement)
-    owned/free(self.config)
-    owned/free(self.root)
-    owned/free(self.thread)
-    owned/free(self.turn)
+    self.answer.release()
+    self.memory.release()
     self.* = .0
   }
 
   fn fail(*self, reason: string) {
     self.stage = :failed
-    owned/set(self.response.&, reason)
+    self.response = self.answer.store(reason)
   }
 
   fn send(*self, method: string, params: string) {
@@ -99,8 +96,8 @@ ns for request {
       source        = self.original,
       edits_allowed = self.inline
     })
-    owned/set(self.prompt.&, input)
-    owned/set(self.root.&, root)
+    self.prompt = input.copied-in(self.memory.space())
+    self.root = root.copied-in(self.memory.space())
     let args: list[string] = []
     if self.provider == "claude" {
       args.append(value/str(value/field(cfg, "claude_command"), "claude"))
@@ -156,10 +153,10 @@ ns for request {
         self.fail("Invalid or oversized replacement")
         return
       }
-      owned/set(self.replacement.&, text)
+      self.replacement = text.copied-in(self.memory.space())
       self.stage = :proposal
     } else { self.stage = :answer }
-    owned/set(self.response.&, message)
+    self.response = self.answer.store(message)
   }
 
   fn response-json(*self, raw: string) {
@@ -181,7 +178,7 @@ ns for request {
         if value/prop(item, "type") == "agentMessage" {
           let answer = value/prop(item, "text")
           if answer.len() > 1048576 self.fail("Answer too large")
-          else owned/set(self.response.&, answer)
+          else { self.response = self.answer.store(answer) }
         }
       } else if method == "turn/completed" {
         let turn = value/field(params, "turn")
@@ -205,7 +202,7 @@ ns for request {
           self.fail("Cannot disable external tools")
           return
         }
-        owned/set(self.config.&, config)
+        self.config = config.copied-in(self.memory.space())
         self.send("configRequirements/read", "{}")
       },
       3 -> {
@@ -221,14 +218,14 @@ ns for request {
       4 -> {
         let thread = value/str(value/nested(result, "thread", "id"), "")
         if thread.is-empty() { self.fail("Missing thread identifier"); return }
-        owned/set(self.thread.&, thread)
+        self.thread = thread.copied-in(self.memory.space())
         let input = "{\"type\":\"text\",\"text\":${value/quote(self.prompt)}}"
         self.send(
           "turn/start",
           "{\"threadId\":${value/quote(thread)},\"input\":[$input],\"outputSchema\":$SCHEMA,\"approvalPolicy\":\"never\",\"sandboxPolicy\":{\"type\":\"readOnly\"},\"environments\":[]}"
         )
       },
-      5 -> owned/set(self.turn.&, value/str(value/nested(result, "turn", "id"), "")),
+      5 -> { self.turn = value/str(value/nested(result, "turn", "id"), "").copied-in(self.memory.space()) },
       _ -> {}
     }
   }
