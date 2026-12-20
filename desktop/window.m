@@ -2,13 +2,7 @@
 // process layer. K1 supplies positioned runs and consumes ordered events.
 #import <Cocoa/Cocoa.h>
 #import <math.h>
-#import <stdint.h>
-
-typedef struct {
-    int64_t type, x, y, button, release;
-    const void *text;
-    int64_t length;
-} RKInput;
+#import "window.h"
 
 @interface RKEvent : NSObject
 @property RKInput input;
@@ -214,9 +208,6 @@ static Controller *controller;
         if ([panel runModal] == NSModalResponseOK) {
             for (NSURL *url in panel.URLs) push(6, url.path);
         }
-    } else if ([command isEqualToString:@"paste"]) {
-        NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
-        if (s) push(3, s);
     } else if ([command isEqualToString:@"larger"] || [command isEqualToString:@"smaller"]) {
         [canvas resizeFont:canvas.fontSize + ([command isEqualToString:@"larger"] ? 1 : -1)];
     } else push(5, command);
@@ -234,7 +225,7 @@ static void menu(NSMenu *root, NSString *title, NSArray<NSArray *> *items) {
     }
 }
 
-void rk_gui_start(int hidden, int font) {
+int rk_gui_start(int hidden, int font) {
     @autoreleasepool {
         smoke = hidden;
         events = [NSMutableArray array];
@@ -274,6 +265,7 @@ void rk_gui_start(int hidden, int font) {
             [NSApp activate];
         }
     }
+    return 1;
 }
 
 int rk_gui_event(RKInput *input, int timeout) {
@@ -343,6 +335,13 @@ void rk_gui_copy(const void *data, size_t n) {
         [pb clearContents]; [pb setString:string(data, n) forType:NSPasteboardTypeString];
     }
 }
+void rk_gui_paste(int64_t request) {
+    @autoreleasepool {
+        NSString *text = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        queue((RKInput){.type=3, .x=request}, text);
+    }
+}
+
 const char *rk_gui_destination(const char *suggested) {
     static NSString *name;
     @autoreleasepool {

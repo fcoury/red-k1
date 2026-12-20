@@ -15,7 +15,14 @@ sh tools/patterns.sh
 "$CC" -O2 -std=c11 -Wall -Wextra -Werror -c native/grammar.c -o libs/grammar.o
 "$CC" -O2 -std=c11 -Wall -Wextra -Werror -c native/endpoint.c -o libs/endpoint.o
 if [ "$1" = desktop ]; then
-  "$CC" -O2 -fobjc-arc -Wall -Wextra -Werror -c desktop/window.m -o libs/window.o
+  if [ "$(uname -s)" = Darwin ]; then
+    "$CC" -O2 -fobjc-arc -Wall -Wextra -Werror -c desktop/window.m -o libs/window.o
+  else
+    gtk_flags=$(pkg-config --cflags gtk+-3.0)
+    # pkg-config returns one or more compiler options.
+    # shellcheck disable=SC2086
+    "$CC" -O2 -std=c11 -Wall -Wextra -Werror $gtk_flags -c desktop/window.c -o libs/window.o
+  fi
   set -- libs/window.o
 else
   set --

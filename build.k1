@@ -2,22 +2,38 @@ use std/process
 
 let params: { desktop: bool } = k1/module-params(.{ desktop = false })
 
-fn module(): k1/module {
-  // Only the desktop build links the AppKit bridge in librk.
-  let link-args: list[string] = if params.desktop ["-framework", "Cocoa", "-lobjc"] else []
+fn module(build: k1/build-config): k1/module {
+  let link: list[k1/library-ref] = [
+    .{ name = "rk", link-type = :static },
+    .{ name = "trees", link-type = :static },
+    .{ name = "lua", link-type = :static },
+    .{ name = "patterns", link-type = :static }
+  ]
+  let link-args: list[string] = []
+  if params.desktop {
+    if (build.target is :intel64-linux) {
+      // K1 emits link-args before librk. On Linux the linker must see
+      // window.o before it decides which shared libraries to retain.
+      for name in [
+        "gtk-3", "gdk-3", "pangocairo-1.0", "pango-1.0",
+        "cairo", "gobject-2.0", "glib-2.0", "atk-1.0"
+      ]: span[string] {
+        link.append(.{ name, link-type = :default })
+      }
+    } else {
+      link-args = ["-framework", "Cocoa", "-lobjc"]
+    }
+  }
   .0 | .{
     depend       = ["uv"],
     link-args,
     submodules   = [.{ dir = "document", depend = [] }],
-    link         = [
-      .{ name = "rk", link-type = :static },
-      .{ name = "trees", link-type = :static },
-      .{ name = "lua", link-type = :static },
-      .{ name = "patterns", link-type = :static }
-    ],
+    link,
     setup-inputs = [
       "tools/native.sh",
       "desktop/window.m",
+      "desktop/window.h",
+      "desktop/window.c",
       "native",
       "vendor/utf8proc",
       "vendor/tomlc17",

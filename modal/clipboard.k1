@@ -27,12 +27,21 @@ ns for app {
     c.target = b.data.id
     c.revision = b.data.revision
     c.cursor = self.view().cursor
+    #if params.desktop {
+      if c.desktop { desktop/request-paste(self); return }
+    }
     if c.start(:none) is :err reason self.warn(reason)
   }
 
   fn poll-clipboard(*self): bool {
     let c = self.clip.&
     if (not c.remote) and c.take() is :some text {
+      #if params.desktop {
+        if c.desktop {
+          desktop/os/copy(text.data-ptr(), text.len())
+          return true
+        }
+      }
       if c.deliver(self.config, text) is :err msg { self.warn(msg); return true }
     }
     if c.proc.pid == 0 return false

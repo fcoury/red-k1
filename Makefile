@@ -18,8 +18,8 @@ bootstrap:
 APP := bin/Red K1.app/Contents
 .PHONY: desktop
 desktop:
-	test "$$(uname -s)" = Darwin
 	./tools/k1 build . -Ddesktop --optimize
+ifeq ($(shell uname -s),Darwin)
 	mkdir -p "$(APP)/MacOS" "$(APP)/Resources"
 	cp ".k1-out/$(NAME)" bin/.red-k1-desktop-next
 	mv bin/.red-k1-desktop-next "$(APP)/MacOS/red-k1-desktop"
@@ -27,6 +27,11 @@ desktop:
 	cp desktop/RedK1.icns "$(APP)/Resources/"
 	codesign --force -s - "bin/Red K1.app"
 	codesign --verify --strict "bin/Red K1.app"
+else
+	mkdir -p bin
+	cp ".k1-out/$(NAME)" bin/.red-k1-desktop-next
+	mv bin/.red-k1-desktop-next bin/red-k1-desktop
+endif
 
 .PHONY: verify sanitize bench
 verify: build

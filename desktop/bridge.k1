@@ -1,11 +1,11 @@
 // This bridge only translates platform input and paints the core's cells.
 #if params.desktop ns desktop {
-  // Keep field order and widths in sync with the native event queue in window.m.
+  // Keep field order and widths in sync with the native event queue in window.h.
   type input = { kind: size, x: size, y: size, button: size, release: size, data: ptr, len: size }
   #static types/assert-layout[input](56, 8, [0, 8, 16, 24, 32, 40, 48])
 
   ns(lib("rk")) os {
-    fn(extern("rk_gui_start")) start(hidden: i32, font: i32)
+    fn(extern("rk_gui_start")) start(hidden: i32, font: i32): i32
     fn(extern("rk_gui_end")) end()
     fn(extern("rk_gui_event")) event(input: *input, ms: i32): i32
     fn(extern("rk_gui_size")) dimensions(width: *size, height: *size)
@@ -29,6 +29,7 @@
     fn(extern("rk_gui_cursor")) cursor(x: size, y: size, bar: i32, visible: i32)
     fn(extern("rk_gui_destination")) destination(suggested: *u8): ?*u8
     fn(extern("rk_gui_copy")) copy(bytes: ptr, n: size)
+    fn(extern("rk_gui_paste")) paste(request: size)
     fn(extern("rk_gui_close_decision")) decision(): i32
     fn(extern("rk_gui_capture")) capture(dest: *u8): i32
     fn(extern("rk_gui_test_key")) test-key(text: *u8)
@@ -127,7 +128,19 @@
     }
   }
 
+  fn request-paste(a: *editor/app) {
+    let c = a.clip.&
+    c.request = c.request + 1
+    c.reading = true
+    c.target = a.active().data.id
+    c.revision = a.active().data.revision
+    c.cursor = a.view().cursor
+    c.mode = a.mode
+    os/paste(c.request)
+  }
+
   fn menu(a: *editor/app, cmd: string) {
+    if cmd == "paste" { request-paste(a); return }
     if cmd == "copy" or cmd == "cut" {
       if a.visual() {
         let r = a.selection()
@@ -152,6 +165,9 @@
 
   fn handle(a: *editor/app, e: input) {
     let text = if e.len == 0 "" else string/wrap-raw(e.data, e.len)
+    // Native clipboard owners may reply after focus or the input prompt
+    // has changed. Never insert a late answer into another destination.
+    if e.kind != 3 and e.kind != 8 { a.clip.reading = false }
     if e.kind is {
       1 -> a.event(:key text),
       2 -> {
@@ -160,7 +176,18 @@
           a.event(:paste text)
         }
       },
-      3 -> { if text.len() <= terminal/MAX_PASTE a.event(:paste text) },
+      3 -> {
+        let c = a.clip.&
+        if e.x != c.request or not c.reading return
+        c.reading = false
+        if a.mode != c.mode or a.active().data.id != c.target or a.active().data.revision != c.revision or
+           a.view().cursor != c.cursor {
+          a.warn("Paste destination changed")
+          return
+        }
+        if text.len() > terminal/MAX_PASTE a.warn("Clipboard exceeds paste limit")
+        else if text.non-empty() a.event(:paste text)
+      },
       4 -> a.event(:mouse .{ button = e.button, x = e.x, y = e.y, release = e.release != 0 }),
       5 -> menu(a, text),
       6 -> {
@@ -204,8 +231,12 @@
 
   fn run(a: *editor/app, capture: string): i32 {
     let size = value/number(value/nested(a.config, "desktop", "font_size"), 15).max(9).min(44)
-    os/start(if capture.non-empty() 1 else 0, size.low[i32])
+    if os/start(if capture.non-empty() 1 else 0, size.low[i32]) == 0 {
+      eprintln("Cannot initialize the desktop display")
+      return 1
+    }
     defer os/end()
+    a.clip.desktop = true
     terminal/os/setup-signals()
     let cache = screen/cache.0
     defer cache.destroy()
