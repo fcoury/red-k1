@@ -1,0 +1,161 @@
+ns editor
+
+ns for app {
+  fn prepare-agent(*self, inline: bool, initial: string) {
+    if value/yes(value/field(self.config, "disable_ai"), false) { self.warn("AI is disabled"); return }
+    let r = self.assist.&
+    if r.stage is :waiting or r.stage is :proposal {
+      self.mode = :agent
+      self.agent-panel()
+      return
+    }
+    let b = self.active()
+    let t = self.text()
+    let cursor = self.view().cursor
+    let row = t.row(cursor)
+    let include = inline or self.visual()
+    if self.mode is :block { self.warn("Choose a character or line selection first"); return }
+    if include and agent/sensitive(b.file.path) { self.warn("Sensitive path excluded from assistance"); return }
+    let range = between(cursor, cursor)
+    if self.visual() { range = self.selection() }
+    else if inline {
+      b.syntax.sync(b.data.&)
+      range = if syntax/enclosing(b.syntax.&, cursor, "f") is :some node {
+        between(syntax/ts/start(node).as-size(), syntax/ts/end(node).as-size())
+      } else between(t.start(row), t.end(row))
+    }
+    if range.to - range.from > 131072 { self.warn("Select at most 128 KiB"); return }
+    let backend = value/str(value/nested(self.config, "agent", "backend"), "codex")
+    if backend != "codex" and backend != "claude" { self.warn("Unsupported agent backend"); return }
+    r.destroy()
+    r.* = .0 | .{
+      stage = :compose, inline, id = b.data.id, revision = b.data.revision,
+      provider = if (backend == "claude") "claude" else "codex",
+      from = range.from, to = range.to, original = owned/copy(t.slice(range.from, range.to)),
+      path = owned/copy(if include display-name(self.root, b.file.path) else "")
+    }
+    self.start-prompt(:agent, initial)
+    self.agent-panel()
+  }
+
+  fn fresh-target(*self): bool {
+    let r = self.assist.&
+    let b = self.active()
+    let same-path = r.path.is-empty() or r.path == display-name(self.root, b.file.path)
+    same-path and b.data.id == r.id and b.data.revision == r.revision and
+      b.data.text.is-boundary(r.from) and b.data.text.is-boundary(r.to) and
+      b.data.text.slice(r.from, r.to) == r.original
+  }
+
+  fn agent-panel(*self) {
+    let r = self.assist.&
+    let provider = if (r.provider == "codex") "Codex" else "Claude Code"
+    let purpose = if r.inline "Inline edit" else "Ask"
+    let title = "$purpose  ·  $provider"
+    let scope = if r.path.is-empty() "No document text attached" else "${r.path}   ·   ${r.original.len()} bytes"
+    let details = if r.stage is {
+      :compose -> "CONTEXT TO SEND\n$scope\nUses the provider's local settings and workspace.\n\n${r.original}",
+      :waiting -> "Waiting for $provider…\n$scope\n\nCtrl-C stops the request. Escape returns to your file.",
+      :proposal -> "${r.response}\n\nORIGINAL\n${r.original}\n\nPROPOSED\n${r.replacement}",
+      :answer -> r.response,
+      :failed -> "Request failed\n\n${r.response}",
+      _ -> ""
+    }
+    owned/set(self.info.title.&, title)
+    owned/set(self.info.body.&, details)
+    self.info.top = 0
+  }
+
+  fn apply-proposal(*self, save: bool) {
+    let r = self.assist.&
+    if not r.stage is :proposal return
+    let b = self.active()
+    if (not self.fresh-target()) or b.readonly or b.data.recording {
+      self.warn("Target changed or is read-only. Nothing applied")
+      return
+    }
+    let t = self.text()
+    let cursor = self.view().cursor
+    let pos = t.position(cursor)
+    self.begin(:agent)
+    let changed = self.edit(r.from, r.to, r.replacement)
+    if changed and cursor >= r.from and cursor <= r.to {
+      let row = pos.row.min(t.rows() - 1)
+      self.moved(t.byte-offset(.{ row, scalar = pos.scalar }) ? t.end(row))
+    }
+    self.normal()
+    let _ = b.data.commit(self.view().cursor)
+    if not changed { self.say("No change applied"); r.destroy(); return }
+    r.destroy()
+    if save {
+      if self.save(b, "", false) is :err why self.warn("Applied and still unsaved. $why")
+    } else self.say("Applied without saving. Press u to undo")
+  }
+
+  fn stop-agent(*self) {
+    self.assist.stop()
+    if (self.mode is :agent) self.normal()
+    self.say("Assistance stopped. No changes applied")
+  }
+
+  fn agent-key(*self, key: string) {
+    let r = self.assist.&
+    if key == "<C-c>" { self.stop-agent(); return }
+    if key == "<Esc>" {
+      if r.stage is :compose { r.destroy() }
+      self.normal()
+      return
+    }
+    if key == "<PageUp>" or key == "<PageDown>" {
+      self.info-key(key)
+      return
+    }
+    if (r.stage is :compose) {
+      if key == "<C-s>" {
+        if self.vim.depth != 0 { self.warn("Send must be pressed directly"); return }
+        if self.prompt.trim-ascii-space().is-empty() { self.warn("Enter an instruction first"); return }
+        if not self.fresh-target() { self.warn("The target changed. Reopen assistance"); return }
+        r.start(value/field(self.config, "agent"), self.root, self.prompt)
+        self.agent-panel()
+      } else if key == "<Enter>" self.prompt-edit(self.prompt-at, self.prompt-at, " ")
+      else if key != "<BS>" or self.prompt.non-empty() self.prompt-key(key)
+    } else if r.stage is :proposal and (key == "a" or key == "s" or key == "d") {
+      if self.vim.depth != 0 { self.warn("Choose an action directly"); return }
+      if key == "d" { r.destroy(); self.normal(); self.say("Proposal declined") }
+      else self.apply-proposal(key == "s")
+    } else if key == "j" or key == "k" or key == "<Up>" or key == "<Down>" self.info-key(key)
+    else if key == "q" self.normal()
+  }
+
+  fn poll-agent(*self): bool {
+    if not self.assist.poll() return false
+    if (self.mode is :agent) self.agent-panel()
+    else self.say("Agent result ready. Use :AgentResult to review")
+    true
+  }
+}
+
+fn draw-agent(a: *app, f: *screen/frame) {
+  draw-info(a, f)
+  let y = f.rows - 1
+  let r = a.assist.&
+  let hint = if a.error a.msg else if r.stage is {
+    :compose -> "Ctrl-S send  ·  PgUp / PgDn inspect context  ·  Esc cancel",
+    :proposal -> "a apply unsaved   s apply + save   d decline   Esc hide",
+    :waiting -> "Ctrl-C stop   Esc hide", _ -> "Esc return to file"
+  }
+  f.fill(0, y, f.cols, :panel)
+  let _ = f.label(1, y, f.cols - 2, hint, if a.error :accent else :cyan, :panel, true)
+  if (r.stage is :compose) and y > 0 {
+    f.fill(0, y - 1, f.cols, :active)
+    let _ = f.label(1, y - 1, 2, "›", :accent, :active, true)
+    let col = unicode/column(a.prompt, a.prompt-at, 1)
+    let left = unicode/at-column(a.prompt, (col + 5 - f.cols).max(0), 1)
+    let text = if a.prompt.is-empty() "Type your instruction" else a.prompt.drop(left)
+    let _ = f.label(3, y - 1, f.cols - 4, text, if a.prompt.is-empty() :dim else :bright, :active, false)
+    f.cursor-x = (3 + col - unicode/column(a.prompt, left, 1)).min(f.cols - 1)
+    f.cursor-y = y - 1
+    f.hide = false
+    f.bar = true
+  }
+}

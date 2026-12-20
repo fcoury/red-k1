@@ -161,12 +161,14 @@ ns for app {
   }
 
   fn apply-key(*self, key: string) {
+    if key == "<C-c>" and self.assist.stage is :waiting { self.stop-agent(); return }
     if self.tree.focus { self.tree-key(key); return }
     self.splash = false
     self.say("")
     if self.mode is {
       :insert -> self.insert-key(key),
       :confirm -> self.confirm-key(key),
+      :agent -> self.agent-key(key),
       :picker -> self.picker-key(key),
       :command or :search -> self.prompt-key(key),
       :help -> self.info-key(key),
@@ -187,6 +189,9 @@ ns for app {
         }
       },
       :insert -> self.type-text(text),
+      :agent -> {
+        if self.assist.stage is :compose { self.prompt-edit(self.prompt-at, self.prompt-at, text) }
+      },
       :help or :confirm -> {},
       _ -> {
         self.start-insert(self.view().cursor)
