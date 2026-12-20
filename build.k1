@@ -3,17 +3,38 @@ use std/process
 let params: { desktop: bool } = k1/module-params(.{ desktop = false })
 
 fn module(): k1/module {
+  // Only the desktop build links the AppKit bridge in librk.
   let link-args: list[string] = if params.desktop ["-framework", "Cocoa", "-lobjc"] else []
   .0 | .{
-    depend = ["uv"], link-args,
-    submodules = [.{ dir = "document", depend = [] }],
-    link = [.{ name = "rk", link-type = :static }, .{ name = "trees", link-type = :static }, .{ name = "lua", link-type = :static },
-            .{ name = "patterns", link-type = :static }],
-    setup-inputs = ["tools/native.sh", "desktop/window.m", "native", "vendor/utf8proc", "vendor/tomlc17", "vendor/sources.json", "tools/sources.py", "tools/patterns.sh"],
-    setup-outputs = ["libs/librk.a", "libs/libtrees.a", "libs/liblua.a", "libs/libpatterns.a"]
+    depend       = ["uv"],
+    link-args,
+    submodules   = [.{ dir = "document", depend = [] }],
+    link         = [
+      .{ name = "rk", link-type = :static },
+      .{ name = "trees", link-type = :static },
+      .{ name = "lua", link-type = :static },
+      .{ name = "patterns", link-type = :static }
+    ],
+    setup-inputs = [
+      "tools/native.sh",
+      "desktop/window.m",
+      "native",
+      "vendor/utf8proc",
+      "vendor/tomlc17",
+      "vendor/sources.json",
+      "tools/sources.py",
+      "tools/patterns.sh"
+    ],
+    setup-outputs = [
+      "libs/librk.a",
+      "libs/libtrees.a",
+      "libs/liblua.a",
+      "libs/libpatterns.a"
+    ]
   }
 }
 
 fn setup(_ctx: k1/setup-ctx) {
-  let _ = process/run-command("sh", ["tools/native.sh", if params.desktop "desktop" else "terminal"], :inherit).!
+  let frontend = if params.desktop "desktop" else "terminal"
+  let _ = process/run-command("sh", ["tools/native.sh", frontend], :inherit).!
 }
