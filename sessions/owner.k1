@@ -1,0 +1,194 @@
+ns session
+use std/time
+use std/json/json
+
+type owner = {
+  editor: *editor/app, listener, peer: stream, candidate: stream,
+  push-updates: bool, frame: screen/cache, revision: size, paste: child/queue, chunking: bool
+}
+
+fn error-message(text: string): string {
+  "{\"type\":\"error\",\"message\":${value/quote(text)}}"
+}
+
+ns for owner {
+  fn disconnect(*self) {
+    self.peer.close()
+    self.paste.destroy()
+    self.chunking = false
+    self.frame.clear()
+    self.editor.checkpoint-all()
+  }
+
+  fn stop(*self, s: *stream) {
+    // A remote stop must preserve dirty work even when no client is visible.
+    for b in self.editor.buffers {
+      if b.data.dirty and self.editor.checkpoint(b) is :err err {
+        s.end(error-message(err))
+        return
+      }
+    }
+    s.end("{\"type\":\"stopped\"}")
+    if self.peer.fd > 0 self.peer.end("{\"type\":\"stopped\"}")
+    self.editor.quit = true
+  }
+
+  fn draw(*self, sequence: size, initial: bool) {
+    let a = self.editor
+    if a.refresh { self.frame.clear(); a.refresh = false }
+    let f = editor/paint(a)
+    self.revision = self.revision + 1
+    let d = delta(f.&, self.frame.&, self.revision)
+    let msg = if initial {
+      "{\"type\":\"connected\",\"protocol_version\":$VERSION,\"clipboard\":{\"enabled\":false},\"render\":$d}"
+    } else "{\"type\":\"render\",\"sequence\":$sequence,\"delta\":$d}"
+    self.peer.send(msg)
+  }
+
+  fn resize(*self, msg: json): bool {
+    let w = value/number(value/field(msg, "columns"), 80)
+    let h = value/number(value/field(msg, "rows"), 24)
+    if not sized(w, h) return false
+    self.editor.cols = w
+    self.editor.rows = h
+    self.editor.layout()
+    true
+  }
+
+  fn handshake(*self, msg: json) {
+    let s = self.candidate.&
+    if value/number(value/field(msg, "protocol_version"), -1) != VERSION or
+       value/prop(msg, "reconnect_token") != self.listener.secret {
+      s.end(error-message("Invalid protocol version or token"))
+      return
+    }
+    if value/prop(msg, "type") == "stop_control" { self.stop(s); return }
+    if value/prop(msg, "type") != "connect" { s.end(error-message("Expected connect")); return }
+    if self.peer.fd > 0 { s.end(error-message("Another terminal is attached")); return }
+    if not self.resize(msg) { s.end(error-message("Unsupported screen size")); return }
+    self.push-updates = value/yes(value/field(msg, "push_updates"), false)
+    self.peer = self.candidate
+    self.candidate = .0
+    self.draw(0, true)
+  }
+
+  fn input(*self, event: json): bool {
+    let kind = value/prop(event, "kind")
+    if self.chunking and kind != "paste_chunk" return false
+    if kind is {
+      "key" -> {
+        require decode-key(event) is :some key else { return false }
+        let life = value/prop(event, "key_kind")
+        if life == "repeat" and (key == "<C-s>" or key == "<Enter>" or self.editor.mode is :agent) return true
+        if life != "" and life != "press" and life != "repeat" return false
+        self.editor.event(:key key)
+      },
+      "paste" or "paste_chunk" -> {
+        require value/field(event, "text") is :str text else { return false }
+        if kind == "paste" self.editor.event(:paste text)
+        else {
+          self.chunking = true
+          if self.paste.view().len() + text.len() > terminal/MAX_PASTE or not self.paste.append(text) return false
+          if value/yes(value/field(event, "final_chunk"), false) {
+            self.editor.event(:paste self.paste.view())
+            self.paste.destroy()
+            self.chunking = false
+          }
+        }
+      },
+      "mouse" -> self.editor.event(decode-mouse(value/field(event, "event"))),
+      "terminal_appearance" -> {},
+      _ -> { return false }
+    }
+    true
+  }
+
+  fn message(*self, msg: json) {
+    let s = self.peer.&
+    let sequence: size = 0
+    if value/prop(msg, "type") is {
+      "input" -> {
+        sequence = value/number(value/field(msg, "sequence"), -1)
+        if sequence < 0 or not self.input(value/field(msg, "event")) {
+          s.end(error-message("Invalid input event")); self.disconnect(); return
+        }
+      },
+      "resize" -> {
+        if not self.resize(msg) { s.end(error-message("Invalid dimensions")); self.disconnect(); return }
+      },
+      "focus" -> self.editor.event(:focus value/yes(value/field(msg, "focused"), true)),
+      "heartbeat" -> {},
+      "detach" -> { s.end("{\"type\":\"detached\"}"); self.disconnect(); return },
+      "stop" -> { self.stop(s); return },
+      _ -> { s.end(error-message("Unexpected session message")); self.disconnect(); return }
+    }
+    if self.editor.quit { s.end("{\"type\":\"stopped\"}"); return }
+    if self.editor.suspend {
+      self.editor.suspend = false
+      s.end("{\"type\":\"detached\"}")
+      self.disconnect()
+      return
+    }
+    self.draw(sequence, false)
+  }
+
+  fn poll(*self) {
+    let peer = self.peer.&
+    let candidate = self.candidate.&
+    if peer.fd > 0 {
+      peer.pump()
+      for 0.until(64) {
+        let mark = mem/current-arena().mark()
+        require peer.next() is :some event else { break }
+        self.message(event)
+        mem/current-arena().pop-to-mark(mark)
+        if peer.fd == 0 or peer.failed or self.editor.quit break
+      }
+      if peer.fd > 0 and (peer.failed or time/elapsed-ms(peer.activity) >= 15000) self.disconnect()
+    }
+    if self.editor.quit return
+    if candidate.fd == 0 {
+      let fd = os/accept(self.listener.fd)
+      if fd > 0 { candidate.* = stream/open(fd) }
+    }
+    if candidate.fd > 0 {
+      candidate.pump()
+      if candidate.next() is :some hello self.handshake(hello)
+      else if candidate.failed or time/elapsed-ms(candidate.activity) > 5000 candidate.close()
+    }
+    if self.editor.tick() and self.push-updates and peer.fd > 0 self.draw(0, false)
+    if self.editor.quit return
+    if peer.fd > 0 and peer.output.view().non-empty() peer.pump()
+    if peer.input.view().contains-string("\n") return
+    let fd = if peer.fd == 0 -1i32 else peer.fd
+    let other = if candidate.fd == 0 -1i32 else candidate.fd
+    os/idle(if other < 0 self.listener.fd else -1, fd, other,
+            if peer.output.view().non-empty() 2 else self.editor.wait-ms())
+  }
+}
+
+fn serve(a: *editor/app, l: listener): i32 {
+  terminal/os/setup-signals()
+  let pid = "${disk/os/pid()}"
+  if disk/os/checkpoint(file(l.dir, "pid").to-c(), pid.data-ptr(), pid.len()) < 0 return 1
+  let s: owner = .{ editor = a, listener = l, peer = .0, candidate = .0, frame = .0,
+                    push-updates = false, revision = 0, paste = .0, chunking = false }
+  defer {
+    s.peer.close()
+    s.candidate.close()
+    s.frame.destroy()
+    s.paste.destroy()
+  }
+  let scratch = arena/init(2 * arena/mb)
+  defer scratch.release()
+  let temp = mem/tmp().mark()
+  mem/push-arena(scratch)
+  defer { let _ = mem/pop-arena() }
+  while not a.quit {
+    scratch.reset()
+    mem/tmp().pop-to-mark(temp)
+    if terminal/os/take-signal() == 1 { a.checkpoint-all(); return 1 }
+    s.poll()
+  }
+  0
+}

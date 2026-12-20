@@ -1,0 +1,84 @@
+ns session
+use std/json/json
+
+let codes: span[{ name: string, wire: string }] = [
+  .{ name = "BS", wire = "backspace" }, .{ name = "Esc", wire = "escape" },
+  .{ name = "Enter", wire = "enter" }, .{ name = "Tab", wire = "tab" },
+  .{ name = "Delete", wire = "delete" }, .{ name = "Home", wire = "home" },
+  .{ name = "End", wire = "end" }, .{ name = "Left", wire = "left" },
+  .{ name = "Right", wire = "right" }, .{ name = "Up", wire = "up" },
+  .{ name = "Down", wire = "down" }, .{ name = "PageDown", wire = "page_down" },
+  .{ name = "PageUp", wire = "page_up" }
+]
+
+fn encode-key(key: string): ?string {
+  let named = key.len() > 1 and key.starts-with("<") and key.ends-with(">")
+  let s = if named key.slice(1, key.len() - 1) else key
+  let mods: list[string] = []
+  if named {
+    if s.starts-with("C-") { mods.append("control"); s = s.drop(2) }
+    if s.starts-with("A-") { mods.append("alt"); s = s.drop(2) }
+    if s.starts-with("S-") { mods.append("shift"); s = s.drop(2) }
+    if s == "Space" { s = " " }
+  }
+  let code = ""
+  if std/utf8/count-code-points(s) == 1 {
+    code = std/json/to-string(.{ character = s })
+  } else if s.starts-with("F") and terminal/number(s.drop(1), 0) > 0 {
+    code = std/json/to-string(.{ function = terminal/number(s.drop(1), 0) })
+  } else {
+    for c in codes { if c.name == s { code = value/quote(c.wire) } }
+  }
+  if code.is-empty() return :none
+  :some "{\"kind\":\"key\",\"code\":$code,\"modifiers\":${std/json/to-string(mods.as-span())}}"
+}
+
+fn decode-key(item: json): ?string {
+  let mods: size = 0
+  for m in value/elements(value/field(item, "modifiers")) {
+    mods = mods | (if value/str(m, "") is { "control" -> 4, "alt" -> 2, "shift" -> 1, _ -> 0 })
+  }
+  let key = value/field(item, "code")
+  let name = value/str(key, "")
+  for c in codes { if c.wire == name return :some terminal/modified(c.name, true, mods) }
+  if name == "back_tab" return :some "<S-Tab>"
+  let number = value/number(value/field(key, "function"), 0)
+  if number > 0 and number < 256 return :some terminal/modified("F$number", true, mods)
+  let ch = value/prop(key, "character")
+  if std/utf8/count-code-points(ch) != 1 return :none
+  if ch == " " and mods & 4 != 0 return :some "<C-Space>"
+  :some terminal/modified(ch, false, mods)
+}
+
+fn encode-mouse(m: terminal/mouse): string {
+  let op: json = if m.button & 64 != 0 {
+    :str(if m.button & 1 == 0 "ScrollUp" else "ScrollDown")
+  } else {
+    let action = if m.release "Up" else if m.button & 32 != 0 "Drag" else "Down"
+    let button = if m.button & 3 == 0 "Left" else if m.button & 3 == 1 "Middle" else "Right"
+    :object [.{ key = action, value = :str button }]
+  }
+  std/json/to-string(.{ kind = "mouse", event = .{ kind = op, column = m.x, row = m.y, modifiers = "" } })
+}
+
+fn decode-mouse(j: json): terminal/event {
+  let x = value/number(value/field(j, "column"), -1)
+  let y = value/number(value/field(j, "row"), -1)
+  if x < 0 or y < 0 return :ignore
+  let op = value/field(j, "kind")
+  let button = if value/str(op, "") is {
+    "ScrollUp" -> 64, "ScrollDown" -> 65, _ -> {
+      if value/prop(op, "Down") == "Left" 0
+      else if value/prop(op, "Drag") == "Left" 32
+      else if op.get("Up").is-some() 0 else return :ignore
+    }
+  }
+  :mouse .{ x, y, button, release = op.get("Up").is-some() }
+}
+
+fn(test-runtime) key-roundtrip() {
+  for key in ["👋", "a", "A", "<C-w>", "<C-Space>", "<Left>", "<F1>", "<A-Enter>", "<S-Tab>"]: span[string] {
+    let data = std/json/parse[json](encode-key(key).!).!
+    assert-equals(decode-key(data).!, key)
+  }
+}

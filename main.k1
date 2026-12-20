@@ -20,11 +20,18 @@ fn main(argc: u32, argv: ptr): i32 {
   let config-check = false
   let config-print = false
   let restore: string = ""
+  let detach: string = ""
+  let serve = false
   let paths = false
   while i < args.len() {
     let arg = args.[i]
     i = i + 1
     if paths { names.append(arg); continue }
+    if arg.starts-with("--detach=") {
+      detach = arg.drop(9)
+      if detach.is-empty() { eprintln("Session name is empty"); return 2 }
+      continue
+    }
     if arg is {
       "--" -> { paths = true },
       "--bench" -> { return benchmark/run() },
@@ -40,6 +47,14 @@ fn main(argc: u32, argv: ptr): i32 {
       "--root" or "--recover" -> {
         if i == args.len() { eprintln("$arg needs a value"); return 2 }
         if arg == "--root" { root = args.[i] } else { restore = args.[i] }
+        i = i + 1
+      },
+      "--detach" -> { detach = "default" },
+      "--serve" or "--attach" or "--stop" -> {
+        if i >= args.len() { eprintln("Session name required"); return 2 }
+        if arg != "--serve" return session/attach(args.[i], arg == "--stop")
+        serve = true
+        detach = args.[i]
         i = i + 1
       },
       "--list-recovery" -> {
@@ -62,6 +77,23 @@ fn main(argc: u32, argv: ptr): i32 {
   }
   if config-print { println(std/json/to-string-pretty(cfg, 2)); return 0 }
   if config-check { println("Configuration OK"); return 0 }
+  let owner: ?session/listener = :none
+  if detach.non-empty() {
+    if (not serve) and std/posix/isatty(0) == 0 { eprintln("--detach requires a terminal"); return 2 }
+    let endpoint = if session/bind(detach) is {
+      :ok l -> l, :err reason -> { eprintln(reason); return 1 }
+    }
+    if not serve {
+      let pid = session/os/fork-owner()
+      if pid < 0 { session/release(endpoint, true); eprintln("Cannot launch owner"); return 1 }
+      if pid > 0 {
+        session/release(endpoint, false)
+        return session/attach(detach, false)
+      }
+    }
+    owner = :some endpoint
+  }
+  defer { if owner is :some l { session/release(l, true) } }
   let a = editor/new()
   defer editor/destroy(a)
   a.config = cfg
@@ -80,5 +112,5 @@ fn main(argc: u32, argv: ptr): i32 {
     if recovery/list-records(a.state-dir).len > 0 a.say("Unsaved work available. Run red-k1 --list-recovery")
   } else { a.switch-to(a.buffers.[0]) }
   mem/tmp().pop-to-mark(tmp)
-  interactive/run(a)
+  if owner is :some endpoint session/serve(a, endpoint) else interactive/run(a)
 }

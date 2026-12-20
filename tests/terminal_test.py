@@ -63,7 +63,7 @@ class Editor:
                 if rest.startswith(b"\x1b[?25h"):
                     self.cursor = (x, y)
                 elif x == 1:
-                    line = SGR.sub(b"", rest).split(b"\x1b", 1)[0]
+                    line = SGR.sub(b"", rest).removeprefix(b"\x1b[2K").split(b"\x1b", 1)[0]
                     self.lines[y] = line.decode("utf-8", errors="strict").rstrip()
 
     @property

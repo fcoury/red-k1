@@ -1,0 +1,117 @@
+ns session
+use std/time
+
+fn send-event(s: *stream, seq: *size, event: string) {
+  seq.* = seq.* + 1
+  s.send("{\"type\":\"input\",\"sequence\":${seq.*},\"event\":$event}")
+}
+
+fn send-input(s: *stream, seq: *size, event: terminal/event) {
+  if event is {
+    :key key -> {
+      if key == "<C-\\>" or key == "<C-z>" s.send("{\"type\":\"detach\"}")
+      else if encode-key(key) is :some data send-event(s, seq, data)
+    },
+    :mouse m -> send-event(s, seq, encode-mouse(m)),
+    :focus focused -> s.send("{\"type\":\"focus\",\"focused\":$focused}"),
+    :paste text -> {
+      let start: size = 0
+      while start < text.len() {
+        let end = (start + 131072).min(text.len())
+        while end < text.len() and text.[end].as-u8() & 192 == 128 { end = end - 1 }
+        let event = std/json/to-string(.{ kind = "paste_chunk", text = text.slice(start, end), final_chunk = end == text.len() })
+        send-event(s, seq, event)
+        start = end
+      }
+    },
+    _ -> {}
+  }
+}
+
+fn dimensions(d: *terminal/device): { columns: size, rows: size } {
+  .{ columns = d.cols, rows = d.rows.min(12288 / d.cols).max(1) }
+}
+
+fn attached(s: *stream, token: string): result[empty, string] {
+  let d = terminal/device.0
+  if not terminal/init(d.&) return :err "Attach requires an interactive terminal"
+  defer terminal/close(d.&)
+  if not terminal/enter(d.&) return :err "Cannot enter raw mode"
+  let size = dimensions(d.&)
+  s.send("{\"type\":\"connect\",\"protocol_version\":$VERSION,\"reconnect_token\":${value/quote(token)},\"columns\":${size.columns},\"rows\":${size.rows},\"focused\":true,\"push_updates\":true,\"last_revision\":null}")
+  let decoder = terminal/decoder.0
+  defer decoder.destroy()
+  let period = time/read-cpu-counter()
+  let resize-check = period
+  let escape: u64 = 0
+  let seq: size = 0
+  let connected = false
+  let input: array[u8, 8192] = .0
+  let mark = mem/current-arena().mark()
+  loop {
+    mem/current-arena().pop-to-mark(mark)
+    s.pump()
+    while s.next() is :some msg {
+      let kind = value/prop(msg, "type")
+      if kind == "stopped" or kind == "detached" return :ok
+      if kind == "error" return :err value/prop(msg, "message").copied()
+      let delta = if kind == "connected" {
+        if value/number(value/field(msg, "protocol_version"), 0) != VERSION return :err "Unexpected protocol version"
+        connected = true
+        value/field(msg, "render")
+      } else if kind == "render" value/field(msg, "delta") else continue
+      if not terminal/emit(display(delta, d.cols, d.rows)) return :err "Terminal write failed"
+    }
+    if s.failed return :err "Session connection closed"
+    if time/elapsed-ms(s.activity) >= 15000 return :err "Session stopped responding"
+    if not connected { os/idle(s.fd, -1, -1, 20); continue }
+    let signal = terminal/os/take-signal()
+    if signal == 1 or signal == 2 return :ok
+    if signal == 3 or time/elapsed-ms(resize-check) >= 300 {
+      if terminal/measure(d.&) {
+        let size = dimensions(d.&)
+        s.send("{\"type\":\"resize\",\"columns\":${size.columns},\"rows\":${size.rows}}")
+      }
+      resize-check = time/read-cpu-counter()
+    }
+    if time/elapsed-ms(period) >= 3000 {
+      s.send("{\"type\":\"heartbeat\"}")
+      period = time/read-cpu-counter()
+    }
+    let n = terminal/os/read(input.data-ptr(), 8192, 0)
+    if n < 0 return :ok
+    if n > 0 { decoder.feed(string/wrap-raw(input.data-ptr(), n.as-size())); escape = time/read-cpu-counter() }
+    while decoder.take(time/elapsed-ms(escape) >= 25) is :some event { send-input(s, seq.&, event) }
+    if s.output.view().is-empty() os/idle(s.fd, 0, -1, if decoder.escape-wait() 10 else 80)
+  }
+}
+
+fn control(s: *stream, token: string): result[empty, string] {
+  s.send("{\"type\":\"stop_control\",\"protocol_version\":$VERSION,\"reconnect_token\":${value/quote(token)}}")
+  let start = time/read-cpu-counter()
+  while time/elapsed-ms(start) < 5000 {
+    s.pump()
+    if s.next() is :some msg {
+      if value/prop(msg, "type") == "stopped" return :ok
+      return :err value/str(value/field(msg, "message"), "Owner rejected stop")
+    }
+    if s.failed break
+    os/idle(s.fd, -1, -1, 20)
+  }
+  :err "No response from session owner"
+}
+
+fn client(name: string, stop: bool): result[empty, string] {
+  terminal/os/setup-signals()
+  let address = paths(name).try
+  let secret = disk/read(file(address, "token"), 256).try.content
+  if secret.len() != 64 return :err "Invalid session token"
+  let s = connect(address).try
+  defer s.close()
+  if stop control(s.&, secret) else attached(s.&, secret)
+}
+
+fn attach(name: string, stop: bool): i32 {
+  if client(name, stop) is :err why { eprintln("red-k1 session: $why"); return 1 }
+  0
+}

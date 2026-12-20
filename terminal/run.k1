@@ -21,8 +21,6 @@ fn run(a: *editor/app): i32 {
   let input: array[u8, 8192] = .0
   let redraw = true
   let check = time/read-cpu-counter()
-  let checkpoint = check
-  let last-event = check
   let timeout = false
   let queued = false
   while not a.quit {
@@ -46,22 +44,9 @@ fn run(a: *editor/app): i32 {
 
     if signal == 3 or time/elapsed-ms(check) >= 400 {
       if terminal/measure(device.&) { redraw = true; a.refresh = true }
-      for b in a.buffers { if a.poll-file(b) { redraw = true } }
       check = time/read-cpu-counter()
     }
-    if time/elapsed-ms(checkpoint) >= 200 and
-       (time/elapsed-ms(last-event) >= 120 or time/elapsed-ms(checkpoint) >= 1500) {
-      let had-error = a.error
-      a.checkpoint-all()
-      if a.error and not had-error { redraw = true }
-      checkpoint = time/read-cpu-counter()
-    }
-
-    if a.poll-agent() { redraw = true }
-    if a.poll-git() { redraw = true }
-    if a.poll-plugins() { redraw = true }
-    if a.poll-languages() { redraw = true }
-    if a.mode is :picker and a.chooser.poll(a.prompt) { redraw = true }
+    if a.tick() { redraw = true }
     if redraw {
       a.cols = device.cols
       a.rows = device.rows
@@ -75,7 +60,7 @@ fn run(a: *editor/app): i32 {
     }
 
     if not queued {
-      let delay: i32 = if decoder.escape-wait() 25 else if a.chooser.job.pid > 0 or a.servers.len > 0 or a.workers.len > 0 or a.git-job.proc.pid > 0 or (a.assist.stage is :waiting) 12 else 80
+      let delay: i32 = if decoder.escape-wait() 25 else a.wait-ms()
       let n = terminal/os/read(input.data-ptr(), 8192, delay)
       if n < 0 {
         a.checkpoint-all()
@@ -91,7 +76,6 @@ fn run(a: *editor/app): i32 {
       if not event is :ignore {
         a.event(event)
         redraw = true
-        last-event = time/read-cpu-counter()
       }
       if a.quit break
       if i == 127 or a.suspend { queued = true; break }

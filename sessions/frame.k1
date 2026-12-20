@@ -1,0 +1,119 @@
+ns session
+use std/json/json
+
+type rgb = { r: size, g: size, b: size }
+type color = { Rgb: rgb }
+type style = { fg: color, bg: color, bold: bool, italic: bool }
+type run = { text: string, style }
+type line = { row: size, text: string, spans: span[run] }
+
+fn rgb-value(role: screen/role, light: bool): color {
+  let css = screen/color(role, light)
+  let start = css.split-once(";")
+  let tail = start.after.!.split-once(";")
+  .{ Rgb = .{ r = terminal/number(start.before, 0), g = terminal/number(tail.before, 0),
+               b = terminal/number(tail.after.!, 0) } }
+}
+
+fn styled(body: string, c: screen/cell, light: bool): run {
+  .{ text = body, style = .{ fg = rgb-value(c.fg, light), bg = rgb-value(c.bg, light), bold = c.bold, italic = false } }
+}
+
+fn encode-line(f: *screen/frame, y: size): line {
+  let spans: list[run] = []
+  let text = string-builder/new()
+  let prev = screen/cell.0
+  for x in 0.until(f.cols) {
+    let c = f.cells.[y * f.cols + x]
+    if c.tail continue
+    if x > 0 and (prev.fg != c.fg or prev.bg != c.bg or prev.bold != c.bold) {
+      spans.append(styled(text.build(), prev, f.light))
+    }
+    text.write(c.text)
+    prev = c
+  }
+  spans.append(styled(text.build(), prev, f.light))
+  .{ row = y, text = f.row-text(y), spans = spans.as-span() }
+}
+
+fn delta(f: *screen/frame, cache: *screen/cache, revision: size): string {
+  if cache.cols != f.cols or cache.lines.len != f.rows {
+    cache.clear()
+    cache.cols = f.cols
+    for 0.until(f.rows) { cache.lines.append-in(heap, "") }
+  }
+  let lines: list[line] = []
+  for y in 0.until(f.rows) {
+    let fresh = f.encode(y)
+    if cache.lines.[y] == fresh continue
+    lines.append(encode-line(f, y))
+    owned/set(cache.lines.[y].&, fresh)
+  }
+  let x = f.cursor-x.max(0).min(f.cols - 1)
+  let y = f.cursor-y.max(0).min(f.rows - 1)
+  let pos: json = if f.hide :null else :array [:int x, :int y]
+  std/json/to-string(.{
+    revision, lines = lines.as-span(), cursor = [x, y]: span[size],
+    cursor_state = .{ position = pos, shape = if f.bar "steady_bar" else "steady_block", color = json:null }
+  })
+}
+
+fn safe-color(out: *string-builder, j: json, background: bool) {
+  let rgb = j.get("Rgb") ? value/field(j, "Rgba")
+  if rgb is :null return
+  let r = value/number(value/field(rgb, "r"), 0).max(0).min(255)
+  let g = value/number(value/field(rgb, "g"), 0).max(0).min(255)
+  let b = value/number(value/field(rgb, "b"), 0).max(0).min(255)
+  out.write(";${if background 48 else 38};2;$r;$g;$b")
+}
+
+fn safe-text(out: *string-builder, s: string, room: size): size {
+  let at: size = 0
+  let col: size = 0
+  while at < s.len() and col < room {
+    let g = unicode/next(s, at, col, 1)
+    if col + g.cells > room break
+    if g.printable out.write(s.slice(at, g.end)) else out.write("·")
+    col = col + g.cells
+    at = g.end
+  }
+  col
+}
+
+fn display(j: json, width: size, height: size): string {
+  let out = string-builder/new()
+  let esc = terminal/esc
+  out.write("${esc}[?2026h${esc}[?25l")
+  for line in value/elements(value/field(j, "lines")).take(height) {
+    let y = value/number(value/field(line, "row"), -1)
+    if y < 0 or y >= height continue
+    out.write("${esc}[${y + 1};1H${esc}[0m${esc}[2K")
+    let runs = value/elements(value/field(line, "spans"))
+    if runs.len() == 0 {
+      let _ = safe-text(out.&, value/prop(line, "text"), width)
+      continue
+    }
+    let cells: size = 0
+    for r in runs.take(width) {
+      let s = value/field(r, "style")
+      out.write("${esc}[0")
+      if value/yes(value/field(s, "bold"), false) out.write(";1")
+      if value/yes(value/field(s, "italic"), false) out.write(";3")
+      safe-color(out.&, value/field(s, "fg"), false)
+      safe-color(out.&, value/field(s, "bg"), true)
+      out.write("m")
+      cells = cells + safe-text(out.&, value/prop(r, "text"), width - cells)
+      if cells >= width break
+    }
+  }
+  let state = value/field(j, "cursor_state")
+  let cursor = value/elements(state.get("position") ? value/field(j, "cursor"))
+  if cursor.len() == 2 {
+    let x = value/number(cursor.[0], 0).max(0).min(width - 1) + 1
+    let y = value/number(cursor.[1], 0).max(0).min(height - 1) + 1
+    let shape = if value/prop(state, "shape").ends-with("bar") 6 else 2
+    out.write("${esc}[0m${esc}[${shape} q${esc}[$y;${x}H${esc}[?25h")
+  }
+  out.write("${esc}[?2026l")
+  out.build()
+}
