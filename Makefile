@@ -33,6 +33,15 @@ else
 	mv bin/.red-k1-desktop-next bin/red-k1-desktop
 endif
 
+.PHONY: intel-mac package-intel-mac package
+intel-mac:
+	python3 tools/intel_mac.py
+package-intel-mac: intel-mac
+	python3 tools/package.py --intel-macos
+package: build
+	$(MAKE) desktop
+	python3 tools/package.py
+
 .PHONY: verify sanitize bench
 verify: build
 	bin/red-k1 --self-check

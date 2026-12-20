@@ -1,0 +1,85 @@
+diff --git a/modules/core/builtin.k1 b/modules/core/builtin.k1
+index 9af268a..58dea07 100644
+--- a/modules/core/builtin.k1
++++ b/modules/core/builtin.k1
+@@ -1003 +1003 @@ ns k1 {
+-  type target = either(u8) { intel64-linux, arm64-macos, wasm64-wasi, intel64-bare, arm64-bare, wasm64-bare }
++  type target = either(u8) { intel64-linux, arm64-macos, wasm64-wasi, intel64-bare, arm64-bare, wasm64-bare, intel64-macos }
+diff --git a/modules/uv/build.k1 b/modules/uv/build.k1
+index 5df9c8f..95227b7 100644
+--- a/modules/uv/build.k1
++++ b/modules/uv/build.k1
+@@ -18,2 +18,6 @@ fn setup(ctx: k1/setup-ctx) {
+   if (ctx.build.target is :arm64-macos) { cmake-args.append("-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0.0") }
++  if (ctx.build.target is :intel64-macos) {
++    cmake-args.append("-DCMAKE_OSX_DEPLOYMENT_TARGET=15.0.0")
++    cmake-args.append("-DCMAKE_OSX_ARCHITECTURES=x86_64")
++  }
+   process/run-command("cmake", cmake-args.as-span(), :inherit).!
+@@ -105,3 +109,5 @@ fn setup(ctx: k1/setup-ctx) {
+   // uv_barrier_t wraps struct _uv_barrier on darwin, but on linux it is pthread_barrier_t
+-  if not (ctx.build.target is :arm64-macos) {
++  if ctx.build.target is :intel64-macos {
++    uv-args.append("-clangarg=--target=x86_64-apple-macos15.0")
++  } else if not (ctx.build.target is :arm64-macos) {
+     uv-args.append("-opaque=uv_barrier_t")
+diff --git a/src/k1/codegen_llvm.rs b/src/k1/codegen_llvm.rs
+index 859225d..064f40b 100644
+--- a/src/k1/codegen_llvm.rs
++++ b/src/k1/codegen_llvm.rs
+@@ -5746,2 +5746,6 @@ impl<'ctx, 'module> Cg<'ctx, 'module> {
+             }
++            compiler::Target::Intel64Macos => inkwell::targets::TargetTriple::create(&format!(
++                "x86_64-apple-macosx{}",
++                compiler::MAC_SDK_VERSION
++            )),
+             compiler::Target::Arm64Macos => inkwell::targets::TargetTriple::create(&format!(
+diff --git a/src/k1/compiler.rs b/src/k1/compiler.rs
+index 867a9e3..8ecaf19 100644
+--- a/src/k1/compiler.rs
++++ b/src/k1/compiler.rs
+@@ -102,2 +102,3 @@ pub enum Target {
+     Wasm64Bare,
++    Intel64Macos,
+ }
+@@ -105,3 +106,3 @@ pub enum Target {
+ impl Target {
+-    pub const ALL: [Target; 6] = [
++    pub const ALL: [Target; 7] = [
+         Target::Intel64Linux,
+@@ -112,2 +113,3 @@ impl Target {
+         Target::Wasm64Bare,
++        Target::Intel64Macos,
+     ];
+@@ -121,2 +123,3 @@ impl Target {
+             (Arch::Intel, Some(Platform::PosixLinux)) => Some(Target::Intel64Linux),
++            (Arch::Intel, Some(Platform::PosixMacos)) => Some(Target::Intel64Macos),
+             (Arch::Arm, Some(Platform::PosixMacos)) => Some(Target::Arm64Macos),
+@@ -132,3 +135,3 @@ impl Target {
+             Target::Intel64Linux => Platform::PosixLinux,
+-            Target::Arm64Macos => Platform::PosixMacos,
++            Target::Arm64Macos | Target::Intel64Macos => Platform::PosixMacos,
+             Target::Wasm64Wasi => Platform::Wasi,
+@@ -141,2 +144,3 @@ impl Target {
+             Target::Arm64Macos => "arm64-macos",
++            Target::Intel64Macos => "intel64-macos",
+             Target::Wasm64Wasi => "wasm64-wasi",
+@@ -149,3 +153,3 @@ impl Target {
+         match self {
+-            Target::Intel64Linux | Target::Intel64Bare => Arch::Intel,
++            Target::Intel64Linux | Target::Intel64Bare | Target::Intel64Macos => Arch::Intel,
+             Target::Arm64Macos | Target::Arm64Bare => Arch::Arm,
+diff --git a/src/k1/plan.rs b/src/k1/plan.rs
+index b9acffa..9779a25 100644
+--- a/src/k1/plan.rs
++++ b/src/k1/plan.rs
+@@ -216,4 +216,7 @@ impl BuildPlan {
+         );
+-        let runtime =
+-            if self.config.target == Target::Intel64Linux { "k1rt-linux" } else { "k1rt" };
++        let runtime = match self.config.target {
++            Target::Intel64Linux => "k1rt-linux",
++            Target::Intel64Macos => "k1rt-intel-macos",
++            _ => "k1rt",
++        };
+         core.libs = self.mem.pushn(&[PlannedLib {
