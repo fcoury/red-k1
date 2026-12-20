@@ -41,6 +41,15 @@ ns(lib("trees")) ts {
   fn(extern("tree_sitter_lua")) lua(): ptr
 }
 
+#if k1/test let(mutable, tls) replaying-fixtures: bool = false
+
+fn parse-budget-us(): u64 {
+  // Recorded selections depend on a complete tree. A descheduled test or
+  // an emulated CPU must not silently turn them into plain-text motions.
+  #if k1/test { if replaying-fixtures return 1000000 }
+  10000
+}
+
 fn grammar(lang: string): ptr {
   if lang is {
     "rust" -> ts/rust(), "json" or "jsonc" -> ts/json(), "toml" -> ts/toml(), "yaml" -> ts/yaml(),
@@ -85,7 +94,7 @@ ns for state {
       let parser = ts/parser()
       if ts/select(parser, language) {
         s.parser = parser
-        ts/timeout(parser, 10000)
+        ts/timeout(parser, parse-budget-us())
       } else ts/destroy-parser(parser)
     }
     s
