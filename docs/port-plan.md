@@ -1,6 +1,6 @@
 # Red K1 port plan
 
-**First make the whole project easier to read without changing behavior. Then match the current Rust Red and Revide implementation feature by feature.** Keep the two milestones in separate commits. Implementation has not started under this plan.
+**First make the whole project easier to read without changing behavior. Then match the current Rust Red and Revide implementation feature by feature.** Keep the two milestones in separate commits. [Milestone 1 passed](style-review.md) on macOS ARM64 and Linux x86-64. Milestone 2 is in progress.
 
 ## Baselines
 
