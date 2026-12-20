@@ -62,7 +62,7 @@ fn hx-explicit(t: *doc/text, r: directed, ch: string, count: size): ?pair {
   :some .{ open, close }
 }
 
-fn hx-closest(t: *doc/text, r: directed, count: size): ?pair {
+fn hx-plain-closest(t: *doc/text, r: directed, count: size): ?pair {
   let stack: list[string] = []
   let remaining = count
   let pos = r.lo()
@@ -153,7 +153,8 @@ fn hx-paragraph(t: *doc/text, r: directed, count: size, around: bool): directed 
   }
 }
 
-fn hx-apply-motion(t: *doc/text, r: directed, motion: argument): directed {
+fn hx-apply-motion(b: *item, r: directed, motion: argument): directed {
+  let t = b.data.text.&
   let around = motion.op == "a"
   if motion.op != "i" and not around return hx-find(t, r, motion)
   let ch = motion.ch
@@ -161,7 +162,7 @@ fn hx-apply-motion(t: *doc/text, r: directed, motion: argument): directed {
   if ch == "w" or ch == "W" return hx-aligned(t, hx-word-object(t, r, ch == "W", around))
   if ch == "p" return hx-aligned(t, hx-paragraph(t, r, count, around))
   if ch != "m" and ch.len() == 1 and ch.[0].is-ascii-letter() return r
-  let choice = if (ch == "m") hx-closest(t, r, count) else hx-explicit(t, r, ch, count)
+  let choice = if (ch == "m") b.syntax.closest(b.data.&, r, count) else hx-explicit(t, r, ch, count)
   require choice is :some p else { return r }
   let start = if around p.open else next-byte(t, p.open)
   let end = if around next-byte(t, p.close) else p.close
@@ -171,12 +172,12 @@ fn hx-apply-motion(t: *doc/text, r: directed, motion: argument): directed {
 ns for app {
   fn hx-argument-motion(*self, motion: argument, count: size) {
     let s = self.hx-set()
-    let t = self.text()
+    let b = self.active()
     for 0.until(count) {
       let changed = false
       let out: list[directed] = []
       for r in s.ranges {
-        let next = hx-apply-motion(t, r, motion)
+        let next = hx-apply-motion(b, r, motion)
         if r.head != next.head or r.anchor != next.anchor { changed = true }
         out.append(next)
       }
@@ -219,8 +220,13 @@ ns for app {
       self.hx-replace(out.as-span(), 1, false)
       return
     }
+    if (op == "i" or op == "a") and syntax/object-name(ch).non-empty() {
+      self.hx-structure(if (op == "i") "inside" else "around", syntax/object-name(ch), state.argument-count, 1)
+      return
+    }
     let motion: argument = .{ op, ch, count = state.argument-count, extend = self.mode is :visual }
     if ch != "\n" {
+      state.structural = false
       owned/set(state.motion.ch.&, ch)
       owned/set(state.motion.op.&, op)
       state.motion.count = motion.count

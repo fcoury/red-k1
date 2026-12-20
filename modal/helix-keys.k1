@@ -96,6 +96,9 @@ ns for app {
       self.reset-keys()
       if key == " " self.hx-blank-lines(forward, count)
       else if key == "p" self.hx-paragraph-motion(forward, count)
+      else if syntax/object-name(key).non-empty() {
+        self.hx-structure(if forward "forward" else "backward", syntax/object-name(key), count, 1)
+      }
       return true
     }
     if self.pending == "g" {
@@ -126,7 +129,8 @@ ns for app {
         let ranges: list[directed] = []
         for r in s.ranges {
           let next = r
-          if hx-matching(t, caret(t, r)) is :some at {
+          let b = self.active()
+          if b.syntax.matching(b.data.&, caret(t, r)) is :some at {
             next = if (self.mode is :visual) extension(t, r, at) else point(t, at)
           }
           ranges.append(next)
@@ -142,6 +146,12 @@ ns for app {
       return true
     }
     if self.pending.non-empty() return false
+    let structure = hx-structure-action(key)
+    if structure.non-empty() {
+      self.hx-structure(structure, "", count, 1)
+      self.reset-keys()
+      return true
+    }
     if key is {
       "\"" -> { self.hx.register-prompt = "Select register" },
       "<C-a>" or "<C-x>" -> self.hx-increment(if (key == "<C-a>") count else 0 - count),
@@ -188,7 +198,10 @@ ns for app {
       },
       "f" or "F" or "t" or "T" or "r" -> self.hx-await(key, count),
       "<A-.>" -> {
-        if self.hx.motion.op.non-empty() self.hx-argument-motion(self.hx.motion, count)
+        if self.hx.structural {
+          let motion = self.hx.motion
+          self.hx-structure(motion.op.copied(), motion.ch.copied(), motion.count, count)
+        } else if self.hx.motion.op.non-empty() self.hx-argument-motion(self.hx.motion, count)
       },
       "<A-s>" or "<A-->" or "<A-_>" or "_" -> self.hx-transform(key),
       "h" or "j" or "k" or "l" or "w" or "b" or "e" or "W" or "B" or "E" or "x" or "X" or "<A-x>" or "<A-:>" or

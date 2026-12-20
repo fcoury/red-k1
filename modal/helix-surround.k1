@@ -1,7 +1,8 @@
 ns editor
 use doc/directed
 
-fn hx-positions(t: *doc/text, s: *doc/selections, ch: string, count: size): result[span[pair], string] {
+fn hx-positions(b: *item, s: *doc/selections, ch: string, count: size): result[span[pair], string] {
+  let t = b.data.text.&
   let out: list[pair] = []
   let marks: list[size] = []
   let delimiters = brackets(ch)
@@ -14,7 +15,7 @@ fn hx-positions(t: *doc/text, s: *doc/selections, ch: string, count: size): resu
         return :err "Cursor on ambiguous surround pair"
       }
     }
-    let found = if (ch == "m") hx-closest(t, r, count) else hx-explicit(t, r, ch, count)
+    let found = if (ch == "m") b.syntax.closest(b.data.&, r, count) else hx-explicit(t, r, ch, count)
     require found is :some p else { return :err "Surround pair not found around all cursors" }
     out.append(p)
     marks.append(p.open)
@@ -75,7 +76,7 @@ ns for app {
     if op == "ms" and key == "<Enter>" { ch = hx-newline(t) }
     if ch.is-empty() return
     if op == "ms" { self.hx-add-pair(brackets(ch)); return }
-    let pairs = if hx-positions(t, s, ch, state.argument-count) is {
+    let pairs = if hx-positions(self.active(), s, ch, state.argument-count) is {
       :ok result -> result,
       :err reason -> { self.warn(reason); return }
     }

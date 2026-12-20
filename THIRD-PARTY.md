@@ -9,6 +9,7 @@ The original editor, test inputs, Lua examples, logo and themed presentation der
 | [utf8proc](https://github.com/JuliaStrings/utf8proc) | v2.12.0 | [utf8proc and Unicode data](licenses/utf8proc.md) |
 | [tomlc17](https://github.com/cktan/tomlc17) | 93f6a3e | [tomlc17](licenses/tomlc17.txt) |
 | [Red themes](runtime/themes/THIRD_PARTY.md) | Upstream theme catalog | [Theme notices](runtime/themes/licenses/) |
+| [Helix text object queries](runtime/queries/felix/README.md) | 25.07.1, via Red | [MPL 2.0](runtime/queries/felix/LICENSE) |
 | [Neovim](https://github.com/neovim/neovim) filetype registry and tests | v0.12.6 via [Red](https://github.com/codersauce/red/tree/705bf1bd203f49d99aeedd9468bad19a1ffa54bd/crates/red-filetype) | [Neovim and Vim notices](licenses/neovim.txt) |
 | [PCRE2](https://github.com/PCRE2Project/pcre2) | 10.49 | [PCRE2](licenses/pcre2.md) |
 | [Lua](https://www.lua.org/) and [json.lua](https://github.com/rxi/json.lua) | 5.5.1 and dbf4b2d | [Lua](licenses/lua-MIT.txt), [Lua sources](licenses/lua-src.txt), [json.lua](licenses/json-lua.txt) |

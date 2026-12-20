@@ -1,0 +1,196 @@
+ns syntax
+use doc/directed
+
+fn start(n: node): size { ts/start(n).as-size() }
+fn end(n: node): size { ts/end(n).as-size() }
+
+// Descend only while one child contains the entire selection. The first
+// character can be whitespace between siblings, which belongs to their parent.
+fn containing(root: node, lo: size, hi: size): node {
+  let n = root
+  loop {
+    let child = node.0
+    let left: size = 0
+    let right = ts/all(n).as-size()
+    while left < right {
+      let mid = (left + right) / 2
+      let c = ts/get(n, mid.low[u32])
+      if end(c) <= lo { left = mid + 1 }
+      else { child = c; right = mid }
+    }
+    if child.id == ptr/null or start(child) > lo or end(child) < hi return n
+    n = child
+  }
+}
+
+// Included ranges keep every child tree in absolute document coordinates.
+// The root tree is owned by the buffer. Temporary embedded trees are released
+// when the selection command finishes, including on error.
+type layers = { trees: list[ptr], index: size }
+
+ns for layers {
+  fn release(*self) {
+    for i in 1.until(self.trees.len) { ts/destroy-tree(self.trees.[i]) }
+  }
+
+  fn root(*self): node { ts/root(self.trees.[self.index]) }
+
+  fn descend(*self, t: *doc/text, lang: string, r: directed) {
+    let id = lang
+    while id == "markdown" and self.trees.len < 8 {
+      let n = containing(self.root(), r.lo(), r.hi())
+      while n.id != ptr/null and kind(n) != "fenced_code_block" { n = ts/parent(n) }
+      if n.id == ptr/null return
+      let language = ""
+      let content = node.0
+      for i in 0.until(ts/count(n).as-size()) {
+        let child = ts/child(n, i.low[u32])
+        if kind(child) == "info_string" {
+          let info = node-text(t, child).trim-ascii-space()
+          language = info.take-while(fn c. not c.is-ascii-space()).to-ascii-lower()
+        } else if kind(child) == "code_fence_content" { content = child }
+      }
+      if content.id == ptr/null or r.lo() < start(content) or r.hi() >= end(content) return
+      id = language/highlighter(language)
+      let grammar = grammar(id)
+      if grammar == ptr/null return
+      let part: region = .{
+        first = location(t, start(content)),
+        last  = location(t, end(content)),
+        start = ts/start(content),
+        end   = ts/end(content)
+      }
+      let parser = ts/parser()
+      defer ts/destroy-parser(parser)
+      if not ts/select(parser, grammar) return
+      if not ts/regions(parser, part.&, 1) return
+      ts/timeout(parser, 10000)
+      let text = t.contents()
+      let tree = ts/parse(parser, ptr/null, text.data-ptr(), text.len().low[u32])
+      if tree == ptr/null return
+      self.trees.append(tree)
+      self.index = self.index + 1
+    }
+  }
+
+  fn parent(*self, n: node): node {
+    let p = ts/parent(n)
+    if p.id != ptr/null or self.index == 0 return p
+    self.index = self.index - 1
+    self.root()
+  }
+}
+
+fn for-range(s: *state, t: *doc/text, r: directed): layers {
+  let result: layers = .{ trees = [s.tree], index = 0 }
+  if s.lang == "markdown" result.descend(t, s.lang, r)
+  result
+}
+
+fn select-nodes(s: *state, t: *doc/text, r: directed, op: string, extend: bool, out: *list[directed]) {
+  if s.tree == ptr/null return
+  let layers = for-range(s, t, r)
+  defer layers.release()
+  let root = layers.root()
+  let lo = r.lo()
+  let hi = r.hi()
+  if op == "start" or op == "end" {
+    let n = ts/named-at(root, lo.low[u32], hi.low[u32])
+    if n.id == ptr/null return
+    let at = end(n)
+    if op == "start" {
+      let pos = editor/caret(t, r)
+      while start(n) == pos {
+        let p = ts/parent(n)
+        if p.id == ptr/null break
+        n = p
+      }
+      at = start(n)
+    }
+    if extend {
+      out.append(.{ anchor = r.anchor, head = if at >= r.anchor editor/next-byte(t, at) else at })
+    } else out.append(editor/hx-bounds(r, at, editor/next-byte(t, at)))
+    return
+  }
+  let n = containing(root, lo, hi)
+  if op is {
+    "expand" -> {
+      while start(n) == lo and end(n) == hi {
+        let p = layers.parent(n)
+        if p.id == ptr/null break
+        n = p
+      }
+    },
+    "shrink" -> {
+      if ts/all(n) > 0 { n = ts/get(n, 0) }
+    },
+    "next" or "previous" -> {
+      loop {
+        let sibling = if (op == "next") ts/next-sibling(n) else ts/prior-sibling(n)
+        if sibling.id != ptr/null { n = sibling; break }
+        let p = layers.parent(n)
+        if p.id == ptr/null break
+        n = p
+      }
+    },
+    "siblings" or "children" -> {
+      if op == "siblings" {
+        loop {
+          n = layers.parent(n)
+          if n.id == ptr/null return
+          if ts/all(n) > 1 break
+        }
+      }
+      for i in 0.until(ts/count(n).as-size()) {
+        let c = ts/child(n, i.low[u32])
+        if out.len >= 10000 return
+        out.append(editor/hx-bounds(r, start(c), end(c)))
+      }
+      return
+    },
+    _ -> { return }
+  }
+  let backward = op == "previous" or (op != "next" and r.reversed())
+  let range: directed = .{ anchor = start(n), head = end(n) }
+  out.append(if backward range.flip() else range)
+}
+
+fn choose(t: *doc/text, r: directed, objects: span[directed], op: string, count: size, extend: bool): directed {
+  let at = editor/caret(t, r)
+  if op == "inside" or op == "around" {
+    let best = r
+    let length = t.len() + 1
+    for obj in objects {
+      if obj.lo() <= at and at < obj.hi() and obj.hi() - obj.lo() < length {
+        best = obj
+        length = obj.hi() - obj.lo()
+      }
+    }
+    return if best.hi() < t.len() best else r
+  }
+  let forward = op == "forward"
+  let current = r
+  for 0.until(count) {
+    let cursor = editor/caret(t, current)
+    let candidate: ?directed = :none
+    for obj in objects {
+      if forward {
+        if obj.lo() <= cursor continue
+        if candidate is :some prev {
+          if (prev.lo() < obj.lo() or (obj.lo() == prev.lo() and obj.hi() <= prev.hi())) continue
+        }
+      } else {
+        if obj.hi() >= cursor continue
+        if candidate is :some prev {
+          if (prev.hi() > obj.hi() or (obj.hi() == prev.hi() and obj.lo() >= prev.lo())) continue
+        }
+      }
+      candidate = :some obj
+    }
+    require candidate is :some next else { break }
+    if next.hi() >= t.len() or (current.head == next.head and current.anchor == next.anchor) break
+    current = next
+  }
+  if extend return .{ anchor = r.anchor, head = if current.head < r.anchor current.anchor else current.head }
+  if forward .{ anchor = current.lo(), head = current.hi() } else .{ anchor = current.hi(), head = current.lo() }
+}

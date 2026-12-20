@@ -1,0 +1,104 @@
+// Search the syntax layer containing the cursor. A closing parenthesis
+// inside a quoted string cannot close a call in the enclosing grammar.
+ns syntax
+
+fn delimiter(t: *doc/text, n: node): string {
+  if n.id == ptr/null or end(n) <= start(n) or end(n) - start(n) > 4 return ""
+  let ch = node-text(t, n)
+  if unicode/decode(ch, 0).end == ch.len() ch else ""
+}
+
+fn paired(left: string, right: string): bool {
+  if left.is-empty() or right.is-empty() return false
+  if left == right return left == "\"" or left == "'" or left.[0].as-u8() == 96
+  let p = editor/brackets(left)
+  p.open == left and p.close == right
+}
+
+fn sibling(t: *doc/text, n: node, ch: string, forward: bool): ?size {
+  let next = n
+  let depth: size = 0
+  for 0.until(16) {
+    next = if forward ts/next-sibling(next) else ts/prior-sibling(next)
+    if next.id == ptr/null break
+    let other = delimiter(t, next)
+    if other.is-empty() continue
+    let pair = if forward paired(ch, other) else paired(other, ch)
+    if pair {
+      if depth == 0 return :some start(next)
+      depth = depth - 1
+    } else if ch == other { depth = depth + 1 }
+  }
+  :none
+}
+
+fn find-pair(root: node, t: *doc/text, pos: size, fuzzy: bool): ?size {
+  let n = ts/at(root, pos.low[u32], pos.low[u32])
+  while n.id != ptr/null {
+    let count = ts/all(n)
+    if ts/named(n) and count >= 2 {
+      let first = ts/get(n, 0)
+      let last = ts/get(n, count - 1)
+      if paired(delimiter(t, first), delimiter(t, last)) {
+        if pos == start(last) return :some start(first)
+        if fuzzy or pos == start(first) return :some start(last)
+      }
+    }
+    let ch = delimiter(t, n)
+    if ch.non-empty() {
+      if sibling(t, n, ch, false) is :some at return :some at
+      if sibling(t, n, ch, true) is :some at return :some at
+    }
+    if fuzzy {
+      let adj = n
+      for 0.until(16) {
+        adj = ts/next-sibling(adj)
+        if adj.id == ptr/null break
+        let symbol = delimiter(t, adj)
+        if symbol.non-empty() and sibling(t, adj, symbol, false).is-some() return :some start(adj)
+      }
+    } else if ts/named(n) break
+    n = ts/parent(n)
+  }
+  if pos >= t.len() return :none
+  let leaf = ts/named-at(root, pos.low[u32], (pos + 1).low[u32])
+  if leaf.id == ptr/null or ts/all(leaf) > 0 return :none
+  let other = editor/hx-matching(t, pos).try
+  if other >= start(leaf) and other < end(leaf) :some other else :none
+}
+
+ns for state {
+  fn matching(*self, d: *doc/document, pos: size): ?size {
+    let t = d.text.&
+    self.sync(d)
+    if self.tree == ptr/null return editor/hx-matching(t, pos)
+    let layers = for-range(self, t, .{ anchor = pos, head = pos })
+    defer layers.release()
+    find-pair(layers.root(), t, pos, true)
+  }
+
+  fn closest(*self, d: *doc/document, r: doc/directed, count: size): ?editor/pair {
+    let t = d.text.&
+    self.sync(d)
+    if self.tree == ptr/null return editor/hx-plain-closest(t, r, count)
+    let layers = for-range(self, t, r)
+    defer layers.release()
+    let root = layers.root()
+    let at = r.hi()
+    let remaining = count
+    while at < t.len() {
+      let target = find-pair(root, t, at, true).try
+      let other = find-pair(root, t, target, false).try
+      let open = target.min(other)
+      let close = target.max(other)
+      if open <= r.lo() and editor/next-scalar(t, close) >= r.hi() {
+        remaining = remaining - 1
+        if remaining == 0 return :some .{ open, close }
+      }
+      let next = editor/next-byte(t, close)
+      if next <= at break
+      at = next
+    }
+    :none
+  }
+}

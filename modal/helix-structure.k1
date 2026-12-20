@@ -1,0 +1,101 @@
+ns editor
+use doc/directed
+
+type expansion-history = {
+  id: size,
+  revision: size,
+  window: size,
+  previous: list[doc/selections]
+}
+
+ns for expansion-history {
+  fn clear(*self) {
+    for i in 0.until(self.previous.len) { self.previous.[i].destroy() }
+    self.previous.inner-buffer().free-in(heap)
+    self.* = .0
+  }
+
+  fn restore(*self, s: *doc/selections): bool {
+    require self.previous.pop() is :some saved else { return false }
+    let old = saved
+    for r in old.ranges {
+      let covered = false
+      for now in s.ranges {
+        if now.lo() <= r.lo() and now.hi() >= r.hi() { covered = true; break }
+      }
+      if not covered { old.destroy(); self.clear(); return false }
+    }
+    s.destroy()
+    s.* = old
+    true
+  }
+}
+
+fn hx-structure-action(key: string): string {
+  if key is {
+    "<A-o>" or "<A-Up>" -> "expand",
+    "<A-i>" or "<A-Down>" -> "shrink",
+    "<A-n>" or "<A-Right>" -> "next",
+    "<A-p>" or "<A-Left>" -> "previous",
+    "<A-a>" -> "siblings",
+    "<A-I>" or "<A-S-Down>" -> "children",
+    "<A-b>" -> "start",
+    "<A-e>" -> "end",
+    _ -> ""
+  }
+}
+
+ns for app {
+  fn hx-structure(*self, action: string, name: string, count: size, times: size) {
+    let b = self.active()
+    let t = self.text()
+    let s = self.hx-set()
+    let h = self.hx.expansion.&
+    let extend = self.mode is :visual
+    if h.id != b.data.id or h.revision != b.data.revision or h.window != self.focus {
+      h.clear()
+      h.id = b.data.id
+      h.revision = b.data.revision
+      h.window = self.focus
+    }
+    if times == 1 {
+      owned/set(self.hx.motion.op.&, action)
+      owned/set(self.hx.motion.ch.&, name)
+      self.hx.motion.count = count
+      self.hx.structural = true
+    }
+    b.syntax.sync(b.data.&)
+    if b.syntax.tree == ptr/null return
+    let moving = action == "forward" or action == "backward"
+    let captures = if name.non-empty() b.syntax.captures(t, name, moving, action == "around")
+                   else []: span[directed]
+    for 0.until(times.min(10000)) {
+      if action == "shrink" and h.restore(s) continue
+      let primary: size = 0
+      let out: list[directed] = []
+      for r in s.ranges {
+        let before = out.len
+        if s.primary == it-index { primary = before }
+        if name.non-empty() out.append(syntax/choose(t, r, captures, action, count, extend))
+        else syntax/select-nodes(b.syntax.&, t, r, action, extend, out.&)
+        if before == out.len out.append(r)
+        if out.len > 10000 { self.warn("Too many selections"); return }
+      }
+      for i in 0.until(out.len) { out.[i] = hx-aligned(t, out.[i]) }
+      let next = doc/selections.0
+      next.set(out.as-span(), primary)
+      let same = next.primary == s.primary and next.ranges.len == s.ranges.len
+      if same {
+        for r in next.ranges {
+          let old = s.ranges.[it-index]
+          if old.head != r.head or old.anchor != r.anchor { same = false; break }
+        }
+      }
+      if same { next.destroy(); break }
+      if action == "expand" and h.previous.len < 256 h.previous.append-in(heap, s.*)
+      else s.destroy()
+      s.* = next
+    }
+    self.hx-cursor()
+  }
+}
