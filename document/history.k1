@@ -1,9 +1,13 @@
 ns doc
 
 type origin = either(u8) { user, disk, restore, lsp, plugin, agent, formatter, copilot }
-type change = { at: size, scalar: size, old: string, replacement: string }
+type change = { at: size, scalar: size, range: text-range, old: string, replacement: string }
 type delta = { at: size, removed: size, inserted: size }
 type transaction = {
+  id: string,
+  timestamp-ms: size,
+  author: string,
+  label: string,
   selections-before: selections,
   selections-after: selections,
   origin,
@@ -39,7 +43,21 @@ fn map-anchor(pos: size, d: delta): size {
   else d.at
 }
 
+// A revision changes on every edit and replay. A transaction keeps its
+// identity when the user undoes it, follows another branch, or redoes it.
+fn transaction-id(): string {
+  let bytes = buffer/allocate[u8](16)
+  std/sys/fill-random(bytes)
+  bytes.[6] = (bytes.[6] & 0x0F) | 0x40
+  bytes.[8] = (bytes.[8] & 0x3F) | 0x80
+  let s = string/wrap-byte-buffer(bytes).to-hex().to-ascii-lower()
+  "${s.take(8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.drop(20)}"
+}
+
 fn destroy-step(t: transaction) {
+  owned/free(t.id)
+  owned/free(t.author)
+  owned/free(t.label)
   t.selections-before.ranges.inner-buffer().free-in(heap)
   t.selections-after.ranges.inner-buffer().free-in(heap)
   for edit in t.changes {
@@ -88,6 +106,7 @@ ns for document {
     let edit: change = .{
       at          = from,
       scalar      = self.text.scalar-offset(from),
+      range       = .{ start = self.text.position(from), end = self.text.position(to) },
       old         = owned/copy(old),
       replacement = owned/copy(replacement)
     }
@@ -135,7 +154,7 @@ ns for document {
     }
     let before = self.pending.selections-before.ranges.len
     let after = self.pending.selections-after.ranges.len
-    let cost = (before + after) * types/size[directed]
+    let cost = types/size[transaction] + 36 + (before + after) * types/size[directed]
     for change in self.pending.changes {
       cost = cost + change.old.len() + change.replacement.len() + types/size[change]
     }
@@ -150,6 +169,8 @@ ns for document {
     self.history-bytes = self.history-bytes + cost
     let index = self.nodes.len
     let prev = self.nodes.[self.current].last-child
+    self.pending.id = owned/copy(transaction-id())
+    self.pending.timestamp-ms = (std/time/unix-nanos() / 1000000).i()
     self.pending.parent = self.current
     self.pending.prev = prev
     self.pending.after = cursor

@@ -1,0 +1,261 @@
+// The workspace lists a bounded, newest-first preview across open files.
+// Buffer history keeps the original edit ranges and full branch structure.
+ns history
+use std/json/json
+
+type candidate = { buffer: *editor/item, index: size, applied: bool, timestamp: size }
+type preview = { rows: list[json], total: size, added: size, removed: size }
+
+fn age(ms: size): string {
+  let seconds = ms.max(0) / 1000
+  if seconds < 10 "just now"
+  else if seconds < 60 "${seconds}s ago"
+  else if seconds < 3600 "${seconds / 60}m ago"
+  else if seconds < 86400 "${seconds / 3600}h ago"
+  else "${seconds / 86400}d ago"
+}
+
+fn origin(tx: *doc/transaction): json {
+  let kind = if tx.origin is {
+    :user -> "user", :plugin -> "plugin", :lsp -> "lsp", :formatter -> "formatter",
+    :copilot or :agent -> "agent", :restore -> "restore", :disk -> "disk"
+  }
+  if tx.author.non-empty() std/json/to-value(.{ kind, name = tx.author })
+  else std/json/to-value(.{ kind })
+}
+
+fn entry(d: *doc/document, index: size): json {
+  let tx = d.nodes.[index].&
+  let parent: json = if tx.parent == 0 :null else :int(tx.parent - 1)
+  let children: list[size] = []
+  let child = tx.last-child
+  while child > 0 {
+    children.append(child - 1)
+    child = d.nodes.[child].prev
+  }
+  children.sort()
+  std/json/to-value(.{
+    index          = index - 1,
+    parent,
+    children       = children.as-span(),
+    transaction_id = tx.id,
+    timestamp_ms   = tx.timestamp-ms,
+    label          = tx.label,
+    origin         = origin(tx),
+    current        = index == d.current
+  })
+}
+
+fn edits(tx: *doc/transaction): json {
+  let items: list[json] = []
+  for change in tx.changes {
+    items.append(std/json/to-value(.{
+      kind       = "replace",
+      start_char = change.scalar,
+      old_text   = change.old,
+      new_text   = change.replacement,
+      range      = .{
+        start = .{ line = change.range.start.row, character = change.range.start.scalar },
+        end   = .{ line = change.range.end.row, character = change.range.end.scalar }
+      }
+    }))
+  }
+  :array items.as-span()
+}
+
+ns for preview {
+  fn add(*self, tx: string, kind: string, text: string, line: size) {
+    self.total = self.total + 1
+    if kind == "removed" { self.removed = self.removed + 1 }
+    if kind == "added" { self.added = self.added + 1 }
+    if self.rows.len >= 400 and kind != "context" return
+    let old: json = if kind == "removed" :int line else :null
+    let new: json = if kind == "added" :int line else :null
+    let body = text
+    if body.len() > 2048 { body = body.take(unicode/floor(body, 2048)).concat("…") }
+    self.rows.append(std/json/to-value(.{
+      id       = "$tx:${self.rows.len}",
+      text     = body,
+      kind,
+      old_line = old,
+      new_line = new
+    }))
+  }
+
+  fn change(*self, tx: string, kind: string, text: string, start: size) {
+    if text.is-empty() return
+    let data = if text.ends-with("\n") text.drop-right(1) else text
+    for line in data.split("\n") {
+      self.add(tx, kind, line.drop-right-while(fn c. c == '\r'), start + it-index)
+    }
+  }
+}
+
+fn details(c: candidate, path: string, now: size): json {
+  let tx = c.buffer.data.nodes.[c.index].&
+  let changes = list/from-span(tx.changes.as-span())
+  changes.sort-by(fn change. change.scalar)
+  let diff = preview.0
+  for change in changes {
+    let line = change.range.start.row + 1
+    diff.add(tx.id, "hunk", "@@ line $line @@", 0)
+    diff.change(tx.id, "removed", change.old, line)
+    diff.change(tx.id, "added", change.replacement, line)
+  }
+  let total = diff.total
+  if total > diff.rows.len {
+    diff.add(tx.id, "context", "… ${total - diff.rows.len} more diff lines not shown (the preview keeps 400)", 0)
+  }
+  std/json/to-value(.{
+    file      = path,
+    buffer_id = c.buffer.data.id,
+    applied   = c.applied,
+    age       = age(now - tx.timestamp-ms),
+    added     = diff.added,
+    removed   = diff.removed,
+    document  = .{
+      path,
+      lines       = diff.rows.as-span(),
+      added       = diff.added,
+      removed     = diff.removed,
+      total_lines = total,
+      truncated   = false
+    }
+  })
+}
+
+fn snapshot(a: *editor/app, scope: string, request: size): result[json, string] {
+  let workspace = scope == "workspace"
+  if (not workspace) and scope != "" and scope != "buffer" return :err "Invalid history scope"
+  let found: list[candidate] = []
+  for buffer in a.buffers {
+    if workspace and buffer.file.path.is-empty() continue
+    if (not workspace) and buffer.data.id != a.view().buffer-id continue
+    let d = buffer.data.&
+    let active = buffer/filled(d.nodes.len, false)
+    let current = d.current
+    while current > 0 { active.[current] = true; current = d.nodes.[current].parent }
+    for i in 1.until(d.nodes.len) {
+      found.append(.{ buffer, index = i, applied = active.[i], timestamp = d.nodes.[i].timestamp-ms })
+    }
+  }
+  if workspace found.sort-by(fn c. 0 - c.timestamp * doc/MAX_NODES - c.index)
+  let now = (std/time/unix-nanos() / 1000000).i()
+  let entries: list[json] = []
+  let bytes: size = 0
+  for c in found.as-span().take(if workspace 500 else found.len) {
+    let d = c.buffer.data.&
+    let info = entry(d, c.index)
+    if workspace {
+      let path = editor/display-name(a.root, c.buffer.file.path)
+      info = info.merge(details(c, path, now))
+    } else { info = value/with-field(info, "edits", edits(d.nodes.[c.index].&)) }
+    bytes = bytes + std/json/to-string(info).len()
+    if bytes > plugins/FRAME_LIMIT - 4096 break
+    entries.append(info)
+  }
+  :ok std/json/to-value(.{
+    request_id = request,
+    scope      = if workspace "workspace" else "buffer",
+    entries    = entries.as-span(),
+    total      = found.len
+  })
+}
+
+// Edits use document byte offsets. Replay all later changes in order so an
+// insertion at the left boundary stays outside the original post-image.
+fn inverse(d: *doc/document, index: size): result[list[lsp/patch], string] {
+  let later: list[size] = []
+  let n = d.current
+  while n > 0 and n != index { later.append(n); n = d.nodes.[n].parent }
+  if n == 0 return :err "Transaction is not on the current undo branch"
+  let result: list[lsp/patch] = []
+  let changes = d.nodes.[index].changes
+  for edit in changes {
+    let from = edit.at
+    let to = edit.at + edit.replacement.len()
+    let skip = it-index + 1
+    for i in 0.until(later.len + 1) {
+      let id = if i == 0 index else later.[later.len - i]
+      let offset = if i == 0 skip else 0
+      for other in d.nodes.[id].changes.as-span().drop(offset) {
+        let last = other.at + other.old.len()
+        if (from == to and from == other.at and other.old.is-empty()) or
+           (other.at < to and last > from) return :err "Later edits changed the same text"
+        if last <= from {
+          let delta = other.replacement.len() - other.old.len()
+          from = from + delta
+          to = to + delta
+        }
+      }
+    }
+    if from < 0 or to > d.text.len() or d.text.slice(from, to) != edit.replacement {
+      return :err "Changed text no longer matches"
+    }
+    result.append(.{ start = from, stop = to, text = edit.old })
+  }
+  let _ = lsp/validate(d.text.&, result.&).try
+  :ok result
+}
+
+fn revert(a: *editor/app, id: string): result[empty, string] {
+  if id.is-empty() or (not a.mode is :normal) return :err "No transaction selected"
+  for buffer in a.buffers {
+    let d = buffer.data.&
+    for index in 1.until(d.nodes.len) {
+      if d.nodes.[index].id != id continue
+      if buffer.readonly or d.recording return :err "Buffer is busy or read-only"
+      let patches = inverse(d, index).try
+      let previous = a.active()
+      a.switch-to(buffer)
+      defer a.switch-to(previous)
+      let _ = a.apply-patches(patches.&, :user).try
+      owned/set(d.nodes.[d.current].label.&, "Revert")
+      return :ok
+    }
+  }
+  :err "That edit is no longer in an open buffer's history"
+}
+
+fn(test-runtime) selective-revert-preserves-unrelated-edits() {
+  let a = editor/new()
+  defer editor/destroy(a)
+  let b = a.install("file.txt", "one two\n", :none)
+  let first: list[lsp/patch] = [.{ start = 4, stop = 7, text = "雪" }]
+  let _ = a.apply-patches(first.&, :plugin).!
+  let id = b.data.nodes.[b.data.current].id
+  assert-equals(id.len(), 36)
+  let later: list[lsp/patch] = [.{ start = 0, stop = 0, text = "✓ " }]
+  let _ = a.apply-patches(later.&, :user).!
+  let _ = revert(a, id).!
+  assert(b.data.text.matches("✓ one two\n"))
+  a.undo(false)
+  assert(b.data.text.matches("✓ one 雪\n"))
+  let overlap: list[lsp/patch] = [.{ start = 8, stop = 11, text = "!" }]
+  let _ = a.apply-patches(overlap.&, :user).!
+  assert(revert(a, id) is :err _)
+  assert(b.data.text.matches("✓ one !\n"))
+  let entries = value/elements(value/field(snapshot(a, "workspace", 4).!, "entries"))
+  assert-equals(entries.len(), 4)
+  assert(value/yes(value/field(entries.[0], "applied"), false))
+  assert(not value/yes(value/field(entries.[1], "applied"), true))
+}
+
+fn(test-runtime) document-history-rejects-inactive-branches() {
+  let a = editor/new()
+  defer editor/destroy(a)
+  let b = a.install("file.txt", "one\n", :none)
+  let first: list[lsp/patch] = [.{ start = 0, stop = 3, text = "two" }]
+  let _ = a.apply-patches(first.&, :plugin).!
+  let id = b.data.nodes.[b.data.current].id
+  a.undo(false)
+  let _ = a.apply-patches(first.&, :user).!
+  assert(revert(a, id) is :err _)
+  assert(b.data.text.matches("two\n"))
+  let entries = value/elements(value/field(snapshot(a, "buffer", 1).!, "entries"))
+  assert-equals(entries.len(), 2)
+  assert-equals(value/prop(entries.[0], "transaction_id"), id)
+  let edits = value/elements(value/field(entries.[0], "edits"))
+  assert-equals(value/prop(edits.[0], "old_text"), "one")
+  assert-equals(value/prop(edits.[0], "new_text"), "two")
+}

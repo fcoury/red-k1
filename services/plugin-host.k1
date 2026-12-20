@@ -63,7 +63,7 @@ ns for app {
     let revision = "${b.data.revision}"
     if method == "red/DocumentUndo" {
       if w.applied == 0 or w.target-id != b.data.id or w.applied != b.data.revision or
-         value/prop(params, "transaction_id") != revision return :err "Transaction is no longer the most recent plugin edit"
+         value/prop(params, "transaction_id") != b.data.nodes.[b.data.current].id return :err "Transaction is no longer the most recent plugin edit"
       self.undo(false)
       w.applied = 0
       w.from-revision = b.data.revision
@@ -76,7 +76,12 @@ ns for app {
     w.from-revision = b.data.revision
     w.target-id = b.data.id
     w.applied = b.data.revision
-    :ok std/json/to-string(.{ revision = "${b.data.revision}", transaction_id = "${w.applied}" })
+    let tx = b.data.nodes.[b.data.current].&
+    owned/set(tx.author.&, w.name)
+    let label = value/prop(params, "label")
+    owned/set(tx.label.&, label.take(unicode/floor(label, label.len().min(512))))
+    b.data.history-bytes = b.data.history-bytes + tx.author.len() + tx.label.len()
+    :ok std/json/to-string(.{ revision = "${b.data.revision}", transaction_id = tx.id })
   }
 
   fn plugin-storage(*self, w: *worker, method: string, params: json): result[string, string] {
