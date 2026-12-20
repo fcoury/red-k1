@@ -55,17 +55,11 @@ fn encode-line(f: *screen/frame, y: size): line {
 }
 
 fn delta(f: *screen/frame, cache: *screen/cache, revision: size): string {
-  if cache.cols != f.cols or cache.lines.len != f.rows {
-    cache.clear()
-    cache.cols = f.cols
-    for 0.until(f.rows) { cache.lines.append-in(heap, "") }
-  }
+  cache.prepare(f.cols, f.rows, false)
   let lines: list[line] = []
   for y in 0.until(f.rows) {
     let fresh = f.encode(y)
-    if cache.lines.[y] == fresh continue
-    lines.append(encode-line(f, y))
-    owned/set(cache.lines.[y].&, fresh)
+    if cache.changed(y, fresh) lines.append(encode-line(f, y))
   }
   let x = f.cursor-x.max(0).min(f.cols - 1)
   let y = f.cursor-y.max(0).min(f.rows - 1)

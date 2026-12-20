@@ -78,20 +78,14 @@
     a.cols = a.cols.min(1024)
     a.rows = a.rows.min(512)
     let f = editor/paint(a)
-    if a.refresh or cache.cols != f.cols or cache.lines.len != f.rows {
-      cache.clear()
-      cache.cols = f.cols
-      for 0.until(f.rows) { cache.lines.append-in(heap, "") }
-    }
+    cache.prepare(f.cols, f.rows, a.refresh)
     a.refresh = false
     let name = disk/basename(a.active().file.path)
     let title = if name.non-empty() "$name  —  Red K1" else "Red K1"
     os/frame(f.rows, color(f.&, :paper), color(f.&, :accent), if f.light 1 else 0, title.to-c())
     for y in 0.until(f.rows) {
       let fresh = f.encode(y)
-      if cache.lines.[y] == fresh continue
-      draw-row(f.&, y)
-      owned/set(cache.lines.[y].&, fresh)
+      if cache.changed(y, fresh) draw-row(f.&, y)
     }
     os/cursor(f.cursor-x, f.cursor-y, if f.bar 1 else 0, if f.hide 0 else 1)
   }
@@ -241,7 +235,7 @@
     a.plain-icons = os/icons() == 0
     terminal/os/setup-signals()
     let cache = screen/cache.0
-    defer cache.destroy()
+    defer cache.clear()
     if capture.non-empty() return smoke(a, capture, cache.&)
     let scratch = arena/init(2 * arena/mb)
     defer scratch.release()

@@ -35,7 +35,14 @@ type frame = {
   hide: bool
 }
 
-type cache = { lines: list[string], cols: size }
+type retained-row = { text: string, storage: buffer[u8] }
+type cache = {
+  memory: lifetime/region,
+  lines: buffer[retained-row],
+  cols: size,
+  live: size,
+  dead: size
+}
 
 fn color(role, light: bool): string {
   if light {
@@ -131,31 +138,58 @@ ns for frame {
 
 ns for cache {
   fn clear(*self) {
-    for line in self.lines { owned/free(line) }
-    self.lines.clear()
-    self.cols = 0
+    self.memory.release()
+    self.* = .0
   }
 
-  fn destroy(*self) {
+  fn prepare(*self, cols: size, rows: size, reset: bool) {
+    if (not reset) and self.cols == cols and self.lines.len == rows return
     self.clear()
-    self.lines.inner-buffer().free-in(heap)
+    self.cols = cols
+    let a = self.memory.acquire((rows * types/stride[retained-row] + 256).max(8192))
+    self.lines = a.alloc-buffer[retained-row](rows)
+    for i in 0.until(rows) { self.lines.[i] = .0 }
+  }
+
+  fn store(*self, y: size, fresh: string) {
+    let n = fresh.len()
+    let data = self.lines.[y].storage
+    let room = data.len
+    if n > room or (room > 4096 and n < room / 4) {
+      self.dead = self.dead + room
+      data = self.memory.space().alloc-buffer[u8](n + n / 4 + 8)
+      self.live = self.live - room + data.len
+    }
+    if n > 0 mem/copy(data.data, fresh.data-ptr(), n)
+    self.lines.[y] = .{ text = string/wrap-raw(data.data, n), storage = data }
+  }
+
+  // All three frontends keep encoded rows across scratch resets. Reuse
+  // each slot until it grows, then occasionally copy the current frame,
+  // including unchanged rows, before releasing the previous generation.
+  fn changed(*self, y: size, fresh: string): bool {
+    if self.lines.[y].text == fresh return false
+    self.store(y, fresh)
+    if self.dead >= self.live.max(16384) {
+      let next = cache.0
+      next.prepare(self.cols, self.lines.len, true)
+      for row in self.lines { next.store(it-index, row.text) }
+      self.clear()
+      self.* = next
+    }
+    true
   }
 
   fn present(*self, f: *frame, reset: bool): string {
     let esc = terminal/ESC
-    if reset or self.cols != f.cols or self.lines.len != f.rows {
-      self.clear()
-      for 0.until(f.rows) { self.lines.append-in(heap, "") }
-      self.cols = f.cols
-    }
+    self.prepare(f.cols, f.rows, reset)
     let out = string-builder/new()
     out.write("${esc}[?2026h${esc}[?25l")
     for row in 0.until(f.rows) {
       let fresh = f.encode(row)
-      if self.lines.[row] == fresh continue
+      if not self.changed(row, fresh) continue
       out.write("${esc}[${row + 1};1H")
       out.write(fresh)
-      owned/set(self.lines.[row].&, fresh)
     }
     if not f.hide {
       let y = f.cursor-y.max(0).min(f.rows - 1)
@@ -176,9 +210,9 @@ fn(test-runtime) wide-overwrite-and-control-safety() {
   assert-equals(f.row-text(0), " é·     ")
   assert(not f.row-text(0).contains-string(terminal/ESC))
   let c = cache.0
-  defer c.destroy()
+  defer c.clear()
   let full = c.present(f.&, true)
   let diff = c.present(f.&, false)
   assert(diff.len() < full.len())
-  assert-equals(c.lines.[0], f.encode(0))
+  assert-equals(c.lines.[0].text, f.encode(0))
 }

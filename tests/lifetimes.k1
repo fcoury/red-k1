@@ -400,3 +400,39 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) frame-replacement-preserves-unchanged-rows() {
+    let before = lifetime/census/live
+    let c = screen/cache.0
+    c.prepare(80, 24, true)
+    let text = string-builder/new()
+    for 0.until(1024) { text.write("12345678") }
+    let wide = text.build()
+    for y in 0.until(24) {
+      let mark = mem/current-arena().mark()
+      assert(c.changed(y, "initial $y"))
+      mem/current-arena().pop-to-mark(mark)
+    }
+    let high: size = 0
+    for pass in 0.until(512) {
+      let mark = mem/current-arena().mark()
+      let next = if pass % 2 == 0 wide else "latest $pass"
+      assert(c.changed(11, next))
+      mem/current-arena().pop-to-mark(mark)
+      for y in 0.until(24) {
+        let want = if y != 11 "initial $y" else if pass % 2 == 0 wide else "latest $pass"
+        assert-equals(c.lines.[y].text, want)
+        assert(not c.changed(y, want))
+      }
+      let held = c.memory.reserved()
+      if pass < 64 { high = high.max(held) } else assert(held <= high)
+    }
+    assert(high <= 128 * arena/kb)
+    c.prepare(40, 9, false)
+    assert-equals(c.lines.len, 9)
+    assert(c.lines.[0].text.is-empty())
+    c.clear()
+    assert-equals(lifetime/census/live, before)
+  }
+}

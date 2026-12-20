@@ -1,7 +1,7 @@
 // Map VS Code color roles to the same presentation in every frontend.
 ns screen
 
-type palette = { name: string, rgb: array[string, 16] }
+type palette = { memory: lifetime/region, name: string, rgb: array[string, 16] }
 
 fn hex-digit(b: u8): size {
   if b >= 48 and b <= 57 return b.as-size() - 48
@@ -43,8 +43,7 @@ let STYLE_KEYS: span[{ role, name: string }] = [
 
 ns for palette {
   fn clear(*self) {
-    for i in 0.until(16) { owned/free(self.rgb.[i]) }
-    owned/free(self.name)
+    self.memory.release()
     self.* = .0
   }
 
@@ -52,14 +51,18 @@ ns for palette {
     let theme = decode-theme(name, data, []).try
     let colors = value/field(theme, "colors")
     if not colors is :object _ return :err "Expected VS Code theme colors"
-    self.clear()
-    self.name = owned/copy(name)
+    let next = palette.0
+    let a = next.memory.space()
+    next.name = name.copied-in(a)
     for key in STYLE_KEYS {
       if rgb-code(value/prop(colors, key.name)) is :some color {
-        self.rgb.[key.role.enum-value().as-size()] = owned/copy(color)
+        next.rgb.[key.role.enum-value().as-size()] = color.copied-in(a)
       }
     }
-    :ok(value/prop(theme, "type") == "light")
+    let light = value/prop(theme, "type") == "light"
+    self.clear()
+    self.* = next
+    :ok light
   }
 }
 
