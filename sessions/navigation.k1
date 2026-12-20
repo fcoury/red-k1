@@ -31,13 +31,15 @@ fn read-jumps(a: *app, w: *editor/window, saved: json) {
   let entries = value/elements(value/field(saved, "jumps"))
   let position = num(saved, "jump_index").min(entries.len())
   let jumps = w.jumps.&
-  let start = (entries.len() - 31).max(0)
+  let start = (entries.len() - editor/JUMP_LIMIT).max(0)
+  let index: size = 0
   for data in entries.drop(start) {
-    if place(a, data) is :some dest jumps.push(dest)
+    if place(a, data) is :some dest {
+      jumps.push(dest)
+      if start + it-index < position { index = index + 1 }
+    }
   }
-  if position >= entries.len() and entries.non-empty() {
-    jumps.push(.{ id = w.buffer-id, byte = w.cursor })
-  } else { jumps.index = (position - start).max(0).min((jumps.len - 1).max(0)) }
+  jumps.index = index
   jumps.previous = place(a, value/field(saved, "previous_context"))
 }
 
@@ -119,8 +121,6 @@ fn write-jumps(a: *app, w: *editor/window, index: size): json {
   let position: size = 0
   for j in 0.until(w.jumps.len) {
     let entry = w.jumps.path.[j]
-    if j + 1 == w.jumps.len and j == w.jumps.index and
-       entry.id == w.buffer-id and entry.byte == w.cursor break
     let data = jump(a, entry)
     if data is :null continue
     if j < w.jumps.index { position = position + 1 }

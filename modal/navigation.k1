@@ -1,23 +1,44 @@
 ns editor
 
 type place = { id: size, byte: size }
-type jumps = { path: array[place, 32], len: size, index: size, previous: ?place }
+let JUMP_LIMIT: size = 100
+type jumps = { path: array[place, JUMP_LIMIT], len: size, index: size, previous: ?place }
 let SPECIAL: span[string] = [".", "<", ">", "[", "]", "^", "\""]
 // Deleting the range can collapse its endpoints without changing the
 // direction in which the user selected it.
 type visual-area = { mode, anchor: size, cursor: size, forward: bool }
 
 ns for jumps {
+  // The index after the last entry represents the live cursor. Its
+  // position joins the history only on the first backward traversal.
   fn push(*self, pos: place) {
-    if self.len > 0 and self.path.[self.index].id == pos.id and self.path.[self.index].byte == pos.byte return
-    if self.len > 0 { self.len = self.index + 1 }
-    if self.len == 32 {
-      for i in 0.until(31) { self.path.[i] = self.path.[i + 1] }
-      self.len = 31
+    if self.len == JUMP_LIMIT {
+      for i in 0.until(JUMP_LIMIT - 1) { self.path.[i] = self.path.[i + 1] }
+      self.len = self.len - 1
     }
     self.path.[self.len] = pos
-    self.index = self.len
     self.len = self.len + 1
+    self.index = self.len
+  }
+
+  fn remember(*self, from: place) {
+    self.previous = :some from
+    self.push(from)
+  }
+
+  fn forget(*self, id: size) {
+    if self.previous is :some p and p.id == id { self.previous = :none }
+    let count: size = 0
+    let index: size = 0
+    for i in 0.until(self.len) {
+      let p = self.path.[i]
+      if p.id == id continue
+      if i < self.index { index = index + 1 }
+      self.path.[count] = p
+      count = count + 1
+    }
+    self.index = index
+    self.len = count
   }
 }
 
@@ -67,31 +88,66 @@ ns for app {
   fn location-here(*self): place { .{ id = self.view().buffer-id, byte = self.view().cursor } }
 
   fn jump(*self, byte: size) {
-    let before = self.location-here()
+    self.view().jumps.remember(self.location-here())
     self.moved(byte)
-    let after = self.location-here()
-    if before.byte == after.byte return
-    self.view().jumps.previous = :some before
-    self.view().jumps.push(before)
-    self.view().jumps.push(after)
+  }
+
+  // Red keeps jump origins in chronological order, including duplicates
+  // in saved sessions. Traversal keeps the newest visit to each line.
+  fn clean-jumps(*self) {
+    let j = self.view().jumps.&
+    let lines: array[size, JUMP_LIMIT] = .0
+    for i in 0.until(j.len) {
+      let p = j.path.[i]
+      lines.[i] = if self.lookup(p.id) is :some b b.data.text.row(p.byte) else -1
+    }
+    let count: size = 0
+    let index: size = 0
+    for i in 0.until(j.len) {
+      let p = j.path.[i]
+      if lines.[i] < 0 continue
+      let later = false
+      for k in (i + 1).until(j.len) {
+        if p.id == j.path.[k].id and lines.[i] == lines.[k] { later = true; break }
+      }
+      if later continue
+      if i < j.index { index = index + 1 }
+      j.path.[count] = p
+      count = count + 1
+    }
+    if index == count and count > 0 {
+      let last = j.path.[count - 1]
+      let w = self.view()
+      if last.id == w.buffer-id and self.text().row(last.byte) == self.text().row(w.cursor) {
+        count = count - 1
+        index = count
+      }
+    }
+    j.len = count
+    j.index = index
   }
 
   fn traverse(*self, forward: bool, count: size) {
-    let j = self.view().jumps.&
-    if j.len == 0 return
-    let delta = if forward 1 else -1
     for 0.until(count) {
-      loop {
-        let i = j.index + delta
-        if i < 0 or i >= j.len return
-        j.index = i
-        let place = j.path.[i]
-        if self.lookup(place.id) is :some b {
-          self.switch-to(b)
-          self.moved(place.byte)
-          break
-        }
+      self.clean-jumps()
+      let j = self.view().jumps.&
+      if j.len == 0 return
+      let before = self.location-here()
+      if forward {
+        if j.index + 1 >= j.len return
+        j.index = j.index + 1
+      } else if j.index == j.len {
+        j.push(before)
+        j.index = j.len - 2
+      } else {
+        if j.index == 0 return
+        j.index = j.index - 1
       }
+      let entry = j.path.[j.index]
+      require self.lookup(entry.id) is :some b else { return }
+      j.previous = :some before
+      self.switch-to(b)
+      self.moved(entry.byte)
     }
   }
 

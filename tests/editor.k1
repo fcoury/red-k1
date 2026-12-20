@@ -226,3 +226,44 @@
     assert-equals(b.special.[2].!, 2)
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) jumps-keep-the-live-end-and-nearest-previous-context() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("file.txt", "abc\nabc", :none)
+    keys(a, ["g", "g", "G", "G"])
+    let j = a.view().jumps.&
+    assert-equals(j.len, 3)
+    assert-equals(j.index, 3)
+    a.key("<C-o>")
+    assert-equals(j.len, 2)
+    assert-equals(j.index, 0)
+    assert-equals(j.previous.!.byte, 4)
+    a.key("<Tab>")
+    assert-equals(j.index, 1)
+    assert-equals(j.previous.!.byte, 0)
+    let saved = workspace/write-jumps(a, a.view(), 0)
+    j.* = .0
+    workspace/read-jumps(a, a.view(), saved)
+    assert-equals(j.len, 2)
+    assert-equals(j.index, 1)
+    assert-equals(j.previous.!.byte, 0)
+  }
+
+  fn(test-runtime) jump-limit-and-closed-document() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let first = a.install("first.txt", "a\nb\n", :none)
+    for 0.until(110) { a.key("G") }
+    assert-equals(a.view().jumps.len, 100)
+    let _ = a.install("other.txt", "1\n2\n", :none)
+    a.key("G")
+    a.command("bd")
+    let j = a.view().jumps.&
+    assert-equals(j.len, 99)
+    assert-equals(j.index, 99)
+    assert(j.previous.is-none())
+    assert-equals(j.path.[0].id, first.data.id)
+  }
+}

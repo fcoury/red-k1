@@ -181,6 +181,7 @@ ns for app {
     if dir.non-empty() { self.pending = dir; return true }
     let pos = self.view().cursor
     let t = self.text()
+    let jump = self.op.is-empty() and (key == "%" or key == "(" or key == ")" or key == "{" or key == "}")
     if key == ";" or key == "," {
       let dir = self.vim.find-dir
       let way = if key == ";" dir else if dir is { "f" -> "F", "t" -> "T", "F" -> "f", _ -> "t" }
@@ -202,6 +203,9 @@ ns for app {
     else if key == "'" or (key.len() == 1 and key.[0].as-u8() == 96) {
       self.pending = if (key == "'") "mark-line" else "mark-byte"
     } else return false
+    if jump and self.view().cursor != pos {
+      self.view().jumps.remember(.{ id = self.view().buffer-id, byte = pos })
+    }
     true
   }
 
@@ -227,7 +231,7 @@ ns for app {
       let current = self.location-here()
       if current.id != mark.id and self.op.non-empty() { self.reset-keys(); return }
       self.switch-to(b)
-      self.view().jumps.previous = :some current
+      if self.op.is-empty() self.view().jumps.remember(current)
       let target = if which == "mark-line" first-text(self.text(), self.text().row(mark.byte)) else mark.byte
       self.destination(target, false, which == "mark-line")
     } else self.say("Mark is not set")

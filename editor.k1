@@ -162,7 +162,8 @@ fn new(): *app {
   let owner = lifetime/region.0
   let a = owner.pin(app.0)
   a.owner = owner
-  let registry = a.registry.acquire(64 * arena/kb)
+  // Reserve room for the pane table and its bounded per-window jump lists.
+  let registry = a.registry.acquire(63 * types/stride[pane] + 16 * arena/kb)
   a.cols = 80
   a.rows = 24
   a.options = defaults()
@@ -327,10 +328,10 @@ ns for app {
       if self.hx.enabled self.hx.trails.[i].rebase(id, d)
       let jumps = p.view.jumps.&
       if jumps.previous is :some mark and mark.id == id {
-        jumps.previous = :some(mark | .{ byte = doc/map-anchor(mark.byte, d) })
+        jumps.previous = :some(mark | .{ byte = doc/map-mark(mark.byte, d, true) })
       }
       for j in 0.until(jumps.len) {
-        if jumps.path.[j].id == id { jumps.path.[j].byte = doc/map-anchor(jumps.path.[j].byte, d) }
+        if jumps.path.[j].id == id { jumps.path.[j].byte = doc/map-mark(jumps.path.[j].byte, d, true) }
       }
       if p.view.buffer-id != id continue
       let w = p.view.&
