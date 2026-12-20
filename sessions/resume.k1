@@ -1,0 +1,171 @@
+// A session may have a torn latest generation and an intact predecessor.
+// Rank only the first valid slot in each store, preferring recoverable edits
+// over newer clean sessions as Red does.
+ns workspace
+use std/json/json
+
+type candidate = { file: string, cwd: string, dirty: bool, saved: size, generation: size }
+
+fn valid-layout(node: json, count: size, depth: size): ?size {
+  if depth > 32 return :none
+  let kind = value/prop(node, "kind")
+  if kind == "window" {
+    let i = value/number(value/field(node, "buffer_index"), -1)
+    return if i >= 0 and i < count :some 1 else :none
+  }
+  if kind != "horizontal" and kind != "vertical" return :none
+  let vertical = kind == "vertical"
+  let a = valid-layout(value/field(node, if vertical "left" else "top"), count, depth + 1).try
+  let b = valid-layout(value/field(node, if vertical "right" else "bottom"), count, depth + 1).try
+  if a + b > 32 return :none
+  :some(a + b)
+}
+
+fn inspect(file: string): ?candidate {
+  if disk/os/kind(file.to-c()) != 0 return :none
+  require disk/read(file, MAX_BYTES) is :ok source else { return :none }
+  if not std/utf8/is-valid(source.content.span-bytes()) return :none
+  require std/json/parse[json](source.content) is :ok data else { return :none }
+  let version = value/number(value/field(data, "version"), -1)
+  if version != 1 and version != 2 return :none
+  let cwd = value/prop(data, "cwd")
+  if cwd.non-empty() and ((not cwd.starts-with("/")) or cwd.contains-string("\0")) return :none
+  let buffers = value/elements(value/field(data, "buffers"))
+  if buffers.is-empty() or buffers.len() > 256 return :none
+  let layout = value/field(data, "window_layout")
+  let count = valid-layout(value/field(layout, "root"), buffers.len(), 0).try
+  let focused = value/number(value/field(layout, "active_window_id"), -1)
+  if focused < 0 or focused >= count return :none
+  let dirty = false
+  for b in buffers {
+    if value/number(value/field(b, "index"), -1) != it-index return :none
+    require value/field(b, "contents") is :str text else { return :none }
+    if text.len() > disk/LIMIT or value/prop(b, "saved_contents").len() > disk/LIMIT return :none
+    if value/yes(value/field(b, "dirty"), false) { dirty = true }
+    let d = doc/document/new(0, "")
+    defer d.destroy()
+    if restore-history(d.&, value/field(b, "undo_history"), text) is :err _ return :none
+  }
+  :some .{
+    file,
+    cwd,
+    dirty,
+    saved      = value/number(value/field(data, "saved_at_ms"), 0),
+    generation = value/number(value/field(data, "generation"), 0)
+  }
+}
+
+fn newer(a: candidate, b: candidate): bool {
+  if b.file.is-empty() return true
+  if a.dirty != b.dirty return a.dirty
+  if a.saved != b.saved return a.saved > b.saved
+  a.generation > b.generation
+}
+
+fn latest(): result[candidate, string] {
+  let best = candidate.0
+  let scratch = arena/init(64 * arena/kb)
+  defer scratch.release()
+  for base in [recovery/directory(), config/red-directory()]: span[string] {
+    if base.is-empty() continue
+    let root = "$base/sessions"
+    if disk/os/kind(root.to-c()) != 1 continue
+    let stores: list[string] = [root]
+    if std/files/list-dir(root) is :ok entries {
+      for name in entries {
+        if not assets/valid(name) continue
+        let dir = "$root/$name"
+        if disk/os/kind(dir.to-c()) == 1 stores.append(dir)
+      }
+    }
+    for dir in stores {
+      for slot in ["latest", "previous"]: span[string] {
+        scratch.reset()
+        let file = "$dir/$slot.json"
+        if mem/with-arena(scratch, inspect(file)) is :some found {
+          if newer(found, best) { best = found | .{ cwd = found.cwd.copied() } }
+          break
+        }
+      }
+    }
+  }
+  if best.file.is-empty() return :err "no recoverable session snapshots found"
+  :ok best
+}
+
+fn session-root(a: *editor/app): result[string, string] {
+  let _ = recovery/prepare(a.state-dir).try
+  let root = "${a.state-dir}/sessions"
+  if disk/os/private-dir(root.to-c()) < 0 return :err "Cannot secure session directory"
+  :ok root
+}
+
+fn rotate(dir: string, contents: string): result[empty, string] {
+  let current = "$dir/latest.json"
+  let previous = "$dir/previous.json"
+  for file in [current, previous]: span[string] {
+    if disk/os/kind(file.to-c()) == -2 continue
+    let prior = disk/read(file, MAX_BYTES).try.content
+    if std/json/parse[json](prior) is :ok data and value/number(value/field(data, "version"), 0) > 2 {
+      return :err "Preserving a newer version of the session"
+    }
+  }
+  if inspect(current).is-some() {
+    let prior = disk/read(current, MAX_BYTES).try
+    let _ = publish(previous, prior.content).try
+  }
+  publish(current, contents)
+}
+
+fn signature(a: *editor/app): string {
+  let out = string-builder/new()
+  for b in a.buffers {
+    out.write("${b.data.id}:${b.data.revision}:${b.data.dirty}:${b.file.path}\0")
+  }
+  for i in a.windows() {
+    let w = a.panes.[i].view
+    out.write("$i:${w.buffer-id}:${w.cursor}:${w.top}:${w.skip}:${w.left},")
+  }
+  out.write("${a.focus}:${a.tree.visible}:${a.tree.index}")
+  out.build()
+}
+
+fn persist(a: *editor/app, force: bool): result[empty, string] {
+  let state = a.session.&
+  if (not state.enabled) or a.buffers.len == 0 return :ok
+  if (not force) and std/time/elapsed-ms(state.last-write) < 5000 return :ok
+  state.last-write = std/time/read-cpu-counter()
+  let current = signature(a)
+  if (not force) and current == state.signature return :ok
+  if state.directory.is-empty() {
+    let root = session-root(a).try
+    let dir = "$root/editor-${doc/transaction-id()}"
+    if disk/os/private-dir(dir.to-c()) < 0 return :err "Cannot secure session checkpoint"
+    let lock = session/os/lock("$dir/owner.lock".to-c())
+    if lock < 0 return :err "Cannot claim session checkpoint"
+    state.lock = lock
+    owned/set(state.directory.&, dir)
+  }
+  let data = snapshot(a).try
+  let _ = rotate(state.directory, data).try
+  state.generation = state.generation + 1
+  owned/set(state.signature.&, current)
+  :ok
+}
+
+// K1 can resume a still-running owner's snapshot, but it must then create
+// its own store. Never claim or rotate the user's Rust Red snapshots.
+fn enable(a: *editor/app, resumed: string) {
+  let state = a.session.&
+  state.enabled = true
+  state.last-write = std/time/read-cpu-counter()
+  let root = "${a.state-dir}/sessions"
+  if not resumed.starts-with("$root/editor-") return
+  let dir = std/files/dir-of(resumed)
+  if std/files/dir-of(dir) != root or disk/os/kind(dir.to-c()) != 1 return
+  let lock = session/os/lock("$dir/owner.lock".to-c())
+  if lock >= 0 {
+    state.lock = lock
+    owned/set(state.directory.&, dir)
+  }
+}

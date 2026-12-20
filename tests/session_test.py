@@ -176,6 +176,75 @@ class DetachTest(unittest.TestCase):
         e.sees("without a disk path")
         e.quit()
 
+    def test_automatic_snapshot_recovers_a_dirty_owner_and_rotates_generations(self):
+        proc = self.owner()
+        stream, _ = self.connect()
+        self.key(stream, "i", 1)
+        self.key(stream, "雪", 2)
+        self.exchange(stream, {"type": "stop"})
+        self.assertEqual(proc.wait(timeout=5), 0)
+        sessions = self.root / "state/red-k1/sessions"
+        (latest,) = list(sessions.glob("editor-*/latest.json"))
+        self.assertEqual(latest.stat().st_mode & 0o777, 0o600)
+        original = latest.read_bytes()
+        self.assertEqual(json.loads(original)["buffers"][0]["contents"], "雪abc\n")
+        e = Editor(self.root, ["--resume"])
+        self.addCleanup(e.close)
+        e.sees("雪abc")
+        e.send("u")
+        e.wait(lambda: "雪abc" not in e.screen)
+        e.send("\x12")
+        e.sees("雪abc")
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_text(), "雪abc\n")
+        self.assertEqual(latest.with_name("previous.json").read_bytes(), original)
+        self.assertFalse(json.loads(latest.read_bytes())["buffers"][0]["dirty"])
+
+    def test_resume_prefers_a_dirty_previous_generation_and_preserves_other_stores(
+        self,
+    ):
+        project = self.root / "project"
+        project.mkdir()
+        target = project / "demo.txt"
+        target.write_text("red\n")
+        root = self.root / "config/red/sessions"
+        old = root / "editor-1"
+        latest = root / "editor-2"
+        old.mkdir(parents=True)
+        latest.mkdir()
+        doc = json.loads(Path(__file__).with_name("schema2.json").read_text())
+        doc.update(cwd=str(project), saved_at_ms=20)
+        doc["buffers"][0]["path"] = str(target)
+        (latest / "latest.json").write_text(json.dumps(doc))
+        doc.update(saved_at_ms=10)
+        doc["buffers"][0].update(dirty=True, contents="draft\n")
+        (old / "previous.json").write_text(json.dumps(doc))
+        (old / "latest.json").write_text('{"version":3,"unknown":true}')
+        expected = {p: p.read_bytes() for p in root.rglob("*.json")}
+        e = Editor(self.root, ["--resume"])
+        self.addCleanup(e.close)
+        e.sees("draft")
+        e.sees("2 windows")
+        e.quit(":wqa\r")
+        self.assertEqual(target.read_text(), "draft\n")
+        self.assertEqual(expected, {p: p.read_bytes() for p in root.rglob("*.json")})
+
+    def test_resume_requires_a_valid_snapshot_and_no_other_target(self):
+        for args, status in [
+            ([], 1),
+            (["main.txt"], 2),
+            (["--root", "."], 2),
+            (["--detach"], 2),
+        ]:
+            result = subprocess.run(
+                [BINARY, "--resume", *args],
+                env=self.env,
+                cwd=self.root,
+                timeout=3,
+                capture_output=True,
+            )
+            self.assertEqual(result.returncode, status)
+
     def test_imported_undo_tree_preserves_redo_and_rejects_bad_offsets(self):
         path = self.root / "history.json"
         doc = json.loads(Path(__file__).with_name("schema2.json").read_text())

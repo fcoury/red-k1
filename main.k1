@@ -3,7 +3,7 @@ fn usage() {
   println("Usage  red-k1 [--root DIR] [-c KEY=VALUE] [FILE ... | DIRECTORY]")
   println("       red-k1 --check-config | --print-config [--config-file PATH]")
   println("       red-k1 --detach[=NAME] [FILE ...] | --attach NAME | --stop NAME")
-  println("       red-k1 --session NAME | --import-red SNAPSHOT")
+  println("       red-k1 --resume | --session NAME | --import-red SNAPSHOT")
   println("       red-k1 --list-recovery | --recover NAME")
   println("       red-k1 keys [--protocol auto|legacy|kitty|xterm] [--count N]")
   println("       red-k1 --agent-check [--strict] | clipboard [--test-copy]")
@@ -50,6 +50,7 @@ fn main(argc: u32, argv: ptr): i32 {
   let serve = false
   let restore-workspace = ""
   let legacy = false
+  let resume = false
   let paths = false
   let detect: size = -1
   let eject: ?string = :none
@@ -123,6 +124,7 @@ fn main(argc: u32, argv: ptr): i32 {
         if arg == "--root" or arg == "-r" { root = args.[i] } else { restore = args.[i] }
         i = i + 1
       },
+      "--resume" -> { resume = true },
       "--session" or "--import-red" -> {
         if i >= args.len() { eprintln("Missing session name or snapshot path"); return 2 }
         restore-workspace = args.[i]
@@ -152,6 +154,11 @@ fn main(argc: u32, argv: ptr): i32 {
         names.append(arg)
       }
     }
+  }
+  if resume and (names.len > 0 or root.non-empty() or attach.is-some() or detach.non-empty() or
+                 restore.non-empty() or restore-workspace.non-empty() or serve) {
+    eprintln("Conflicting session arguments with --resume")
+    return 2
   }
   if strict and not agent-check { eprintln("--strict requires --agent-check"); return 2 }
   if replace {
@@ -237,6 +244,18 @@ fn main(argc: u32, argv: ptr): i32 {
     owner = :some endpoint
   }
   defer { if owner is :some l { session/release(l, true) } }
+  if resume {
+    let candidate = if workspace/latest() is {
+      :ok found -> found,
+      :err reason -> { eprintln("Error: $reason"); return 1 }
+    }
+    if candidate.cwd.non-empty() and chdir(candidate.cwd.to-c()) != 0 {
+      eprintln("Cannot enter recovered project directory")
+      return 1
+    }
+    restore-workspace = candidate.file
+    legacy = true
+  }
   let a = editor/new()
   defer editor/destroy(a)
   a.config = cfg
@@ -265,6 +284,10 @@ fn main(argc: u32, argv: ptr): i32 {
     if recovery/list-records(a.state-dir).len > 0 a.say("Unsaved work available. Run red-k1 --list-recovery")
   } else { a.switch-to(a.buffers.[0]) }
   mem/tmp().pop-to-mark(tmp)
+  workspace/enable(a, if resume restore-workspace else "")
+  defer {
+    if workspace/persist(a, true) is :err error eprintln("Session checkpoint: $error")
+  }
   if owner is :some endpoint return session/serve(a, endpoint)
   if gui {
     #if params.desktop { return desktop/run(a, _capture) }
