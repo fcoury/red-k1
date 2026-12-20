@@ -51,28 +51,17 @@ ns for app {
     let t = self.text()
     let row = t.row(self.view().cursor)
     let indent = if self.indent-options().autoindent t.slice(t.start(row), first-text(t, row)).copied() else ""
-    let newline = t.newline(row)
-    if below {
-      self.start-insert(t.end(row))
-      self.type-text(newline.concat(indent))
+    // Red inserts a fresh LF after the entire original terminator, including
+    // CRLF. Only a final unterminated line needs the separator before indent.
+    let start = if below t.after(row) else t.start(row)
+    let append = below and start == t.end(row)
+    self.start-insert(start)
+    if append {
+      self.type-text("\n".concat(indent))
     } else {
-      let start = t.start(row)
-      self.start-insert(start)
-      self.type-text(indent.concat(newline))
+      self.type-text(indent.concat("\n"))
       self.moved(start + indent.len())
     }
-  }
-
-  fn backspace(*self, key: string) {
-    let t = self.text()
-    let at = self.view().cursor
-    let base = t.start(t.row(at))
-    let start = if key is {
-      "<C-w>" -> backward-word(t, at, false),
-      "<C-u>" -> base,
-      _ -> self.backspace-at(at)
-    }
-    if self.edit(start, at, "") self.moved(start)
   }
 
   fn insert-key(*self, key: string) {
@@ -89,15 +78,18 @@ ns for app {
     }
     if key is {
       "<Esc>" or "<C-c>" or "<C-[>" -> self.finish-insert(),
-      "<BS>" or "<C-h>" or "<C-w>" or "<C-u>" -> self.backspace(key),
+      "<BS>" -> {
+        let start = self.backspace-at(w.cursor)
+        if self.edit(start, w.cursor, "") self.moved(start)
+      },
       "<C-Space>" -> self.request-language(:completion, ""),
       "<Delete>" -> { let _ = self.edit(w.cursor, next-byte(t, w.cursor), "") },
-      "<Enter>" or "<C-j>" or "<C-m>" -> {
+      "<Enter>" -> {
         let indent = if self.indent-options().autoindent t.slice(
           t.start(row),
           first-text(t, row).min(w.cursor)
         ) else ""
-        self.type-text(t.newline(row).concat(indent))
+        self.type-text("\n".concat(indent))
       },
       "<Tab>" -> self.type-text(self.tab-text(w.cursor)),
       "<Up>" -> self.vertical(-1),
@@ -107,7 +99,14 @@ ns for app {
       "<Home>" -> self.moved(t.start(row)),
       "<End>" -> self.moved(t.end(row)),
       "<C-Left>" or "<C-Right>" -> self.moved(self.word(key, 1)),
-      _ -> { if literal(key) self.type-text(key) }
+      _ -> {
+        // Explicit keymaps have already run. Red inserts the character of
+        // unmapped Ctrl-letter input, including Ctrl-W in the default map.
+        if literal(key) self.type-text(key)
+        else if key.len() == 5 and key.starts-with("<C-") and key.[3].is-ascii-letter() {
+          self.type-text(key.slice(3, 4))
+        }
+      }
     }
     if motion self.begin(:user)
   }

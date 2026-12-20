@@ -1,6 +1,6 @@
 # What 0.1 supports
 
-This preview targets [Rust Red at 9887f406](https://github.com/codersauce/red/tree/9887f406e619eaad4c4599b5841a01e524690364). The K1 implementation has its own releases and storage. It covers a useful subset of Red. Passing the reference scenarios does not establish complete parity.
+This preview targets [Rust Red at 705bf1bd](https://github.com/codersauce/red/tree/705bf1bd203f49d99aeedd9468bad19a1ffa54bd). The K1 implementation has its own releases and storage. It covers a useful subset of Red. Passing the reference scenarios does not establish complete parity.
 
 | Area | Available in red-k1 | Limits |
 |---|---|---|
@@ -19,8 +19,8 @@ This preview targets [Rust Red at 9887f406](https://github.com/codersauce/red/tr
 
 ## Decisions that matter when switching
 
-- **Line endings.** Opening a line with `o` or Enter in a CRLF document preserves CRLF for the new line. Rust Red 0.16.3 writes LF there. The tests retain Red's original expectations and validate this difference explicitly.
-- **Two key differences.** Escape clears a pending count. Ctrl-W in Insert mode deletes the preceding word. The pinned Red key configuration retained the count and inserted a literal `w` in the corresponding cases.
+- **Line endings.** As in Rust Red, opening a line with `o` or pressing Enter inserts LF. Existing CRLF bytes remain in place. A document can therefore contain mixed line endings.
+- **Default keys.** Escape preserves an idle Normal-mode count. An unbound Ctrl-W in Insert mode types a literal `w`. Custom mappings take precedence.
 - **Settings.** The parser accepts TOML and common Red configuration fields. Unsupported keys may have no effect. Named action mappings cover a subset of Red's catalog. Runtime settings such as a theme change apply to the current session.
 - **Privacy.** Ordinary yanks stay local by default. Set `clipboard.sync_on_yank = true` to opt in. Normal and Insert mode macros do not trigger assisted submissions. The displayed context may include unsaved text.
 - **Shell commands.** `:!` runs an explicit command through your shell. Ranged filters require the source revision to be unchanged. Commands can still change files or other state with your normal OS permissions.

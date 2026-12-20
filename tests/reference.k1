@@ -42,7 +42,7 @@
     ]
   }
 
-  fn check(test: json, exceptions: json): bool {
+  fn check(test: json): bool {
     let a = editor/new()
     defer editor/destroy(a)
     let _ = a.install("example.txt", value/prop(test, "initial"), :none)
@@ -56,15 +56,6 @@
       a.key(key)
       let ours = std/json/to-string(state(a))
       let want = states.[i]
-      // Keep the original Red fixture intact and assert both sides of
-      // every intentional, field-specific difference.
-      if exceptions.get("${i + 1}") is :some change {
-        require value/field(change, "red") is :object fields else { return false }
-        for f in fields {
-          assert-equals(std/json/to-string(value/field(want, f.key)), std/json/to-string(f.value))
-        }
-        want = want.merge(value/field(change, "k1"))
-      }
       let reference = std/json/to-string(want)
       if ours != reference {
         if ok or std/sys/env("RED_K1_DIFF_ALL").is-some() {
@@ -83,12 +74,10 @@
     let file = std/sys/env("RED_K1_REFERENCE") ? "${k1/module-dir()}/tests/reference.json"
     let data = std/files/read-to-string(file).!
     let cases = value/elements(std/json/parse[json](data).!)
-    let diff = std/files/read-to-string("${k1/module-dir()}/tests/differences.json").!
-    let changes = std/json/parse[json](diff).!
     let passed: size = 0
     for test in cases {
       let mark = mem/current-arena().mark()
-      if check(test, value/field(changes, value/prop(test, "id"))) { passed = passed + 1 }
+      if check(test) { passed = passed + 1 }
       mem/current-arena().pop-to-mark(mark)
     }
     assert-equals(passed, cases.len())

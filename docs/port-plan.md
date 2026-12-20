@@ -69,8 +69,8 @@ Generate entries from the CLI, action and command registries, default keymaps, c
 - Build both editors with pinned inputs. Give each an isolated home, workspace and copy of the same data. Keep the installed editor, settings, credentials and recovery files untouched.
 - Regenerate [per-key expectations](../tools/oracle.rs) from the target, review the changes and retain the original corpus. The driver disables several services and the [current comparison](../tests/reference.k1) checks only a subset of editor state.
 - Compare every buffer, directed selections, marks, registers, pending input, undo branches, split tree, focus and viewport. Capture visible caret, styled cells, file bytes, exit status and protocol messages. Normalize only incidental values such as temporary paths and timestamps.
-- Resolve the [nine differing checkpoints](../tests/differences.json) in four sequences. Replay CRLF with `o` and Enter, Insert Ctrl-W and Escape after a count through actual terminal input. If the driver disagrees with the running reference, fix the driver and preserve both regression cases. Remove the overrides and the code that merges them into expectations.
-- Require raw matches for all **734 checkpoints in 138 sequences**, all **14 terminal replays**, and every new case. Add independent checks for data loss, permission boundaries and stale edits. Escalate unsafe reference behavior for a decision and keep the discrepancy open.
+- Resolve the nine differing checkpoints from the [style baseline](style-review.md) in four sequences. Replay CRLF with `o` and Enter, Insert Ctrl-W and Escape after a count through actual terminal input. If the driver disagrees with the running reference, fix the driver and preserve both regression cases. Remove the overrides and the code that merges them into expectations.
+- Require raw matches for all **734 checkpoints in 138 sequences**, all **18 terminal replays**, and every new case. Add independent checks for data loss, permission boundaries and stale edits. Escalate unsafe reference behavior for a decision and keep the discrepancy open.
 
 ### 3. Port complete workflows in dependency order
 

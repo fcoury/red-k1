@@ -63,7 +63,7 @@ def check_file(path, text):
 
 
 def drive(proc, master, slave, path, steps, log, pause):
-    # Rust Red exposes a startup span. The new editor only needs to enter raw
+    # Rust Red exposes a startup span. The K1 editor only needs to enter raw
     # mode and draw on the alternate screen. No test protocol is required.
     deadline = time.monotonic() + 12
     output = b""
@@ -162,7 +162,7 @@ def main():
         "--red", metavar="BINARY", help="Rust Red 0.16.3 with RED_PERF tracing"
     )
     which.add_argument(
-        "--k1", metavar="BINARY", help="future red-k1 binary with services off"
+        "--k1", metavar="BINARY", help="red-k1 binary with services off"
     )
     parser.add_argument(
         "--pause", type=float, default=0.18, help="seconds between chunks"
