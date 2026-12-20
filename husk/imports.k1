@@ -4,23 +4,22 @@
 ns husk-lsp
 use std/json/json
 
-type import-line = { text: string, start: size, end: size, row: size, indent: string }
+type import-line = { text: string, start: size, end: size }
+
+fn adjacent(gap: string): bool {
+  let clean = gap.drop-while(fn c. c == ' ' or c == '\t').drop-right-while(fn c. c == ' ' or c == '\t')
+  clean.is-empty() or clean == "\n" or clean == "\r\n"
+}
 
 ns for document {
   fn import-line(*self, item: *husk/node): ?import-line {
     if (not (item.op is :import)) or item.attrs.non-empty() return :none
-    let row = item.site.line - 1
-    let from = self.lines.[row]
-    let end = self.line-end(row)
-    if item.end > end return :none
-    let after = self.text.slice(item.end, end)
-    if after.trim-ascii-space().non-empty() return :none
-    let prefix = self.text.slice(from, item.site.from)
-    let visibility = if item.public "pub" else ""
-    if prefix.trim-ascii-space() != visibility return :none
-    let indent = prefix.take-while(fn c. c == ' ' or c == '\t')
-    let start = from + indent.len()
-    :some .{ text = self.text.slice(start, item.end), start, end = item.end, row, indent }
+    let start = item.site.from
+    let end = item.end
+    let after = self.text.drop(end).drop-while(fn c. c == ' ' or c == '\t')
+    let text = self.text.slice(start, end)
+    if text.contains-string("//") or after.starts-with("//") return :none
+    :some .{ text, start, end }
   }
 
   fn sort-group(*self, lines: span[import-line], edits: *list[json]) {
@@ -53,7 +52,7 @@ ns for document {
       require self.import-line(def) is :some item else { continue }
       if group.non-empty() {
         let prev = group.[group.len - 1]
-        if item.row != prev.row + 1 or item.indent != prev.indent {
+        if not adjacent(self.text.slice(prev.end, item.start)) {
           self.sort-group(group.as-span(), edits.&)
           group.clear()
         }

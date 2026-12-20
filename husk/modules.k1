@@ -42,10 +42,12 @@ ns for source {
     let head = name.split-once("::").before
     for item in self.items {
       if not (item.op is :import) continue
-      let key = if item.hint.non-empty() item.hint else tail-name(item.text)
-      if head != key continue
       let base = if item.text.starts-with("crate::") item.text.drop(7) else qualify(self.prefix, item.text)
-      return base.concat(name.drop(head.len()))
+      if item.labels.non-empty() {
+        for label in item.labels { if label == head return qualify(base, name) }
+      } else if item.hint.is-empty() and tail-name(item.text) == head {
+        return base.concat(name.drop(head.len()))
+      }
     }
     qualify(self.prefix, name)
   }
@@ -117,9 +119,9 @@ fn resolve(pkg: package, testing: bool): result[program, string] {
 
 fn(test-runtime) husk-modules() {
   let p = program.0
-  let main = p.include("main.hk", "", "use crate::math::answer as n; fn main() -> i32 { n() }").!
+  let main = p.include("main.hk", "", "use crate::math::{answer, other}; fn main() -> i32 { answer() }").!
   let math = p.include("math.hk", "math", "pub fn answer() -> i32 { nested::value() }").!
-  assert-equals(main.resolve("n"), "math::answer")
+  assert-equals(main.resolve("answer"), "math::answer")
   assert-equals(math.resolve("nested::value"), "math::nested::value")
   assert(p.find("math::answer") is :some _)
   assert(p.include("math.hk", "more", "") is :err _)

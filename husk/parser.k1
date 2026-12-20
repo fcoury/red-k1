@@ -232,6 +232,7 @@ ns for parser {
     let _ = self.enter().try
     defer { self.depth = self.depth - 1 }
     let attrs = self.attrs().try
+    let at = self.peek()
     let public = self.eat("pub")
     let start = self.peek()
     let op: operation = if self.spelling() is {
@@ -240,7 +241,7 @@ ns for parser {
       _ -> return :err self.error("expected a declaration")
     }
     let _ = self.take()
-    let def = make(op, start, "")
+    let def = make(op, if public at else start, "")
     def.attrs = attrs
     def.public = public
     if op is :implementation or op is :import {
@@ -257,9 +258,20 @@ ns for parser {
         def.hint = if self.eat("->") self.type-name().try else "()"
         if not (abstract and self.eat(";")) { def.add(self.block().try) }
       },
-      :module or :import -> {
-        if self.eat("as") { def.hint = self.ident().try }
-        let _ = self.need(";").try
+      :module -> { let _ = self.need(";").try },
+      :import -> {
+        if self.eat("::") {
+          if self.eat("*") { def.hint = "*" }
+          else {
+            let _ = self.need("{").try
+            while not self.eat("}") {
+              def.labels.append(self.ident().try)
+              if self.eat("}") break
+              let _ = self.need(",").try
+            }
+          }
+        }
+        if not self.eat(";") return :err self.error("expected `;` after use path")
       },
       :alias -> {
         let _ = self.need("=").try

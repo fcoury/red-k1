@@ -101,7 +101,15 @@ ns for compiler {
 
   fn resolve(*self, name: string): ?symbol {
     let label = if name.starts-with("Self::") qualify(self.current.receiver, name.drop(6)) else name
-    self.program.find(self.current.file.resolve(label))
+    let file = self.current.file
+    if self.program.find(file.resolve(label)) is :some sym return :some sym
+    for item in file.items {
+      if item.op is :import and item.hint == "*" {
+        let key = qualify(file.resolve(item.text), label)
+        if self.program.find(key) is :some sym return :some sym
+      }
+    }
+    :none
   }
 
   fn identifier(*self, n: *node): result[expression, string] {

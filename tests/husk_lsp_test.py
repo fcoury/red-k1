@@ -101,15 +101,21 @@ def exchange(root, messages, binary=BINARY):
         payload = json.dumps(msg, ensure_ascii=False).encode()
         request.extend(f"Content-Length: {len(payload)}\r\n\r\n".encode())
         request.extend(payload)
-    proc = subprocess.run(
-        [binary, "husk", "lsp", "--stdio"],
-        input=request,
-        env={"HOME": str(root), "PATH": "/usr/bin:/bin"},
-        cwd=root,
-        timeout=12,
-        capture_output=True,
-        check=True,
-    )
+    # macOS pipes can block the writer in both processes when request
+    # and response batches exceed the pipe buffers at the same time.
+    # Replay the transcript on stdin while collecting stdout continuously.
+    with tempfile.TemporaryFile(dir=root) as stream:
+        stream.write(request)
+        stream.seek(0)
+        proc = subprocess.run(
+            [binary, "husk", "lsp", "--stdio"],
+            stdin=stream,
+            env={"HOME": str(root), "PATH": "/usr/bin:/bin"},
+            cwd=root,
+            timeout=12,
+            capture_output=True,
+            check=True,
+        )
     responses = []
     data = proc.stdout
     while data:
@@ -303,3 +309,22 @@ class ServerTest(unittest.TestCase):
                     with self.subTest(newline=newline, final=final, between=between):
                         self.assertEqual(self.organize(source), (expected, 2))
                         self.assertEqual(self.organize(expected), (expected, 0))
+
+    def test_inline_and_mixed_indent_groups(self):
+        for source, expected in (
+            ("use z;  use a;\n", "use a;  use z;\n"),
+            ("\tuse z;  \r\n    use a;", "\tuse a;  \r\n    use z;"),
+            ("use z::{A, B};\nuse a::*;", "use a::*;\nuse z::{A, B};"),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.organize(source), (expected, 1))
+                self.assertEqual(self.organize(expected), (expected, 0))
+
+    def test_incomplete_and_attributed_imports_stay_in_place(self):
+        for source in (
+            "use z\nuse a;\n",
+            "#[cfg(test)]\nuse z;\nuse a;\n",
+            "use z as alias;\nuse a;\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(self.organize(source), (source, 0))

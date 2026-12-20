@@ -162,6 +162,13 @@ class HuskTest(unittest.TestCase):
             with self.subTest(src=src):
                 self.assertEqual(self.script_run(src, code=status).stdout, stdout)
 
+    def test_imported_variants_and_bare_pattern_bindings(self):
+        source = "enum Msg {Quit, Number(i32)} use Msg::%s; fn main()->i32 {let m=Number(6); match m {%s}}"
+        for names in ("*", "{Quit, Number}"):
+            self.script_run(source % (names, "Number(n)=>n, _=>0"), code=6)
+            self.script_run(source % (names, "Msg::Quit=>0, Msg::Number(n)=>n"), code=6)
+            self.script_run(source % (names, "Quit=>0, Number(n)=>n"))
+
     def test_package_modules_and_lock(self):
         self.husk("new", "demo")
         project = self.root / "demo"
