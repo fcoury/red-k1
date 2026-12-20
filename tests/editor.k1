@@ -336,3 +336,102 @@
     assert-equals(segments.[1], "c\nd")
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) counted-macro-round-trips-as-one-undo-step() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "abc", :none)
+    keys(a, ["q", "a", "i", "X", "<Esc>", "q", "3", "@", "a"])
+    let d = b.data.&
+    assert(d.text.matches("XXXXabc"))
+    assert-equals(d.current, 2)
+    assert-equals(d.nodes.[2].changes.len, 3)
+    assert-equals(d.nodes.[2].after-revision, 4)
+    let saved = workspace/undo-tree(d, a.view().cursor)
+    let copy = doc/document/new(2, "XXXXabc")
+    defer copy.destroy()
+    assert(workspace/restore-history(copy.&, saved, copy.text.contents()).!)
+    assert-equals(copy.current, 2)
+    assert-equals(copy.next-history-revision, 5)
+    let _ = copy.replay(false).!
+    assert(copy.text.matches("Xabc"))
+    let _ = copy.replay(true).!
+    assert(copy.text.matches("XXXXabc"))
+    keys(a, ["u", "<C-r>"])
+    assert(d.text.matches("XXXXabc"))
+    assert(a.vim.macro-memory.owner.memory.is-none())
+  }
+
+  fn(test-runtime) nested-macros-join-only-their-own-edits() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "abc", :none)
+    keys(a, ["q", "a", "i", "X", "<Esc>", "q", "q", "b", "@", "a", "@", "a", "q"])
+    assert(b.data.text.matches("XXXabc"))
+    keys(a, ["@", "b"])
+    assert(b.data.text.matches("XXXXXabc"))
+    a.key("u")
+    assert(b.data.text.matches("XXXabc"))
+    a.key("u")
+    assert(b.data.text.matches("XXabc"))
+  }
+
+  fn(test-runtime) grouped-edit-stops-at-save-and-branch() {
+    let d = doc/document/new(1, "")
+    defer d.destroy()
+    d.begin(0, :user)
+    let _ = d.replace(d.revision, 0, 0, "a").!
+    assert(d.commit(1))
+    let first = d.nodes.[1].id.copied()
+    d.mark-saved("a")
+    d.begin(1, :user)
+    let _ = d.replace(d.revision, 1, 1, "b").!
+    assert(d.commit-after(2, first))
+    assert-equals(d.current, 2)
+    let _ = d.replay(false).!
+    assert(not d.dirty)
+    d.mark-saved("")
+    d.begin(1, :user)
+    let _ = d.replace(d.revision, 1, 1, "c").!
+    assert(d.commit-after(2, first))
+    assert-equals(d.current, 3)
+    assert-equals(d.nodes.[3].prev, 2)
+    let third = d.nodes.[3].id.copied()
+    d.begin(2, :plugin)
+    let _ = d.replace(d.revision, 2, 2, "d").!
+    assert(d.commit-after(3, third))
+    assert-equals(d.current, 4)
+  }
+
+  fn(test-runtime) multi-yank-collapses-to-the-start-of-each-match() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "foo bar foo", :none)
+    keys(a, ["<C-n>", "<C-n>", "y"])
+    assert-equals(a.view().cursor, 8)
+    assert-equals(b.selected.ranges.len, 2)
+    for r in b.selected.ranges { assert-equals(r.anchor, r.head) }
+    assert-equals(a.vim.registers.[0].value, "foo\nfoo")
+  }
+}
+
+#if k1/test ns test-editor {
+  fn(test-runtime) restore-history-can-borrow-a-slice-of-its-target() {
+    let source = doc/document/new(1, "abc")
+    defer source.destroy()
+    source.begin(3, :user)
+    let _ = source.replace(0, 3, 3, "!").!
+    assert(source.commit(4))
+    let saved = workspace/undo-tree(source.&, 4)
+    let target = doc/document/new(2, "--abc!--")
+    defer target.destroy()
+    let slice = target.text.slice(2, 6)
+    assert(workspace/restore-history(target.&, saved, slice).!)
+    assert(target.text.matches("abc!"))
+    let _ = target.replay(false).!
+    assert(target.text.matches("abc"))
+    let _ = target.replay(true).!
+    assert(target.text.matches("abc!"))
+  }
+}

@@ -121,7 +121,8 @@ fn restore-history(d: *doc/document, tree: json, contents: string): result[bool,
   let current = index(value/field(tree, "current"), nodes.len()).try
   let revisions: list[size] = [root]
   let ids: list[string] = []
-  d.saved-index = if root == saved 0 else -1
+  d.nodes.[0].after-revision = root
+  d.saved-revision = saved
   for node in nodes {
     let parent = index(value/field(node, "parent"), it-index).try
     let tx = value/field(node, "transaction")
@@ -129,7 +130,7 @@ fn restore-history(d: *doc/document, tree: json, contents: string): result[bool,
     let after = value/number(value/field(tx, "after_revision"), -1)
     if before != revisions.[parent] or after <= revisions.[it-index] return :err "Invalid undo revisions"
     let _ = read-transaction(d, tx, parent).try
-    if after == saved { d.saved-index = it-index + 1 }
+    d.nodes.[it-index + 1].after-revision = after
     ids.append(value/prop(tx, "id"))
     revisions.append(after)
   }
@@ -137,9 +138,13 @@ fn restore-history(d: *doc/document, tree: json, contents: string): result[bool,
   if value/number(value/field(tree, "current_revision"), -1) != revisions.[current] {
     return :err "Inconsistent current undo revision"
   }
+  let last = revisions.[revisions.len - 1].max(saved)
+  d.next-history-revision = value/number(value/field(tree, "next_revision"), last + 1).max(last + 1)
   if pending {
     let _ = read-transaction(d, active, current).try
     current = d.nodes.len - 1
+    d.nodes.[current].after-revision = d.next-history-revision
+    d.next-history-revision = d.next-history-revision + 1
     ids.append(value/prop(active, "id"))
   }
   ids.sort()
@@ -167,8 +172,13 @@ fn restore-history(d: *doc/document, tree: json, contents: string): result[bool,
     }
   }
   d.current = current
-  d.text.destroy()
-  d.text = doc/text/new(contents)
+  // The supplied view may borrow the gap being replaced. Build the new
+  // text first, or reuse the existing storage when it already matches.
+  if not d.text.matches(contents) {
+    let restored = doc/text/new(contents)
+    d.text.destroy()
+    d.text = restored
+  }
   d.dirty = not d.text.matches(d.saved)
   :ok true
 }

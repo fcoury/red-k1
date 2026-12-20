@@ -54,6 +54,9 @@ type vim = {
   recording: size,
   recent: size,
   draft: tape,
+  macro-depth: size,
+  macro-id: string,
+  macro-memory: lifetime/bytes,
   registers: array[register, 40],
   target: size,
   append: bool,
@@ -111,6 +114,7 @@ fn free-vim(v: *vim) {
   v.capture.release()
   v.last.release()
   v.draft.release()
+  v.macro-memory.release()
   for i in 0.until(40) { v.registers.[i].release() }
   v.find-storage.release()
 }
@@ -274,6 +278,14 @@ ns for app {
       let seq = r.playback()
       if seq.is-empty() { self.say("Nothing to replay"); return }
       v.recent = id
+      v.macro-depth = v.macro-depth + 1
+      defer {
+        v.macro-depth = v.macro-depth - 1
+        if v.macro-depth == 0 {
+          v.macro-id = ""
+          v.macro-memory.release()
+        }
+      }
       self.play(seq, count)
     }
   }

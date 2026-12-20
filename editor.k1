@@ -377,9 +377,16 @@ ns for app {
 
   fn commit-at(*self, cursor: size): bool {
     let d = self.active().data.&
-    let changed = d.commit(cursor)
-    if changed { d.nodes.[d.current].after-location.vtop = d.text.row(self.view().top) }
-    if changed self.keep-change()
+    let v = self.vim.&
+    let changed = d.commit-after(cursor, v.macro-id)
+    if changed {
+      let tx = d.nodes.[d.current].&
+      tx.after-location.vtop = d.text.row(self.view().top)
+      if v.macro-depth > 0 {
+        v.macro-id = v.macro-memory.store(if (tx.origin is :user) tx.id else "")
+      }
+      self.keep-change()
+    }
     changed
   }
 

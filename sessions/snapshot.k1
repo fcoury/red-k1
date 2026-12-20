@@ -54,7 +54,7 @@ ns for state {
 
 fn branch(n: size): json { if n == 0 :null else :int(n - 1) }
 
-fn transaction(tx: *doc/transaction, index: size): json {
+fn transaction(tx: *doc/transaction, before: size): json {
   std/json/to-value(.{
     id              = tx.id,
     timestamp_ms    = tx.timestamp-ms,
@@ -63,8 +63,8 @@ fn transaction(tx: *doc/transaction, index: size): json {
     edits           = history/edits(tx),
     before_cursor   = tx.before-location,
     after_cursor    = tx.after-location,
-    before_revision = tx.parent,
-    after_revision  = index
+    before_revision = before,
+    after_revision  = tx.after-revision
   })
 }
 
@@ -92,7 +92,7 @@ fn undo-tree(d: *doc/document, cursor: size): json {
     }
     if i == 0 { roots = children.as-span(); continue }
     nodes.append(std/json/to-value(.{
-      transaction = transaction(tx, i),
+      transaction = transaction(tx, d.nodes.[tx.parent].after-revision),
       parent      = branch(tx.parent),
       children    = children.as-span()
     }))
@@ -102,30 +102,33 @@ fn undo-tree(d: *doc/document, cursor: size): json {
   if snapshot {
     let pending = d.pending | .{
       id             = doc/transaction-id(),
+      after-revision = d.next-history-revision,
       parent         = d.current,
       timestamp-ms   = (std/time/unix-nanos() / 1000000).i(),
       after-location = d.text.caret-at(cursor)
     }
     nodes.append(std/json/to-value(.{
-      transaction = transaction(pending.&, current),
+      transaction = transaction(pending.&, d.nodes.[d.current].after-revision),
       parent      = branch(d.current),
       children    = json:array []
     }))
   }
   // Editing back to the original bytes clears the dirty flag. Only an
   // actual save moves the saved revision to a different branch.
-  let saved = if d.saved-index < 0 or (d.dirty and d.saved-index == current) nodes.len + 1
-              else d.saved-index
+  let revision = if snapshot d.next-history-revision else d.nodes.[d.current].after-revision
+  let next = d.next-history-revision + (if snapshot 1 else 0)
+  let saved = if d.saved-revision < 0 or (d.dirty and d.saved-revision == revision) next
+              else d.saved-revision
   std/json/to-value(.{
     nodes              = nodes.as-span(),
     root_children      = roots,
-    root_revision      = 0,
+    root_revision      = d.nodes.[0].after-revision,
     current            = branch(current),
     branch_selection   = json:object selected.as-span(),
     active_transaction = json:null,
-    current_revision   = current,
+    current_revision   = revision,
     saved_revision     = saved,
-    next_revision      = nodes.len.max(saved) + 1,
+    next_revision      = next.max(saved + 1),
     max_nodes          = doc/MAX_NODES
   })
 }

@@ -6,6 +6,7 @@ type delta = { at: size, removed: size, inserted: size }
 type transaction = {
   id: string,
   timestamp-ms: size,
+  after-revision: size,
   author: string,
   label: string,
   attribution: string,
@@ -34,7 +35,10 @@ type document = {
   history: lifetime/region,
   nodes: list[transaction],
   current: size,
-  saved-index: size,
+  // A macro can add several revisions to the same undo node. Keep
+  // persistent revision numbers separate from indices into the tree.
+  next-history-revision: size,
+  saved-revision: size,
   recording: bool,
   pending: transaction,
   editing: lifetime/region,
@@ -71,23 +75,24 @@ fn transaction-id(): string {
   "${s.take(8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.drop(20)}"
 }
 
+ns for change {
+  fn copied-in[a: allocator](self, alloc: a): change {
+    self | .{ old = self.old.copied-in(alloc), replacement = self.replacement.copied-in(alloc) }
+  }
+}
+
 ns for transaction {
   // Every nested value must survive the pending arena reset. Spell out the
   // fields so a new borrowed field cannot cross this boundary by accident.
   fn copied-in[a: allocator](*self, alloc: a): transaction {
     let changes: list[change] = list/new-in(alloc, self.changes.len)
     for edit in self.changes {
-      changes.append-in(alloc, .{
-        at          = edit.at,
-        scalar      = edit.scalar,
-        range       = edit.range,
-        old         = edit.old.copied-in(alloc),
-        replacement = edit.replacement.copied-in(alloc)
-      })
+      changes.append-in(alloc, edit.copied-in(alloc))
     }
     .{
       id                = self.id.copied-in(alloc),
       timestamp-ms      = self.timestamp-ms,
+      after-revision    = self.after-revision,
       author            = self.author.copied-in(alloc),
       label             = self.label.copied-in(alloc),
       attribution       = self.attribution.copied-in(alloc),
@@ -110,7 +115,7 @@ ns for transaction {
 
 ns for document {
   fn new(id: size, contents: string): document {
-    let d: document = .0 | .{ id, text = text/new(contents) }
+    let d: document = .0 | .{ id, text = text/new(contents), next-history-revision = 1 }
     d.saved = d.baseline.store(contents)
     d.nodes.append-in(d.history.space(), transaction.0)
     d
@@ -127,7 +132,7 @@ ns for document {
   fn mark-saved(*self, snapshot: string) {
     self.saved = self.baseline.store(snapshot)
     self.dirty = not self.text.matches(self.saved)
-    self.saved-index = if self.dirty -1 else self.current
+    self.saved-revision = if self.dirty -1 else self.nodes.[self.current].after-revision
   }
 
   fn begin(*self, cursor: size, source: origin) {
@@ -193,10 +198,18 @@ ns for document {
   }
 
   fn commit(*self, cursor: size): bool {
-    self.commit-with-limits(cursor, MAX_NODES, MAX_HISTORY_BYTES)
+    self.commit-after(cursor, "")
   }
 
-  fn commit-with-limits(*self, cursor: size, max-nodes: size, max-bytes: size): bool {
+  fn commit-after(*self, cursor: size, previous: string): bool {
+    self.seal(cursor, previous, MAX_NODES, MAX_HISTORY_BYTES)
+  }
+
+  #if k1/test fn commit-with-limits(*self, cursor: size, max-nodes: size, max-bytes: size): bool {
+    self.seal(cursor, "", max-nodes, max-bytes)
+  }
+
+  fn seal(*self, cursor: size, previous: string, max-nodes: size, max-bytes: size): bool {
     if not self.recording return false
     self.recording = false
     defer {
@@ -212,24 +225,40 @@ ns for document {
     for change in self.pending.changes {
       cost = cost + change.old.len() + change.replacement.len() + types/size[change]
     }
+    self.pending.after = cursor
+    self.pending.after-location = self.text.caret-at(cursor)
+    self.pending.after-revision = self.next-history-revision
+    self.next-history-revision = self.next-history-revision + 1
     if self.nodes.len >= max-nodes or self.history-bytes + cost > max-bytes {
       // Begin a fresh tree, retaining at least the complete newest operation.
+      let root = self.nodes.[self.current].after-revision
       self.nodes = .0
       self.history.reset()
-      self.nodes.append-in(self.history.space(), transaction.0)
+      self.nodes.append-in(self.history.space(), transaction.0 | .{ after-revision = root })
       self.current = 0
-      self.saved-index = -1
       self.history-bytes = 0
     }
     self.history-bytes = self.history-bytes + cost
+    // Nested and counted macro steps share one undo node. A save, branch
+    // or intervening edit always ends that group.
+    let tip = self.nodes.[self.current].&
+    if previous.non-empty() and tip.id == previous and tip.last-child == 0 and
+       (tip.origin is :user) and (self.pending.origin is :user) and
+       tip.after-revision != self.saved-revision {
+      let a = self.history.space()
+      for c in self.pending.changes { tip.changes.append-in(a, c.copied-in(a)) }
+      tip.after = self.pending.after
+      tip.after-location = self.pending.after-location
+      tip.after-revision = self.pending.after-revision
+      tip.selections-after = self.pending.selections-after.copied-in(a)
+      return true
+    }
     let index = self.nodes.len
     let prev = self.nodes.[self.current].last-child
     self.pending.id = transaction-id()
     self.pending.timestamp-ms = (std/time/unix-nanos() / 1000000).i()
     self.pending.parent = self.current
     self.pending.prev = prev
-    self.pending.after = cursor
-    self.pending.after-location = self.text.caret-at(cursor)
     if prev != 0 { self.nodes.[prev].next = index }
     self.nodes.[self.current].selected = index
     self.nodes.[self.current].last-child = index
