@@ -33,18 +33,19 @@ fn read-transaction(d: *doc/document, tx: json, parent: size): result[empty, str
   if prior != 0 { d.nodes.[prior].next = n }
   d.nodes.[parent].last-child = n
   d.nodes.[parent].selected = n
+  let history = d.history.space()
   let record = doc/transaction.0 | .{
-    id              = owned/copy(id),
+    id              = id.copied-in(history),
     timestamp-ms    = value/number(value/field(tx, "timestamp_ms"), 0),
-    label           = owned/copy(label),
+    label           = label.copied-in(history),
     origin          = tx-origin(origin),
-    attribution     = owned/copy(data),
+    attribution     = data.copied-in(history),
     before-location = position(value/field(tx, "before_cursor")),
     after-location  = position(value/field(tx, "after_cursor")),
     parent,
     prev            = prior
   }
-  d.nodes.append-in(heap, record)
+  d.nodes.append-in(history, record)
   d.history-bytes = d.history-bytes + types/size[doc/transaction] + data.len() + id.len() + label.len()
   let edits = value/elements(value/field(tx, "edits"))
   if edits.is-empty() return :err "Empty saved transaction"
@@ -58,12 +59,12 @@ fn read-transaction(d: *doc/document, tx: json, parent: size): result[empty, str
     }
     d.history-bytes = d.history-bytes + types/size[doc/change] + old.len() + replacement.len()
     if d.history-bytes > doc/MAX_HISTORY_BYTES return :err "Undo history too large"
-    d.nodes.[n].changes.append-in(heap, .{
+    d.nodes.[n].changes.append-in(history, .{
       at          = 0,
       scalar      = start,
       range       = .0,
-      old         = owned/copy(old),
-      replacement = owned/copy(replacement)
+      old         = old.copied-in(history),
+      replacement = replacement.copied-in(history)
     })
   }
   :ok

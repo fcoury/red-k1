@@ -2,7 +2,14 @@ ns doc
 
 // Directed half-open ranges. A reverse range has its head before its anchor.
 type directed = { anchor: size, head: size }
-type selections = { ranges: list[directed], primary: size }
+type selection-snapshot = { ranges: list[directed], primary: size }
+type selections = { ranges: list[directed], primary: size, storage: lifetime/region }
+
+ns for selection-snapshot {
+  fn copied-in[a: allocator](self, alloc: a): selection-snapshot {
+    .{ ranges = self.ranges.copied-in(alloc), primary = self.primary }
+  }
+}
 
 ns for directed {
   fn lo(self): size { self.anchor.min(self.head) }
@@ -12,10 +19,17 @@ ns for directed {
 }
 
 ns for selections {
-  fn destroy(*self) { self.ranges.inner-buffer().free-in(heap); self.* = .0 }
+  fn destroy(*self) { self.storage.release(); self.* = .0 }
 
   fn duplicate(*self): selections {
-    .{ ranges = self.ranges.copied-in(heap), primary = self.primary }
+    let copy = selections.0 | .{ primary = self.primary }
+    copy.storage.reserve(copy.ranges.&, self.ranges.len)
+    if self.ranges.non-empty() copy.ranges.append-span-in(copy.storage.space(), self.ranges.as-span())
+    copy
+  }
+
+  fn snapshot[a: allocator](*self, alloc: a): selection-snapshot {
+    .{ ranges = self.ranges.copied-in(alloc), primary = self.primary }
   }
 
   fn active(*self): directed { self.ranges.[self.primary] }
@@ -31,6 +45,7 @@ ns for selections {
     }
     if not sorted order.sort-by(fn e. e.range.lo())
     self.ranges.clear()
+    self.storage.reserve(self.ranges.&, order.len)
     self.primary = 0
     for entry in order {
       let r = entry.range
@@ -45,7 +60,7 @@ ns for selections {
         }
       }
       if entry.primary { self.primary = self.ranges.len }
-      self.ranges.append-in(heap, r)
+      self.ranges.append-in(self.storage.space(), r)
     }
   }
 }

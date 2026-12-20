@@ -11,8 +11,8 @@ type transaction = {
   attribution: string,
   before-location: caret,
   after-location: caret,
-  selections-before: selections,
-  selections-after: selections,
+  selections-before: selection-snapshot,
+  selections-after: selection-snapshot,
   origin,
   before: size,
   after: size,
@@ -31,11 +31,14 @@ type document = {
   baseline: lifetime/bytes,
   revision: size,
   dirty: bool,
+  history: lifetime/region,
   nodes: list[transaction],
   current: size,
   saved-index: size,
   recording: bool,
   pending: transaction,
+  editing: lifetime/region,
+  run: buffer[u8],
   history-bytes: size
 }
 
@@ -59,34 +62,56 @@ fn transaction-id(): string {
   "${s.take(8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.drop(20)}"
 }
 
-fn destroy-step(t: transaction) {
-  owned/free(t.id)
-  owned/free(t.author)
-  owned/free(t.label)
-  owned/free(t.attribution)
-  t.selections-before.ranges.inner-buffer().free-in(heap)
-  t.selections-after.ranges.inner-buffer().free-in(heap)
-  for edit in t.changes {
-    owned/free(edit.old)
-    owned/free(edit.replacement)
+ns for transaction {
+  // Every nested value must survive the pending arena reset. Spell out the
+  // fields so a new borrowed field cannot cross this boundary by accident.
+  fn copied-in[a: allocator](*self, alloc: a): transaction {
+    let changes: list[change] = list/new-in(alloc, self.changes.len)
+    for edit in self.changes {
+      changes.append-in(alloc, .{
+        at          = edit.at,
+        scalar      = edit.scalar,
+        range       = edit.range,
+        old         = edit.old.copied-in(alloc),
+        replacement = edit.replacement.copied-in(alloc)
+      })
+    }
+    .{
+      id                = self.id.copied-in(alloc),
+      timestamp-ms      = self.timestamp-ms,
+      author            = self.author.copied-in(alloc),
+      label             = self.label.copied-in(alloc),
+      attribution       = self.attribution.copied-in(alloc),
+      before-location   = self.before-location,
+      after-location    = self.after-location,
+      selections-before = self.selections-before.copied-in(alloc),
+      selections-after  = self.selections-after.copied-in(alloc),
+      origin            = self.origin,
+      before            = self.before,
+      after             = self.after,
+      changes,
+      parent            = self.parent,
+      last-child        = self.last-child,
+      selected          = self.selected,
+      prev              = self.prev,
+      next              = self.next
+    }
   }
-  t.changes.inner-buffer().free-in(heap)
 }
 
 ns for document {
   fn new(id: size, contents: string): document {
     let d: document = .0 | .{ id, text = text/new(contents) }
     d.saved = d.baseline.store(contents)
-    d.nodes.append-in(heap, transaction.0)
+    d.nodes.append-in(d.history.space(), transaction.0)
     d
   }
 
   fn destroy(*self) {
     self.text.destroy()
     self.baseline.release()
-    for node in self.nodes { destroy-step(node) }
-    destroy-step(self.pending)
-    self.nodes.inner-buffer().free-in(heap)
+    self.history.release()
+    self.editing.release()
     self.* = .0
   }
 
@@ -115,19 +140,14 @@ ns for document {
       at          = from,
       scalar      = self.text.scalar-offset(from),
       range       = .{ start = self.text.position(from), end = self.text.position(to) },
-      old         = owned/copy(old),
-      replacement = owned/copy(replacement)
+      old,
+      replacement
     }
-    self.text.replace-raw(
-      from,
-      to,
-      edit.replacement,
-      edit.scalar,
-      std/utf8/count-code-points(edit.old)
-    )
+    // Stage both sides before the gap can move across either borrowed span.
+    let inserted = self.stage(edit)
+    self.text.replace-raw(from, to, inserted, edit.scalar, std/utf8/count-code-points(old))
     self.revision = self.revision + 1
     self.dirty = not self.text.matches(self.saved)
-    self.record(edit)
     :some .{ at = from, removed = to - from, inserted = replacement.len() }
   }
 
@@ -137,40 +157,56 @@ ns for document {
     self.replace(revision, from, to, replacement)
   }
 
-  // Bound copying during long insert sessions by merging only short runs.
-  fn record(*self, edit: change) {
+  // Only allocate a run on the second adjacent insert. The pending
+  // snapshot always sees the current prefix, including mid-insert saves.
+  fn stage(*self, edit: change): string {
+    let a = self.editing.space()
     let changes = self.pending.changes.&
-    if changes.len > 0 and edit.old.is-empty() {
+    let count = edit.replacement.len()
+    if changes.non-empty() and edit.old.is-empty() {
       let prev = changes.[changes.len - 1].&
       let n = prev.replacement.len()
-      if prev.old.is-empty() and prev.at + n == edit.at and n + edit.replacement.len() <= 256 {
-        owned/set(prev.replacement.&, prev.replacement.concat(edit.replacement))
-        owned/free(edit.replacement)
-        return
+      if prev.old.is-empty() and prev.at + n == edit.at and n + count <= 256 {
+        if self.run.len == 0 {
+          self.run = a.alloc-buffer[u8](256)
+          mem/copy(self.run.data, prev.replacement.data-ptr(), n)
+        }
+        let dest = self.run.data.add-bytes(n)
+        mem/move(dest, edit.replacement.data-ptr(), count)
+        prev.replacement = string/wrap-raw(self.run.data, n + count)
+        return string/wrap-raw(dest, count)
       }
     }
-    changes.append-in(heap, edit)
+    self.run = .0
+    let replacement = edit.replacement.copied-in(a)
+    changes.append-in(a, edit | .{ old = edit.old.copied-in(a), replacement })
+    replacement
   }
 
   fn commit(*self, cursor: size): bool {
+    self.commit-with-limits(cursor, MAX_NODES, MAX_HISTORY_BYTES)
+  }
+
+  fn commit-with-limits(*self, cursor: size, max-nodes: size, max-bytes: size): bool {
     if not self.recording return false
     self.recording = false
-    if self.pending.changes.len == 0 {
-      destroy-step(self.pending)
+    defer {
       self.pending = .0
-      return false
+      self.run = .0
+      self.editing.reset()
     }
+    if self.pending.changes.len == 0 return false
     let before = self.pending.selections-before.ranges.len
     let after = self.pending.selections-after.ranges.len
     let cost = types/size[transaction] + 36 + (before + after) * types/size[directed]
     for change in self.pending.changes {
       cost = cost + change.old.len() + change.replacement.len() + types/size[change]
     }
-    if self.nodes.len >= MAX_NODES or self.history-bytes + cost > MAX_HISTORY_BYTES {
+    if self.nodes.len >= max-nodes or self.history-bytes + cost > max-bytes {
       // Begin a fresh tree, retaining at least the complete newest operation.
-      for node in self.nodes { destroy-step(node) }
-      self.nodes.clear()
-      self.nodes.append-in(heap, transaction.0)
+      self.nodes = .0
+      self.history.reset()
+      self.nodes.append-in(self.history.space(), transaction.0)
       self.current = 0
       self.saved-index = -1
       self.history-bytes = 0
@@ -178,7 +214,7 @@ ns for document {
     self.history-bytes = self.history-bytes + cost
     let index = self.nodes.len
     let prev = self.nodes.[self.current].last-child
-    self.pending.id = owned/copy(transaction-id())
+    self.pending.id = transaction-id()
     self.pending.timestamp-ms = (std/time/unix-nanos() / 1000000).i()
     self.pending.parent = self.current
     self.pending.prev = prev
@@ -187,9 +223,10 @@ ns for document {
     if prev != 0 { self.nodes.[prev].next = index }
     self.nodes.[self.current].selected = index
     self.nodes.[self.current].last-child = index
-    self.nodes.append-in(heap, self.pending)
+    let history = self.history.space()
+    let sealed = self.pending.copied-in(history)
+    self.nodes.append-in(history, sealed)
     self.current = index
-    self.pending = .0
     true
   }
 

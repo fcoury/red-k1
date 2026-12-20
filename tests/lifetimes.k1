@@ -88,3 +88,73 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) history-stages-and-restores-typing() {
+    let before = lifetime/census/live
+    let d = doc/document/new(1, "")
+    let restored = doc/document/new(2, "")
+    let scratch = mem/current-arena().mark()
+    d.begin(0, :user)
+    for i in 0.until(256) {
+      let _ = d.replace(d.revision, i, i, "x").!
+    }
+    // Retaining every prefix of the 256-byte run would consume 32 KiB.
+    assert(d.editing.memory.!.extra-chunks.is-null())
+    assert-equals(d.pending.changes.len, 1)
+    let snapshot = workspace/undo-tree(d.&, 256)
+    let contents = d.text.contents()
+    assert(workspace/restore-history(restored.&, snapshot, contents).!)
+    let _ = d.replace(d.revision, 256, 256, "雪").!
+    assert(d.commit(259))
+    assert-equals(d.nodes.[1].changes.len, 2)
+    assert-equals(d.editing.memory.!.used-bytes(), 0)
+    mem/current-arena().pop-to-mark(scratch)
+    assert(restored.replay(false).is-some())
+    assert-equals(restored.text.len(), 0)
+    assert(restored.replay(true).is-some())
+    assert-equals(restored.text.len(), 256)
+    assert(d.replay(false).is-some())
+    assert(d.replay(true).is-some())
+    assert-equals(d.text.slice(256, 259), "雪")
+    assert(d.text.slice(0, 256) == restored.text.contents())
+    d.destroy()
+    restored.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) history-rollover-retains-newest-operation() {
+    let before = lifetime/census/live
+    let d = doc/document/new(1, "abc")
+    let selections = doc/selections.0
+    selections.set([.{ anchor = 2, head = 0 }], 0)
+    d.begin(0, :user)
+    d.pending.selections-before = selections.snapshot(d.editing.space())
+    assert(not d.commit(0))
+    assert-equals(d.editing.memory.!.used-bytes(), 0)
+    for i in 0.until(100) {
+      let mark = mem/current-arena().mark()
+      d.begin(0, :user)
+      d.pending.selections-before = selections.snapshot(d.editing.space())
+      let old = d.text.contents().copied()
+      let next = "text $i"
+      let _ = d.replace(d.revision, 0, d.text.len(), next).!
+      d.pending.selections-after = selections.snapshot(d.editing.space())
+      // Alternate node rollover with a transaction larger than the budget.
+      if i % 2 == 0 assert(d.commit-with-limits(1, 2, doc/MAX_HISTORY_BYTES))
+      else assert(d.commit-with-limits(1, doc/MAX_NODES, 1))
+      assert-equals(d.nodes.len, 2)
+      assert-equals(d.nodes.[1].selections-before.ranges.[0].anchor, 2)
+      assert-equals(d.nodes.[1].selections-after.ranges.[0].head, 0)
+      assert(d.replay(false).is-some())
+      assert(d.text.matches(old))
+      assert(d.replay(true).is-some())
+      assert(d.text.matches(next))
+      assert(d.history.memory.!.extra-chunks.is-null())
+      mem/current-arena().pop-to-mark(mark)
+    }
+    selections.destroy()
+    d.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+}
