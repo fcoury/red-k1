@@ -42,10 +42,44 @@
     ]
   }
 
+  // Collect the same v2 snapshot that an owner would persist, without
+  // committing a pending edit or writing recovery data. Paint first so
+  // viewport changes are reflected in the same event as the cursor.
+  fn observe(a: *editor/app, name: string, step: size) {
+    let frame = editor/paint(a)
+    let caret: json = if frame.hide :null else :array [:int frame.cursor-x, :int frame.cursor-y]
+    let snapshot = std/json/parse[json](workspace/capture(a, 0).!).!
+    let prompt = if (a.mode is :command or a.mode is :search) a.prompt else ""
+    let pending = a.pending.non-empty() or a.op.non-empty() or a.count > 0 or a.mapping.prefix.non-empty()
+    let view = a.view()
+    let meta = std/json/to-string(.{
+      name,
+      step,
+      session = snapshot,
+      prompt,
+      pending,
+      caret,
+      view = [a.text().row(view.top), view.left, view.skip]: span[size]
+    })
+    println("CHECKPOINT $meta")
+  }
+
   fn check(test: json): bool {
     let a = editor/new()
     defer editor/destroy(a)
+    // The Rust driver clears its plugin list and disables background
+    // services. A default Barbecue header otherwise shifts every caret.
+    let cfg = value/with-field(config/BUILTIN, "plugins", :object [])
+    for name in ["clipboard", "lsp"]: span[string] {
+      let policy = value/with-field(value/field(cfg, name), "enabled", :bool false)
+      cfg = value/with-field(cfg, name, policy)
+    }
+    let formatting = value/with-field(value/field(cfg, "formatting"), "on_save", :bool false)
+    cfg = value/with-field(cfg, "formatting", formatting)
+    a.config = value/with-field(cfg, "disable_ai", :bool true)
+    a.options = config/settings(a.config)
     let _ = a.install("example.txt", value/prop(test, "initial"), :none)
+    let capture = std/sys/env("RED_K1_TRACE_STATE").is-some()
     let steps = value/elements(value/field(test, "keys"))
     let states = value/elements(value/field(test, "states"))
     assert-equals(steps.len(), states.len())
@@ -54,6 +88,7 @@
       let mark = mem/current-arena().mark()
       let key = value/str(steps.[i], "")
       a.key(key)
+      if capture observe(a, value/prop(test, "id"), i)
       let ours = std/json/to-string(state(a))
       let want = states.[i]
       let reference = std/json/to-string(want)

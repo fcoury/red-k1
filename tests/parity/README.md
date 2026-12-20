@@ -17,3 +17,15 @@ For a verified row, record `red`, `k1`, `platforms`, a short `note` and `tests` 
 A shared entry such as `theme/*` can record partial evidence for a check that runs against an entire catalog. A specific entry overrides it. The inventory rejects a shared entry with any status other than `partial`, so group checks can never grant acceptance.
 
 Use `python3 tests/parity/plugins.py path/to/red` to verify the plugin scenarios with the reference binary. Use the same command with `bin/red-k1` for the port. See [testing](../../docs/testing.md#compare-plugin-runs) for the scope of these comparisons.
+
+## Compare every key with recovery state
+
+The original [per-key corpus](../reference.json) checks 734 events in 138 sequences. [The extended check](editor.py) reuses those inputs. It asks both editors for live schema 2 snapshots without closing the current insert or writing a recovery file. It also compares pending input, command prompt, viewport and rendered caret. Both drivers disable plugins, clipboard, AI, LSP and format-on-save.
+
+From the isolated Rust checkout, copy the current `tools/oracle.rs` from K1 to `examples/red_k1_oracle.rs` and build with `cargo build --locked --example red_k1_oracle`. From red-k1 run the following command.
+
+```fish
+python3 tests/parity/editor.py .cache/reference/target/debug/examples/red_k1_oracle --report .cache/editor-gaps.json
+```
+
+The check requires the original states to match before comparing extended data. It accounts for temporary paths, capture times, distinct generated transaction IDs, unordered marks and omitted fields with their schema defaults. It verifies UUID uniqueness within each snapshot. Differences in content, order of edits, transaction boundaries, labels, saved revisions, marks, registers, jumps and split state fail the command. Each difference in the report identifies the case, key number and field. A match covers these scenarios only.
