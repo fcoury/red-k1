@@ -1,0 +1,150 @@
+// Keep explicit user values separate from inherited settings. Editor
+// mappings and package keymaps need to know which entries were supplied.
+ns config
+use std/json/json
+
+let LANGUAGE_DEFAULTS: json = std/json/to-value(.{
+  extensions = json:array [], filenames = json:array [], shebangs = json:array [], aliases = json:array []
+})
+let GRAMMAR_DEFAULTS: json = std/json/to-value(.{
+  highlights  = json:array [],
+  textobjects = json:array [],
+  indents     = json:array [],
+  trusted     = false,
+  targets     = json:object []
+})
+let COMMAND_DEFAULTS: json = std/json/to-value(.{
+  args = json:array [], env = json:object [], root_markers = json:array []
+})
+let DOCUMENT_DEFAULTS: json = std/json/to-value(.{ file_extensions = json:array [], filenames = json:array [] })
+let SERVER_DEFAULTS: json = COMMAND_DEFAULTS.merge(DOCUMENT_DEFAULTS).merge(
+  std/json/to-value(.{ language_id = "", documents = json:array [] })
+)
+let PERMISSION_DEFAULTS: json = std/json/to-value(.{ process = json:array [], inherit_env = json:array [] })
+
+fn normalize(v: json): json {
+  let patch = v
+  if value/nested(patch, "lsp", "format_on_save") is :bool flag {
+    let formatting = value/field(patch, "formatting")
+    if (formatting is :null or formatting is :object _) and formatting.get("on_save").is-none() {
+      patch = value/with-field(patch, "formatting", value/with-field(formatting, "on_save", :bool flag))
+    }
+  }
+  if patch.get("keys") is :some keys {
+    patch = value/with-field(patch, "keys", bindings/normalized(keys))
+  }
+  patch
+}
+
+fn overlay(base: json, patch: json): json {
+  if patch is :null return base
+  let merged = base.merge(patch)
+  if patch.get("keys") is :some bindings {
+    let keys = bindings/merge(value/field(base, "keys"), bindings)
+    merged = value/with-field(merged, "keys", keys)
+  }
+  merged
+}
+
+fn server-defaults(server: json): json {
+  let result = SERVER_DEFAULTS.merge(server)
+  if server.get("documents") is :some :array docs {
+    let items: list[json] = []
+    for doc in docs { items.append(DOCUMENT_DEFAULTS.merge(doc)) }
+    result = value/with-field(result, "documents", :array items.as-span())
+  }
+  result
+}
+
+fn language-defaults(language: json): json {
+  let result = LANGUAGE_DEFAULTS.merge(language)
+  for name in ["grammar", "lsp", "formatter"]: span[string] {
+    if language.get(name) is :some settings {
+      let defaults = if (name == "grammar") GRAMMAR_DEFAULTS else COMMAND_DEFAULTS
+      result = value/with-field(result, name, defaults.merge(settings))
+    }
+  }
+  result
+}
+
+fn apply-defaults(cfg: json, explicit: json): json {
+  let result = cfg
+  if value/field(cfg, "languages") is :object definitions and definitions.non-empty() {
+    let entries: list[entry] = []
+    for item in definitions {
+      entries.append(.{ key = item.key, value = language-defaults(item.value) })
+    }
+    result = value/with-field(result, "languages", :object entries.as-span())
+  }
+  if value/nested(explicit, "lsp", "servers") is :object _ and
+     value/nested(cfg, "lsp", "servers") is :object servers {
+    let entries: list[entry] = []
+    for item in servers {
+      entries.append(.{ key = item.key, value = server-defaults(item.value) })
+    }
+    let lsp = value/with-field(value/field(cfg, "lsp"), "servers", :object entries.as-span())
+    result = value/with-field(result, "lsp", lsp)
+  }
+  if explicit.get("plugin_permissions").is-some() and
+     value/field(cfg, "plugin_permissions") is :object permissions {
+    let entries: list[entry] = []
+    for item in permissions {
+      entries.append(.{ key = item.key, value = PERMISSION_DEFAULTS.merge(item.value) })
+    }
+    result = value/with-field(result, "plugin_permissions", :object entries.as-span())
+  }
+  result
+}
+
+fn disable-plugins(cfg: json): json {
+  let plugins = value/field(cfg, "plugins")
+  let disabled = value/elements(value/field(cfg, "disabled_plugins"))
+  let ai = value/yes(value/field(cfg, "disable_ai"), false)
+  if disabled.is-empty() and not ai return cfg
+  for name in disabled { plugins = without(plugins, value/str(name, "")) }
+  if ai { plugins = without(plugins, "agent") }
+  value/with-field(cfg, "plugins", plugins)
+}
+
+fn apply-overrides(config: loaded, overrides: span[string]): result[loaded, string] {
+  let data = config
+  for opt in overrides {
+    let patch = if override(opt, data.effective) is {
+      :ok doc -> doc,
+      :err why -> {
+        return :err "invalid config override #${it-index + 1} (-c/--config ${quote-flag(opt)}): $why"
+      }
+    }
+    data.effective = disable-plugins(overlay(data.effective, patch))
+    data.explicit = overlay(data.explicit, patch)
+  }
+  // Determine the editing model after the last override. An explicitly
+  // supplied scroll margin or wrap setting always wins over its defaults.
+  if value/prop(data.effective, "editing_model") == "helix" {
+    if data.explicit.get("scrolloff").is-none() {
+      data.effective = value/with-field(data.effective, "scrolloff", :int 5)
+    }
+    if data.explicit.get("wrap").is-none() {
+      data.effective = value/with-field(data.effective, "wrap", :bool false)
+    }
+  }
+  data.effective = apply-defaults(data.effective, data.explicit)
+  :ok data
+}
+
+fn(test-runtime) ordered-cli-overrides() {
+  let base: loaded = .{ effective = BUILTIN, explicit = :null }
+  let good = apply-overrides(base, [
+    "search.ignorecase=true", "scrolloff=854", "editing_model=helix", "lsp.format_on_save=false",
+    "tabstop=3", "tabstop=5", "disabled_plugins=['git']", "plugin_config.\"a=b\".name=two words"
+  ]).!
+  let data = good.effective
+  assert-equals(value/number(value/field(data, "scrolloff"), 0), 854)
+  assert-equals(value/number(value/field(data, "tabstop"), 0), 5)
+  assert(not value/yes(value/nested(data, "formatting", "on_save"), true))
+  assert(not value/yes(value/field(data, "wrap"), true))
+  assert(value/field(data, "plugins").get("git").is-none())
+  assert-equals(value/prop(value/nested(data, "plugin_config", "a=b"), "name"), "two words")
+  assert(apply-overrides(base, ["tabstop=0", "tabstop=2"]) is :err _)
+  assert(apply-overrides(base, ["lsp.enabed=false"]) is :err msg and msg.contains-string("lsp.enabled"))
+}

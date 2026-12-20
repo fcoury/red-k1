@@ -1,0 +1,399 @@
+// Use the serialized defaults for ordinary fields and spell out dynamic
+// maps and optional fields that have no entry in the default settings.
+ns config
+use std/json/json
+
+type(alias) entry = { key: string, value: json }
+
+fn sorted(v: json): span[entry] {
+  require v is :object fields else { return [] }
+  let children = list/from-span(fields)
+  children.sort-by(fn pair. pair.key)
+  children.as-span()
+}
+
+fn child(path: span[string], field: string): span[string] {
+  let parts = list/from-span(path)
+  parts.append(field)
+  parts.as-span()
+}
+
+fn at(v: json, path: span[string]): json {
+  let node = v
+  for name in path { node = value/field(node, name) }
+  node
+}
+
+fn identifier(name: string): bool {
+  if name.is-empty() return false
+  for c in name {
+    if not (c.is-ascii-letter() or (c >= '0' and c <= '9') or c == '_') return false
+  }
+  true
+}
+
+fn label(path: span[string]): string {
+  if path.is-empty() return "<document>"
+  let quote-from: size = if path.[0] is {
+    "keys" -> 2,
+    "plugins" or "plugin_config" or "plugin_permissions" -> 1,
+    "lsp" -> if path.len() >= 2 and path.[1] == "servers" { 2 } else { -1 },
+    "commenting" or "matchit" -> if path.len() >= 2 and path.[1] == "languages" { 2 } else { -1 },
+    _ -> -1
+  }
+  let out = string-builder/new()
+  for part in path {
+    if (quote-from >= 0 and it-index >= quote-from) or not identifier(part) {
+      out.write("[${value/quote(part)}]")
+    } else {
+      if it-index != 0 out.write(".")
+      out.write(part)
+    }
+  }
+  out.build()
+}
+
+fn without(v: json, name: string): json {
+  require v is :object fields and v.get(name).is-some() else { return v }
+  let out: list[entry] = []
+  for field in fields { if field.key != name out.append(field) }
+  :object out.as-span()
+}
+
+fn indentation(name: string): string {
+  if name is {
+    "shiftwidth" or "tabstop" -> "usize",
+    "softtabstop" -> "i64",
+    "expandtab" or "smarttab" or "shiftround" or "copyindent" or "preserveindent" -> "bool",
+    "vartabstop" or "varsofttabstop" -> "widths",
+    _ -> ""
+  }
+}
+
+fn server-setting(path: span[string], local: bool): string {
+  if path.is-empty() return "table"
+  if path.len() > 1 {
+    if path.[0] == "env" and path.len() == 2 return "string"
+    if path.[0] == "settings" or path.[0] == "initialization_options" return "any"
+    return ""
+  }
+  if path.[0] is {
+    "command" or "workspace_name" -> "string",
+    "args" or "root_markers" -> "strings",
+    "env" -> "table",
+    "initialization_options" or "settings" -> "any",
+    "server" -> if local "string" else "",
+    "documents" -> if local "" else "documents",
+    "language_id" -> if local "" else "string",
+    "file_extensions" or "filenames" -> if local "" else "strings",
+    _ -> ""
+  }
+}
+
+fn language-setting(path: span[string]): string {
+  if path.len() <= 2 return "table"
+  if path.len() == 3 return if path.[2] is {
+    "extensions" or "filenames" or "aliases" or "shebangs" -> "strings",
+    "comment" -> "string",
+    "indent_width" or "text_width" -> "usize",
+    "lsp" or "grammar" or "formatter" -> "table",
+    name -> indentation(name)
+  }
+  let part = path.[3]
+  if path.[2] == "lsp" return server-setting(path.drop(3), true)
+  if path.[2] == "formatter" {
+    if path.len() == 5 and part == "env" return "string"
+    if path.len() != 4 return ""
+    return if part is {
+      "name" or "command" -> "string",
+      "args" or "root_markers" -> "strings",
+      "env" -> "table",
+      _ -> ""
+    }
+  }
+  if path.[2] == "grammar" {
+    if path.len() == 4 return if part is {
+      "builtin" or "symbol" -> "string",
+      "path" or "injections" -> "path",
+      "highlights" or "indents" or "textobjects" -> "strings",
+      "trusted" -> "bool",
+      "targets" -> "table",
+      _ -> ""
+    }
+    if part == "targets" {
+      if path.len() == 5 return "table"
+      if path.len() == 6 return if path.[5] is {
+        "path" -> "path", "url" or "sha256" -> "string", _ -> ""
+      }
+    }
+  }
+  ""
+}
+
+fn setting(path: span[string]): string {
+  if path.is-empty() return "table"
+  let group = path.[0]
+  let last = path.[path.len() - 1]
+  if path.len() == 1 {
+    let stop = indentation(group)
+    if stop.non-empty() return stop
+    if group is {
+      "revide" or "desktop" -> { return "free-table" },
+      "line_numbers" or "vim_register_prefix" or "autoindent" -> { return "bool" },
+      "keys" -> { return "bindings" },
+      "plugin_config" -> { return "free-table" },
+      _ -> {}
+    }
+  } else if group is {
+    "keys" or "plugin_config" or "desktop" or "revide" -> { return "any" },
+    "plugins" -> { if path.len() == 2 return "string"; return "" },
+    "plugin_permissions" -> {
+      if path.len() == 2 return "table"
+      if path.len() == 3 and (last == "process" or last == "inherit_env") return "strings"
+      return ""
+    },
+    "agent" -> {
+      if path.len() == 3 and path.[1] == "env" return "string"
+      if path.len() == 2 and (last == "command" or last == "claude_command") return "string"
+    },
+    "languages" -> { return language-setting(path) },
+    "lsp" -> {
+      if path.[1] == "servers" and path.len() >= 3 return server-setting(path.drop(3), false)
+    },
+    "appearance" -> {
+      if path.len() == 2 and (last == "light_theme" or last == "dark_theme") return "string"
+    },
+    "commenting" -> { if path.len() == 3 and path.[1] == "languages" return "string" },
+    "matchit" -> {
+      if path.len() == 2 and last == "pairs" return "pairs"
+      if path.[1] == "languages" {
+        if path.len() == 3 return "table"
+        if path.len() == 4 and last == "groups" return "groups"
+      }
+    },
+    "filetypes" -> {
+      if path.len() == 3 and path.[1] == "preferences" return "string"
+      if path.len() == 2 and last == "rules" return "rules"
+    },
+    "picker" -> { if path.len() == 2 and last == "icons" return "" },
+    _ -> {}
+  }
+  if at(BUILTIN, path) is {
+    :object _ -> "table",
+    :array _ -> "strings",
+    :bool _ -> "bool",
+    :str _ -> "string",
+    :int _ or :uint _ -> if (last == "delay_ms" or last == "debounce_ms") "u64" else "usize",
+    _ -> ""
+  }
+}
+
+let ICONS: span[string] = ["unicode", "nerd_font", "ascii", "none"]
+let CURSORS: span[string] = [
+  "default", "blinking_block", "steady_block", "blinking_underscore",
+  "steady_underscore", "blinking_bar", "steady_bar"
+]
+let SECTIONS: span[string] = [
+  "mode", "git_branch", "filename", "syntax", "position", "diagnostics",
+  "git_changes", "lsp_status", "current_symbol", "selection", "recording",
+  "search_matches", "indentation", "encoding", "line_endings", "read_only",
+  "modified", "workspace", "relative_path", "buffer_index", "window_index",
+  "file_size", "agent_activity", "formatter", "clock"
+]
+
+fn choices(path: span[string]): span[string] {
+  if path.len() == 2 and path.[0] == "cursor" return CURSORS
+  if path.len() > 3 return []
+  if string/join(path, ".") is {
+    "editing_model" -> ["vim", "helix"],
+    "appearance.mode" -> ["fixed", "terminal"],
+    "updates.mode" -> ["auto", "notify", "off"],
+    "agent.backend" -> ["codex", "claude"],
+    "clipboard.backend" -> ["auto", "native", "osc52", "none"],
+    "formatting.provider" -> ["auto", "external", "lsp"],
+    "completion.inline_mode" -> ["popup_first", "coordinated"],
+    "diagnostics.icon_style" or "statusline.icons.style" -> ICONS,
+    "picker.input_position" -> ["top", "bottom"],
+    "markdown_images" -> ["auto", "kitty", "iterm2", "sixel", "halfblocks", "off"],
+    "markdown_link_split_focus" -> ["source", "target"],
+    "statusline.left" or "statusline.right" -> SECTIONS,
+    _ -> []
+  }
+}
+
+fn expected(options: span[string]): string {
+  if options.len() == 2 return "`${options.[0]}` or `${options.[1]}`"
+  "one of `${string/join(options, "`, `")}`"
+}
+
+fn variant(name: string, options: span[string]): result[empty, string] {
+  if options.is-empty() return :ok
+  for choice in options { if name == choice return :ok }
+  :err "unknown variant `$name`, expected ${expected(options)}"
+}
+
+fn mismatch(v: json, kind: string): string {
+  let actual = if v is {
+    :str s -> "string ${value/quote(s)}",
+    :int _ or :uint _ -> "integer `${std/json/to-string(v)}`",
+    :bool _ -> "boolean `${std/json/to-string(v)}`",
+    :float _ -> "floating point `${std/json/to-string(v)}`",
+    :object _ -> "map", :array _ -> "sequence", :null -> "unit"
+  }
+  "invalid type: $actual, expected $kind"
+}
+
+let AGENT_KEYS: span[string] = [
+  "backend", "claude_command", "plugin_commands", "command", "args", "env",
+  "native_codex", "reduced_motion", "follow_tool_calls", "auto_apply_inline_edits",
+  "allow_sensitive_paths", "enabled_mcp_servers", "enabled_codex_features"
+]
+let SERVER_KEYS: span[string] = [
+  "command", "args", "language_id", "file_extensions", "filenames", "documents",
+  "root_markers", "env", "initialization_options", "settings", "workspace_name"
+]
+
+fn bad-field(path: span[string]): string {
+  let name = path.[path.len() - 1]
+  let allowed: span[string] = if path.[0] is {
+    "agent" -> AGENT_KEYS,
+    "lsp" -> SERVER_KEYS,
+    "plugin_permissions" -> ["process", "inherit_env"],
+    _ -> []
+  }
+  if allowed.is-empty() return "unknown field `$name`"
+  "unknown field `$name`, expected ${expected(allowed)}"
+}
+
+fn string-list(v: json, options: span[string]): result[empty, string] {
+  require v is :array items else { return :err mismatch(v, "a sequence") }
+  for item in items {
+    require item is :str s else { return :err mismatch(item, "a string") }
+    let _ = variant(s, options).try
+  }
+  :ok
+}
+
+fn number-check(path: span[string], kind: string, v: json): result[empty, string] {
+  require v is :int _ or v is :uint _ else { return :err mismatch(v, kind) }
+  let n = value/number(v, 0)
+  let name = path.[path.len() - 1]
+  if kind != "i64" and n < 0 return :err "invalid value: integer `$n`, expected $kind"
+  if name == "tabstop" and (n < 1 or n > 9999) return :err "tabstop must be between 1 and 9999"
+  if name == "shiftwidth" and n > 9999 return :err "shiftwidth must be between 0 and 9999"
+  if name == "softtabstop" and n > 9999 return :err "softtabstop must be at most 9999"
+  if name == "max_bytes" and (n < 1 or n > 262144) {
+    return :err "clipboard.max_bytes must be between 1 and 262144"
+  }
+  :ok
+}
+
+fn documents(v: json): result[empty, string] {
+  require v is :array items else { return :err mismatch(v, "a sequence") }
+  for item in items {
+    require item is :object fields else { return :err mismatch(item, "struct LanguageDocumentConfig") }
+    for field in fields {
+      if field.key == "language_id" {
+        if not field.value is :str _ return :err mismatch(field.value, "a string")
+      } else if field.key == "file_extensions" or field.key == "filenames" {
+        let _ = string-list(field.value, []).try
+      } else return :err "unknown field `${field.key}`, expected one of `language_id`, `file_extensions`, `filenames`"
+    }
+    if item.get("language_id").is-none() return :err "missing field `language_id`"
+  }
+  :ok
+}
+
+fn check-table(path: span[string], v: json, merged: json): result[empty, string] {
+  if not v is :object _ {
+    let want = if path.is-empty() "a map" else if path.[0] is {
+      "search" -> "struct SearchConfig", "agent" -> "struct AgentConfig", "updates" -> "struct UpdateConfig",
+      "clipboard" -> "struct ClipboardConfig", "completion" -> "struct CompletionConfig", _ -> "a map"
+    }
+    return :err mismatch(v, want)
+  }
+  for field in sorted(v) {
+    let _ = check-setting(child(path, field.key), field.value, value/field(merged, field.key)).try
+  }
+  // The required values may have been supplied by an earlier layer.
+  if path.len() == 3 {
+    if path.[0] == "languages" and path.[2] == "formatter" {
+      if merged.get("name").is-none() return :err "missing field `name`"
+      if merged.get("command").is-none() return :err "missing field `command`"
+    } else if path.[0] == "lsp" and path.[1] == "servers" and merged.get("command").is-none() {
+      return :err "missing field `command`"
+    }
+  }
+  :ok
+}
+
+fn check-setting(path: span[string], v: json, merged: json): result[empty, string] {
+  let kind = setting(path)
+  if kind is {
+    "any" -> {},
+    "free-table" -> { if not v is :object _ return :err mismatch(v, "a map") },
+    "table" -> { return check-table(path, v, merged) },
+    "bindings" -> {
+      require v is :object modes else { return :err mismatch(v, "struct Keys") }
+      for mode in modes {
+        if not mode.value is :object _ return :err mismatch(mode.value, "a map")
+        if not bindings/valid(mode.value) {
+          return :err "data did not match any variant of untagged enum KeyAction"
+        }
+      }
+    },
+    "bool" -> {
+      if not v is :bool _ {
+        if path.[0] == "vim_register_prefix" return :err "vim_register_prefix must be true or false"
+        return :err mismatch(v, "a boolean")
+      }
+    },
+    "string" or "path" -> {
+      let ty = if (kind == "path") "path string" else "a string"
+      require v is :str s else { return :err mismatch(v, ty) }
+      return variant(s, choices(path))
+    },
+    "i64" or "u64" or "usize" -> { return number-check(path, kind, v) },
+    "strings" -> { return string-list(v, choices(path)) },
+    "documents" -> { return documents(v) },
+    "widths" -> {
+      require v is :array widths else { return :err mismatch(v, "a sequence") }
+      for width in widths {
+        let _ = number-check(path, "usize", width).try
+        let n = value/number(width, -1)
+        if n < 1 or n > 9999 return :err "tab stop widths must be between 1 and 9999"
+      }
+    },
+    "pairs" or "groups" -> {
+      require v is :array items else { return :err mismatch(v, "a sequence") }
+      for group in items {
+        let _ = string-list(group, []).try
+        if kind == "pairs" and value/elements(group).len() != 2 return :err "expected an array of length 2"
+      }
+    },
+    "rules" -> {
+      require v is :array rules else { return :err mismatch(v, "a sequence") }
+      for rule in rules {
+        if not rule is :object _ return :err mismatch(rule, "a filetype rule")
+      }
+    },
+    _ -> { return :err bad-field(path) }
+  }
+  :ok
+}
+
+fn(test-runtime) structured-settings() {
+  assert-equals(label(["keys", "normal", " ", "a"]), "keys.normal[\" \"][\"a\"]")
+  assert-equals(label(["lsp", "servers", "rust", "command"]), "lsp.servers[\"rust\"][\"command\"]")
+  assert-equals(label(["languages", "my-lang", "lsp"]), "languages[\"my-lang\"].lsp")
+  for raw in [
+    "wrap='true'", "tabstop=0", "agent.env.TEST=5", "updates.mode='weekly'",
+    "languages.rust.grammar.targets.linux.sha256=42", "languages.test.formatter.args=[]",
+    "search.warp=false", "keys.normal.a='PrivateEvent'", "clipboard.max_bytes=262145"
+  ]: span[string] {
+    let doc = parse(raw).!
+    assert(check-table([], doc, BUILTIN.merge(doc)) is :err _)
+  }
+  let ok = parse("languages.rust.tabstop=2\nlsp.servers.rust.env.PATH='dir'\nscrolloff=999").!
+  assert(check-table([], ok, BUILTIN.merge(ok)).is-ok())
+}

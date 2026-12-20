@@ -117,7 +117,7 @@ fn validate(j: json): result[empty, string] {
   }
   if j.get("scrolloff") is :some scrolloff {
     let n = value/number(scrolloff, -1)
-    if n < 0 or n > 512 return :err "scrolloff must be an integer in 0..512"
+    if n < 0 return :err "scrolloff must be a non-negative integer"
   }
   if j.get("theme") is :some theme and not theme is :str _ return :err "theme must be a string"
   let model = value/prop(j, "editing_model")
@@ -135,7 +135,7 @@ fn settings(j: json): editor/settings {
     shiftwidth = if shift < 1 tab else shift,
     expandtab  = value/yes(value/field(j, "expandtab"), true),
     autoindent = value/yes(value/field(j, "autoindent"), true),
-    scrolloff  = value/number(value/field(j, "scrolloff"), 3).max(0).min(512),
+    scrolloff  = value/number(value/field(j, "scrolloff"), 3).max(0),
     number     = value/yes(value/field(j, "line_numbers"), true),
     relative   = value/yes(value/field(j, "relative_line_numbers"), false),
     wrap       = value/yes(value/field(j, "wrap"), true),
@@ -155,20 +155,10 @@ fn load(file: string, overrides: span[string]): result[loaded, string] {
     let patch = parse(data.content).try
     cfg = patch
   }
-  for opt in overrides {
-    let patch = if override(opt) is {
-      :ok doc -> doc,
-      :err why -> { return :err "invalid config override #${it-index + 1} (-c/--config '$opt'): $why" }
-    }
-    cfg = cfg.merge(patch)
-  }
-  let base = BUILTIN
-  if value/prop(cfg, "editing_model") == "helix" {
-    base = base.merge(parse("scrolloff=5\nwrap=false").!)
-  }
-  let effective = if (cfg is :null) base else base.merge(cfg)
+  let patch = normalize(cfg)
+  let effective = disable-plugins(overlay(BUILTIN, patch))
   let _ = validate(effective).try
-  :ok .{ effective, explicit = cfg }
+  apply-overrides(.{ effective, explicit = patch }, overrides)
 }
 
 fn(test-runtime) layered-settings() {

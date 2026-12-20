@@ -1,0 +1,173 @@
+// CLI overrides are strict. Parse and validate one layer at a time so
+// a later correction cannot hide the first bad argument.
+ns config
+use std/json/json
+
+fn distance(a: string, b: string): size {
+  let previous: array[size, 65] = .0
+  if a.len() > 64 or b.len() > 64 return 65
+  for i in 0.until(b.len() + 1) { previous.[i] = i }
+  for i in 1.until(a.len() + 1) {
+    let diagonal = previous.[0]
+    previous.[0] = i
+    for j in 1.until(b.len() + 1) {
+      let old = previous.[j]
+      let substitution = diagonal + (if a.[i - 1] == b.[j - 1] 0 else 1)
+      previous.[j] = substitution.min(old.min(previous.[j - 1]) + 1)
+      diagonal = old
+    }
+  }
+  previous.[b.len()]
+}
+
+
+type suggestion = { key: string, best: size, name: string }
+
+ns for suggestion {
+  fn consider(*self, text: string) {
+    if (text.len() - self.key.len()).abs() > 3 return
+    let d = distance(text, self.key)
+    if d > 0 and d < self.best { self.best = d; self.name = text }
+  }
+
+  fn walk(*self, v: json, path: span[string]) {
+    if path.non-empty() and setting(path).non-empty() self.consider(label(path))
+    if v is :object fields {
+      for item in fields { self.walk(item.value, child(path, item.key)) }
+    }
+  }
+}
+
+fn unknown-key(parts: span[string]): string {
+  let key = label(parts)
+  let hint: suggestion = .{ key, best = 4, name = "" }
+  // Collect only on an error. The defaults are stored in key order.
+  hint.walk(BUILTIN, [])
+  hint.consider("languages.rust.indent_width")
+  hint.consider("languages.rs.indent_width")
+  for field in [
+    "tabstop", "shiftwidth", "softtabstop", "expandtab", "smarttab", "shiftround",
+    "copyindent", "preserveindent", "vartabstop", "varsofttabstop"
+  ]: span[string] {
+    hint.consider(field)
+    hint.consider("languages.rust.$field")
+  }
+  hint.consider("agent.command")
+  if hint.name.non-empty() return "unknown key '$key'; did you mean '${hint.name}'?"
+  "unknown key '$key'"
+}
+
+fn first-unknown(v: json, path: span[string]): ?string {
+  if setting(path).is-empty() {
+    let full = path
+    let part = v
+    while part is :object children and children.len() == 1 {
+      full = child(full, children.[0].key)
+      part = children.[0].value
+    }
+    return :some unknown-key(full)
+  }
+  // Serde validates each of these records as a single unit, including
+  // dynamic keys supplied by individual plugins and language servers.
+  if path.non-empty() {
+    let group = path.[0]
+    if group == "keys" or group == "plugin_config" or group == "agent" return :none
+    if path.len() == 2 and (group == "plugins" or group == "plugin_permissions") return :none
+    if path.len() == 3 and ((group == "lsp" and path.[1] == "servers") or
+                         (group == "matchit" and path.[1] == "languages")) return :none
+  }
+  for field in sorted(v) {
+    if first-unknown(field.value, child(path, field.key)) is :some message return :some message
+  }
+  :none
+}
+
+fn leaves(v: json, path: span[string], out: *list[string]) {
+  if v is :object fields and fields.non-empty() {
+    for field in sorted(v) { leaves(field.value, child(path, field.key), out) }
+  } else if path.non-empty() out.append(label(path))
+}
+
+fn quote-flag(raw: string): string {
+  if not raw.contains('\'') return "'$raw'"
+  if not raw.contains('"') return "\"$raw\""
+  value/quote(raw)
+}
+
+let PAIR: string = "expected key=value, for example -c theme=onedark.json"
+
+// A plugin key can contain literal equals signs and periods. Scan outside
+// quotes before trying the convenience form with an unquoted string.
+fn separator(text: string, delimiter: char): ?size {
+  let quote: char = '\0'
+  let escaped = false
+  for c in text {
+    if escaped { escaped = false; continue }
+    if quote != '\0' {
+      if quote == '"' and c == '\\' { escaped = true }
+      else if c == quote { quote = '\0' }
+    } else if c == '"' or c == '\'' { quote = c }
+    else if c == delimiter return :some it-index
+  }
+  :none
+}
+
+fn key-segments(key: string): result[span[string], string] {
+  let parts: list[string] = []
+  let rest = key
+  loop {
+    let at = separator(rest, '.') ? rest.len()
+    let token = rest.take(at).trim-ascii-space()
+    let part = token
+    if token.starts-with("'") or token.starts-with("\"") {
+      require parse("$token=1") is :ok :object entries and entries.len() == 1 else {
+        return :err "invalid key '$key'"
+      }
+      part = entries.[0].key
+    } else if token.contains('\'') or token.contains('"') return :err "invalid key '$key'"
+    if part.is-empty() or parts.len >= 32 return :err "invalid key '$key'"
+    for c in part { if c.is-ascii-space() return :err "invalid key '$key'" }
+    parts.append(part)
+    if at == rest.len() break
+    rest = rest.drop(at + 1)
+  }
+  :ok parts.as-span()
+}
+
+fn parse-flag(raw: string): result[json, string] {
+  let opt = raw.trim-ascii-space()
+  if opt.is-empty() return :err PAIR
+  if parse(opt) is :ok doc and doc is :object _ return :ok doc
+  require separator(opt, '=') is :some at else { return :err PAIR }
+  let key = opt.take(at).trim-ascii-space()
+  let text = opt.drop(at + 1).trim-ascii-space()
+  if key.is-empty() return :err "missing key before '='"
+  if text.is-empty() return :err "missing value; for example -c theme=onedark.json"
+  let path = key-segments(key).try
+  let v = if parse("x=$text\n") is :ok data and data.get("x") is :some item item else {
+    let s = text
+    while s.starts-with("\"") or s.starts-with("'") { s = s.drop(1) }
+    while s.ends-with("\"") or s.ends-with("'") { s = s.drop-right(1) }
+    json:str s
+  }
+  let i = path.len()
+  while i > 0 {
+    i = i - 1
+    v = :object [.{ key = path.[i], value = v }]
+  }
+  :ok v
+}
+
+fn override(raw: string, current: json): result[json, string] {
+  let fragment = parse-flag(raw).try
+  if first-unknown(fragment, []) is :some reason return :err reason
+  let patch = normalize(fragment)
+  if check-table([], patch, current.merge(patch)) is :err detail {
+    let names: list[string] = []
+    leaves(fragment, [], names.&)
+    let key = if names.len == 0 { "the override" } else { string/join(names.as-span(), ", ") }
+    let message = if detail.len() > 200 { detail.take(unicode/floor(detail, 200)).concat("…") } else detail
+    return :err "value does not match the expected type for $key: $message"
+  }
+  :ok patch
+}

@@ -108,6 +108,36 @@ class UtilityTest(unittest.TestCase):
             self.assertIn("override #1", result.stderr)
             self.assertIn(why, result.stderr)
 
+    def test_override_checks_each_layer_before_combining(self):
+        for bad, reason in [
+            ("lsp.enabld=true", "did you mean 'lsp.enabled'?"),
+            ("clipboard.max_bytes=0", "between 1 and 262144"),
+            ("tabstop=0", "between 1 and 9999"),
+            ("agent.env.TEST=32", "expected a string"),
+            ("keys.normal.x=Quit", "KeyAction"),
+        ]:
+            with self.subTest(bad=bad):
+                result = self.cli(
+                    "--print-config", "-c", "wrap=true", "-c", bad, "-c", "tabstop=3",
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("override #2", result.stderr)
+                self.assertIn(reason, result.stderr)
+
+    def test_config_defaults_include_command_options_and_plugin_removals(self):
+        output = self.cli(
+            "--print-config",
+            "-c", "disabled_plugins=['git']",
+            "-c", "lsp.format_on_save=false",
+            "-c", "languages.rust.indent_width=2",
+            "-c", "scrolloff=750",
+        ).stdout
+        self.assertIn("scrolloff = 750", output)
+        self.assertIn("on_save = false", output)
+        self.assertIn("shebangs = []", output)
+        self.assertNotIn('git = "git.lua"', output)
+
     def test_conflicting_subcommand_never_writes(self):
         plugin = self.root / "would-create"
         result = self.cli("--print-config", "plugin", "new", plugin, check=False)
