@@ -329,9 +329,16 @@ def fingerprint(groups):
 def rows(catalog, evidence):
     remaining = set(evidence)
     for key, group in catalog["groups"].items():
+        # Shared tests can demonstrate partial coverage across a complete catalog.
+        # Acceptance always requires evidence for the specific feature.
+        prefix = f"{key}/*"
+        shared = evidence.get(prefix, {})
+        if shared and shared.get("status") != "partial":
+            raise ValueError(f"group evidence cannot grant acceptance: {prefix}")
+        remaining.discard(prefix)
         for item in group["items"]:
             feature = f"{key}/{item}"
-            state = evidence.get(feature, {})
+            state = evidence.get(feature, shared)
             remaining.discard(feature)
             result = state.get("status", "unverified")
             if result not in (
