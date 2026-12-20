@@ -44,6 +44,10 @@ fn init(d: *device): bool {
   true
 }
 
+fn query-appearance() {
+  #if not params.windows { let _ = emit("${ESC}[?996n") }
+}
+
 fn enter(d: *device): bool { enter-with(d, "auto", true) }
 
 fn enter-with(d: *device, requested: string, alternate: bool): bool {
@@ -53,12 +57,18 @@ fn enter-with(d: *device, requested: string, alternate: bool): bool {
   negotiate(d, requested)
   d.alternate = alternate
   if not alternate return true
-  emit("${ESC}[?1049h${ESC}[?7l${ESC}[?2004h${ESC}[?1004h${ESC}[?1002h${ESC}[?1006h")
+  if not emit("${ESC}[?1049h${ESC}[?7l${ESC}[?2004h${ESC}[?1004h${ESC}[?1002h${ESC}[?1006h") return false
+  #if not params.windows {
+    let _ = emit("${ESC}[?2031h")
+    query-appearance()
+  }
+  true
 }
 
 fn leave(d: *device) {
   if not d.active return
   protocol(d, "legacy")
+  #if not params.windows { if d.alternate { let _ = emit("${ESC}[?2031l") } }
   if d.alternate { let _ = emit("${ESC}[0m${ESC}[0 q${ESC}[?25h${ESC}[?1006l${ESC}[?1002l${ESC}[?1004l${ESC}[?2004l${ESC}[?7h${ESC}[?1049l") }
   tty/leave(d.tty.&)
   d.active = false

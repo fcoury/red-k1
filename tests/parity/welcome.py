@@ -24,7 +24,7 @@ OFFLINE = [
 
 
 @contextmanager
-def first_launch(exe, reference, scratch=None):
+def first_launch(exe, reference, scratch=None, *, options=()):
     with tempfile.TemporaryDirectory(prefix="rk-ui-", dir="/tmp") as tmp:
         root = Path(tmp).resolve()
         env = dict(
@@ -43,7 +43,7 @@ def first_launch(exe, reference, scratch=None):
         source = root / "demo.txt"
         source.write_text("untouched\n")
         args = [exe, "--core-session", "tour"]
-        for option in OFFLINE:
+        for option in (*OFFLINE, *options):
             args.extend(["-c", option])
         proc = subprocess.Popen(
             [*args, source], env=env, cwd=root,

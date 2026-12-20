@@ -1,6 +1,35 @@
 ns editor
 
 ns for app {
+  fn automatic-theme(*self): bool {
+    value/prop(value/field(self.config, "appearance"), "mode") == "terminal"
+  }
+
+  fn theme-file(*self): string {
+    if self.palette.name.non-empty() return self.palette.name
+    if self.options.light "red-light.json" else "red.json"
+  }
+
+  fn theme-changed(*self, name: string, persisted: bool) {
+    self.refresh = true
+    self.plugin-event("theme:changed", std/json/to-string(.{ name, persisted }))
+  }
+
+  fn appearance(*self, light: bool) {
+    self.terminal-light = :some light
+    self.follow-terminal()
+  }
+
+  fn follow-terminal(*self) {
+    if not self.automatic-theme() return
+    require self.terminal-light is :some light else { return }
+    let key = if light "light_theme" else "dark_theme"
+    let next = value/prop(value/field(self.config, "appearance"), key)
+    if next.is-empty() or next == self.theme-file() return
+    self.set-theme(next)
+    if not self.error self.theme-changed(next, false)
+  }
+
   fn set-theme(*self, name: string) {
     let file = if name.ends-with(".json") name else "$name.json"
     if file.contains('/') {

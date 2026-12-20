@@ -10,6 +10,7 @@ type event = either {
   paste(string),
   mouse(mouse),
   focus(bool),
+  appearance(bool),
   ignore,
   problem(string)
 }
@@ -71,6 +72,7 @@ fn number(s: string, default: size): size {
 
 fn csi(args: string, last: char): event {
   if args.starts-with("?") {
+    if last == 'n' and (args == "?997;1" or args == "?997;2") return :appearance(args == "?997;2")
     if last == 'u' return :protocol "kitty"
     if last == 'c' return :protocol "device"
     return :ignore
@@ -249,4 +251,16 @@ fn(test-runtime) fragmented-paste-and-terminal-reply() {
   d.feed("\\j")
   assert(d.take(false).! is :ignore)
   assert(d.take(false).! is :key "j")
+}
+
+fn(test-runtime) appearance-reports-are-events() {
+  let d = decoder.0
+  defer d.destroy()
+  d.feed("${ESC}[?997;")
+  assert(d.take(false) is :none)
+  d.feed("2n${ESC}[?997;1n${ESC}[?997;3nz")
+  assert(d.take(false).! is :appearance true)
+  assert(d.take(false).! is :appearance false)
+  assert(d.take(false).! is :ignore)
+  assert(d.take(false).! is :key "z")
 }

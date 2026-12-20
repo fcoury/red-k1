@@ -22,6 +22,9 @@ ns for owner {
   // Only transport and frame state belong to the connection. Jobs live with the editor.
   fn disconnect(*self) {
     self.peer.close()
+    // An attachment owns its appearance report. The next client may be
+    // a different terminal, so retain the working palette without guessing.
+    self.editor.terminal-light = :none
     self.paste.destroy()
     self.chunking = false
     self.frame.clear()
@@ -129,7 +132,11 @@ ns for owner {
         }
       },
       "mouse" -> self.editor.event(decode-mouse(value/field(event, "event"))),
-      "terminal_appearance" -> {},
+      "terminal_appearance" -> {
+        let name = value/prop(event, "appearance")
+        if name != "Light" and name != "Dark" return false
+        self.editor.event(:appearance(name == "Light"))
+      },
       _ -> { return false }
     }
     true

@@ -16,7 +16,14 @@ fn send-input(s: *stream, seq: *size, event: terminal/event) {
       if encode-key(key) is :some data send-event(s, seq, "${data.drop-right(1)},\"key_kind\":\"repeat\"}")
     },
     :mouse m -> send-event(s, seq, encode-mouse(m)),
-    :focus focused -> s.send("{\"type\":\"focus\",\"focused\":$focused}"),
+    :appearance light -> {
+      let appearance = if light "Light" else "Dark"
+      send-event(s, seq, std/json/to-string(.{ kind = "terminal_appearance", appearance }))
+    },
+    :focus focused -> {
+      if focused terminal/query-appearance()
+      s.send("{\"type\":\"focus\",\"focused\":$focused}")
+    },
     :paste text -> {
       let start: size = 0
       while start < text.len() {
