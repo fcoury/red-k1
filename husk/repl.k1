@@ -1,0 +1,212 @@
+// Successful submissions keep their closure cells in a single VM. A
+// runtime error can mutate nested objects before it fails. Reconstruct
+// from accepted pure snippets only on failure, without repeating stdout.
+ns husk
+
+type submission = { code: string, define: bool }
+type session = {
+  vm: ptr,
+  declarations: string,
+  locals: list[local],
+  history: list[submission],
+  bytes: size,
+  slot: size
+}
+
+fn incomplete(text: string): bool {
+  require lex("<repl>", text) is :ok ts else { return false }
+  let depth: size = 0
+  let last = ""
+  for t in ts {
+    if (t.kind is :end) break
+    if (t.kind is :text) { last = ""; continue }
+    last = t.text
+    if last == "{" or last == "(" or last == "[" { depth = depth + 1 }
+    if last == "}" or last == ")" or last == "]" { depth = depth - 1 }
+    if depth < 0 return false
+  }
+  depth > 0 or binding-power(last) > 0 or last == "=" or last == "->" or last == "=>" or
+    last == "+=" or last == "-=" or last == "." or last == "::" or last == ","
+}
+
+fn declaration(text: string): bool {
+  require lex("<repl>", text) is :ok ts else { return false }
+  if (ts.[0].kind is :text) return false
+  if ts.[0].text is {
+    "#" or "pub" or "fn" or "struct" or "enum" or "type" or "impl" or "trait" or "use" -> true,
+    _ -> false
+  }
+}
+
+fn snippet(text: string): result[*node, string] {
+  let input = "fn __repl(){\n$text\n}"
+  if parse("<repl>", input) is :ok items and items.len == 1 return :ok items.[0].args.[0]
+  let items = parse("<repl>", "fn __repl(){\n$text\n;}").try
+  if items.len != 1 return :err "expected a REPL expression"
+  :ok items.[0].args.[0]
+}
+
+ns for compiler {
+  fn fragment(*self, block: *node): result[string, string] {
+    let out = string-builder/new()
+    out.write("return function(H)\nlocal _ENV={}\nlocal F=H.functions\nF.__repl=H.wrap(function()\n")
+    let result = "H.unit"
+    for n in block.args {
+      result = "H.unit"
+      if n.op is {
+        :assign -> {
+          out.write(self.assign(n).try)
+          result = self.lower(n.args.[0], "").try.code
+        },
+        :binding -> {
+          let before = self.locals.len
+          out.write(self.binding(n).try)
+          for i in before.until(self.locals.len) {
+            let cell = "H.cells[${i + 1}]"
+            out.write("\n$cell=${self.locals.[i].value.code}")
+            self.locals.[i].value.code = cell
+          }
+        },
+        _ -> {
+          let expr = if (n.op is :discard) n.args.[0] else n
+          let v = self.lower(expr, "").try
+          if it-index == block.args.len - 1 { result = v.code }
+          else { out.write("H.ignore(${v.code})") }
+        }
+      }
+      out.write("\n")
+    }
+    out.write("return $result\nend)\nreturn F\nend")
+    :ok out.build()
+  }
+}
+
+ns for session {
+  fn close(*self) {
+    if self.vm != ptr/null lua/vm/close(self.vm)
+    owned/free(self.declarations)
+    for item in self.history { owned/free(item.code) }
+    for v in self.locals {
+      owned/free(v.name)
+      owned/free(v.value.ty)
+      owned/free(v.value.code)
+    }
+    self.locals.inner-buffer().free-in(heap)
+    self.history.inner-buffer().free-in(heap)
+    self.* = .0
+  }
+
+  fn eval(*self, part: submission, quiet: bool): result[empty, string] {
+    if self.vm == ptr/null {
+      self.vm = lua/vm/create()
+      if self.vm == ptr/null return :err "Cannot allocate Husk runtime"
+      let _ = prepare(self.vm, part.code).try
+    } else {
+      let _ = load(self.vm, "instantiate", part.code).try
+    }
+    let request = std/json/to-string(.{ name = "__repl", repl = true, define = part.define, site = "<repl>" })
+    let raw = lua/call(self.vm, "run_husk", request).try
+    require std/json/parse[std/json/json](raw) is :ok report else { return :err "Invalid REPL result" }
+    if not quiet {
+      print(value/prop(report, "output"))
+      let result = value/prop(report, "result")
+      if result.non-empty() println(result)
+    }
+    let failure = value/prop(report, "failure")
+    if failure.non-empty() return :err failure
+    :ok
+  }
+
+  fn submit(*self, input: string): result[empty, string] {
+    if input.trim-ascii-space().is-empty() return :ok
+    let define = declaration(input)
+    let defs = if define "${self.declarations}\n$input" else self.declarations
+    let p = program.0
+    let file = p.include("<repl>", "", defs).try
+    let current = symbol.{ name = "__repl", item = make(:function, .0, ""), file, receiver = "" }
+    let c = compiler.{
+      program = p.&,
+      current,
+      locals  = self.locals.copied(),
+      slot    = self.slot,
+      depth   = 0,
+      loops   = 0,
+      bytes   = 0,
+      output  = ""
+    }
+    let code = if define emit(p.&).try else c.fragment(snippet(input).try).try
+    if self.bytes + code.len() > 8388608 return :err "REPL history exceeds limit"
+    if self.eval(.{ code, define }, false) is :err reason {
+      if self.vm != ptr/null lua/vm/close(self.vm)
+      self.vm = ptr/null
+      for accepted in self.history { let _ = self.eval(accepted, true).try }
+      return :err reason
+    }
+    if define { owned/set(self.declarations.&, defs) }
+    for v in c.locals.as-span().drop(self.locals.len) {
+      let value = val(owned/copy(v.value.code), owned/copy(v.value.ty))
+      self.locals.append-in(heap, .{ name = owned/copy(v.name), value })
+    }
+    self.history.append-in(heap, .{ code = owned/copy(code), define })
+    self.bytes = self.bytes + code.len()
+    self.slot = c.slot
+    :ok
+  }
+}
+
+fn line(input: *child/queue): result[?string, string] {
+  let data: array[u8, 4096] = .0
+  loop {
+    if input.take-line("\n") is :some text return :ok (:some text)
+    if input.view().len() > SOURCE_LIMIT return :err "Input exceeds limit"
+    let n = std/fd/read(.{ raw = 0 }, data.data-ptr(), 4096).raw
+    if n < 0 return :err "Cannot read REPL input"
+    if n == 0 {
+      let rest = input.view()
+      input.consume(rest.len())
+      if rest.is-empty() return :ok :none
+      return :ok (:some rest)
+    }
+    if not input.append(string/wrap-raw(data.data-ptr(), n)) return :err "Input exceeds limit"
+  }
+}
+
+fn repl(): i32 {
+  let state = session.0
+  let pending = child/queue.0
+  let input = child/queue.0
+  defer { state.close(); pending.destroy(); input.destroy() }
+  let interactive = std/posix/isatty(0) != 0
+  if interactive println("Husk 0.1.0 — type :help for commands")
+  let status: i32 = 0
+  loop {
+    let mark = mem/current-arena().mark()
+    defer { mem/current-arena().pop-to-mark(mark) }
+    if interactive print(if pending.view().is-empty() "husk> " else "....> ")
+    require line(input.&) is :ok next else { return 1 }
+    require next is :some text else {
+      if pending.view().non-empty() { println("error: incomplete input at end of file"); return 1 }
+      break
+    }
+    let cmd = text.trim-ascii-space()
+    if cmd.starts-with(":") {
+      if cmd is {
+        ":quit" or ":q" -> break,
+        ":reset" -> {
+          state.close()
+          pending.destroy()
+          if interactive println("session reset")
+        },
+        ":help" or ":h" -> println(":help   show this help\n:reset  clear definitions and values\n:quit   exit the REPL"),
+        _ -> { println("error: unknown REPL command `$cmd`"); status = 1 }
+      }
+      continue
+    }
+    if not pending.append(text.concat("\n")) return 1
+    if pending.view().len() > SOURCE_LIMIT return 1
+    if incomplete(pending.view()) continue
+    if state.submit(pending.view()) is :err reason { println("error: $reason"); status = 1 }
+    pending.consume(pending.view().len())
+  }
+  status
+}

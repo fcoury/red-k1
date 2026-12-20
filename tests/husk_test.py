@@ -222,3 +222,36 @@ class HuskTest(unittest.TestCase):
         ).stdout
         self.assertIn("integer division by zero", output)
         self.assertIn("test result: FAILED. 0 passed; 1 failed; 0 ignored", output)
+
+    def test_repl_definitions_closures_and_reset(self):
+        run = self.husk(
+            "repl",
+            stdin=(
+                "fn double(value: i32) -> i32 {\nvalue * 2\n}\n"
+                "let mut answer = 20;\nanswer += 1\nanswer = double(answer)\n"
+                "answer\nlet plus = |x: i32| x + answer;\nplus(3)\n"
+                ':help\n:reset\n"hello"\n:q\n'
+            ),
+        )
+        self.assertEqual(
+            run.stdout,
+            "21\n42\n42\n45\n:help   show this help\n"
+            ':reset  clear definitions and values\n:quit   exit the REPL\n"hello"\n',
+        )
+        reset = self.husk("repl", stdin="let a = 42;\n:reset\na\n:quit\n", code=1)
+        self.assertIn("unknown identifier", reset.stdout)
+        end = self.husk("repl", stdin="fn broken() {\n", code=1)
+        self.assertIn("incomplete input", end.stdout)
+
+    def test_repl_failed_statement_restores_values_without_reprinting(self):
+        run = self.husk(
+            "repl",
+            stdin=(
+                'std::println("one time")\nlet n = 4;\n'
+                "{ n += 1; let z = 4 / 0; }\nn\n:quit\n"
+            ),
+            code=1,
+        )
+        self.assertIn("integer division by zero", run.stdout)
+        self.assertEqual(run.stdout.count("one time"), 1)
+        self.assertTrue(run.stdout.endswith("\n4\n"), run)
