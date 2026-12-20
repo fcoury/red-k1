@@ -1,0 +1,76 @@
+// Retained storage is independent of the caller's scratch arena. The
+// owning value moves as a unit. Copies of the owner must never outlive it.
+ns lifetime
+
+type region = { memory: ?*arena }
+
+#if k1/test ns census {
+  let(mutable, tls) live: size = 0
+
+  // used-bytes() only describes the active chunk. Count every region the
+  // arena still owns, including the now-inactive first one.
+  fn reserved(memory: *arena): size {
+    let bytes = memory.first-end.diff(memory.as[ptr])
+    let p = memory.extra-chunks
+    while not p.is-null() {
+      let chunk = p.ref[core/arena-chunk]
+      bytes = bytes + chunk.region.len
+      p = chunk.next
+    }
+    bytes
+  }
+}
+
+fn create(initial: size): *arena {
+  let a = arena/init(initial)
+  #if k1/test { census/live = census/live + 1 }
+  a
+}
+
+fn release(a: *arena) {
+  #if k1/test { assert(census/live > 0); census/live = census/live - 1 }
+  a.release()
+}
+
+ns for region {
+  // A dormant operation (a picker, an edit or a background job) needs
+  // no backing pages until it actually retains something.
+  fn acquire(*self, initial: size): *arena {
+    if self.memory is :some a return a
+    let a = create(initial)
+    self.memory = :some a
+    a
+  }
+
+  fn space(*self): *arena { self.acquire(4096) }
+
+  fn reset(*self) {
+    if self.memory is :some a a.reset()
+  }
+
+  fn release(*self) {
+    if self.memory is :some a {
+      self.memory = :none
+      lifetime/release(a)
+    }
+  }
+
+  #if k1/test fn reserved(*self): size {
+    if self.memory is :some a census/reserved(a) else 0
+  }
+}
+
+#if k1/test fn(test-runtime) release-chained-regions() {
+  let before = census/live
+  let region = region.0
+  let a = region.space()
+  let first = region.reserved()
+  let _ = a.alloc-buffer[u8](first * 2)
+  let _ = a.alloc-buffer[u8](first * 3)
+  assert(region.reserved() >= first * 6)
+  region.reset()
+  assert-equals(region.reserved(), first)
+  region.release()
+  assert-equals(region.reserved(), 0)
+  assert-equals(census/live, before)
+}
