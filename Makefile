@@ -3,7 +3,9 @@ NAME := $(notdir $(CURDIR))
 build:
 	./tools/k1 build . --optimize
 	mkdir -p bin
-	cp ".k1-out/$(NAME)" bin/red-k1
+	# Replace the inode so running editors and macOS signatures stay valid.
+	cp ".k1-out/$(NAME)" bin/.red-k1-next
+	mv bin/.red-k1-next bin/red-k1
 check:
 	./tools/k1 check .
 test:
@@ -19,7 +21,8 @@ desktop:
 	test "$$(uname -s)" = Darwin
 	./tools/k1 build . -Ddesktop --optimize
 	mkdir -p "$(APP)/MacOS" "$(APP)/Resources"
-	cp ".k1-out/$(NAME)" "$(APP)/MacOS/red-k1-desktop"
+	cp ".k1-out/$(NAME)" bin/.red-k1-desktop-next
+	mv bin/.red-k1-desktop-next "$(APP)/MacOS/red-k1-desktop"
 	cp desktop/Info.plist "$(APP)/"
 	cp desktop/RedK1.icns "$(APP)/Resources/"
 	codesign --force -s - "bin/Red K1.app"
