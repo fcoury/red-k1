@@ -1,0 +1,31 @@
+// Offline smoke check for a delivered binary. No user config, network,
+// persistent storage, system clipboard or external tools are involved.
+ns self-check
+
+fn run(): i32 {
+  let a = editor/new()
+  defer editor/destroy(a)
+  let b = a.install("", "hello\n", :none)
+  for k in ["i", "👋", "<Esc>", "u", "<C-r>"]: span[string] { a.key(k) }
+  if not b.data.text.matches("👋hello\n") return 1
+  let f = editor/paint(a)
+  if not f.row-text(1).contains-string("👋hello") return 1
+  let re = if pattern/compile("^hello", false) is :ok re re else return 1
+  defer re.destroy()
+  if re.find("hello", 0).is-none() return 1
+  if not config/parse(config/defaults).is-ok() return 1
+  for lang in syntax/languages {
+    let p = syntax/state/create(lang)
+    if p.parser == ptr/null { eprintln("Missing grammar: $lang"); return 1 }
+    p.destroy()
+  }
+  let vm = lua/vm/create()
+  if vm == ptr/null return 1
+  defer lua/vm/close(vm)
+  if lua/vm/load(vm, lua/json-source.data-ptr(), lua/json-source.len(), "json".to-c()) == 0 or
+     lua/vm/load(vm, lua/sdk.data-ptr(), lua/sdk.len(), "sdk".to-c()) == 0 return 1
+  if lua/vm/call(vm, "activate".to-c(), lua/buffers.data-ptr(), lua/buffers.len()) == 0 return 1
+  if lua/vm/call(vm, "activate".to-c(), lua/themes.data-ptr(), lua/themes.len()) == 0 return 1
+  println("red-k1 0.1.0 · editing, Unicode, frame, regex, TOML, ${syntax/languages.len()} grammars and Lua OK")
+  0
+}

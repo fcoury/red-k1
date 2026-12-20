@@ -5,7 +5,7 @@ use doc/directed
 use doc/selections
 
 type helix = {
-  enabled: bool, applying: bool, op: string, previous: selections, reg: list[string],
+  selection-id: size, selection-revision: size, enabled: bool, applying: bool, op: string, previous: selections, reg: list[string],
   append: bool, insert-before: bool
 }
 
@@ -81,6 +81,13 @@ ns for app {
   fn hx-query(*self, key: string) {
     let state = self.hx.&
     let selected = self.hx-set()
+    if self.active().data.id != state.selection-id or self.active().data.revision != state.selection-revision {
+      state.previous.destroy()
+      self.normal()
+      selected.set([point(self.text(), self.view().cursor)], 0)
+      self.warn("Document changed. Selection search cancelled")
+      return
+    }
     if key == "<Esc>" or key == "<C-c>" {
       selected.set(state.previous.ranges.as-span(), state.previous.primary)
       state.previous.destroy()

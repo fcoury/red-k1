@@ -3,6 +3,7 @@
 import json
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -169,6 +170,27 @@ class DetachTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(s.readline())["type"], "stopped")
         self.assertEqual(p.wait(timeout=5), 0)
+
+    def test_format_on_save_sends_a_clean_terminal_stop(self):
+        self.file = self.root / "f.rs"
+        self.file.write_bytes("👋xyz\r\n".encode())
+        cfg = self.root / "config/red-k1/config.toml"
+        cfg.parent.mkdir(parents=True)
+        events = self.root / "events"
+        args = [
+            str(Path(__file__).with_name("service_fixture.py").resolve()),
+            str(events),
+        ]
+        cfg.write_text(
+            f"[formatting]\non_save=true\n[lsp.servers.rust]\ncommand={json.dumps(sys.executable)}\nargs={json.dumps(args)}\n"
+        )
+        p = self.owner()
+        e = Editor(self.root, ["--attach", "test"])
+        self.addCleanup(e.close)
+        e.wait(lambda: events.exists() and "didOpen" in events.read_text())
+        e.quit(":wq\r")
+        self.assertEqual(p.wait(timeout=4), 0)
+        self.assertEqual(self.file.read_bytes(), "👋abc\r\n".encode())
 
     def test_filter_runs_after_client_disconnects(self):
         proc = self.owner()

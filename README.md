@@ -76,7 +76,7 @@ Start with [examples/config.toml](examples/config.toml). Options load in order f
 
 ### Edit red-k1 with its own language server
 
-From a trusted checkout with the project-local compiler, run the following in fish.
+Run `./tools/edit main.k1` to start the matching K1 language server in this trusted checkout. The equivalent fish commands are below.
 
 ```fish
 set -l k1home "$PWD/.toolchain/v2026.12.02"

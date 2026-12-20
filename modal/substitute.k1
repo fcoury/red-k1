@@ -86,7 +86,11 @@ ns for app {
       while pos <= text.len() {
         require m.find(text, pos) is :some h else { break }
         if c.edits.len >= 100000 { clear-confirm(c); self.warn("Too many replacements"); return true }
-        let result = m.expand(text, template, t.newline(row))
+        require m.expand(text, template, t.newline(row)) is :some result else {
+          clear-confirm(c)
+          self.warn("Expanded replacement exceeds the document limit")
+          return true
+        }
         projected = projected + (result.len() - h.to + h.from).max(0)
         if projected > disk/LIMIT { clear-confirm(c); self.warn("Substitution exceeds size limit"); return true }
         c.edits.append-in(heap, .{ from = origin + h.from, to = origin + h.to,

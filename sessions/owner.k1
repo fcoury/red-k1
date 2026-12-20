@@ -174,8 +174,12 @@ ns for owner {
       if candidate.next() is :some hello self.handshake(hello)
       else if candidate.failed or time/elapsed-ms(candidate.activity) > 5000 candidate.close()
     }
-    if self.editor.tick() and self.push-updates and peer.fd > 0 self.draw(0, false)
-    if self.editor.quit return
+    let changed = self.editor.tick()
+    if self.editor.quit {
+      if peer.fd > 0 peer.end("{\"type\":\"stopped\"}")
+      return
+    }
+    if changed and self.push-updates and peer.fd > 0 self.draw(0, false)
     if peer.fd > 0 and peer.output.view().non-empty() peer.pump()
     if peer.input.view().contains-string("\n") return
     let fd = if peer.fd == 0 -1i32 else peer.fd

@@ -88,7 +88,7 @@ ns for matcher {
     :some h
   }
 
-  fn expand(*self, text: string, template: string, newline: string): string {
+  fn expand(*self, text: string, template: string, newline: string): ?string {
     let out = string-builder/new()
     let i: size = 0
     while i < template.len() {
@@ -111,10 +111,13 @@ ns for matcher {
       let name = template.slice(start, end)
       let n = terminal/number(name, -1)
       if n == -1 { n = re/number(self.code, name.to-c()).as-size() }
-      if self.group(text, n) is :some g out.write(text.slice(g.from, g.to))
+      if self.group(text, n) is :some g {
+        if out.peek().len() + g.to - g.from > disk/LIMIT return :none
+        out.write(text.slice(g.from, g.to))
+      }
       i = if braces end + 1 else end
     }
-    out.build()
+    if out.peek().len() > disk/LIMIT :none else :some out.build()
   }
 }
 
@@ -123,7 +126,7 @@ fn(test-runtime) capture-expansion-and-unicode() {
   defer m.destroy()
   let text = "👋 café"
   assert-equals(m.find(text, 0).!.from, 5)
-  assert-equals(m.expand(text, "\$word \\r \$1 \\\\ \\n", "\r\n"), "café \r\n café \\ \\n")
+  assert-equals(m.expand(text, "\$word \\r \$1 \\\\ \\n", "\r\n").!, "café \r\n café \\ \\n")
   assert(m.find(text, 2) is :none)
   assert(compile("\\C", false) is :err _)
 }

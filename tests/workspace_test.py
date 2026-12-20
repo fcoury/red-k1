@@ -169,6 +169,19 @@ class WorkspaceTest(unittest.TestCase):
         e.quit(":wq\r")
         self.assertEqual((self.root / "a.txt").read_text(), "Qhello\n")
 
+    def test_helix_cancels_stale_selection_on_reload(self):
+        source = self.root / "a.txt"
+        source.write_bytes(b"first first first\n")
+        e = self.start("-c", "editing_model=helix", "a.txt")
+        e.send("%sfirst")
+        e.sees("×3")
+        source.write_bytes(b"z\n")
+        e.wait(lambda: "first first first" not in e.screen)
+        e.send("\r")
+        e.sees("Selection search cancelled")
+        e.quit(":qa\r")
+        self.assertEqual(source.read_bytes(), b"z\n")
+
     def test_custom_theme(self):
         themes = self.root / "config/red-k1/themes"
         themes.mkdir(parents=True)
