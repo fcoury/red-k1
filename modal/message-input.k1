@@ -1,0 +1,72 @@
+ns editor
+use messages/FILTERS
+
+ns for app {
+  fn open-messages(*self, jobs: bool, selected: size) {
+    let browser = self.browser.&
+    browser.close()
+    browser.open = true
+    browser.jobs = jobs
+    browser.selected = selected
+    let _ = browser.view(self.messages.&)
+  }
+
+  fn browser-input(*self, s: editor/stroke) {
+    let b = self.browser.&
+    let key = s.value
+    b.show("")
+    if s.paste {
+      if b.filtering { b.find(b.query.concat(key.take-while(fn c. c != '\n' and c != '\r'))) }
+      return
+    }
+    if b.filtering {
+      if key is {
+        "<Esc>" or "<C-c>" -> { b.filtering = false; b.find("") },
+        "<Enter>" -> { b.filtering = false },
+        "<C-u>" -> b.find(""),
+        "<C-w>" -> b.find(b.query.take(editor/previous-word(b.query, b.query.len()))),
+        "<BS>" -> {
+          if b.query.non-empty() b.find(b.query.take(unicode/previous(b.query, b.query.len())))
+        },
+        _ -> { if editor/literal(key) b.find(b.query.concat(key)) }
+      }
+      return
+    }
+    let log = self.messages.&
+    let _ = b.view(log)
+    if key is {
+      "q" or "<Esc>" -> b.close(),
+      "j" or "<Down>" -> b.move(log, 1),
+      "k" or "<Up>" -> b.move(log, -1),
+      "/" -> { b.filtering = true },
+      "f" -> { b.filter = (b.filter + 1) % FILTERS.len(); b.selected = 0; b.scroll = 0 },
+      "<PageUp>" or "<C-u>" -> { b.scroll = (b.scroll - (self.rows - 8).max(1)).max(0) },
+      "<PageDown>" or "<C-d>" -> { b.scroll = (b.scroll + (self.rows - 8).max(1)).min(b.limit) },
+      "<C-c>" -> { if b.jobs self.cancel-job(b.selected) },
+      "D" -> {
+        if b.jobs {
+          let previous = log.entries.len
+          log.clear-finished()
+          b.show("Cleared ${previous - log.entries.len} completed jobs")
+          b.scroll = 0
+        }
+      },
+      "d" or "<Enter>" -> {
+        if log.get(b.selected) is :some entry {
+          entry.read = true
+          if entry.phase is :running { b.show("Marked read. Operation is still running") }
+          else { entry.dismissed = true; entry.persistent = false; b.show("Acknowledged") }
+          if b.filter == 2 { b.selected = 0 }
+        }
+      },
+      "y" -> {
+        if log.get(b.selected) is :some entry {
+          let contents = if entry.details.is-empty() entry.summary else entry.details
+          self.copy-text(contents)
+          b.show("Copied message")
+        }
+      },
+      _ -> {}
+    }
+  }
+}

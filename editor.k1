@@ -94,6 +94,9 @@ type app = {
   focus: size,
   last-focus: size,
   shell,
+  jobs: list[*shell-job],
+  messages: messages/store,
+  browser: messages/browser,
   formatter: formatter/job,
   palette: screen/palette,
   snippet: snippet/state,
@@ -202,6 +205,8 @@ fn destroy(a: *app) {
   a.comparison.close()
   a.mapping.storage.release()
   close-shell(a.shell.&)
+  for job in a.jobs { job.close() }
+  a.browser.close()
   a.formatter.destroy()
   a.palette.clear()
   a.snippet.close()
@@ -227,6 +232,7 @@ fn destroy(a: *app) {
   a.pattern-storage.release()
   a.session.destroy()
   a.project-root.release()
+  a.messages.release()
   a.registry.release()
   a.owner.release()
 }
@@ -247,7 +253,11 @@ ns for app {
     self.error = false
   }
 
-  fn warn(*self, message: string) { self.say(message); self.error = true }
+  fn warn(*self, message: string) {
+    self.say(message)
+    self.error = true
+    if self.msg.non-empty() self.messages.notice(:warning, self.msg, "")
+  }
 
   fn visual(*self): bool { self.mode is :visual or self.mode is :lines or self.mode is :block }
 

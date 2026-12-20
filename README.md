@@ -98,6 +98,8 @@ Use `:PluginLoad path/to/plugin.hk` or `:PluginLoad path/to/Husk.toml` for a tru
 
 Use `:config-diagnostics` to inspect ignored settings and jump to a reported line. `:plugin-status` shows current plugin activity and rejected reloads. Pick a syntax with `:ft` or restore automatic detection with `:syntax auto`.
 
+Run `:!command` for a shell job or `:%!command` to filter a document. **Esc** returns to editing while the job continues. Use `:jobs` to review captured output or cancel the selected command with **Ctrl-C**. Use `:messages` for warnings. In either view **/** searches, **f** changes the filter, and **d** acknowledges the selected item.
+
 Use `:diffdisk` to compare unsaved text with the current file. **Enter** keeps both versions by default. **Tab** selects Overwrite. K1 checks the file again before writing. Use `:registers` to inspect recorded macros and `:undotree` to inspect changes. For example, `:register a iHi<Esc>` stores a macro you can play with **@a**.
 
 ## Themes and overrides

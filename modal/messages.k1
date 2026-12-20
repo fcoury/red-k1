@@ -1,0 +1,95 @@
+ns messages
+
+let FILTERS: span[string] = ["all", "active", "needs attention", "warnings/errors"]
+type browser = {
+  open: bool,
+  jobs: bool,
+  selected: size,
+  first: size,
+  scroll: size,
+  limit: size,
+  filtering: bool,
+  filter: size,
+  query: string,
+  draft: lifetime/bytes,
+  feedback: lifetime/bytes,
+  message: string,
+  last-paint: u64
+}
+
+type visible = { entries: span[*record], index: size, active: size, total: size }
+
+fn severity-label(level: severity): string {
+  if level is { :info -> "info", :success -> "success", :warning -> "warning", :error -> "error" }
+}
+
+fn phase-label(status: phase): string {
+  if status is {
+    :notice -> "notice", :running -> "running", :succeeded -> "succeeded",
+    :failed -> "failed", :cancelled -> "cancelled"
+  }
+}
+
+ns for browser {
+  fn close(*self) {
+    self.draft.release()
+    self.feedback.release()
+    self.* = .0
+  }
+
+  fn find(*self, query: string) {
+    self.query = self.draft.store(bounded(query, SUMMARY_LIMIT))
+    self.scroll = 0
+    self.first = 0
+    self.selected = 0
+  }
+
+  fn show(*self, message: string) { self.message = self.feedback.store(message) }
+
+  fn matches(*self, item: *record, query: string): bool {
+    if self.filter == 1 and not item.active() return false
+    if self.filter == 2 and (not item.attention()) and self.selected != item.id return false
+    if self.filter == 3 and not (item.severity is :warning or item.severity is :error) return false
+    if query.is-empty() return true
+    let mark = mem/current-arena().mark()
+    defer mem/current-arena().pop-to-mark(mark)
+    for value in [item.source, severity-label(item.severity), item.summary, item.details]: span[string] {
+      if editor/transformed(value, "gu").contains-string(query) return true
+    }
+    false
+  }
+
+  fn view(*self, log: *store): visible {
+    let rows: list[*record] = []
+    let older: list[*record] = []
+    let active: size = 0
+    let total: size = 0
+    let query = editor/transformed(self.query, "gu")
+    let i = log.entries.len
+    while i > 0 {
+      i = i - 1
+      let row = log.entries.[i].&
+      if (row.phase is :notice) == self.jobs continue
+      if row.dismissed and not self.jobs continue
+      total = total + 1
+      let live = row.active()
+      if live { active = active + 1 }
+      if not self.matches(row, query) continue
+      if live rows.append(row) else older.append(row)
+    }
+    rows.append-span(older.as-span())
+    let index: size = 0
+    for row in rows { if row.id == self.selected { index = it-index; break } }
+    self.selected = if rows.len == 0 { 0 } else rows.[index].id
+    .{ entries = rows.as-span(), index, active, total }
+  }
+
+  fn move(*self, log: *store, delta: size) {
+    let view = self.view(log)
+    if view.entries.is-empty() return
+    let index = (view.index + delta).max(0).min(view.entries.len() - 1)
+    self.selected = view.entries.[index].id
+    self.scroll = 0
+    self.show("")
+  }
+}

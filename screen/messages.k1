@@ -1,0 +1,85 @@
+ns editor
+use screen/frame
+use screen/role
+
+fn message-color(level: messages/severity): role {
+  if level is { :success -> :green, :warning -> :amber, :error -> :accent, :info -> :cyan }
+}
+
+fn draw-messages(a: *app, f: *frame) {
+  let b = a.browser.&
+  b.last-paint = std/time/read-cpu-counter()
+  let view = b.view(a.messages.&)
+  let items = view.entries
+  let selected: ?*messages/record = if items.non-empty() { :some items.[view.index] } else :none
+  let name = if b.jobs "Jobs" else "Messages"
+  f.hide = true
+  if f.cols < 24 or f.rows < 7 { centered(f, 0, "$name · Esc close", :cyan); return }
+  let w = (f.cols - 2).min(148)
+  let h = (f.rows - 2).min(52)
+  let x = (f.cols - w) / 2
+  let y = (f.rows - h) / 2
+  let title = "$name · ${messages/FILTERS.[b.filter]} · ${view.active} active · ${view.total} retained"
+  let cancel = if selected is :some entry and entry.phase is :running { "Ctrl-c Cancel · " } else ""
+  let hint = "${cancel}j/k Browse · / Search · f Filter · Enter Dismiss · Esc Return"
+  let status = if b.message.non-empty() b.message else hint
+  overlay(f, .{ x, y, width = w, height = h }, title, status)
+  let search = b.filtering or b.query.non-empty()
+  let top = y + (if search 2 else 1)
+  let rows = y + h - top - 1
+  let split = w >= 62
+  let width = if split { (w * 2 / 5).min(54) } else w - 2
+  if search {
+    let _ = f.label(x + 2, y + 1, w - 4, "/ ${b.query}", :cyan, :active, true)
+    if b.filtering {
+      f.hide = false
+      f.bar = true
+      f.cursor-x = (x + 4 + unicode/column(b.query, b.query.len(), 1)).min(x + w - 2)
+      f.cursor-y = y + 1
+    }
+  }
+  let list-height = if split rows else (rows / 3).max(1)
+  let step: size = if list-height >= 8 { 2 } else 1
+  let count = (list-height / step).max(1)
+  b.first = b.first.min(view.index).max(view.index + 1 - count).max(0)
+  if items.is-empty() {
+    let _ = f.label(x + 1, top, width, "No matching messages", :dim, :active, false)
+  }
+  for i in b.first.until((b.first + count).min(items.len())) {
+    let entry = items.[i]
+    let foreground = message-color(entry.severity)
+    let line = top + (i - b.first) * step
+    let current = i == view.index
+    let bg: role = if current :selection else :active
+    f.fill(x + 1, line, width, bg)
+    let mark = if current ">" else " "
+    let icon = if entry.severity is { :info -> "i", :success -> "✓", :warning -> "!", :error -> "×" }
+    let _ = f.label(x + 1, line, width, "$mark $icon ${entry.summary}", foreground, bg, current)
+    if step == 2 {
+      let tag = "${entry.source} · ${messages/phase-label(entry.phase)}"
+      let _ = f.label(x + 3, line + 1, width - 2, tag, :dim, :active, false)
+    }
+  }
+  let left = if split { x + width + 3 } else x + 2
+  let first = if split top else top + list-height + 1
+  let available = (y + h - first - 1).max(0)
+  let room = x + w - left - 2
+  if split {
+    for line in top.until(top + rows) { f.put(x + width + 1, line, "│", 1, :edge, :active, false) }
+  }
+  let detail = if selected is :some entry {
+    let heading = "${entry.source} · ${messages/severity-label(entry.severity)} · ${messages/phase-label(entry.phase)}"
+    let body = if entry.details.is-empty() entry.summary else entry.details
+    entry.read = true
+    let count = if (entry.count == 1) "1 occurrence" else "${entry.count} occurrences"
+    "$heading\n$count\n\n$body"
+  } else if b.jobs {
+    "Shell and update output appears here. Use :jobs to reopen it."
+  } else { "No unresolved issues. Use :jobs for command output." }
+  let lines = wrap-guidance(detail.split("\n").to-list().as-span(), room)
+  b.limit = (lines.len() - available).max(0)
+  b.scroll = b.scroll.min(b.limit)
+  for text in lines.drop(b.scroll).take(available) {
+    let _ = f.label(left, first + it-index, room, text, :text, :active, false)
+  }
+}

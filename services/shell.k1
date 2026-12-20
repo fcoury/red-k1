@@ -12,7 +12,6 @@ type shell = {
   generation: size,
   start: size,
   stop: size,
-  result: string,
   command: string
 }
 
@@ -43,86 +42,76 @@ ns for app {
     if self.vim.depth > 0 { self.warn("Run shell commands directly"); return true }
     let command = input.drop(sep + 1).trim-ascii-space()
     if command.is-empty() { self.warn("Expected a shell command"); return true }
-    let s = self.shell.&
-    if s.proc.pid > 0 {
-      self.say("Command already running. Ctrl-C stops it")
-      return true
-    }
+    if self.jobs.len >= messages/CAPACITY { self.warn("Too many running jobs"); return true }
     if filter and (b.readonly or to - from > 8388608) {
       self.warn("Cannot filter this range")
       return true
     }
     let sh = std/sys/env("SHELL") ? "/bin/sh"
-    if child/start([sh, "-c", command]) is {
-      :ok proc -> {
-        close-shell(s)
-        let memory = lifetime/region.0
-        let copy = command.copied-in(memory.space())
-        s.* = .0 | .{
-          memory,
-          proc,
-          filter,
-          start      = from,
-          stop       = to,
-          id         = b.data.id,
-          revision   = b.data.revision,
-          generation = b.generation,
-          command    = copy
-        }
-        if filter { let _ = s.proc.send(t.slice(from, to)) }
-        s.proc.close-after-write = true
-        self.say("Running command · Ctrl-C stops it")
-      },
-      :err err -> self.warn(err)
+    let proc = if child/start([sh, "-c", command]) is {
+      :ok child -> child,
+      :err reason -> { self.warn(reason); return true }
     }
+    if filter and not proc.send(t.slice(from, to)) {
+      proc.destroy()
+      self.warn("Cannot send filter input")
+      return true
+    }
+    proc.close-after-write = true
+    // pump() reads at most eight 8 KiB chunks from each pipe. Drain
+    // stderr on every poll so one stream cannot block the other.
+    proc.error-limit = 65536
+    let id = self.messages.push("Red", "Shell running: $command", "\$ $command\n", :info, :running)
+    if id == 0 { proc.destroy(); self.warn("Too many running jobs"); return true }
+    let memory = lifetime/region.0
+    let owner = lifetime/region.0
+    let job = owner.pin(shell-job.0)
+    job.owner = owner
+    job.task = id
+    job.shell = .0 | .{
+      memory     = memory,
+      proc,
+      filter,
+      start      = from,
+      stop       = to,
+      id         = b.data.id,
+      revision   = b.data.revision,
+      generation = b.generation
+    }
+    job.shell.command = command.copied-in(job.shell.memory.space())
+    self.jobs.append-in(self.registry.space(), job)
+    self.open-messages(true, id)
+    self.say("Shell running: $command")
     true
   }
 
   fn cancel-shell(*self) {
-    close-shell(self.shell.&)
-    self.say("Command stopped. No output applied")
+    if self.shell.proc.pid > 0 {
+      close-shell(self.shell.&)
+      self.say("Command stopped. No output applied")
+    } else if self.jobs.len > 0 self.cancel-job(self.jobs.[self.jobs.len - 1].task)
   }
 
-  fn poll-shell(*self): bool {
-    let s = self.shell.&
-    let p = s.proc.&
-    if p.pid <= 0 return false
-    p.pump()
-    if p.failed or p.incoming.view().len() > 8388608 {
-      self.cancel-shell()
-      self.warn("Command exceeded output limit")
-      return true
+  fn cancel-job(*self, id: size) {
+    for i in 0.until(self.jobs.len) {
+      let job = self.jobs.[i]
+      if job.task != id continue
+      self.messages.update(id, "Shell cancelled: ${job.shell.command}",
+                           job.output.details(job.shell.command), :cancelled)
+      job.close()
+      for j in (i + 1).until(self.jobs.len) { self.jobs.[j - 1] = self.jobs.[j] }
+      self.jobs.len = self.jobs.len - 1
+      self.say("Command stopped. No output applied")
+      return
     }
-    if not p.done() return false
-    if s.batch.kind.non-empty() {
-      if self.hx-finish-filter() is {
-        :ok false -> { return false },
-        :ok true -> self.say(""),
-        :err reason -> self.warn(reason)
-      }
-      close-shell(s)
-      return true
-    }
-    defer p.destroy()
-    let text = p.incoming.view()
-    let valid = std/utf8/is-valid(text.span-bytes())
-    let why = p.stderr()
-    s.result = if valid "${text}${why}".copied-in(s.memory.space()) else "Non-UTF-8 output"
-    if p.status != 0 { self.warn("Command exited ${p.status}. ${why.split-once("\n").before}"); return true }
-    if not valid { self.warn("Non-UTF-8 output. No changes applied"); return true }
-    if not s.filter {
-      if (self.mode is :normal) self.show-info("Command output", s.result)
-      else self.say("Command finished. See :messages")
-      return true
-    }
-    require self.lookup(s.id) is :some target else {
-      self.warn("Target closed. See :messages")
-      return true
-    }
+  }
+
+  fn apply-filter(*self, s: *shell, text: string): result[empty, string] {
+    if not std/utf8/is-valid(text.span-bytes()) return :err "Non-UTF-8 output. No changes applied"
+    require self.lookup(s.id) is :some target else { return :err "Target closed. See :jobs" }
     if target.generation != s.generation or target.data.revision != s.revision or
        target.data.recording or target.readonly or target.conflict {
-      self.warn("Filter target changed. See :messages")
-      return true
+      return :err "Filter target changed. See :jobs"
     }
     let active = s.id == self.view().buffer-id
     target.data.begin(if active self.view().cursor else target.cursor, :formatter)
@@ -131,6 +120,98 @@ ns for app {
     let changed = target.data.commit(if active self.view().cursor else target.cursor)
     if changed self.say("Filter applied. Press u to undo")
     else if not self.error self.say("Filter returned the same text")
+    :ok
+  }
+
+  fn poll-shell(*self): bool {
+    let changed = false
+    let kept: size = 0
+    for job in self.jobs {
+      if job.poll(self) { changed = true }
+      if job.finished job.close()
+      else { self.jobs.[kept] = job; kept = kept + 1 }
+    }
+    self.jobs.len = kept
+    // Helix applies a batch across all selections only after the final
+    // process succeeds. It owns the captured selections until then.
+    let s = self.shell.&
+    let p = s.proc.&
+    if p.pid <= 0 return changed
+    p.pump()
+    if p.failed or p.incoming.view().len() > 8388608 {
+      self.cancel-shell()
+      self.warn("Command exceeded output limit")
+      return true
+    }
+    if not p.done() return changed
+    if self.hx-finish-filter() is {
+      :ok false -> { return changed },
+      :ok true -> self.say(""),
+      :err reason -> self.warn(reason)
+    }
+    close-shell(s)
+    true
+  }
+}
+
+// Independent commands can finish in a different order from submission.
+// The shell request and its bounded display transcript die together.
+type shell-job = {
+  owner: lifetime/region,
+  shell,
+  task: size,
+  reported: size,
+  output: messages/transcript,
+  finished: bool
+}
+
+ns for shell-job {
+  fn close(*self) {
+    let owner = self.owner
+    self.output.memory.release()
+    close-shell(self.shell.&)
+    owner.release()
+  }
+
+  fn poll(*self, a: *app): bool {
+    let s = self.shell.&
+    let p = s.proc.&
+    p.pump()
+    let raw = p.incoming.view()
+    let stdout = raw.drop(self.reported)
+    let errors = string/wrap-bytes(p.errors.as-span())
+    let changed = stdout.non-empty() or errors.non-empty()
+    if changed {
+      self.output.append(stdout, errors)
+      p.errors.clear()
+      if s.filter { self.reported = raw.len() }
+      else p.incoming.consume(raw.len())
+    }
+    let failure = ""
+    if p.failed or (s.filter and raw.len() > 8388608) {
+      failure = "Command exceeded output limit"
+    } else if not p.done() {
+      if changed {
+        a.messages.update(self.task, "Shell running: ${s.command}", self.output.details(s.command), :running)
+      }
+      return changed
+    } else if p.status != 0 {
+      failure = "exit status: ${p.status}"
+    } else if s.filter {
+      if a.apply-filter(s, raw) is :err why { failure = why }
+    }
+    let details = self.output.details(s.command)
+    if failure.non-empty() {
+      let summary = "Shell failed ($failure): ${s.command}"
+      a.messages.update(self.task, summary, details, :failed)
+      a.say(summary)
+      a.error = true
+    } else {
+      let summary = "Shell finished: ${s.command}"
+      a.messages.update(self.task, summary, details, :succeeded)
+      if not s.filter a.say("✓ $summary")
+    }
+    self.finished = true
     true
   }
 }

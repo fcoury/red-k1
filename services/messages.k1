@@ -1,0 +1,239 @@
+// Each notification owns just its latest content. Job IDs survive row
+// removal, so a delayed acknowledgement cannot select a different process.
+ns messages
+use std/time
+
+let CAPACITY: size = 1024
+let SUMMARY_LIMIT: size = 4096
+let DETAIL_LIMIT: size = 64 * 1024
+let OUTPUT_LIMIT: size = 60 * 1024
+
+type severity = either(u8) { info, success, warning, error }
+type phase = either(u8) { notice, running, succeeded, failed, cancelled }
+type record = {
+  content: lifetime/region,
+  id: size,
+  severity,
+  phase,
+  source: string,
+  summary: string,
+  details: string,
+  count: size,
+  changed: u64,
+  read: bool,
+  dismissed: bool,
+  persistent: bool
+}
+type store = { memory: lifetime/region, serial: size, entries: list[record] }
+
+fn bounded(text: string, limit: size): string {
+  if text.len() <= limit return text
+  text.take(unicode/floor(text, limit - 3)).concat("…")
+}
+
+ns for record {
+  fn active(*self): bool {
+    (not self.dismissed) and (self.phase is :running or self.persistent or time/elapsed-ms(self.changed) < 4000)
+  }
+
+  fn attention(*self): bool {
+    (not self.dismissed) and (self.persistent or ((not self.read) and self.severity is :error))
+  }
+
+  fn set(*self, source: string, summary: string, details: string, level: severity, phase) {
+    let next = lifetime/region.0
+    let storage = next.space()
+    // The caller can pass a view of the previous summary or detailed text.
+    self.source = source.copied-in(storage)
+    self.summary = bounded(summary, SUMMARY_LIMIT).copied-in(storage)
+    self.details = bounded(details, DETAIL_LIMIT).copied-in(storage)
+    self.severity = level
+    self.phase = phase
+    self.changed = time/read-cpu-counter()
+    self.content.release()
+    self.content = next
+  }
+}
+
+ns for store {
+  fn get(*self, id: size): ?*record {
+    if id == 0 return :none
+    for i in 0.until(self.entries.len) {
+      if self.entries.[i].id == id return :some self.entries.[i].&
+    }
+    :none
+  }
+
+  fn remove(*self, index: size) {
+    self.entries.[index].content.release()
+    for i in (index + 1).until(self.entries.len) { self.entries.[i - 1] = self.entries.[i] }
+    self.entries.len = self.entries.len - 1
+  }
+
+  fn push(*self, source: string, summary: string, details: string, level: severity, state: phase): size {
+    if state is :notice and self.entries.len > 0 {
+      let latest = self.entries.[self.entries.len - 1].&
+      if latest.phase is :notice and latest.source == source and latest.summary == summary and
+         latest.severity == level and not latest.dismissed {
+        latest.set(source, summary, details, level, state)
+        latest.count = latest.count + 1
+        return latest.id
+      }
+    }
+    if self.entries.len >= CAPACITY {
+      // A running process must keep its cancellation handle until it ends.
+      let victim: size = -1
+      for i in 0.until(self.entries.len) {
+        let row = self.entries.[i].&
+        if row.phase is :running continue
+        if victim < 0 { victim = i }
+        if not row.active() { victim = i; break }
+      }
+      if victim < 0 return 0
+      self.remove(victim)
+    }
+    self.serial = self.serial + 1
+    let row = record.0 | .{ id = self.serial, count = 1 }
+    row.set(source, summary, details, level, state)
+    self.entries.append-in(self.memory.space(), row)
+    self.serial
+  }
+
+  fn notice(*self, level: severity, summary: string, details: string) {
+    let id = self.push("Red", summary, details, level, :notice)
+    if self.get(id) is :some row { row.persistent = level is :error or level is :warning }
+  }
+
+  fn update(*self, id: size, summary: string, details: string, state: phase) {
+    require self.get(id) is :some row else { return }
+    let level: severity = if state is {
+      :succeeded -> :success, :failed -> :error, :cancelled -> :warning, _ -> :info
+    }
+    row.set(row.source, summary, details, level, state)
+    row.persistent = state is :failed
+    if not state is :running { row.read = false }
+  }
+
+  fn clear-finished(*self) {
+    let i = self.entries.len
+    while i > 0 {
+      i = i - 1
+      if self.entries.[i].&.active() continue
+      self.remove(i)
+    }
+  }
+
+  fn release(*self) {
+    for i in 0.until(self.entries.len) { self.entries.[i].content.release() }
+    self.memory.release()
+    self.* = .0
+  }
+}
+
+// Keep a separate decoder for each pipe. Escape sequences and CRLF can be
+// split across arbitrary reads, including at the output retention limit.
+type escape = either(u8) { text, start, control, osc, terminator }
+type sanitizer = { state: escape, cr: bool }
+
+ns for sanitizer {
+  fn append(*self, bytes: string, out: *string-builder) {
+    for c in bytes {
+      let ch = c.as-u8()
+      let skip = self.cr and c == '\n'
+      self.cr = false
+      if skip continue
+      if self.state is {
+        :text -> {
+          if ch == 27 { self.state = :start }
+          else if c == '\r' { out.write("\n"); self.cr = true }
+          else if c == '\n' or c == '\t' or (ch >= 32 and ch != 127) out.write-char(c)
+        },
+        :start -> { self.state = if c is { '[' -> :control, ']' -> :osc, _ -> :text } },
+        :control -> { if ch >= 64 and ch <= 126 { self.state = :text } },
+        :osc -> {
+          if ch == 7 { self.state = :text }
+          else if ch == 27 { self.state = :terminator }
+        },
+        :terminator -> { self.state = if (c == '\\') :text else :osc }
+      }
+    }
+  }
+}
+
+type transcript = {
+  memory: lifetime/bytes,
+  stdout: sanitizer,
+  stderr: sanitizer,
+  data: string,
+  truncated: bool
+}
+
+ns for transcript {
+  fn append(*self, stdout: string, stderr: string) {
+    let out = string-builder/with-capacity(self.data.len() + stdout.len() + stderr.len())
+    out.write(self.data)
+    self.stdout.append(stdout, out.&)
+    self.stderr.append(stderr, out.&)
+    let bytes = out.peek()
+    if bytes.len() > OUTPUT_LIMIT {
+      self.truncated = true
+      bytes = bytes.drop(bytes.len() - OUTPUT_LIMIT)
+      bytes = bytes.drop-while(fn c. c.as-u8() & 0xc0 == 0x80)
+    }
+    self.data = self.memory.store(bytes)
+  }
+
+  fn details(*self, command: string): string {
+    let out = string-builder/with-capacity(self.data.len() + command.len() + 50)
+    out.writeln("\$ $command\n")
+    if self.truncated out.writeln("[Earlier output truncated by Red]")
+    if std/utf8/is-valid(self.data.span-bytes()) out.write(self.data)
+    else {
+      // Leave the raw bytes intact until the following chunk arrives.
+      let i: size = 0
+      while i < self.data.len() {
+        let cp = unicode/decode(self.data, i)
+        std/utf8/write-codepoint(out.&, cp.value.u())
+        i = cp.end
+      }
+    }
+    out.build()
+  }
+}
+
+fn(test-runtime) split-controls-and-utf8() {
+  let output = transcript.0
+  defer output.memory.release()
+  let esc = terminal/ESC
+  output.append("hello\r", "$esc]52;c;private")
+  output.append("\n$esc[31mtext$esc[", "$esc\\!")
+  output.append("0m雪", "")
+  assert-equals(output.data, "hello\ntext!雪")
+  let huge = string/wrap-byte-buffer(buffer/filled(OUTPUT_LIMIT, 97u8))
+  output.append(huge, "end")
+  assert(output.truncated)
+  assert-equals(output.data.len(), OUTPUT_LIMIT)
+  assert(output.data.ends-with("end"))
+}
+
+#if k1/test fn(test-runtime) active-job-survives-history-pressure() {
+  let before = lifetime/census/live
+  let log = store.0
+  let id = log.push("Red", "running", "", :info, :running)
+  for i in 0.until(CAPACITY + 5) {
+    let _ = log.push("Red", "job $i", "", :success, :succeeded)
+  }
+  assert-equals(log.entries.len, CAPACITY)
+  log.clear-finished()
+  assert-equals(log.entries.len, CAPACITY)
+  for i in 0.until(log.entries.len) { log.entries.[i].changed = 0 }
+  log.clear-finished()
+  assert-equals(log.entries.len, 1)
+  assert(log.get(id).is-some())
+  log.update(id, "done", "detail", :succeeded)
+  log.entries.[0].dismissed = true
+  log.clear-finished()
+  assert-equals(log.entries.len, 0)
+  log.release()
+  assert-equals(lifetime/census/live, before)
+}
