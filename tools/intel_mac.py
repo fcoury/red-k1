@@ -9,8 +9,10 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from cross import ROOT, VERSION, run, query, compiler, stage
 
 

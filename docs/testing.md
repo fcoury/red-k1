@@ -99,3 +99,20 @@ From an interactive macOS login session, run `make desktop`. Select a new output
 ```fish
 "./bin/Red K1.app/Contents/MacOS/red-k1-desktop" --desktop-test /tmp/red-k1-view.png document/history.k1
 ```
+
+## Cross-build for Intel Macs and Windows
+
+On Apple Silicon, run `make bootstrap` first. The [cross compiler](../tools/cross.py) needs Git, Cargo, the Xcode command line tools, CMake and Python. Each target uses a separate copy of K1 at the pinned release. The first build downloads the matching LLVM archive and verifies its SHA-256 digest. The [Windows build](../tools/windows.py) also extracts [checksum-pinned MinGW headers and libraries](../tools/windows_sdk.py) into its own cache.
+
+```fish
+make intel-mac
+make windows
+```
+
+- `bin/intel-macos/` contains a terminal binary and an app bundle. The build checks the x86-64 architecture, system library links and local signatures. Test both on an Intel-compatible Mac before claiming runtime support.
+- `bin/windows/` contains two x86-64 programs and two test executables. The build checks the console and GUI subsystems, imported DLLs, manifest, icon and version metadata. It uses the GNU Windows ABI. The programs do not require an installed MinGW toolchain.
+- To reuse a verified local LLVM installation, run `python3 tools/windows.py --llvm-root .cache/intel-macos/k1-source` after `make intel-mac`. The driver still checks the pinned archive digest.
+
+Run `python tests/windows_smoke.py bin/windows` in a Windows desktop login. The [smoke test](../tests/windows_smoke.py) copies all four executables into a fresh temporary directory, checks file operations and worker startup, sends Unicode input to a private console, starts and stops a session, and captures a hidden desktop frame. Use `--capture test.png` to keep the image. If running the test executables directly, use an empty directory because they create files in their working directory.
+
+For an additional compatibility check, pass `--wine wine64` in an isolated Wine environment with an X display and the standard Z drive mapping. Keep native Windows results separate from Wine results.
