@@ -1,0 +1,144 @@
+// Red examines the active document first, then other open buffers. The
+// scan limit counts Unicode scalar values across the whole request.
+ns editor
+use std/json/json
+
+let COMPLETION_SCAN: size = 1000000
+
+fn keyword-char(cp: i32): bool {
+  if cp < 128 {
+    return cp == 95 or (cp >= 48 and cp <= 57) or (cp >= 65 and cp <= 90) or (cp >= 97 and cp <= 122)
+  }
+  let category = unicode/proc/category(cp)
+  (category >= 1 and category <= 5) or (category >= 9 and category <= 11)
+}
+
+fn prefix-start(t: *doc/text, caret: size): size {
+  let start = t.start(t.row(caret))
+  let line = t.slice(start, caret)
+  let pos: size = 0
+  let token: size = 0
+  while pos < line.len() {
+    let c = unicode/decode(line, pos)
+    pos = c.end
+    if not keyword-char(c.value) { token = pos }
+  }
+  start + token
+}
+
+type word-query = {
+  prefix: string,
+  length: size,
+  limit: size,
+  remaining: size,
+  words: list[string],
+  seen: list[string]
+}
+
+ns for word-query {
+  fn matches(*self, word: string): bool {
+    let offset: size = 0
+    for cp in std/utf8/code-points(self.prefix) {
+      if offset == word.len() return false
+      let current = unicode/decode(word, offset)
+      if casing/lower(current.value) != cp.i() return false
+      offset = current.end
+    }
+    offset < word.len()
+  }
+
+  fn scan(*self, data: string) {
+    let start: size = 0
+    let length: size = 0
+    let i: size = 0
+    while i <= data.len() and self.words.len < self.limit {
+      let next = i
+      if i < data.len() and self.remaining > 0 {
+        let c = unicode/decode(data, i)
+        self.remaining = self.remaining - 1
+        next = c.end
+        if keyword-char(c.value) { length = length + 1; i = next; continue }
+      }
+      if length > self.length {
+        let word = data.slice(start, i)
+        if self.matches(word) {
+          let scratch = mem/current-arena()
+          let mark = scratch.mark()
+          let key = transformed(word, "gu")
+          if self.seen.find-index(fn[key] other. key == other).is-none() {
+            self.seen.append(key)
+            self.words.append(word)
+          } else scratch.pop-to-mark(mark)
+        }
+      }
+      if i == next break
+      length = 0
+      start = next
+      i = next
+    }
+  }
+}
+
+ns for app {
+  fn word-completion(*self) {
+    let settings = value/field(self.config, "completion")
+    let limit = value/number(value/field(settings, "max_buffer_words"), 100).min(picker/MAX_ENTRIES)
+    if limit <= 0 or not value/yes(value/field(settings, "buffer_words"), true) return
+    let b = self.active()
+    let t = self.text()
+    let at = self.view().cursor
+    let start = prefix-start(t, at)
+    if start == at { self.say("No suggestions"); return }
+    let prefix = transformed(t.slice(start, at), "gu")
+    let query = word-query.0 | .{
+      prefix, limit,
+      length = std/utf8/count-code-points(prefix),
+      remaining = COMPLETION_SCAN
+    }
+    query.scan(t.contents())
+    for other in self.buffers {
+      if query.words.len >= limit or query.remaining == 0 break
+      if b.data.id != other.data.id query.scan(other.data.text.contents())
+    }
+    if query.words.len == 0 { self.say("No suggestions"); return }
+    let insert = self.mode is :insert
+    let range = .{ start = lsp/locate(t, start), end = lsp/locate(t, at) }
+    self.begin-picker(:completion, "")
+    let chooser = self.chooser.&
+    chooser.doc-id = b.data.id
+    chooser.revision = b.data.revision
+    chooser.caret = at
+    chooser.insert = insert
+    for word in query.words {
+      let item = .{ label = word, textEdit = .{ range, newText = word } }
+      chooser.add(.0 | .{ title = word, detail = "Buffer word", payload = std/json/to-string(item) })
+    }
+    chooser.rank("", true)
+  }
+}
+
+fn(test-runtime) word-completion-prioritizes-the-active-buffer() {
+  let a = new()
+  defer destroy(a)
+  let _ = a.install("", "algebra alert ALPHA\n", :none)
+  let _ = a.install("", "alpha ALPHA al", :none)
+  a.start-insert(a.text().len())
+  a.word-completion()
+  assert(a.mode is :picker)
+  assert-equals(a.chooser.entries.len, 3)
+  assert-equals(a.chooser.entries.[0].title, "alpha")
+  a.picker-key("<Enter>")
+  assert(a.mode is :insert)
+  assert(a.text().matches("alpha ALPHA alpha"))
+}
+
+fn(test-runtime) unicode-word-completion-preserves-the-prefix-boundary() {
+  let a = new()
+  defer destroy(a)
+  let _ = a.install("", "Éclair écureuil É💡é", :none)
+  a.start-insert(a.text().len())
+  a.word-completion()
+  assert-equals(a.chooser.entries.len, 2)
+  a.picker-key("<Enter>")
+  assert(a.text().matches("Éclair écureuil É💡Éclair"))
+}
