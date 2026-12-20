@@ -154,3 +154,20 @@ fn(test-runtime) pipes() {
   assert-equals(p.status, 0)
   assert-equals(p.incoming.take-line("\n").!, "界")
 }
+
+fn(test-runtime) early-reader-exit() {
+  // Wait for exit before the first write. A timing-based test misses the
+  // race whenever the writer runs before the reader closes its descriptor.
+  for tolerate in [false, true]: span[bool] {
+    let p = start(["sh", "-c", "exit 0"]).!
+    defer p.destroy()
+    let start = std/time/read-cpu-counter()
+    while (not p.done()) and std/time/elapsed-ms(start) < 3000 { p.pump() }
+    assert(p.done())
+    p.allow-closed-input = tolerate
+    assert(p.send("late input"))
+    p.pump()
+    assert-equals(p.failed, not tolerate)
+    assert-equals(p.fds.[0], -1)
+  }
+}

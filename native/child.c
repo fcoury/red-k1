@@ -5,6 +5,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -59,8 +60,27 @@ int rk_pipe_read(int fd, char *data, int cap) {
     return (int)n;
 }
 int rk_pipe_write(int fd, const char *data, int len) {
+    /* Headless clients and tests may never install terminal signal handlers.
+     * Block SIGPIPE on this writer only. Consume a newly generated signal
+     * before restoring the mask, leaving any older pending signal alone. */
+    sigset_t blocked, old, pending;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGPIPE);
+    if (pthread_sigmask(SIG_BLOCK, &blocked, &old)) return -2;
+    if (sigpending(&pending)) {
+        pthread_sigmask(SIG_SETMASK, &old, NULL);
+        return -2;
+    }
+    int had_pipe = sigismember(&pending, SIGPIPE);
     ssize_t n = write(fd, data, (size_t)len);
-    if (n < 0) return errno == EAGAIN || errno == EINTR ? -1 : -2;
+    int error = errno;
+    if (n < 0 && error == EPIPE && !had_pipe &&
+        !sigpending(&pending) && sigismember(&pending, SIGPIPE)) {
+        int received;
+        while (sigwait(&blocked, &received) == EINTR) {}
+    }
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    if (n < 0) return error == EAGAIN || error == EINTR ? -1 : -2;
     return (int)n;
 }
 int rk_wait(int pid, int block) {
