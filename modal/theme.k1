@@ -2,21 +2,56 @@ ns editor
 
 ns for app {
   fn set-theme(*self, name: string) {
-    if name == "red" or name == "red-light" or name == "red.json" or name == "red-light.json" {
-      // Built-in colors must replace every role left by the last custom theme.
-      self.palette.clear()
-      self.options.light = name.contains-string("light")
-      self.refresh = true
+    let file = if name.ends-with(".json") name else "$name.json"
+    if file.contains('/') {
+      if disk/canonical(file) is :ok path and disk/read(path, 2097152) is :ok image {
+        self.apply-theme(name, image.content)
+        return
+      }
+    } else if assets/resolve("themes", file, true) is :some src {
+      // Red's built-in dark and light palettes have precomputed terminal roles.
+      // An override with the same name must still win.
+      if src.layer == "embedded" and (file == "red.json" or file == "red-light.json") {
+        self.palette.clear()
+        self.options.light = file == "red-light.json"
+        self.refresh = true
+        return
+      }
+      if src.read() is {
+        :ok data -> self.apply-theme(file, data),
+        :err reason -> self.warn(reason)
+      }
       return
     }
-    let file = if name.contains('/') name else "${config/directory()}/themes/$name"
-    if not file.ends-with(".json") { file = "$file.json" }
-    if disk/canonical(file) is :ok path and disk/read(path, 2097152) is :ok image {
-      if self.palette.load(name, image.content) is {
-        :ok style -> { self.options.light = style; self.refresh = true },
-        :err err -> self.warn(err)
-      }
-    } else self.warn("Unknown theme: $name. Use :themes or :theme path.json")
+    self.warn("Unknown theme: $name. Use :themes or :theme path.json")
+  }
+
+  fn apply-theme(*self, name: string, contents: string) {
+    if contents.len() > 2097152 or not std/utf8/is-valid(contents.span-bytes()) {
+      self.warn("Expected a UTF-8 theme no larger than 2 MiB")
+      return
+    }
+    if self.palette.load(name, contents) is {
+      :ok style -> { self.options.light = style; self.refresh = true },
+      :err err -> self.warn(err)
+    }
   }
 }
 
+fn(test-runtime) all-bundled-themes() {
+  let palette = screen/palette.0
+  defer palette.clear()
+  let count: size = 0
+  for entry in assets/BUNDLE {
+    if not entry.path.starts-with("themes/") continue
+    let mark = mem/current-arena().mark()
+    if palette.load(entry.path, entry.contents) is :err reason {
+      println("${entry.path} $reason")
+      assert(false)
+    }
+    count = count + 1
+    mem/current-arena().pop-to-mark(mark)
+    assert(palette.name == entry.path)
+  }
+  assert-equals(count, 134)
+}

@@ -6,6 +6,7 @@ fn usage() {
   println("       red-k1 --session NAME | --import-red SNAPSHOT")
   println("       red-k1 --list-recovery | --recover NAME")
   println("       red-k1 keys [--protocol auto|legacy|kitty|xterm] [--count N]")
+  println("       red-k1 --runtime-files | --eject ASSET | --eject-force ASSET")
   println("       red-k1 language detect [--json] [--name NAME] <FILES>...")
   println("       red-k1 --self-check | --bench | --version | --help")
   println("")
@@ -38,6 +39,9 @@ fn main(argc: u32, argv: ptr): i32 {
   let legacy = false
   let paths = false
   let detect: size = -1
+  let eject: ?string = :none
+  let overwrite = false
+  let inventory = false
   let gui = params.desktop
   let _capture = ""
   while i < args.len() {
@@ -60,6 +64,13 @@ fn main(argc: u32, argv: ptr): i32 {
         if i >= args.len() return 2
         _capture = args.[i]
         gui = true
+        i = i + 1
+      },
+      "--runtime-files" -> { inventory = true },
+      "--eject" or "--eject-force" -> {
+        if eject.is-some() or i == args.len() { eprintln("Expected one runtime asset"); return 2 }
+        eject = :some args.[i]
+        overwrite = arg == "--eject-force"
         i = i + 1
       },
       "--self-check" -> { return self-check/run() },
@@ -101,6 +112,19 @@ fn main(argc: u32, argv: ptr): i32 {
         names.append(arg)
       }
     }
+  }
+  if inventory or eject.is-some() {
+    if names.len > 0 or root.non-empty() or (inventory and eject.is-some()) {
+      eprintln("Runtime utilities cannot be combined with files or a root")
+      return 2
+    }
+    if eject is :some spec {
+      if assets/eject(spec, overwrite) is {
+        :ok path -> println("Ejected $path"),
+        :err reason -> { eprintln("Error: $reason"); return 1 }
+      }
+    } else assets/print-files()
+    return 0
   }
   if root.non-empty() and chdir(root.to-c()) != 0 { eprintln("Cannot enter project directory"); return 2 }
   let directory = names.len == 1 and disk/os/kind(names.[0].to-c()) == 1

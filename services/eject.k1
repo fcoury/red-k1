@@ -1,0 +1,132 @@
+ns assets
+
+type publication = {
+  path: string,
+  contents: string,
+  original: ?disk/image,
+  written: disk/stamp
+}
+
+fn ensure-dir(path: string): result[empty, string] {
+  let kind = disk/os/kind(path.to-c())
+  if kind == 1 return :ok
+  if kind != -2 return :err "Expected a directory: $path"
+  let parent = std/files/dir-of(path)
+  if parent == path or path.is-empty() return :err "Invalid asset directory"
+  let _ = ensure-dir(parent).try
+  if std/files/make-dir(path) is :err _ and disk/os/kind(path.to-c()) != 1 {
+    return :err "Could not create $path"
+  }
+  :ok
+}
+
+fn collect(root: string, dir: string, out: *list[asset], depth: size): result[empty, string] {
+  if depth > 32 return :err "Plugin module directory is too deep"
+  let path = "$root/$dir"
+  require std/files/list-dir(path) is :ok entries else { return :err "Cannot list $path" }
+  for name in entries {
+    if not valid(name) return :err "Invalid module path"
+    let member = "$dir/$name"
+    let src = "$root/$member"
+    let kind = disk/os/kind(src.to-c())
+    if kind == 1 {
+      let _ = collect(root, member, out, depth + 1).try
+    } else if kind != 0 return :err "Refusing non-regular plugin module: $src"
+    else if name.ends-with(".lua") {
+      let data = disk/read(src, disk/LIMIT).try
+      out.append(.{ path = member, contents = data.content })
+    }
+  }
+  :ok
+}
+
+fn files(src: location, dir: string): result[span[asset], string] {
+  let out: list[asset] = []
+  if dir == "plugins" and src.name.ends-with(".lua") {
+    let modules = src.name.drop-right(4)
+    if not valid(modules) return :err "Invalid plugin name"
+    if src.layer == "embedded" {
+      let prefix = "plugins/$modules/"
+      for entry in BUNDLE {
+        if entry.path.starts-with(prefix) {
+          out.append(.{ path = entry.path.drop(8), contents = entry.contents })
+        }
+      }
+    } else {
+      let kind = disk/os/kind("${src.root}/$modules".to-c())
+      if kind == 1 { let _ = collect(src.root, modules, out.&, 0).try }
+      else if kind != -2 return :err "Invalid plugin directory: $modules"
+    }
+  }
+  // The entrypoint is published last. A reader must never see it without its modules.
+  out.append(.{ path = src.name, contents = src.read().try })
+  :ok out.as-span()
+}
+
+fn plan-file(root: string, entry: asset, force: bool): result[publication, string] {
+  let path = "$root/${entry.path}"
+  let _ = ensure-dir(std/files/dir-of(path)).try
+  let original: ?disk/image = :none
+  if disk/os/kind(path.to-c()) is {
+    -2 -> {},
+    0 -> {
+      if not force return :err "$path already exists; use --eject-force to overwrite it"
+      original = :some disk/read(path, disk/LIMIT).try
+    },
+    _ -> { return :err "Refusing non-regular destination: $path" }
+  }
+  :ok .{ path, contents = entry.contents, original, written = .0 }
+}
+
+ns for publication {
+  fn publish(*self): result[empty, string] {
+    if self.original is :some old {
+      let check = disk/read(self.path, disk/LIMIT).try
+      if not disk/unchanged(check.info, old.info) return :err disk/CONFLICT
+      // Replace the directory entry atomically, leaving any hard links alone.
+      let rc = disk/os/checkpoint(self.path.to-c(), self.contents.data-ptr(), self.contents.len())
+      if rc < 0 return :err disk/message(rc)
+      if disk/os/stat(self.path.to-c(), self.written.&) < 0 return :err disk/CONFLICT
+    } else {
+      self.written = disk/write(self.path, .0, "", self.contents, false).try
+    }
+    :ok
+  }
+
+  fn rollback(self): bool {
+    let current = disk/stamp.0
+    if disk/os/stat(self.path.to-c(), current.&) < 0 or not disk/unchanged(current, self.written) return false
+    if self.original is :some old {
+      return disk/os/checkpoint(self.path.to-c(), old.content.data-ptr(), old.content.len()) == 0
+    }
+    std/files/remove(self.path).is-ok()
+  }
+}
+
+fn eject(spec: string, force: bool): result[string, string] {
+  let pair = spec.split-once("/")
+  let name = pair.after ? pair.before
+  let dir = if pair.after.is-some() pair.before else if name.ends-with(".json") "themes" else "plugins"
+  if (dir != "themes" and dir != "plugins") or not accepts(dir, name) return :err "Invalid asset: $spec"
+  require resolve(dir, name, false) is :some src else { return :err "Runtime asset not found: $spec" }
+  let base = config/directory()
+  if base.is-empty() return :err "No configuration directory"
+  let root = "$base/$dir"
+  let _ = ensure-dir(base).try
+  let _ = ensure-dir(root).try
+  let pending: list[publication] = []
+  for item in files(src, dir).try {
+    pending.append(plan-file(root, item, force).try)
+  }
+  for i in 0.until(pending.len) {
+    if pending.[i].publish() is :err reason {
+      let failed = false
+      for done in pending.as-span().take(i) {
+        if not done.rollback() { failed = true }
+      }
+      if failed return :err "Could not restore every asset after: $reason"
+      return :err reason
+    }
+  }
+  :ok "$root/${src.name}"
+}

@@ -49,7 +49,8 @@ ns for palette {
   }
 
   fn load(*self, name: string, data: string): result[bool, string] {
-    require std/json/parse[std/json/json](data) is :ok theme else { return :err "Invalid theme JSON" }
+    let source = if data.contains-string("/") strip-comments(data) else data
+    require std/json/parse[std/json/json](source) is :ok theme else { return :err "Invalid theme JSON" }
     let colors = value/field(theme, "colors")
     if not colors is :object _ return :err "Expected VS Code theme colors"
     self.clear()
@@ -84,4 +85,42 @@ fn(test-runtime) overrides-are-numeric-only() {
   f.palette = :some p.&
   assert-equals(f.rgb(:paper), "250;1;35")
   assert(rgb-code("#1g2233") is :none)
+}
+
+// Theme files may contain JSON comments. Preserve quoted slash pairs and
+// escaped quotes, and leave the bytes returned by --eject unchanged.
+fn strip-comments(data: string): string {
+  let result = string-builder/with-capacity(data.len())
+  let i: size = 0
+  let quoted = false
+  while i < data.len() {
+    let c = data.[i]
+    i = i + 1
+    if (not quoted) and c == '/' and i < data.len() {
+      if data.[i] == '/' {
+        while i < data.len() and data.[i] != '\n' { i = i + 1 }
+        continue
+      }
+      if data.[i] == '*' {
+        i = i + 1
+        require data.drop(i).index-of-string("*/") is :some end else { return "" }
+        i = i + end + 2
+        result.write-char(' ')
+        continue
+      }
+    }
+    result.write-char(c)
+    if c == '"' { quoted = not quoted }
+    else if quoted and c == '\\' and i < data.len() {
+      result.write-char(data.[i])
+      i = i + 1
+    }
+  }
+  result.build()
+}
+
+fn(test-runtime) comments-in-themes() {
+  let sample = "{\"url\":\"https://example/\\\"/*text*/\",// ignore\n\"color\":/*X*/1}"
+  assert-equals(strip-comments(sample), "{\"url\":\"https://example/\\\"/*text*/\",\n\"color\": 1}")
+  assert(strip-comments("{}/*").is-empty())
 }

@@ -1,0 +1,156 @@
+// Red's data files are part of the binary. An installed editor can resolve
+// them without a source checkout or a running Rust process.
+ns assets
+
+type asset = { path: string, contents: string }
+type location = { name: string, layer: string, root: string, contents: string }
+type row = { file: string, source: string, shadows: string }
+
+fn compile-assets(): span[asset] {
+  let base = "${k1/module-dir()}/runtime"
+  let manifest = std/files/read-to-string("$base/assets.txt").!
+  let all: list[asset] = []
+  for path in manifest.split("\n") {
+    if path.is-empty() continue
+    all.append(.{ path, contents = std/files/read-to-string("$base/$path").! })
+  }
+  all.as-span()
+}
+
+let BUNDLE: span[asset] = compile-assets()
+
+fn bundled(path: string): ?string {
+  for entry in BUNDLE { if entry.path == path return :some entry.contents }
+  :none
+}
+
+fn valid(name: string): bool {
+  name.non-empty() and name != "." and name != ".." and
+    not (name.contains('/') or name.contains('\\') or name.contains-string("\0"))
+}
+
+fn accepts(dir: string, name: string): bool {
+  if not valid(name) return false
+  if (dir == "plugins") name.ends-with(".lua") or name.ends-with(".hk")
+  else dir == "themes" and name.ends-with(".json")
+}
+
+fn successor(name: string): string {
+  if name.ends-with(".hk") {
+    let lua = name.drop-right(3).concat(".lua")
+    if bundled("plugins/$lua").is-some() return lua
+  }
+  name
+}
+
+fn directory(layer: string): string {
+  if (layer == "user") config/directory() else std/sys/env("RED_RUNTIME") ? ""
+}
+
+fn resolve(dir: string, name: string, include-user: bool): ?location {
+  if not accepts(dir, name) return :none
+  let names: list[string] = [name]
+  if dir == "plugins" {
+    let lua = successor(name)
+    if lua != name { names.append(lua) }
+    else if lua.ends-with(".lua") and bundled("plugins/$name").is-some() {
+      names.append(lua.drop-right(4).concat(".hk"))
+    }
+  }
+  // Search both spellings in each layer before moving on to the next layer.
+  for layer in ["user", "runtime"]: span[string] {
+    if layer == "user" and not include-user continue
+    let base = directory(layer)
+    if base.is-empty() continue
+    let root = "$base/$dir"
+    for file in names {
+      if disk/os/kind("$root/$file".to-c()) == 0 return :some .{ name = file, layer, root, contents = "" }
+    }
+  }
+  for file in names {
+    if bundled("$dir/$file") is :some data {
+      return :some .{ name = file, layer = "embedded", root = "", contents = data }
+    }
+  }
+  :none
+}
+
+ns for location {
+  fn read(self): result[string, string] {
+    if self.layer == "embedded" return :ok self.contents
+    :ok disk/read("${self.root}/${self.name}", disk/LIMIT).try.content
+  }
+}
+
+fn listed(dir: string): span[row] {
+  let candidates: list[{ name: string, layer: string }] = []
+  for layer in ["user", "runtime"]: span[string] {
+    let base = directory(layer)
+    if base.is-empty() continue
+    if std/files/list-dir("$base/$dir") is :ok names {
+      for n in names {
+        if accepts(dir, n) and disk/os/kind("$base/$dir/$n".to-c()) == 0 {
+          candidates.append(.{ name = successor(n), layer })
+        }
+      }
+    }
+  }
+  for item in BUNDLE {
+    let parts = item.path.split-once("/")
+    let file = parts.after ? ""
+    if parts.before == dir and accepts(dir, file) {
+      candidates.append(.{ name = file, layer = "embedded" })
+    }
+  }
+  candidates.sort-by(fn item. item.name)
+  let rows: list[row] = []
+  let i: size = 0
+  while i < candidates.len {
+    let name = candidates.[i].name
+    let user = false
+    let runtime = false
+    let embedded = false
+    while i < candidates.len and candidates.[i].name == name {
+      if candidates.[i].layer is {
+        "user" -> { user = true },
+        "runtime" -> { runtime = true },
+        _ -> { embedded = true }
+      }
+      i = i + 1
+    }
+    let file = name
+    if dir == "plugins" and (user or runtime) {
+      if resolve(dir, name, true) is :some src { file = src.name }
+    }
+    let shadows: list[string] = []
+    if user and runtime shadows.append("runtime")
+    if (user or runtime) and embedded shadows.append("embedded")
+    rows.append(.{
+      file,
+      source  = if user "user" else if runtime "runtime" else "embedded",
+      shadows = string/join(shadows, ", ")
+    })
+  }
+  rows.as-span()
+}
+
+fn print-files() {
+  for dir in ["plugins", "themes"]: span[string] {
+    println("Runtime ${dir}:")
+    let entries = listed(dir)
+    let width: size = 0
+    let column: size = 0
+    for r in entries {
+      width = width.max(unicode/column(r.file, r.file.len(), 4))
+      column = column.max(r.source.len())
+    }
+    for r in entries {
+      let pad = editor/spaces(width - unicode/column(r.file, r.file.len(), 4) + 2)
+      let end = if r.shadows.is-empty() "" else "${editor/spaces(column - r.source.len() + 2)}(shadows ${r.shadows})"
+      println("  ${r.file}$pad${r.source}$end")
+    }
+    println("")
+  }
+  println("Resolution order: user config, \$RED_RUNTIME, embedded.")
+  println("Use `red --eject plugins/<file>` or `red --eject themes/<file>` to copy an asset into your config directory.")
+}
