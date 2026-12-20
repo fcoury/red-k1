@@ -1,0 +1,94 @@
+ns packages
+use std/json/json
+
+type artifact = { spec: json, path: string, executable: bool }
+type artifacts = { outputs: list[assets/publication], applied: size, done: bool }
+
+fn grammar-target(name: string): string {
+  let ext = #if (k1/platform is :posix-macos) "dylib" else "so"
+  ".red/grammars/${target()}/$name.$ext"
+}
+
+fn valid-release(data: json): bool {
+  release-url(value/prop(data, "url")) and hex(value/prop(data, "sha256"), 64)
+}
+
+fn plan(pkg: entry): result[span[artifact], string] {
+  let objects: list[artifact] = []
+  for field in ["companion", "rpc"]: span[string] {
+    let spec = value/field(pkg.manifest, field)
+    if value/field(spec, "artifacts") is :object targets {
+      for t in targets {
+        if t.key.trim-ascii-space().is-empty() or not valid-release(t.value) {
+          return :err "Invalid $field release artifact"
+        }
+        if t.key != target() or executable(spec).non-empty() continue
+        objects.append(.{ spec = t.value, path = ".red/bin/$field", executable = true })
+      }
+    }
+  }
+  if value/field(pkg.manifest, "languages") is :object languages {
+    for lang in languages {
+      if not valid-id(lang.key) return :err "Invalid package language id"
+      let grammar = value/field(lang.value, "grammar")
+      let api = value/str(value/nested(pkg.manifest, "plugin", "red_api"), "")
+      if value/elements(value/field(grammar, "indents")).non-empty() and not supports(api, 12) {
+        return :err "Indentation queries require Red API 0.12.0 or later"
+      }
+      if value/field(grammar, "targets") is :object targets {
+        for t in targets {
+          let path = value/prop(t.value, "path")
+          let url = value/prop(t.value, "url")
+          if t.key.is-empty() or path.is-empty() == url.is-empty() {
+            return :err "Expected exactly one grammar path or URL"
+          }
+          if path.non-empty() { let _ = file(pkg.root, path).try; continue }
+          if not valid-release(t.value) return :err "Invalid grammar artifact"
+          if t.key == target() and value/prop(grammar, "path").is-empty() {
+            objects.append(.{ spec = t.value, path = grammar-target(lang.key), executable = false })
+          }
+        }
+      }
+    }
+  }
+  :ok objects.as-span()
+}
+
+ns for artifacts {
+  fn rollback(*self) {
+    if self.done return
+    while self.applied > 0 {
+      self.applied = self.applied - 1
+      let file = self.outputs.[self.applied]
+      if not file.rollback() eprintln("Preserved concurrently modified file ${file.path}")
+    }
+  }
+
+  // Verify every response before publishing the first file. No artifact is
+  // fetched as a side effect of listing packages or reopening the editor.
+  fn prepare(*self, pkg: entry): result[empty, string] {
+    let items = plan(pkg).try
+    for item in items {
+      let limit = if item.executable ARCHIVE_LIMIT else disk/LIMIT
+      let bytes = checked-download(item.spec, limit).try
+      let parent = pkg.root
+      for component in std/files/dir-of(item.path).split("/") {
+        if not assets/valid(component) return :err "Invalid artifact path"
+        parent = "$parent/$component"
+        let _ = assets/ensure-dir(parent).try
+      }
+      let output = assets/plan-file(pkg.root, .{ path = item.path, contents = bytes }, true).try
+      self.outputs.append(output)
+    }
+    for i in 0.until(items.len()) {
+      let output = self.outputs.[i].&
+      let _ = output.publish().try
+      self.applied = self.applied + 1
+      if items.[i].executable {
+        if os/mode(output.path.to-c(), 493) < 0 return :err "Cannot set executable mode"
+        if disk/os/stat(output.path.to-c(), output.written.&) < 0 return :err "Cannot verify artifact publication"
+      }
+    }
+    :ok
+  }
+}

@@ -205,8 +205,17 @@ fn start(name: string, rpc: bool, launch: string): result[*worker, string] {
     id = value/prop(value/field(manifest, "plugin"), "id")
     let spec = value/field(manifest, "rpc")
     let cmd = packages/executable(spec)
-    if cmd.is-empty() return :err "Missing rpc.command"
     dir = std/files/dir-of(path)
+    if cmd.is-empty() {
+      let expected = value/nested(spec, "artifacts", packages/target())
+      if not packages/valid-release(expected) return :err "Missing rpc.command"
+      cmd = ".red/bin/rpc"
+      let artifact = packages/file(dir, cmd).try
+      let bytes = disk/read(artifact, packages/ARCHIVE_LIMIT).try.content
+      if grammar/sha256(bytes) != value/prop(expected, "sha256").to-ascii-lower() {
+        return :err "RPC executable differs from its installed digest"
+      }
+    }
     if cmd.contains('/') {
       if cmd.starts-with("/") return :err "RPC command must be relative to its package"
       cmd = disk/canonical("$dir/$cmd").try

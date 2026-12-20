@@ -7,6 +7,7 @@ import tarfile
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -146,6 +147,32 @@ class PackageTest(unittest.TestCase):
         self.cli("update", "language-test")
         self.cli("remove", "language-test")
         self.assertFalse(folder.exists())
+
+    def test_verified_artifact_and_failed_update(self):
+        self.catalog()
+        artifact = self.root / "package.tgz"
+        artifact.write_bytes(b"fixture grammar")
+        checksum = hashlib.sha256(artifact.read_bytes()).hexdigest()
+        machine = (
+            "aarch64-apple-darwin"
+            if sys.platform == "darwin"
+            else "x86_64-unknown-linux-gnu"
+        )
+        self.manifest.write_text(
+            '[plugin]\nid="lang"\nname="Test"\nversion="0.1.0"\nred_api="^0.23.0"\n'
+            f"[languages.custom.grammar.targets.{machine}]\n"
+            'url="https://github.com/example/demo/release"\n'
+            f'sha256="{checksum}"\n'
+        )
+        self.cli("install", "--path", self.lua)
+        (dest,) = (self.lua / ".red/grammars" / machine).glob("custom.*")
+        self.assertEqual(dest.read_bytes(), b"fixture grammar")
+        self.assertFalse((self.dir.parent / "trusted-grammars.json").exists())
+        artifact.write_bytes(b"different bytes")
+        result = self.cli("update", "lang", "--trust-native-grammars", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(dest.read_bytes(), b"fixture grammar")
+        self.assertFalse((self.dir.parent / "trusted-grammars.json").exists())
 
     def test_local_lifecycle_and_activation(self):
         self.assertEqual(self.cli("list").stdout, "No external plugins installed.\n")

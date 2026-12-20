@@ -28,6 +28,9 @@ fn approve(pkg: entry): result[empty, string] {
       let path = value/str(value/nested(lang.value, "grammar", "path"), "")
       if path.is-empty() continue
       let image = grammar/inspect(path).try
+      let native = value/field(lang.value, "grammar")
+      let expected = value/prop(value/nested(native, "targets", target()), "sha256")
+      if expected.non-empty() and image.digest != expected.to-ascii-lower() return :err "Grammar changed after download"
       if pending.as-span().find-index(fn[image] item. item.path == image.path).is-none() {
         pending.append(.{ path = image.path, digest = image.digest })
       }
@@ -66,6 +69,9 @@ fn make-record(pkg: entry, prior: json, source: json, dir: string): json {
 fn install(path: string, updating: json, trust: bool): result[entry, string] {
   let dir = disk/canonical(path).try
   let pkg = lookup(dir, updating).try
+  let files = artifacts.0
+  defer files.rollback()
+  let _ = files.prepare(pkg).try
   let _ = validate(pkg).try
   let lock = claim().try
   defer { let _ = disk/os/close(lock) }
@@ -102,6 +108,7 @@ fn install(path: string, updating: json, trust: bool): result[entry, string] {
   if std/json/to-string(active.manifest) != std/json/to-string(pkg.manifest) return :err "Plugin changed during installation"
   if trust { let _ = approve(active).try }
   done = true
+  files.done = true
   :ok active
 }
 
