@@ -5,7 +5,7 @@ ns for app {
     let w = self.view()
     let t = self.text()
     let row = t.row(w.cursor)
-    let count = self.count.max(1)
+    let count = (self.count.max(1) * self.op-count.max(1)).min(100000)
     let pending = self.pending
     if key == "<Esc>" or key == "<C-c>" { self.normal(); return }
     if pending == "window" {
@@ -13,16 +13,74 @@ ns for app {
       self.window-command(key)
       return
     }
+    if pending == "g" and self.op.non-empty() {
+      self.resolve-target(if key == "g" self.motion-target("gg", count) else :none)
+      return
+    }
     if pending == "g" {
       if key == "g" self.moved(first-text(t, (count - 1).min(t.rows() - 1)))
       self.reset-keys()
+      return
+    }
+    if pending == "register" {
+      let id = register-id(key)
+      if id >= 0 {
+        self.vim.target = id
+        self.vim.append = key != key.to-ascii-lower()
+        self.pending = ""
+      } else self.reset-keys()
+      return
+    }
+    if pending == "q" or pending == "@" {
+      self.reset-keys()
+      self.macro-key(key, pending == "q", count)
+      return
+    }
+    if pending == "r" { self.replace-chars(key, count); self.reset-keys(); return }
+    if pending == "i" or pending == "a" {
+      self.resolve-target(object(t, w.cursor, key, pending == "a", count))
       return
     }
     if key.len() == 1 and key.[0] >= '0' and key.[0] <= '9' and (key != "0" or self.count > 0) {
       self.count = (self.count * 10 + key.[0].as-u8().as-size() - 48).min(100000)
       return
     }
+    if (self.op.non-empty() or self.visual()) and (key == "i" or key == "a") {
+      self.pending = if (key == "a") "a" else "i"
+      return
+    }
+    if self.op.non-empty() {
+      if key == "g" { self.pending = "g"; return }
+      self.resolve-target(self.motion-target(key, count))
+      return
+    }
+    if self.visual() and self.visual-key(key) return
     if key is {
+      "q" -> { self.pending = "q"; return },
+      "@" -> { self.pending = "@"; return },
+      "\"" -> { self.pending = "register"; return },
+      "." -> { self.repeat(self.count); return },
+      "d" or "c" or "y" or ">" or "<" -> {
+        self.op = if key is { "d" -> "d", "c" -> "c", "y" -> "y", ">" -> ">", _ -> "<" }
+        self.op-count = self.count
+        self.count = 0
+        return
+      },
+      "v" -> self.toggle-visual(:visual),
+      "V" -> self.toggle-visual(:lines),
+      "<C-v>" -> self.toggle-visual(:block),
+      "r" -> { self.pending = "r"; return },
+      "p" or "P" -> self.put-register(key == "p", count),
+      "x" or "X" or "s" or "<Delete>" -> {
+        let r = between(w.cursor, self.sideways(key != "X", count))
+        self.operate(if (key == "s") "c" else "d", r)
+      },
+      "S" or "Y" -> {
+        self.operate(if (key == "S") "c" else "y", line-target(t, row, (row + count - 1).min(t.rows() - 1)))
+      },
+      "D" or "C" -> {
+        self.operate(if (key == "C") "c" else "d", between(w.cursor, t.end((row + count - 1).min(t.rows() - 1))))
+      },
       "i" or "<Insert>" -> self.start-insert(w.cursor),
       "a" -> self.start-insert(self.sideways(true, 1)),
       "A" -> self.start-insert(t.end(row)),
@@ -55,7 +113,7 @@ ns for app {
     self.reset-keys()
   }
 
-  fn key(*self, key: string) {
+  fn apply-key(*self, key: string) {
     self.splash = false
     self.say("")
     if self.mode is {
@@ -66,7 +124,7 @@ ns for app {
     }
   }
 
-  fn paste(*self, text: string) {
+  fn apply-paste(*self, text: string) {
     self.splash = false
     if self.mode is {
       :command or :search or :picker -> {

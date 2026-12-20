@@ -1,0 +1,175 @@
+ns editor
+
+type stroke = { value: string, paste: bool }
+type tape = { strokes: list[stroke], bytes: size, truncated: bool }
+type register = { value: string, lines: bool, block: bool }
+type vim = {
+  capture: tape, last: tape, recording: size, recent: size,
+  macros: array[tape, 26], registers: array[register, 40], target: size, append: bool,
+  depth: size, budget: size, repeating: bool, suppress: bool,
+  insert-count: size, block-first: size, block-last: size,
+  block-column: size, block-at: size, block-active: bool,
+  find: string, find-dir: string
+}
+
+ns for tape {
+  fn clear(*self) {
+    for key in self.strokes { owned/free(key.value) }
+    self.strokes.clear()
+    self.bytes = 0
+    self.truncated = false
+  }
+
+  fn destroy(*self) {
+    self.clear()
+    self.strokes.inner-buffer().free-in(heap)
+  }
+
+  fn push(*self, s: stroke) {
+    if self.truncated return
+    if self.strokes.len >= 65536 or self.bytes + s.value.len() > 16 * 1024 * 1024 {
+      self.clear()
+      self.truncated = true
+      return
+    }
+    self.strokes.append-in(heap, .{ value = owned/copy(s.value), paste = s.paste })
+    self.bytes = self.bytes + s.value.len()
+  }
+
+  fn snapshot(*self): span[stroke] {
+    let copy: list[stroke] = []
+    for s in self.strokes { copy.append(.{ value = s.value.copied(), paste = s.paste }) }
+    copy.as-span()
+  }
+}
+
+fn free-vim(v: *vim) {
+  v.capture.destroy()
+  v.last.destroy()
+  for i in 0.until(26) { v.macros.[i].destroy() }
+  for i in 0.until(40) { owned/free(v.registers.[i].value) }
+  owned/free(v.find)
+}
+
+fn letter(key: string): size {
+  if key.len() != 1 return 0
+  let ch = key.[0].to-ascii-lower().as-u8()
+  if ch >= 97 and ch <= 122 ch.as-size() - 96 else 0
+}
+
+fn register-id(key: string): size {
+  if key == "\"" return 0
+  if key == "_" return 39
+  if key == "+" or key == "*" return 38
+  if key == "-" return 37
+  let n = letter(key)
+  if n > 0 return n
+  if key.len() == 1 and key.[0] >= '0' and key.[0] <= '9' return 27 + terminal/number(key, 0)
+  -1
+}
+
+ns for app {
+  fn set-register(*self, id: size, text: string, lines: bool, block: bool) {
+    let r = self.vim.registers.[id].&
+    owned/set(r.value.&, text)
+    r.lines = lines
+    r.block = block
+  }
+
+  fn remember(*self, text: string, lines: bool, block: bool, yank: bool) {
+    let v = self.vim.&
+    if v.target == 39 or text.is-empty() return
+    let value = if v.append and v.target > 0 v.registers.[v.target].value.concat(text) else text
+    if v.target > 0 self.set-register(v.target, value, lines, block)
+    else if yank self.set-register(27, value, lines, block)
+    else if lines or text.contains-string("\n") {
+      owned/free(v.registers.[36].value)
+      let n: size = 36
+      while n > 28 { v.registers.[n] = v.registers.[n - 1]; n = n - 1 }
+      v.registers.[28] = .0
+      self.set-register(28, value, lines, block)
+    } else self.set-register(37, value, lines, block)
+    self.set-register(0, value, lines, block)
+  }
+
+  fn keep-change(*self) {
+    let v = self.vim.&
+    if v.repeating or v.suppress or v.capture.truncated or v.capture.strokes.len == 0 return
+    let old = v.last
+    v.last = v.capture
+    v.capture = old
+    v.capture.clear()
+  }
+
+  fn play(*self, seq: span[stroke], count: size) {
+    let v = self.vim.&
+    if seq.len() == 0 { self.say("Nothing to replay"); return }
+    if v.depth == 0 { v.budget = 100000 }
+    if v.depth >= 12 { self.warn("Recursive macro stopped"); v.budget = 0; return }
+    v.depth = v.depth + 1
+    defer { v.depth = v.depth - 1 }
+    for 0.until(count) {
+      for s in seq {
+        if v.budget <= 0 { self.warn("Replay limit reached"); return }
+        v.budget = v.budget - 1
+        let mark = mem/current-arena().mark()
+        self.deliver(s)
+        mem/current-arena().pop-to-mark(mark)
+        if self.quit or self.error return
+      }
+    }
+  }
+
+  fn repeat(*self, count: size) {
+    let v = self.vim.&
+    if v.repeating return
+    let seq = v.last.snapshot()
+    if seq.len() == 0 { self.say("No previous change"); return }
+    v.repeating = true
+    defer { v.repeating = false }
+    self.reset-keys()
+    let start: size = 0
+    if count > 0 {
+      while start < seq.len() and terminal/number(seq.[start].value, -1) >= 0 { start = start + 1 }
+      self.count = count
+    }
+    self.play(seq.drop(start), 1)
+  }
+
+  fn macro-key(*self, key: string, record: bool, count: size) {
+    let v = self.vim.&
+    let n = if key == "@" and not record v.recent else letter(key)
+    if n == 0 { self.warn("Expected a macro register a–z"); return }
+    let macro = v.macros.[n - 1].&
+    if record {
+      if v.depth > 0 return
+      if key == key.to-ascii-lower() macro.clear()
+      v.recording = n
+    } else {
+      v.recent = n
+      self.play(macro.snapshot(), count)
+    }
+  }
+
+  fn deliver(*self, s: stroke) {
+    let v = self.vim.&
+    let ready = (self.mode is :normal) and self.op.is-empty() and self.pending.is-empty()
+    if v.depth == 0 and v.recording > 0 {
+      if ready and (not s.paste) and s.value == "q" {
+        v.recording = 0
+        self.reset-keys()
+        self.say("Recording finished")
+        return
+      }
+      v.macros.[v.recording - 1].push(s)
+    }
+    if not v.repeating {
+      if ready and self.count == 0 and v.target == 0 { v.capture.clear() }
+      v.capture.push(s)
+    }
+    if s.paste self.apply-paste(s.value) else self.apply-key(s.value)
+  }
+
+  fn key(*self, key: string) { self.deliver(.{ value = key, paste = false }) }
+  fn paste(*self, text: string) { self.deliver(.{ value = text, paste = true }) }
+}

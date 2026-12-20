@@ -1,0 +1,151 @@
+ns editor
+
+fn delimiter(key: string): ?{ left: u8, right: u8 } {
+  if key is {
+    "(" or ")" or "b" -> :some .{ left = 40, right = 41 },
+    "[" or "]" -> :some .{ left = 91, right = 93 },
+    "{" or "}" or "B" -> :some .{ left = 123, right = 125 },
+    "<" or ">" -> :some .{ left = 60, right = 62 },
+    _ -> :none
+  }
+}
+
+fn pair(t: *doc/text, pos: size, left: u8, right: u8): ?target {
+  if pos >= t.len() return :none
+  let open = pos
+  let depth: size = 0
+  if t.byte-at(pos) == right { open = open - 1 }
+  while open >= 0 {
+    let b = t.byte-at(open)
+    if b == left {
+      if depth == 0 break
+      depth = depth - 1
+    } else if b == right { depth = depth + 1 }
+    open = open - 1
+  }
+  if open < 0 return :none
+  for close in (open + 1).until(t.len()) {
+    let b = t.byte-at(close)
+    if b == left { depth = depth + 1 }
+    else if b == right {
+      if depth == 0 return :some between(open, close + 1)
+      depth = depth - 1
+    }
+  }
+  :none
+}
+
+fn object(t: *doc/text, pos: size, key: string, around: bool, count: size): ?target {
+  let row = t.row(pos)
+  if key == "w" or key == "W" {
+    let big = key == "W"
+    let start = word-start(t, pos, big)
+    let at = pos
+    for 1.until(count) {
+      let n = forward-word(t, at, big)
+      if n == t.len() break
+      at = n
+    }
+    let stop = word-stop(t, at, big)
+    if around {
+      let before = stop
+      while stop < t.end(t.row(at)) and class(t, stop, true) == 0 { stop = next-byte(t, stop) }
+      if before == stop {
+        while start > t.start(t.row(start)) and class(t, prev-byte(t, start), true) == 0 {
+          start = prev-byte(t, start)
+        }
+      }
+    }
+    return :some between(start, stop)
+  }
+  if key == "p" {
+    let a = row
+    let b = row
+    while a > 0 and t.line(a - 1).non-empty() { a = a - 1 }
+    while b + 1 < t.rows() and t.line(b + 1).non-empty() { b = b + 1 }
+    if around { while b + 1 < t.rows() and t.line(b + 1).is-empty() { b = b + 1 } }
+    return :some line-target(t, a, b)
+  }
+  if key.len() == 1 and (key == "\"" or key == "'" or key.[0].as-u8() == 96) {
+    let quote = key.[0].as-u8()
+    let begin: size = -1
+    let escape = false
+    for i in t.start(row).until(t.end(row)) {
+      let c = t.byte-at(i)
+      if c == quote and not escape {
+        if begin < 0 { begin = i }
+        else {
+          if pos <= i return :some(if around between(begin, i + 1) else between(begin + 1, i))
+          begin = -1
+        }
+      }
+      escape = c == 92 and not escape
+    }
+    return :none
+  }
+  let d = delimiter(key).try
+  let r = pair(t, pos, d.left, d.right).try
+  :some(if around r else between(r.from + 1, r.to - 1))
+}
+
+ns for app {
+  fn motion-target(*self, key: string, count: size): ?target {
+    let t = self.text()
+    let pos = self.view().cursor
+    let row = t.row(pos)
+    let bottom = t.rows() - 1
+    let last = (row + count - 1).min(bottom)
+    if key == self.op return :some line-target(t, row, last)
+    if key is {
+      "j" or "<Down>" -> :some line-target(t, row, (row + count).min(bottom)),
+      "k" or "<Up>" -> :some line-target(t, row, (row - count).max(0)),
+      "G" -> :some line-target(t, row, if self.count == 0 and self.op-count == 0 bottom else (count - 1).min(bottom)),
+      "gg" -> :some line-target(t, row, (count - 1).min(bottom)),
+      "\$" or "<End>" -> :some between(pos, t.end(last)),
+      "0" or "<Home>" -> :some between(t.start(row), pos),
+      "^" -> :some between(first-text(t, row), pos),
+      "l" or "<Right>" -> :some between(pos, self.sideways(true, count)),
+      "h" or "<Left>" -> :some between(self.sideways(false, count), pos),
+      "b" or "B" -> :some between(self.word(key, count), pos),
+      "e" or "E" -> :some between(pos, next-byte(t, self.word(key, count))),
+      "w" or "W" -> {
+        let big = key == "W"
+        if self.op == "c" and class(t, pos, big) != 0 {
+          let final = if count == 1 pos else self.word(key, count - 1)
+          return :some between(pos, word-stop(t, final, big))
+        }
+        let dest = self.word(key, count)
+        let stop = if count == 1 and dest > t.end(row) and pos < t.end(row) t.end(row) else dest
+        :some between(pos, stop)
+      },
+      _ -> :none
+    }
+  }
+
+  fn resolve-target(*self, t: ?target) {
+    if t is :some r {
+      if self.op.non-empty() self.operate(self.op, r)
+      else if r.to > r.from {
+        self.view().anchor = r.from
+        self.moved(prev-byte(self.text(), r.to))
+      }
+    } else self.say("No matching target")
+    self.reset-keys()
+  }
+
+  fn replace-chars(*self, key: string, count: size) {
+    if not literal(key) return
+    let at = self.view().cursor
+    let t = self.text()
+    let end = t.end(t.row(at))
+    let stop = at
+    for 0.until(count) {
+      if stop >= end return
+      stop = next-byte(t, stop)
+    }
+    self.begin(:user)
+    let value = repeated(key, count)
+    if self.edit(at, stop, value) self.moved(at + value.len() - key.len())
+    let _ = self.commit()
+  }
+}

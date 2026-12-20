@@ -1,0 +1,224 @@
+ns editor
+
+type target = { from: size, to: size, lines: bool }
+
+fn line-target(t: *doc/text, row: size, other: size): target {
+  .{ from = t.start(row.min(other)), to = t.after(row.max(other)), lines = true }
+}
+
+fn between(a: size, b: size): target { .{ from = a.min(b), to = a.max(b), lines = false } }
+
+fn repeated(s: string, count: size): string {
+  if count <= 1 return s
+  let out = string-builder/with-capacity(s.len() * count)
+  for 0.until(count) { out.write(s) }
+  out.build()
+}
+
+ns for app {
+  fn selection(*self): target {
+    let t = self.text()
+    let w = self.view()
+    if self.mode is :lines return line-target(t, t.row(w.cursor), t.row(w.anchor))
+    let end = next-byte(t, w.cursor.max(w.anchor))
+    between(w.cursor.min(w.anchor), end)
+  }
+
+  fn indent(*self, start: size, end: size, right: bool, count: size) {
+    let t = self.text()
+    let width = self.options.shiftwidth * count.min(100)
+    let prefix = if self.options.expandtab spaces(width)
+                 else repeated("\t", width / self.options.tabstop).concat(spaces(width % self.options.tabstop))
+    self.begin(:user)
+    for i in start.until(end + 1) {
+      let pos = t.start(i)
+      if right {
+        if t.end(i) > pos { let _ = self.edit(pos, pos, prefix) }
+      } else {
+        let first = first-text(t, i)
+        let n = unicode/column(t.slice(pos, first), first - pos, self.options.tabstop)
+        let _ = self.edit(pos, first, spaces((n - width).max(0)))
+      }
+    }
+    self.normal()
+    self.moved(first-text(t, start))
+    let _ = self.commit()
+  }
+
+  fn operate(*self, op: string, r: target) {
+    let t = self.text()
+    let start = r.from
+    let end = r.to
+    let first = t.row(start)
+    let last = t.row((end - 1).max(start))
+    if op == ">" or op == "<" {
+      self.indent(first, last, op == ">", if self.visual() self.count.max(1) else 1)
+      return
+    }
+    if op != "y" and self.active().readonly { self.warn("Buffer is read-only"); self.normal(); return }
+    let old = t.slice(start, end)
+    self.remember(old, r.lines, false, op == "y")
+    if op == "y" {
+      self.normal()
+      self.moved(start)
+      self.say("Yanked ${old.len()} bytes")
+      return
+    }
+    self.begin(:user)
+    if r.lines and op == "c" {
+      let indent = if self.options.autoindent t.slice(start, first-text(t, first)) else ""
+      let size = indent.len()
+      let rest = if t.after(last) != t.end(last) t.newline(last) else ""
+      let _ = self.edit(start, end, indent.concat(rest))
+      self.start-insert(start + size)
+      return
+    }
+    // Deleting the final unterminated line also removes its preceding break.
+    let from = if r.lines and op == "d" and first > 0 and end == t.len() and t.after(last) == t.end(last)
+               t.end(first - 1) else start
+    let _ = self.edit(from, end, "")
+    if op == "c" {
+      self.start-insert(from)
+      return
+    }
+    self.normal()
+    let pos = if r.lines first-text(t, first.min(t.rows() - 1)) else from
+    self.moved(pos)
+    let _ = self.commit()
+  }
+
+  fn block-operate(*self, op: string) {
+    let t = self.text()
+    let w = self.view()
+    let a = t.row(w.anchor)
+    let b = t.row(w.cursor)
+    let first = a.min(b)
+    let last = a.max(b)
+    let tabs = self.options.tabstop
+    let ca = unicode/column(t.line(a), w.anchor - t.start(a), tabs)
+    let cb = unicode/column(t.line(b), w.cursor - t.start(b), tabs)
+    let lo = ca.min(cb)
+    let hi = ca.max(cb)
+    if op == ">" or op == "<" { self.indent(first, last, op == ">", self.count.max(1)); return }
+    if self.active().readonly and op != "y" { self.normal(); self.warn("Read-only buffer"); return }
+    if op != "y" self.begin(:user)
+    let out = string-builder/new()
+    let insert-at: size = 0
+    for row in first.until(last + 1) {
+      let base = t.start(row)
+      let line = t.line(row)
+      let l = unicode/at-column(line, lo, tabs)
+      let r = unicode/at-column(line, hi, tabs)
+      let end = unicode/next(line, r, hi, tabs).end
+      if row == first { insert-at = base + (if op == "A" end else l) }
+      if row > first out.write("\n")
+      out.write(line.slice(l, end))
+      if op == "d" or op == "c" { let _ = self.edit(base + l, base + end, "") }
+    }
+    if op != "I" and op != "A" self.remember(out.build(), false, true, op == "y")
+    self.normal()
+    if op == "I" or op == "A" or op == "c" {
+      self.vim.block-active = true
+      self.vim.block-first = first
+      self.vim.block-last = last
+      self.vim.block-column = if op == "A" hi + 1 else lo
+      self.vim.block-at = insert-at
+      self.start-insert(insert-at)
+    } else {
+      self.moved(insert-at)
+      if op != "y" { let _ = self.commit() }
+    }
+  }
+
+  fn finish-block(*self) {
+    let v = self.vim.&
+    if not v.block-active return
+    v.block-active = false
+    let t = self.text()
+    let pos = self.view().cursor
+    if pos <= v.block-at or t.row(pos) != v.block-first return
+    let ins = t.slice(v.block-at, pos).copied()
+    let col = v.block-column
+    for row in (v.block-first + 1).until((v.block-last + 1).min(t.rows())) {
+      let line = t.line(row)
+      let rel = unicode/at-column(line, col, self.options.tabstop)
+      let actual = unicode/column(line, rel, self.options.tabstop)
+      let text = if rel == line.len() and actual < col spaces(col - actual).concat(ins) else ins
+      let at = t.start(row) + rel
+      let _ = self.edit(at, at, text)
+    }
+  }
+
+  fn put-register(*self, after: bool, count: size) {
+    let reg = self.vim.registers.[self.vim.target]
+    if reg.value.is-empty() { self.say("Empty register"); return }
+    if count > disk/LIMIT / reg.value.len() { self.warn("Paste exceeds size limit"); return }
+    let w = self.view()
+    let t = self.text()
+    let row = t.row(w.cursor)
+    let at = if after self.sideways(true, 1) else w.cursor
+    self.begin(:user)
+    if self.visual() {
+      let s = self.selection()
+      let value = repeated(reg.value, count).copied()
+      self.remember(t.slice(s.from, s.to), s.lines, false, false)
+      let _ = self.edit(s.from, s.to, value)
+      self.normal()
+      self.moved(s.from)
+    } else if reg.lines {
+      let nl = t.newline(row)
+      let end = after and t.end(row) == t.after(row) and t.len() > 0
+      let line = if reg.value.ends-with("\n") reg.value else reg.value.concat(nl)
+      let repeated = repeated(line, count)
+      let value = if end nl.concat(repeated.drop-right(if repeated.ends-with("\r\n") 2 else 1)) else repeated
+      let start = if after t.after(row) else t.start(row)
+      if self.edit(start, start, value) self.moved(first-text(t, (row + (if after 1 else 0)).min(t.rows() - 1)))
+    } else if reg.block {
+      let width = unicode/column(t.line(row), at - t.start(row), self.options.tabstop)
+      for chunk in reg.value.split("\n") {
+        let r = row + it-index
+        if r >= t.starts.len { let _ = self.edit(t.len(), t.len(), t.newline(t.rows() - 1)) }
+        let line = t.line(r)
+        let offset = unicode/at-column(line, width, self.options.tabstop)
+        let pad = (width - unicode/column(line, offset, self.options.tabstop)).max(0)
+        let pos = t.start(r) + offset
+        let _ = self.edit(pos, pos, spaces(pad).concat(repeated(chunk, count)))
+      }
+      self.moved(at)
+    } else {
+      let text = repeated(reg.value, count)
+      if self.edit(at, at, text) self.moved(prev-byte(t, at + text.len()))
+    }
+    let _ = self.commit()
+  }
+
+  fn visual-key(*self, key: string): bool {
+    let op = if key is {
+      "x" or "d" or "<Delete>" -> "d", "y" -> "y", "s" or "c" -> "c",
+      ">" -> ">", "<" -> "<", "I" -> "I", "A" -> "A", _ -> ""
+    }
+    if op.non-empty() {
+      if (self.mode is :block) self.block-operate(op)
+      else if op == "I" or op == "A" {
+        let r = self.selection()
+        self.start-insert(if op == "I" r.from else r.to)
+      } else self.operate(op, self.selection())
+      self.reset-keys()
+      return true
+    }
+    if key == "o" {
+      let w = self.view()
+      let pos = w.cursor
+      w.cursor = w.anchor
+      w.anchor = pos
+      return true
+    }
+    false
+  }
+
+  fn toggle-visual(*self, mode: mode) {
+    if self.mode == mode { self.normal(); return }
+    if not self.visual() { self.view().anchor = self.view().cursor }
+    self.mode = mode
+  }
+}

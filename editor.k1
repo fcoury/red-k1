@@ -22,7 +22,7 @@ type settings = {
 type app = {
   buffers: list[*item], next-id: size,
   panes: list[pane], focus: size, last-focus: size,
-  mode, options: settings, cols: size, rows: size,
+  vim, mode, options: settings, cols: size, rows: size,
   msg: string, error: bool, prompt: string, prompt-at: size,
   pattern: string, backward: bool, state-dir: string, root: string,
   pending: string, op: string, count: size, op-count: size,
@@ -58,6 +58,7 @@ fn destroy(a: *app) {
   for b in a.buffers { destroy-item(b) }
   a.buffers.inner-buffer().free-in(heap)
   a.panes.inner-buffer().free-in(heap)
+  free-vim(a.vim.&)
   owned/free(a.msg)
   owned/free(a.prompt)
   owned/free(a.pattern)
@@ -89,6 +90,8 @@ ns for app {
   fn reset-keys(*self) {
     self.count = 0
     self.op-count = 0
+    self.vim.target = 0
+    self.vim.append = false
     self.op = ""
     self.pending = ""
   }
@@ -150,7 +153,9 @@ ns for app {
 
   fn commit(*self): bool {
     self.clamp(self.mode is :insert)
-    self.active().data.commit(self.view().cursor)
+    let changed = self.active().data.commit(self.view().cursor)
+    if changed self.keep-change()
+    changed
   }
 
   fn undo(*self, redo: bool) {
