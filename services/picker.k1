@@ -39,7 +39,9 @@ type state = {
   caret: size,
   insert: bool,
   kind,
-  memory: ?*arena,
+  results: lifetime/region,
+  footer: lifetime/region,
+  preview-memory: lifetime/region,
   entries: list[choice],
   hits: list[hit],
   index: size,
@@ -93,30 +95,39 @@ ns for state {
   fn begin(*self, k: kind) {
     self.close()
     self.kind = k
-    self.memory = :some arena/init(64 * arena/kb)
+    let a = self.results.acquire(64 * arena/kb)
+    self.hits = list/new-in(a, MAX_HITS)
   }
 
   fn close(*self) {
     self.job.destroy()
-    if self.memory is :some a { a.release() }
-    self.entries.inner-buffer().free-in(heap)
-    self.hits.inner-buffer().free-in(heap)
-    owned/free(self.owner)
-    owned/free(self.title)
-    owned/free(self.tag)
-    owned/free(self.status)
-    owned/free(self.badges)
     self.options.clear()
-    owned/free(self.preview)
-    owned/free(self.preview-key)
-    owned/free(self.issue)
+    self.preview-memory.release()
+    self.footer.release()
+    self.results.release()
     self.* = .0
+  }
+
+  fn set-footer(*self, status: string, badges: string) {
+    if self.status == status and self.badges == badges return
+    // A status update can borrow the old badges, or vice versa.
+    let next = lifetime/region.0
+    if status.non-empty() or badges.non-empty() {
+      let a = next.space()
+      self.status = status.copied-in(a)
+      self.badges = badges.copied-in(a)
+    } else {
+      self.status = ""
+      self.badges = ""
+    }
+    self.footer.release()
+    self.footer = next
   }
 
   fn add(*self, c: choice) {
     if self.entries.len >= MAX_ENTRIES return
-    let a = self.memory.!
-    self.entries.append-in(heap, c | .{
+    let a = self.results.space()
+    self.entries.append-in(a, c | .{
       payload = c.payload.copied-in(a),
       title   = c.title.copied-in(a),
       detail  = c.detail.copied-in(a),
@@ -133,7 +144,7 @@ ns for state {
                     else if score(c.title, query) is :some n n else continue
       self.total = self.total + 1
       if self.hits.len >= MAX_HITS and self.hits.[MAX_HITS - 1].score >= s continue
-      if self.hits.len < MAX_HITS self.hits.append-in(heap, hit.0)
+      if self.hits.len < MAX_HITS self.hits.append-in(self.results.space(), hit.0)
       let j = self.hits.len - 1
       while j > 0 and self.hits.[j - 1].score < s {
         self.hits.[j] = self.hits.[j - 1]
@@ -157,14 +168,14 @@ ns for state {
 
   fn spawn(*self, args: span[string]): bool {
     self.job.destroy()
-    owned/set(self.issue.&, "")
+    self.issue = ""
     if child/start(args) is {
       :ok p -> {
         self.job = p
         self.job.close-after-write = true
         true
       },
-      :err reason -> { owned/set(self.issue.&, reason); false }
+      :err reason -> { self.issue = reason.copied-in(self.results.space()); false }
     }
   }
 
@@ -279,7 +290,7 @@ ns for state {
         query,
         "."
       ]) {
-        owned/set(self.issue.&, "Project search requires ripgrep (rg)")
+        self.issue = "Project search requires ripgrep (rg)"
         return true
       }
     }
@@ -309,7 +320,7 @@ ns for state {
     if self.job.failed or (self.job.done() and processed < 1024) {
       if self.job.failed or (self.job.status != 0 and ((not grep) or self.job.status != 1)) {
         if (not grep) and not self.outside-git { self.local-files(); return true }
-        owned/set(self.issue.&, self.job.stderr().split-once("\n").before)
+        self.issue = self.job.stderr().split-once("\n").before.copied-in(self.results.space())
       }
       self.job.destroy()
       return true

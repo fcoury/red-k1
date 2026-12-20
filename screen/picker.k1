@@ -28,11 +28,15 @@ fn preview-for(a: *app, entry: picker/choice): string {
     return b.data.text.slice(0, b.data.text.len().min(131072))
   }
   if entry.path != p.preview-key {
-    owned/set(p.preview-key.&, entry.path)
-    owned/set(p.preview.&, "")
-    if disk/read(entry.path, 2 * 1024 * 1024) is :ok img {
+    // The key belongs to the live choice. The file can change hundreds
+    // of times before the result set is dismissed.
+    p.preview-key = entry.path
+    p.preview = ""
+    p.preview-memory.reset()
+    let file = mem/with-arena(p.preview-memory.space(), disk/read(entry.path, 2 * 1024 * 1024))
+    if file is :ok img {
       if std/utf8/is-valid(img.content.span-bytes()) and not img.content.contains-string("\0") {
-        owned/set(p.preview.&, img.content)
+        p.preview = img.content
       }
     }
   }

@@ -1,0 +1,65 @@
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) picker-retains-only-current-results() {
+    let before = lifetime/census/live
+    let p = picker/state.0
+    for pass in 0.until(12) {
+      p.begin(:files)
+      let mark = mem/current-arena().mark()
+      for row in 0.until(800) {
+        let name = "file-${pass}-$row.k1"
+        p.add(.0 | .{ title = name, path = "src/$name", detail = "$row", payload = "open $name" })
+      }
+      mem/current-arena().pop-to-mark(mark)
+      p.rank("", true)
+      assert-equals(p.hits.len, picker/MAX_HITS)
+      let result = p.current().!
+      assert-equals(result.payload, "open file-${pass}-0.k1")
+      assert-equals(result.path, "src/file-${pass}-0.k1")
+      assert-equals(lifetime/census/live, before + 1)
+      p.close()
+      assert-equals(lifetime/census/live, before)
+    }
+  }
+}
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) picker-replaces-preview-and-footer() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let before = lifetime/census/live
+    let temp = std/sys/env("TMPDIR") ? "/tmp"
+    let base = "$temp/red-picker-${disk/os/pid()}-${std/sys/random(1000000)}"
+    let text = string-builder/new()
+    for 0.until(4096) { text.write("long preview\n") }
+    let long = text.build()
+    let _ = disk/write(base, .0, "", long, false).!
+    defer { let _ = std/files/remove(base) }
+    let p = a.chooser.&
+    p.begin(:files)
+    p.add(.0 | .{ title = "first", path = base })
+    p.add(.0 | .{ title = "second", path = "$base.missing" })
+    p.set-footer("initial", "paired")
+    let space = p.results.reserved()
+    let room = p.footer.reserved()
+    for i in 0.until(100) {
+      let mark = mem/current-arena().mark()
+      p.rank(if i % 2 == 0 "first" else "second", true)
+      let wanted = p.current().!
+      let preview = editor/preview-for(a, wanted)
+      if i % 2 == 0 assert-equals(preview, long)
+      else { assert(preview.is-empty()); assert(p.preview-memory.reserved() <= room) }
+      p.set-footer("reading $i", p.badges)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(p.badges, "paired")
+      assert-equals(p.status, "reading $i")
+      assert-equals(p.footer.reserved(), room)
+      assert-equals(p.results.reserved(), space)
+    }
+    p.queue-search()
+    assert(p.entries.is-empty())
+    assert(p.preview.is-empty())
+    assert(p.status.is-empty())
+    p.close()
+    assert-equals(lifetime/census/live, before)
+  }
+}
