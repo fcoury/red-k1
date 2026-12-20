@@ -1,8 +1,14 @@
 ns editor
 use doc/selections
 
-type visit = { id: size, ranges: selections }
-type trail = { memory: lifetime/region, entries: list[visit], cursor: size }
+type visit = { id: size, ranges: doc/selection-snapshot }
+type trail = {
+  memory: lifetime/region,
+  entries: list[visit],
+  cursor: size,
+  retained: size,
+  discarded: size
+}
 
 ns for visit {
   fn same(*self, id: size, other: *selections): bool {
@@ -17,25 +23,42 @@ ns for visit {
 }
 
 ns for trail {
-  fn destroy(*self) {
-    for i in 0.until(self.entries.len) { self.entries.[i].ranges.destroy() }
+  fn clear(*self) { self.memory.release(); self.* = .0 }
+
+  // A window keeps at most 30 visits. Rebuild only when evictions or
+  // branching have discarded at least a live set of selection ranges.
+  fn compact(*self) {
+    if self.discarded < self.retained.max(128) return
+    let next = lifetime/region.0
+    let a = next.space()
+    let entries: list[visit] = list/new-in(a, 30)
+    for entry in self.entries {
+      entries.append-in(a, .{ id = entry.id, ranges = entry.ranges.copied-in(a) })
+    }
     self.memory.release()
-    self.* = .0
+    self.memory = next
+    self.entries = entries
+    self.discarded = 0
+  }
+
+  fn forget(*self, index: size) {
+    let n = self.entries.[index].ranges.ranges.len
+    self.discarded = self.discarded + n
+    self.retained = self.retained - n
+    self.entries.remove(index)
   }
 
   fn save(*self, id: size, ranges: *selections) {
-    let entries = self.entries.&
-    while entries.len > self.cursor {
-      entries.[entries.len - 1].ranges.destroy()
-      let _ = entries.pop()
-    }
-    if entries.len > 0 and entries.[entries.len - 1].same(id, ranges) return
-    if entries.len == 30 {
-      entries.[0].ranges.destroy()
-      entries.remove(0)
-    }
-    entries.append-in(self.memory.space(), .{ id, ranges = ranges.duplicate() })
-    self.cursor = entries.len
+    while self.entries.len > self.cursor { self.forget(self.entries.len - 1) }
+    let n = self.entries.len
+    if n > 0 and self.entries.[n - 1].same(id, ranges) { self.compact(); return }
+    if n == 30 self.forget(0)
+    self.compact()
+    let a = self.memory.space()
+    self.entries.reserve-in(a, 30)
+    self.entries.append-in(a, .{ id, ranges = ranges.snapshot(a) })
+    self.retained = self.retained + ranges.ranges.len
+    self.cursor = self.entries.len
   }
 
   fn navigate(*self, id: size, current: *selections, forward: bool, count: size): ?visit {

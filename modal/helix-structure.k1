@@ -1,33 +1,42 @@
 ns editor
 use doc/directed
 
+type expansion-step = { mark: arena-mark, original: doc/selection-snapshot }
+
 type expansion-history = {
   memory: lifetime/region,
   id: size,
   revision: size,
   window: size,
-  previous: list[doc/selections]
+  previous: list[expansion-step]
 }
 
 ns for expansion-history {
   fn clear(*self) {
-    for i in 0.until(self.previous.len) { self.previous.[i].destroy() }
     self.memory.release()
     self.* = .0
   }
 
+  fn remember(*self, s: *doc/selections) {
+    if self.previous.len == 256 return
+    let a = self.memory.acquire(16384)
+    // Reserve the stack first so a rewind can never invalidate its slots.
+    self.previous.reserve-in(a, 256)
+    let mark = a.mark()
+    self.previous.append-in(a, .{ mark, original = s.snapshot(a) })
+  }
+
   fn restore(*self, s: *doc/selections): bool {
     require self.previous.pop() is :some saved else { return false }
-    let old = saved
-    for r in old.ranges {
+    for r in saved.original.ranges {
       let covered = false
       for now in s.ranges {
         if now.lo() <= r.lo() and now.hi() >= r.hi() { covered = true; break }
       }
-      if not covered { old.destroy(); self.clear(); return false }
+      if not covered { self.clear(); return false }
     }
-    s.destroy()
-    s.* = old
+    s.restore(saved.original)
+    self.memory.space().pop-to-mark(saved.mark)
     true
   }
 }
@@ -91,8 +100,8 @@ ns for app {
         }
       }
       if same { next.destroy(); break }
-      if action == "expand" and h.previous.len < 256 h.previous.append-in(h.memory.space(), s.*)
-      else s.destroy()
+      if action == "expand" h.remember(s)
+      s.destroy()
       s.* = next
     }
     self.hx-cursor()

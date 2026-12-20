@@ -514,3 +514,46 @@
     }
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) selection-history-uses-window-and-stack-storage() {
+    let before = lifetime/census/live
+    let path = editor/trail.0
+    let selected = doc/selections.0
+    let high: size = 0
+    for i in 0.until(1200) {
+      let mark = mem/current-arena().mark()
+      selected.set([.{ anchor = i, head = i + 1 }], 0)
+      path.save(1, selected.&)
+      mem/current-arena().pop-to-mark(mark)
+      if i < 300 { high = high.max(path.memory.reserved()) }
+      else assert(path.memory.reserved() <= high)
+      assert-equals(lifetime/census/live, before + 2)
+    }
+    assert-equals(path.entries.len, 30)
+    assert-equals(path.entries.[0].ranges.ranges.[0].anchor, 1170)
+    let dest = path.navigate(1, selected.&, false, 3).!
+    assert-equals(dest.ranges.ranges.[0].anchor, 1197)
+    path.save(2, selected.&)
+    assert-equals(path.entries.len, 28)
+    assert-equals(path.entries.[27].id, 2)
+    path.clear()
+    let h = editor/expansion-history.0
+    for 0.until(4) {
+      for i in 0.until(256) {
+        selected.set([.{ anchor = 0, head = i + 1 }], 0)
+        h.remember(selected.&)
+      }
+      assert-equals(lifetime/census/live, before + 2)
+      assert(not h.memory.space().extra-chunks.is-null())
+      for i in 0.until(256) {
+        assert(h.restore(selected.&))
+        assert-equals(selected.active().head, 256 - i)
+      }
+      assert(h.memory.space().extra-chunks.is-null())
+    }
+    h.clear()
+    selected.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+}
