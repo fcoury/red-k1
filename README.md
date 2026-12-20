@@ -51,6 +51,7 @@ make verify
 | Inspect Git changes | **Space G**, **Ctrl-D** to view a diff, `:GitDiff` |
 | Switch between Red Dark and Red Light | **Space t** |
 | Save a one-time workspace snapshot | `:SessionSave work` |
+| Recover the latest interrupted session | `red-k1 --resume` |
 | Restore a snapshot | `red-k1 --session work` from the same project |
 | List and recover interrupted drafts | `red-k1 --list-recovery`, `red-k1 --recover NAME`, or `:recover` |
 | Start and leave a live session | `red-k1 --detach=work main.k1`, **Ctrl-\\** to detach |
@@ -58,7 +59,11 @@ make verify
 
 ## Configuration
 
-Red K1 reads `$XDG_CONFIG_HOME/red-k1/config.toml` or `~/.config/red-k1/config.toml`. Runtime state goes under `$XDG_STATE_HOME/red-k1` or `~/.local/state/red-k1`. The editor leaves Rust Red's configuration and stored sessions alone.
+Red K1 reads `$XDG_CONFIG_HOME/red-k1/config.toml` or `~/.config/red-k1/config.toml`. Runtime state goes under `$XDG_STATE_HOME/red-k1` or `~/.local/state/red-k1`. The editor can read Rust Red's saved sessions. It writes its own checkpoints and workspace data under the K1 state directory.
+
+Starting without files restores the last completed workspace for that directory. Named files reopen from disk, while unsaved scratchpads retain their text. Starting with `--resume` prefers a recoverable draft even when a clean snapshot is newer. Use `--import-red PATH` to load an explicit snapshot copy. Checkpoints can contain source text, registers and private plugin data.
+
+`:SessionSave work` writes a Red schema 2 file at `workspace-work.json` in the K1 state directory. Use a separate temporary Red home to [test the return trip](docs/testing.md#check-snapshot-compatibility).
 
 Use `--runtime-files` to see which plugins and themes come from user settings, `RED_RUNTIME` or the bundled catalog. Run `--eject themes/nord.json` to customize a copy. Lua ejection includes the plugin’s modules. Use `plugin api list` to explore the Red 0.23.0 catalog and `plugin api describe editor.info` to inspect a call. The live host is still incomplete.
 
@@ -88,7 +93,7 @@ Start with [examples/config.toml](examples/config.toml). Options load in order f
 - **Language servers.** Installed servers can start when you open a supported document. Use `:LspStart` for the current language or configure a trusted command under `[lsp.servers.rust]`, `[lsp.servers.k1]`, or another language. Try **gd**, **K**, **D**, **Ctrl-Space** in Insert mode and `:format`. Configured language servers can run project code.
 - **Inline assistance.** Press **Space i** to inspect the selected text, enclosing function or current line. **Space A** opens a question. **Ctrl-S** sends the displayed context and instruction using the configured local provider. **Ctrl-C** stops it. Review **a** to apply unsaved, **s** to apply and save, or **d** to decline. **Esc** hides a running request. Reopen it with `:AgentResult`.
 - **Copilot.** Disabled by default. `:Copilot enable` enables requests for this session. **Alt-\\** sends the current file to an installed, authenticated language server. **F4** shows the whole suggestion, **Ctrl-L** accepts it, and **Esc** dismisses it. `:Copilot disable` stops the server.
-- **Plugins.** Try `:BufferPicker` and `:ThemeBrowser` to run the bundled Lua commands. `:PluginLoad path.lua` loads a Lua script in a restricted worker. `:RpcLoad directory` runs a native process with your user permissions. Only load packages you trust. `:plugins` shows loaded commands.
+- **Plugins.** Try `:AgentHistory`, `:ProjectSearch`, `:BufferPicker` and `:ThemeBrowser` to run the bundled Lua commands. `:PluginLoad path.lua` loads a Lua script in a restricted worker. `:RpcLoad directory` runs a native process with your user permissions. Only load packages you trust. `:plugins` shows loaded commands.
 
 ### Edit red-k1 with its own language server
 

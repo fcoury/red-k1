@@ -1,0 +1,189 @@
+// An ordinary launch reopens the last completed workspace. A --resume
+// launch recovers unsaved file bytes instead. The stores are independent.
+ns workspace
+use std/json/json
+use editor/app
+
+fn project-key(root: string): string {
+  let digest = std/crypto/sha256/hash(root.span-bytes())
+  string/wrap-bytes(digest.as-span()).to-hex().to-ascii-lower()
+}
+
+fn project-dir(a: *app): result[string, string] {
+  let _ = recovery/prepare(a.state-dir).try
+  let root = "${a.state-dir}/workspace-sessions"
+  let dir = "$root/${project-key(a.root)}"
+  if disk/os/private-dir(root.to-c()) < 0 or disk/os/private-dir(dir.to-c()) < 0 {
+    return :err "Cannot create a private workspace store"
+  }
+  :ok dir
+}
+
+fn claim(a: *app): bool {
+  require project-dir(a) is :ok dir else { return false }
+  let lock = session/os/lock("$dir/workspace.lock".to-c())
+  if lock < 0 return false
+  a.session.project-lock = lock
+  owned/set(a.session.project.&, dir)
+  true
+}
+
+fn legacy-project(root: string): ?json {
+  let config = config/red-directory()
+  if config.is-empty() return :none
+  for file in ["$config/preferences.json", "$config/state/plugins/session_restore.json"]: span[string] {
+    require disk/read(file, 8388608) is :ok source else { continue }
+    require std/json/parse[json](source.content) is :ok data else { continue }
+    let storage = if it-index == 0 value/field(data, "plugin_storage") else data
+    let key = if it-index == 0 "session_restore:latest" else "latest"
+    let saved = storage.get("$key:$root") ? value/field(storage, key)
+    let version = value/number(value/field(saved, "version"), 0)
+    if (version == 1 or version == 2) and value/prop(saved, "cwd") == root {
+      return :some value/with-field(saved, "legacy", :bool true)
+    }
+  }
+  :none
+}
+
+fn project-data(a: *app): result[json, string] {
+  let red = config/red-directory()
+  let prior = "$red/workspace-sessions"
+  let sources: list[string] = [a.session.project]
+  if red.non-empty() and disk/os/kind(prior.to-c()) == 1 sources.append("$prior/${project-key(a.root)}")
+  for dir in sources {
+    if disk/os/kind(dir.to-c()) != 1 continue
+    let unreadable = false
+    for slot in ["latest", "previous"]: span[string] {
+      let path = "$dir/$slot.json"
+      if disk/os/kind(path.to-c()) == -2 continue
+      unreadable = true
+      require disk/read(path, MAX_BYTES) is :ok source else { continue }
+      require std/json/parse[json](source.content) is :ok data else { continue }
+      let version = value/number(value/field(data, "version"), 0)
+      if version != 1 and version != 2 continue
+      if value/prop(data, "cwd") != a.root return :err "Workspace belongs to a different directory"
+      if value/elements(value/field(data, "buffers")).non-empty() return :ok data
+    }
+    if unreadable return :err "No compatible workspace generation"
+  }
+  :ok(legacy-project(a.root) ? json:null)
+}
+
+type mapping = { indices: buffer[size], old: size, new: size, target: size, focus: size }
+
+ns for mapping {
+  // A deleted file can take a whole subtree with it. Promote its sibling
+  // and keep numbering the remaining windows in split-tree order.
+  fn prune(*self, node: json, depth: size): ?json {
+    if depth > 32 return :none
+    let kind = value/prop(node, "kind")
+    if kind == "window" {
+      let index = value/number(value/field(node, "buffer_index"), -1)
+      self.old = self.old + 1
+      if index < 0 or index >= self.indices.len or self.indices.[index] < 0 return :none
+      if self.target == self.old - 1 { self.focus = self.new }
+      self.new = self.new + 1
+      return :some value/with-field(node, "buffer_index", :int self.indices.[index])
+    }
+    if kind != "vertical" and kind != "horizontal" return :none
+    let first = if (kind == "vertical") "left" else "top"
+    let second = if (kind == "vertical") "right" else "bottom"
+    let left = self.prune(value/field(node, first), depth + 1)
+    let right = self.prune(value/field(node, second), depth + 1)
+    require left is :some head else { return right }
+    require right is :some tail else { return left }
+    :some value/with-field(value/with-field(node, first, head), second, tail)
+  }
+}
+
+fn refreshed(a: *app, data: json): result[json, string] {
+  let old = value/elements(value/field(data, "buffers"))
+  if old.len() > 256 return :err "Too many workspace buffers"
+  let legacy = value/yes(value/field(data, "legacy"), false)
+  let buffers: list[json] = []
+  let layout = value/field(data, "window_layout")
+  let map = mapping.0 | .{
+    indices = buffer/filled(256, -1),
+    target  = num(layout, "active_window_id")
+  }
+  for record in old {
+    let index = value/number(value/field(record, "index"), -1)
+    if index < 0 or index >= map.indices.len or map.indices.[index] >= 0 continue
+    let path = value/prop(record, "path")
+    let b = record
+    if legacy and (path.is-empty() or value/yes(value/field(record, "dirty"), false)) continue
+    if path.non-empty() {
+      require grep/relative(a.root, path) is :some file else { continue }
+      require disk/read(file, disk/LIMIT) is :ok image else { continue }
+      if not std/utf8/is-valid(image.content.span-bytes()) continue
+      if value/yes(value/field(b, "dirty"), false) or image.content != value/prop(b, "contents") {
+        b = value/with-field(b, "undo_history", :null)
+        b = value/with-field(b, "revision", :int 0)
+      }
+      b = b.merge(std/json/to-value(.{
+        path = file, saved_contents = image.content, contents = image.content, dirty = false
+      }))
+    }
+    if legacy {
+      let cursor = value/field(record, "cursor")
+      b = b.merge(std/json/to-value(.{ cursor_x = num(cursor, "x"), cursor_y = num(cursor, "y") }))
+    }
+    map.indices.[index] = buffers.len
+    buffers.append(value/with-field(b, "index", :int buffers.len))
+  }
+  if buffers.len == 0 return :ok :null
+  let root = map.prune(value/field(layout, "root"), 0) ? std/json/to-value(.{
+    kind = "window", buffer_index = 0, cx = num(buffers.[0], "cursor_x"), cy = num(buffers.[0], "cursor_y")
+  })
+  let update = std/json/to-value(.{
+    buffers       = buffers.as-span(),
+    window_layout = .{ root, active_window_id = map.focus }
+  })
+  let fresh = data.merge(update)
+  if buffers.len != old.len() {
+    // References into the old index table must not migrate to another file.
+    for key in ["local_marks", "global_marks", "special_marks", "last_visual_selections", "window_jumps", "jumps"]: span[string] {
+      fresh = value/with-field(fresh, key, :array [])
+    }
+  }
+  :ok fresh
+}
+
+fn reopen(a: *app): result[bool, string] {
+  if not claim(a) return :ok false
+  let original = project-data(a).try
+  if original is :null return :ok false
+  let data = refreshed(a, original).try
+  if data is :null return :ok false
+  let _ = restore-data(a, data, true).try
+  :ok true
+}
+
+fn save-project(a: *app): result[empty, string] {
+  let owns = a.session.project-lock > 0
+  let scratchpad = false
+  for b in a.buffers {
+    if b.file.path.is-empty() and (b.data.dirty or b.data.text.len() > 1) { scratchpad = true }
+  }
+  if not (owns or scratchpad) return :ok
+  if (not owns) and not claim(a) return :err "Workspace is open in another editor"
+  let saved = snapshot(a).try
+  let data = std/json/parse[json](saved).!
+  if not owns {
+    let previous = project-data(a).try
+    if not previous is :null {
+      let buffers = list/from-span(value/elements(value/field(previous, "buffers")))
+      for b in value/elements(value/field(data, "buffers")) {
+        if value/prop(b, "path").non-empty() continue
+        if value/prop(b, "contents").len() <= 1 and not value/yes(value/field(b, "dirty"), false) continue
+        if buffers.len >= 256 return :err "Too many workspace buffers"
+        buffers.append(value/with-field(b, "index", :int buffers.len))
+      }
+      data = value/with-field(previous, "buffers", :array buffers.as-span())
+      data = value/with-field(data, "saved_at_ms", :int((std/time/unix-nanos() / 1000000).i()))
+    }
+  }
+  let bytes = std/json/to-string(data)
+  if bytes.len() > MAX_BYTES return :err "Workspace exceeds snapshot limit"
+  rotate(a.session.project, bytes)
+}

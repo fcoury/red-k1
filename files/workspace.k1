@@ -87,9 +87,16 @@ ns for app {
   }
 
   fn quit-all(*self, force: bool) {
-    if self.dirty-buffer() is :some b and not force {
-      self.warn("Unsaved changes in ${display-name(self.root, b.file.path)}. Use :w or :qa!")
-      return
+    if not force {
+      for b in self.buffers {
+        if b.data.dirty and (b.file.path.non-empty() or not self.session.enabled) {
+          self.warn("Unsaved changes in ${display-name(self.root, b.file.path)}. Use :w or :qa!")
+          return
+        }
+      }
+    }
+    if self.session.enabled and workspace/save-project(self) is :err reason {
+      if not force { self.warn("Could not save workspace: $reason"); return }
     }
     for b in self.buffers { recovery/clear(b.record.&) }
     self.quit = true

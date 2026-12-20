@@ -1,5 +1,6 @@
 """Protocol 5, live reconnect, dirty owner shutdown and a real attached TUI."""
 
+import hashlib
 import json
 import socket
 import subprocess
@@ -244,6 +245,95 @@ class DetachTest(unittest.TestCase):
                 capture_output=True,
             )
             self.assertEqual(result.returncode, status)
+
+    def test_project_reopens_disk_and_scratch_and_skips_deleted_files(self):
+        file2 = self.root / "later.txt"
+        file2.write_text("later\n")
+        e = Editor(self.root, [])
+        self.addCleanup(e.close)
+        e.sees("NORMAL")
+        e.send("iunsaved note")
+        e.send("\x1b")
+        e.send(":vsplit main.txt\r")
+        e.sees("abc")
+        e.send(":split later.txt\r")
+        e.sees("later")
+        e.quit(":qa\r")
+        self.file.write_text("changed on disk\n")
+        file2.unlink()
+        restored = Editor(self.root, [])
+        self.addCleanup(restored.close)
+        restored.sees("Restored 2 buffers and 2 windows")
+        restored.sees("unsaved note")
+        restored.sees("changed on disk")
+        self.assertNotIn("later.txt", restored.screen)
+        restored.quit()
+        self.assertFalse(file2.exists())
+
+    def test_busy_workspace_opens_independently_and_cannot_replace_layout(self):
+        main = Editor(self.root, [])
+        self.addCleanup(main.close)
+        main.sees("NORMAL")
+        main.send(":e main.txt\r")
+        main.sees("abc")
+        secondary = Editor(self.root, [])
+        self.addCleanup(secondary.close)
+        secondary.sees("[No Name]")
+        secondary.send("iother draft")
+        secondary.send("\x1b")
+        secondary.send(":q\r")
+        secondary.sees("Workspace is open in another editor")
+        secondary.sees("other draft")
+        secondary.quit()
+        main.quit(":q\r")
+        restored = Editor(self.root, [])
+        self.addCleanup(restored.close)
+        restored.sees("abc")
+        self.assertNotIn("other draft", restored.screen)
+        restored.quit()
+
+    def test_workspace_uses_red_path_key_without_writing_to_its_store(self):
+        key = hashlib.sha256(bytes(self.root)).hexdigest()
+        directory = self.root / "config/red/workspace-sessions" / key
+        directory.mkdir(parents=True)
+        source = directory / "latest.json"
+        data = json.loads(Path(__file__).with_name("schema2.json").read_text())
+        data.update(cwd=str(self.root))
+        data["buffers"][0].update(path=str(self.file))
+        original = json.dumps(data)
+        source.write_text(original)
+        e = Editor(self.root, [])
+        self.addCleanup(e.close)
+        e.sees("2 windows")
+        e.sees("abc")
+        e.quit(":qa\r")
+        self.assertEqual(source.read_text(), original)
+        local = self.root / "state/red-k1/workspace-sessions" / key
+        self.assertTrue((local / "latest.json").exists())
+
+    def test_legacy_session_restore_preferences_read_clean_files_only(self):
+        directory = self.root / "config/red"
+        directory.mkdir(parents=True)
+        clean = {
+            "index": 0,
+            "path": str(self.file),
+            "dirty": False,
+            "cursor": {"x": 1, "y": 0},
+        }
+        dirty = dict(clean, index=1, dirty=True, path=str(self.root / "dirty.txt"))
+        (self.root / "dirty.txt").write_text("hidden\n")
+        saved = {"version": 1, "cwd": str(self.root), "buffers": [clean, dirty]}
+        storage = {"session_restore:latest:" + str(self.root): saved}
+        (directory / "preferences.json").write_text(
+            json.dumps({"plugin_storage": storage})
+        )
+        e = Editor(self.root, [])
+        self.addCleanup(e.close)
+        e.sees("Restored 1 buffers and 1 windows")
+        e.sees("1:2")
+        e.sees("abc")
+        self.assertNotIn("dirty.txt", e.screen)
+        e.quit()
 
     def test_rust_navigation_and_nested_neotree_expansions(self):
         # Captured with Red 705bf1bd, with absolute names relocated to this
