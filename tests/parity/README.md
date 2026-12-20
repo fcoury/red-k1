@@ -38,3 +38,17 @@ python3 tests/parity/launch.py .cache/reference/target/release/red
 ```
 
 The first command compares 182 help invocations across 64 topics. The second compares 89 launches, including exit status, both streams, ejected assets and process-editor output. Each launch uses a disposable home and workspace. It parses effective TOML as data, and accounts for the different executable names, versions, paths and shell function names. It does not contact providers or run an updater.
+
+## Check settings and recovery
+
+```fish
+python3 tools/actions.py .cache/reference --check
+python3 tests/parity/settings.py .cache/reference/target/release/red
+python3 tests/parity/settings.py .cache/reference/target/release/red --group catalog
+python3 tests/parity/settings.py .cache/reference/target/release/red --group themes
+```
+
+- The parser accepts 237 unit actions and one alias from the 397 public actions in the pinned enum. The other 47 enum variants are internal. This checks spelling and deserialization. Dispatch needs separate coverage.
+- The main comparison exercises 258 launches with strict overrides, user-file recovery, disabled plugins, missing tools, invalid themes and language definitions. It checks both output streams and exit status.
+- The catalog compares all 155 shipped settings from a user file and from `-c`, with both `--check-config` and `--print-config`. The theme comparison reads the resolved JSON of all 134 bundled themes.
+- Red serializes hash-map keys in a different order between invocations. Compare the actual TOML and JSON values and the stable precedence comments. A theme error still leaves the effective TOML on stdout.

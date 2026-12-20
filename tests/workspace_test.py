@@ -117,8 +117,9 @@ class WorkspaceTest(unittest.TestCase):
         e.quit()
         cfg.write_text("tabstop = 0")
         cmd = subprocess.run([BINARY, "--check-config"], env=e.env, capture_output=True)
-        self.assertEqual(cmd.returncode, 2)
-        self.assertIn(b"tabstop", cmd.stderr)
+        self.assertEqual(cmd.returncode, 1)
+        self.assertIn(b"CFG102 error at tabstop", cmd.stdout)
+        self.assertIn(b"configuration validation failed", cmd.stderr)
 
     def test_project_search(self):
         e = self.start()
@@ -317,6 +318,25 @@ class WorkspaceTest(unittest.TestCase):
         e.send("u")
         e.sees("value = 42")
         e.quit()
+
+    def test_invalid_document_still_allows_editing_without_launching_tools(self):
+        config = self.root / "config/red-k1"
+        config.mkdir(parents=True)
+        (config / "config.toml").write_text("wrap=[")
+        provider = self.root / "mock-server"
+        provider.write_text("#!/bin/sh\ntouch invoked\n")
+        provider.chmod(0o755)
+        e = self.start(
+            "-c", "lsp.enabled=true",
+            "-c", f"lsp.servers.rust.command={json.dumps(str(provider))}",
+            "src/main.rs",
+        )
+        e.sees("CFG002")
+        e.send("i// new")
+        e.send("\x1b")
+        e.quit(":wq\r")
+        self.assertFalse((self.root / "invoked").exists())
+        self.assertTrue((self.root / "src/main.rs").read_text().startswith("// newfn"))
 
 
 if __name__ == "__main__":

@@ -88,7 +88,7 @@ class FiletypeTest(unittest.TestCase):
     def test_configured_and_automatic_highlighting_use_the_same_rules(self):
         path = self.root / "config/red-k1/config.toml"
         path.parent.mkdir(parents=True)
-        path.write_text('[languages.rust]\nfile_extensions=["rs", "rkx"]\n')
+        path.write_text('[languages.rust]\nextensions=["rs", "rkx"]\n')
         (self.root / "input.rkx").write_text("fn example() {}\n")
         self.assertEqual(
             self.detect("input.rkx").stdout,

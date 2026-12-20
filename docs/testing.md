@@ -6,6 +6,7 @@ Run `make verify` to build the optimized terminal binary and run both K1 test co
 
 | Check | Evidence |
 |---|---|
+| [Settings and startup](../tests/parity/README.md#check-settings-and-recovery) | 89 startup comparisons, 182 help invocations, 258 settings and recovery cases, 620 checks across the 155 shipped settings and 134 resolved themes |
 | [Offline self-check](../services/self-check.k1) | Editing, text, regex, TOML, 14 grammars, 134 embedded themes and the activation hooks of all 13 bundled plugins. Tests place broken overrides in both user and runtime paths. |
 | [Keyboard protocols](../tests/key_protocol.py) | 22 Red cases for legacy input, Kitty and xterm negotiation, fragmented CSI and OSC, repeats and releases |
 | [18 editor replays](../tests/red-k1-pty.json), [21 indentation replays](../tests/indent-pty.json) and [12 tab replays](../tests/tabs-pty.json) | Real key bytes, process exit, exact saved content and restored terminal modes for Red 0.16.3 and red-k1 |

@@ -112,7 +112,17 @@ def compare_config(stdout, exe):
     server = settings["lsp"]["servers"].get("husk")
     if server and server["command"] in (str(exe), "red-k1"):
         server["command"] = "<embedded>"
-    return json.dumps(settings, sort_keys=True, ensure_ascii=False, indent=2)
+    # The Rust CLI prints hash-map entries in a different order on each
+    # invocation. Compare both structured values and the stable comments.
+    header = stdout.split("\n\n", 1)[0]
+    _, marker, body = stdout.partition("# resolved theme ")
+    theme = None
+    if marker:
+        name, content = body.split("\n", 1)
+        theme = [name, json.loads("\n".join(
+            line.removeprefix("# ") for line in content.splitlines()
+        ))]
+    return json.dumps([header, settings, theme], sort_keys=True, ensure_ascii=False, indent=2)
 
 
 def invoke(exe, args, reference, config=None):
@@ -143,7 +153,7 @@ def invoke(exe, args, reference, config=None):
         )
         out = result.stdout
         err = result.stderr
-        if not result.returncode and "--print-config" in args:
+        if "--print-config" in args and out.startswith("# effective configuration\n"):
             out = compare_config(out, exe)
         if reference:
             if args in (["--version"], ["-V"]):

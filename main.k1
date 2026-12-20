@@ -144,27 +144,38 @@ fn main(argc: u32, argv: ptr): i32 {
     }
   }
   let cfg = loaded.effective
-  if opts.config-print {
-    if config/render(cfg, opts.overrides.as-span()) is {
-      :ok output -> { let _ = std/fd/write-all(.{ raw = 1 }, output.span-bytes()); return 0 },
-      :err reason -> { eprintln("Error: $reason"); return 1 }
-    }
+  if opts.config-print return config/print-settings(cfg, opts.overrides.as-span())
+  if sub == "clipboard" {
+    if loaded.issues.len > 0 { eprintln("Error: invalid configuration; run red-k1 --check-config"); return 1 }
+    return diagnostics/clipboard-check(cfg, command.len() == 2)
   }
-  if sub == "clipboard" return diagnostics/clipboard-check(cfg, command.len() == 2)
+  if opts.agent-check and (not opts.config-check) and sub.is-empty() {
+    if loaded.issues.len > 0 {
+      eprintln("Error: configuration validation failed:")
+      for item in loaded.issues { eprintln(item.render(loaded.file)) }
+      return 1
+    }
+    return diagnostics/agent-check(cfg, opts.strict)
+  }
   let installed: span[packages/entry] = []
-  if packages/active(cfg) is {
-    :ok found -> { installed = found },
-    :err reason -> {
-      if opts.config-check { eprintln("Invalid plugin installation: $reason"); return 1 }
-      eprintln("Cannot read external packages: $reason")
+  if not loaded.restricted {
+    if packages/active(cfg) is {
+      :ok found -> { installed = found },
+      :err reason -> {
+        if opts.config-check { eprintln("Invalid plugin installation: $reason"); return 1 }
+        eprintln("Cannot read external packages: $reason")
+      }
     }
   }
   if installed.non-empty() {
-    if packages/language-config(cfg, installed) is {
+    if packages/language-config(cfg, loaded.explicit, installed) is {
       :ok combined -> { cfg = combined },
       :err reason -> { eprintln("Invalid package languages: $reason"); return 1 }
     }
   }
+  loaded.effective = cfg
+  mem/with-arena(settings, loaded.finalize(opts.config-check, opts.config-file.non-empty()))
+  cfg = loaded.effective
   if sub == "language" and (command.[1] == "trust" or command.[1] == "untrust") {
     if grammar/command(command.[2], command.[1] == "trust", cfg) is {
       :ok message -> { println(message); return 0 },
@@ -182,12 +193,7 @@ fn main(argc: u32, argv: ptr): i32 {
     if command.[1] == "detect" return language/detect(command.drop(2), cfg)
     return manual/show("language", "missing")
   }
-  if opts.config-check {
-    if screen/resolve-theme(value/prop(cfg, "theme")) is :err reason { eprintln("Error: $reason"); return 1 }
-    println("config ok")
-    return 0
-  }
-  if opts.agent-check return diagnostics/agent-check(cfg, opts.strict)
+  if opts.config-check return loaded.check-report()
 
   let restore-workspace = opts.workspace
   let legacy = opts.legacy
@@ -277,7 +283,11 @@ fn main(argc: u32, argv: ptr): i32 {
   } else { a.switch-to(a.buffers.[0]) }
   mem/tmp().pop-to-mark(tmp)
   workspace/enable(a, if resume restore-workspace else "")
-  a.start-plugins()
+  if not loaded.restricted a.start-plugins()
+  if loaded.issues.len > 0 {
+    let first = loaded.ordered().[0]
+    a.warn("${first.code} at ${first.key} · Run red-k1 --check-config")
+  }
   defer {
     if workspace/persist(a, true) is :err error eprintln("Session checkpoint: $error")
   }

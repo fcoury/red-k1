@@ -66,63 +66,14 @@ let BUILTIN: json = std/json/parse[json](
   std/files/read-to-string("${k1/module-dir()}/runtime/settings.json").!
 ).!
 
-type loaded = { effective: json, explicit: json }
-
-fn check-stops(j: json): result[empty, string] {
-  for name in ["tabstop", "shiftwidth", "softtabstop"]: span[string] {
-    if j.get(name) is :some v {
-      if not (v is :int _ or v is :uint _) return :err "$name must be an integer"
-      let n = value/number(v, 0)
-      if name == "softtabstop" {
-        if n > 9999 return :err "softtabstop must be at most 9999"
-      } else {
-        let min = if (name == "tabstop") 1 else 0
-        if n < min or n > 9999 return :err "$name must be between $min and 9999"
-      }
-    }
-  }
-  for name in ["vartabstop", "varsofttabstop"]: span[string] {
-    if j.get(name) is :some v {
-      require v is :array widths else { return :err "$name must be an array of widths" }
-      for item in widths {
-        let n = value/number(item, 0)
-        if n < 1 or n > 9999 return :err "$name widths must be between 1 and 9999"
-      }
-    }
-  }
-  for name in ["expandtab", "smarttab", "shiftround", "copyindent", "preserveindent"]: span[string] {
-    if j.get(name) is :some v and not v is :bool _ return :err "$name must be true or false"
-  }
-  :ok
-}
-
-fn validate(j: json): result[empty, string] {
-  let _ = check-stops(j).try
-  if value/field(j, "languages") is :object definitions {
-    for entry in definitions { let _ = check-stops(entry.value).try }
-  }
-  for key in [
-    "wrap",
-    "line_numbers",
-    "relative_line_numbers",
-    "vim_register_prefix",
-    "expandtab",
-    "autoindent",
-    "splash",
-    "disable_ai",
-    "ignorecase",
-    "smartcase"
-  ]: span[string] {
-    if j.get(key) is :some v and not v is :bool _ return :err "$key must be true or false"
-  }
-  if j.get("scrolloff") is :some scrolloff {
-    let n = value/number(scrolloff, -1)
-    if n < 0 return :err "scrolloff must be a non-negative integer"
-  }
-  if j.get("theme") is :some theme and not theme is :str _ return :err "theme must be a string"
-  let model = value/prop(j, "editing_model")
-  if model != "vim" and model != "helix" return :err "editing_model must be vim or helix"
-  :ok
+type loaded = {
+  effective: json,
+  explicit: json,
+  file: string,
+  source: string,
+  markers: ?span[marker],
+  issues: list[issue],
+  restricted: bool
 }
 
 fn settings(j: json): editor/settings {
@@ -146,30 +97,27 @@ fn settings(j: json): editor/settings {
 // The tree is allocated once, in a dedicated arena. Overrides follow TOML
 // dotted keys. Bare strings on the command line are accepted as in Red.
 fn load(file: string, overrides: span[string]): result[loaded, string] {
-  let cfg = json:null
   let dir = directory()
   let path = if file.non-empty() file else "$dir/config.toml"
+  let data = loaded.0 | .{ file = path, effective = BUILTIN }
   if file.non-empty() or (dir.non-empty() and disk/os/kind(path.to-c()) != -2) {
-    let resolved = disk/canonical(path).try
-    let data = disk/read(resolved, 1024 * 1024).try
-    let patch = parse(data.content).try
-    cfg = patch
+    if data.read-user() is :err reason {
+      data.restrict("CFG001", "could not read the user configuration: $reason", .0)
+    }
   }
-  let patch = normalize(cfg)
-  let effective = disable-plugins(overlay(BUILTIN, patch))
-  let _ = validate(effective).try
-  apply-overrides(.{ effective, explicit = patch }, overrides)
+  apply-overrides(data, overrides)
 }
 
 fn(test-runtime) layered-settings() {
   let base = parse(DEFAULTS).!
   let patch = parse("tabstop=2\nshiftwidth=0\ntheme='red-light.json'\n[lsp]\nenabled=false\n").!
   let cfg = base.merge(patch)
-  assert(validate(cfg).is-ok())
+  assert(check-table([], patch, cfg).is-ok())
   let s = settings(cfg)
   assert-equals(s.tabstop, 2)
   assert-equals(s.shiftwidth, 2)
   assert(s.light)
   assert(not value/yes(value/nested(cfg, "lsp", "enabled"), true))
-  assert(validate(cfg.merge(parse("wrap='no'").!)) is :err _)
+  let invalid = parse("wrap='no'").!
+  assert(check-table([], invalid, cfg.merge(invalid)) is :err _)
 }

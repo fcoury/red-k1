@@ -197,7 +197,8 @@ class UtilityTest(unittest.TestCase):
         path.write_text('{"extends":"mine.json"}')
         result = self.cli("--check-config", "-c", "theme=mine.json", check=False)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("cycle", result.stderr)
+        self.assertIn("cycle", result.stdout)
+        self.assertIn("CFG302", result.stdout)
 
     def test_offline_agent_check(self):
         provider = self.root / "provider"
@@ -270,3 +271,54 @@ class UtilityTest(unittest.TestCase):
             sorted(path.name for path in self.home.iterdir()),
             ["config.toml", "plugins", "themes"],
         )
+
+    def test_recovered_settings_and_diagnostics_preserve_locations(self):
+        cfg = self.home / "config.toml"
+        cfg.write_text(
+            "tabstop=0\nwrap=false\n[search]\nignorecase=true\n"
+            "  wrong=false\n[agent]\ncommand=123\n"
+        )
+        report = self.cli("--check-config", check=False)
+        self.assertEqual(report.returncode, 1)
+        self.assertIn("validation failed with 3 problem(s)", report.stderr)
+        self.assertEqual(
+            [line.split(";")[0] for line in report.stdout.splitlines()],
+            [
+                f"{cfg}:1:1: CFG102 error at tabstop: value does not match the expected configuration type",
+                f"{cfg}:5:3: CFG101 warning at search.wrong: unknown configuration field",
+                f"{cfg}:6:2: CFG102 error at agent: value does not match the expected configuration type",
+            ],
+        )
+        output = self.cli("--print-config", "-c", "tabstop=7").stdout
+        self.assertIn("wrap = false", output)
+        self.assertIn("ignorecase = true", output)
+        self.assertIn("tabstop = 7", output)
+        self.assertIn("disable_ai = true", output)
+        self.assertNotIn("wrong =", output)
+        self.assertNotIn('agent = "agent.lua"', output)
+
+    def test_bad_document_disables_service_startup(self):
+        provider = self.root / "provider"
+        provider.write_text("#!/bin/sh\ntouch invoked\n")
+        provider.chmod(0o755)
+        (self.home / "config.toml").write_text("wrap = [")
+        bad = self.cli(
+            "--agent-check", "-c", "agent.command=" + json.dumps(str(provider)),
+            check=False,
+        )
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("CFG002", bad.stderr)
+        self.assertFalse((self.root / "invoked").exists())
+        output = self.cli("--print-config").stdout
+        self.assertNotIn('agent = "agent.lua"', output)
+        self.assertNotIn("log_file =", output)
+        self.assertNotIn("[lsp.servers.rust]", output)
+        self.assertIn("disable_ai = true", output)
+        self.assertIn("on_save = false", output)
+
+    def test_missing_theme_still_prints_the_effective_settings(self):
+        result = self.cli("--print-config", "-c", "theme=gone.json", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('theme = "gone.json"', result.stdout)
+        self.assertNotIn("# resolved theme", result.stdout)
+        self.assertIn("could not resolve theme gone.json", result.stderr)

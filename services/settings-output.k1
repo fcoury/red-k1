@@ -51,7 +51,7 @@ fn emit-table(v: json, path: string, out: *string-builder) {
   }
 }
 
-fn render(cfg: json, overrides: span[string]): result[string, string] {
+fn effective-toml(cfg: json, overrides: span[string]): string {
   let out = string-builder/new()
   out.write("# effective configuration\n# precedence: embedded defaults < config.toml < -c/--config\n")
   if overrides.is-empty() out.write("# cli overrides: none\n")
@@ -64,11 +64,23 @@ fn render(cfg: json, overrides: span[string]): result[string, string] {
   }
   out.write("\n")
   emit-table(cfg, "", out.&)
+  out.build()
+}
+
+// Scripts can still inspect the effective settings when a referenced
+// theme is missing. Keep the error on stderr and the TOML on stdout.
+fn print-settings(cfg: json, overrides: span[string]): i32 {
+  let stdout: core/platform/io/file-handle = .{ raw = 1 }
+  if std/fd/write-all(stdout, effective-toml(cfg, overrides).span-bytes()) is :err _ return 1
   let name = value/prop(cfg, "theme")
-  let theme = screen/resolve-theme(name).try
+  let theme = if screen/resolve-theme(name) is {
+    :ok parsed -> parsed,
+    :err why -> { eprintln("Error: could not resolve theme $name: $why"); return 1 }
+  }
+  let out = string-builder/new()
   out.write("# resolved theme $name\n")
   for line in std/json/to-string-pretty(theme, 2).split("\n") {
     out.write("# $line\n")
   }
-  :ok out.build()
+  if std/fd/write-all(stdout, out.build().span-bytes()).is-ok() 0 else 1
 }

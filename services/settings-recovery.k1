@@ -1,0 +1,201 @@
+// A broken field in the user file has a smaller failure boundary than
+// malformed TOML. Never recover half of a command and its permissions.
+ns config
+use std/json/json
+
+fn replace(v: json, path: span[string], replacement: ?json): json {
+  let key = path.[0]
+  if path.len() == 1 {
+    if replacement is :some item return value/with-field(v, key, item)
+    return without(v, key)
+  }
+  let nested = replace(value/field(v, key), path.drop(1), replacement)
+  value/with-field(v, key, nested)
+}
+
+fn restricted-settings(cfg: json): json {
+  let result = without(cfg, "log_file")
+  result = value/with-field(result, "plugins", :object [])
+  result = value/with-field(result, "plugin_permissions", :object [])
+  result = value/with-field(result, "disable_ai", :bool true)
+  result = replace(result, ["copilot", "enabled"], :some :bool false)
+  result = replace(result, ["lsp", "enabled"], :some :bool false)
+  result = replace(result, ["lsp", "servers"], :some :object [])
+  result = replace(result, ["formatting", "on_save"], :some :bool false)
+  result
+}
+
+fn unit(path: span[string]): bool {
+  let name = path.[0]
+  if name == "agent" or name == "plugin_config" or name == "desktop" or name == "revide" return true
+  if path.len() == 2 return name == "plugins" or name == "plugin_permissions" or name == "languages"
+  path.len() == 3 and ((name == "lsp" and path.[1] == "servers") or
+                       (name == "matchit" and path.[1] == "languages"))
+}
+
+fn available(file: string, base: string): bool {
+  if file.is-empty() or file.contains-string("\0") return false
+  if file.starts-with("/") or file.starts-with("~/") or
+     (params.windows and file.len() > 2 and file.[1] == ':') {
+    if disk/canonical(file) is :ok path return disk/os/kind(path.to-c()) == 0
+    return false
+  }
+  if not assets/valid(file) return false
+  if assets/resolve("plugins", file, true).is-some() return true
+  disk/os/kind("$base/plugins/$file".to-c()) == 0
+}
+
+ns for loaded {
+  fn restrict(*self, code: string, message: string, location: location) {
+    self.restricted = true
+    self.effective = restricted-settings(BUILTIN)
+    self.issues.append(.{
+      code, message, location,
+      key      = "<document>",
+      fallback = "started with the fail-closed embedded profile"
+    })
+  }
+
+  fn missing-plugins(*self) {
+    if self.explicit.get("plugins").is-none() return
+    let base = std/files/dir-of(self.file)
+    let entries = value/field(self.effective, "plugins")
+    for entry in sorted(entries) {
+      if available(value/str(entry.value, ""), base) continue
+      let path: span[string] = ["plugins", entry.key]
+      self.report("CFG301", path, "configured plugin could not be found", "quarantined the affected plugin")
+      self.effective = replace(self.effective, path, :none)
+    }
+  }
+
+  fn bad-option(*self, path: span[string]) {
+    let group = path.[0]
+    let fallback = "kept the previous valid value"
+    if path.len() == 2 and group == "plugins" {
+      fallback = "disabled the affected plugin"
+      self.effective = replace(self.effective, path, :none)
+    } else if path.len() == 2 and group == "plugin_permissions" {
+      fallback = "removed the affected plugin permission"
+      self.effective = replace(self.effective, path, :none)
+    } else if path.len() == 3 and group == "lsp" and path.[1] == "servers" {
+      fallback = "disabled the affected language server"
+      self.effective = replace(self.effective, path, :none)
+    } else if path.len() == 2 and group == "languages" {
+      fallback = "ignored the affected language definition"
+    } else if group == "agent" {
+      fallback = "disabled agent support"
+    } else if group == "lsp" {
+      fallback = "disabled LSP support"
+    }
+    self.report("CFG102", path, "value does not match the expected configuration type", fallback)
+  }
+
+  fn recover-keys(*self, path: span[string], v: json): ?json {
+    if path.len() >= 3 and bindings/valid(v) return :some v
+    if v is :object _ {
+      let fields: list[entry] = []
+      for item in sorted(v) {
+        if self.recover-keys(child(path, item.key), item.value) is :some accepted {
+          fields.append(.{ key = item.key, value = accepted })
+        }
+      }
+      if fields.len == 0 return :none
+      return :some :object fields.as-span()
+    }
+    if path.len() < 3 {
+      self.report("CFG201", path, "keymap groups must be TOML tables", "kept the embedded keymap")
+    } else self.report("CFG201", path, "invalid key action", "kept the previous valid binding")
+    :none
+  }
+
+  fn recover-field(*self, path: span[string], v: json): ?json {
+    if setting(path).is-empty() {
+      self.report("CFG101", path, "unknown configuration field; it was ignored", "no setting was applied")
+      return :none
+    }
+    if path.[0] == "keys" return self.recover-keys(path, v)
+    if v is :object _ and not unit(path) {
+      let fields: list[entry] = []
+      for item in sorted(v) {
+        if self.recover-field(child(path, item.key), item.value) is :some accepted {
+          fields.append(.{ key = item.key, value = accepted })
+        }
+      }
+      if fields.len == 0 return :none
+      return :some :object fields.as-span()
+    }
+    if check-setting(path, v, v) is :err _ {
+      self.bad-option(path)
+      return :none
+    }
+    :some v
+  }
+
+  fn apply-user(*self, doc: json) {
+    let fields: list[entry] = []
+    for pair in sorted(normalize(doc)) {
+      if self.recover-field([pair.key], pair.value) is :some accepted {
+        fields.append(.{ key = pair.key, value = accepted })
+      }
+    }
+    self.explicit = :object fields.as-span()
+    // A custom server or permission replaces the entire entry. Inheriting
+    // old arguments or a process allowlist here would grant unintended access.
+    if self.explicit.get("plugin_config").is-some() {
+      self.effective = without(self.effective, "plugin_config")
+    }
+    for group in ["plugin_permissions", "lsp"]: span[string] {
+      let server = group == "lsp"
+      let path: span[string] = if server ["lsp", "servers"] else ["plugin_permissions"]
+      if at(self.explicit, path) is :object items {
+        for item in items { self.effective = replace(self.effective, child(path, item.key), :none) }
+      }
+    }
+    let cfg = overlay(self.effective, self.explicit)
+    // Apply these after the complete user layer. TOML key order cannot
+    // turn a quarantined service back on.
+    for problem in self.issues {
+      if problem.code != "CFG102" continue
+      if problem.key == "agent" {
+        cfg = value/with-field(cfg, "disable_ai", :bool true)
+        cfg = value/with-field(cfg, "agent", value/field(BUILTIN, "agent"))
+      } else if problem.key == "lsp" or problem.key == "lsp.enabled" or
+                problem.key == "lsp.format_on_save" or problem.key == "lsp.servers" {
+        cfg = replace(cfg, ["lsp", "enabled"], :some :bool false)
+        cfg = replace(cfg, ["lsp", "servers"], :some :object [])
+      }
+    }
+    self.effective = disable-plugins(cfg)
+    self.missing-plugins()
+  }
+
+  fn read-user(*self): result[empty, string] {
+    let path = disk/canonical(self.file).try
+    let contents = disk/read(path, 1024 * 1024).try.content
+    if not std/utf8/is-valid(contents.span-bytes()) return :err "stream did not contain valid UTF-8"
+    self.source = contents
+    if parse(contents) is {
+      :ok doc -> self.apply-user(doc),
+      :err why -> {
+        self.restrict("CFG002", "the user configuration contains malformed TOML", malformed(contents, why))
+      }
+    }
+    :ok
+  }
+}
+
+fn(test-runtime) recover-unrelated-fields() {
+  let data = loaded.0 | .{ effective = BUILTIN }
+  data.source = "wrap=false\nbad=2\n[agent]\ncommand=5\n[search]\nsmartcase=true\n"
+  data.apply-user(parse(data.source).!)
+  assert-equals(data.issues.len, 2)
+  assert-equals(data.ordered().[0].code, "CFG101")
+  assert-equals(data.ordered().[1].location.line, 3)
+  assert(value/yes(value/field(data.effective, "disable_ai"), false))
+  assert(value/field(data.effective, "plugins").get("agent").is-none())
+  assert(value/yes(value/nested(data.effective, "search", "smartcase"), false))
+  assert(not value/yes(value/field(data.effective, "wrap"), true))
+  let safe = restricted-settings(BUILTIN)
+  assert(value/field(safe, "plugins") is :object plugins and plugins.is-empty())
+  assert(value/nested(safe, "lsp", "servers") is :object servers and servers.is-empty())
+}

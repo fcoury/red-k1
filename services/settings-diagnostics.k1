@@ -1,0 +1,165 @@
+// Source locations use one-based UTF-8 byte columns, including indentation.
+// Index the file only if a diagnostic needs to point into it.
+ns config
+
+type location = { line: size, column: size, offset: size }
+type marker = { key: string, location }
+type issue = { code: string, key: string, message: string, fallback: string, location }
+
+fn leading(text: string): size { text.take-while(fn c. c.is-ascii-space()).len() }
+
+fn source-key(token: string): string {
+  if token.starts-with("\"") or token.starts-with("'") {
+    if parse("x=$token") is :ok doc and doc.get("x") is :some :str s return s
+  }
+  token
+}
+
+fn index-key(
+  prefix: span[string],
+  key: string,
+  start: location,
+  out: *list[marker]
+): span[string] {
+  let path = list/from-span(prefix)
+  let rest = key
+  let spot = start
+  loop {
+    let end = separator(rest, '.') ? rest.len()
+    let part = rest.take(end)
+    let raw = part.trim-ascii-space()
+    if raw.non-empty() path.append(source-key(raw))
+    if end == rest.len() {
+      let padding = leading(part)
+      spot.column = spot.column + padding
+      spot.offset = spot.offset + padding
+      break
+    }
+    rest = rest.drop(end + 1)
+    spot.column = spot.column + end + 1
+    spot.offset = spot.offset + end + 1
+  }
+  out.append(.{ key = label(path.as-span()), location = spot })
+  path.as-span()
+}
+
+fn source-index(text: string): span[marker] {
+  let out: list[marker] = []
+  let scope: span[string] = []
+  let offset: size = 0
+  for raw in text.split("\n") {
+    let n = leading(raw)
+    let start: location = .{ line = it-index + 1, column = n + 1, offset = offset + n + 1 }
+    offset = offset + raw.len() + 1
+    let line = raw.trim-ascii-space()
+    if line.is-empty() or line.starts-with("#") continue
+    if line.starts-with("[") {
+      let brackets: size = if line.starts-with("[[") 2 else 1
+      if not line.ends-with("]") continue
+      if line.len() <= 2 * brackets continue
+      start.column = start.column + brackets
+      start.offset = start.offset + brackets
+      scope = index-key([], line.slice(brackets, line.len() - brackets), start, out.&)
+    } else if separator(line, '=') is :some eq {
+      let path = index-key(scope, line.take(eq), start, out.&)
+      let body = line.drop(eq + 1)
+      let skip = leading(body)
+      let inline-table = body.drop(skip)
+      if not inline-table.starts-with("{") continue
+      let part = inline-table.drop(1)
+      let pos = eq + 2 + skip
+      while part.non-empty() {
+        let end = separator(part, ',') ? part.len()
+        if separator(part.take(end), '=') is :some sep {
+          let sub = start
+          sub.column = sub.column + pos
+          sub.offset = sub.offset + pos
+          let _ = index-key(path, part.take(sep), sub, out.&)
+        }
+        if end == part.len() break
+        part = part.drop(end + 1)
+        pos = pos + end + 1
+      }
+    }
+  }
+  out.sort-by(fn item. item.key)
+  out.as-span()
+}
+
+// The C TOML reader reports a line but not a byte range. Locate the key,
+// value or unfinished list on that line without printing its contents.
+fn malformed(text: string, reason: string): location {
+  let number = reason.split-once("(line ").after ? ""
+  let wanted = terminal/number(number.split-once(")").before, 1)
+  let offset: size = 0
+  let line: size = 1
+  for raw in text.split("\n") {
+    if line == wanted {
+      let pos = leading(raw)
+      if separator(raw, '=') is :some eq {
+        let value = raw.drop(eq + 1)
+        let start = eq + 1 + leading(value)
+        if reason.contains-string("missing value") or value.trim-ascii-space() == "[" {
+          pos = raw.len()
+        } else if not reason.contains-string("duplicate") { pos = start }
+      }
+      return .{ line, column = pos + 1, offset = offset + pos + 1 }
+    }
+    offset = offset + raw.len() + 1
+    line = line + 1
+  }
+  .{ line, column = 1, offset = offset + 1 }
+}
+
+ns for issue {
+  fn render(self, file: string): string {
+    let at = self.location
+    let place = if at.line > 0 { "$file:${at.line}:${at.column}" } else file
+    let severity = if (self.code == "CFG101" or self.code == "CFG402") "warning" else "error"
+    "$place: ${self.code} $severity at ${self.key}: ${self.message}; fallback: ${self.fallback}"
+  }
+}
+
+ns for loaded {
+  fn locate(*self, key: string): location {
+    if self.markers.is-none() { self.markers = :some source-index(self.source) }
+    let marks = self.markers.!
+    let lo: size = 0
+    let hi = marks.len()
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if marks.[mid].key.compare(key) is :less { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < marks.len() and marks.[lo].key == key return marks.[lo].location
+    .0
+  }
+
+  fn report(*self, code: string, path: span[string], message: string, fallback: string) {
+    let key = label(path)
+    let location = self.locate(key)
+    self.issues.append(.{ code, key, message, fallback, location })
+  }
+
+  fn ordered(*self): span[issue] {
+    let issues = list/from-span(self.issues.as-span())
+    issues.sort-by(fn item. "${10000000 + item.location.offset} ${item.key} ${item.code}")
+    issues.as-span()
+  }
+
+  fn check-report(*self): i32 {
+    if self.issues.len == 0 { println("config ok"); return 0 }
+    for problem in self.ordered() { println(problem.render(self.file)) }
+    eprintln("Error: configuration validation failed with ${self.issues.len} problem(s)")
+    1
+  }
+}
+
+fn(test-runtime) config-source-index() {
+  let cfg = loaded.0
+  cfg.source = "theme='red.json'\n[agent]\n  command='app'\n[lsp.servers.\"my.server\"]\ncommand='tool'\n"
+  assert-equals(cfg.locate("agent.command").line, 3)
+  assert-equals(cfg.locate("agent.command").column, 3)
+  assert-equals(cfg.locate("lsp.servers[\"my.server\"]").column, 14)
+  assert-equals(cfg.locate("lsp.servers[\"my.server\"][\"command\"]").line, 5)
+  assert-equals(cfg.locate("lsp.enabled").line, 0)
+}

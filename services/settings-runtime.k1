@@ -1,0 +1,108 @@
+// Runtime validation depends on local paths and installed packages.
+// Effective settings remain printable even when a service is unavailable.
+ns config
+use std/json/json
+
+fn language-problem(name: string, language: json, servers: json): ?string {
+  if language.get("comment") is :some :str comment {
+    let slot = comment.split-once("%s")
+    if slot.after.is-none() or slot.after.!.contains-string("%s") {
+      return :some "comment must contain exactly one `%s` placeholder"
+    }
+  }
+  if value/number(value/field(language, "indent_width"), -1) == 0 {
+    return :some "indent_width must be positive"
+  }
+  if language.get("lsp") is :some local {
+    if local.get("command") is :some :str command {
+      if command.trim-ascii-space().is-empty() return :some "LSP command must not be empty"
+    } else {
+      let server = value/str(value/field(local, "server"), name)
+      if servers.get(server).is-none() return :some "LSP references an unknown server"
+    }
+  }
+  :none
+}
+
+fn check-log(configured: string): result[empty, string] {
+  let file = configured
+  if configured.starts-with("~/") {
+    file = "${std/sys/env("HOME") ? "."}/${configured.drop(2)}"
+  } else if not (file.starts-with("/") or (params.windows and file.len() > 1 and file.[1] == ':')) {
+    file = "${directory()}/$file"
+  }
+  if file.contains-string("\0") return :err "Invalid path"
+  let path = file.to-c()
+  let kind = disk/os/kind(path)
+  // Do not truncate existing logs, follow symlinks or block on a pipe.
+  if kind == 2 return :err "expected a regular file"
+  let fd = disk/os/open(path, if kind == -2 { 2 } else { 1 })
+  if fd < 0 return :err "${disk/message(fd)} (os error ${fd.negated()})"
+  let _ = disk/os/close(fd)
+  :ok
+}
+
+ns for loaded {
+  fn server-command(*self, name: string, path: span[string], spec: json) {
+    let command = value/prop(spec, "command")
+    let search = value/str(value/nested(spec, "env", "PATH"), std/sys/env("PATH") ? "")
+    if diagnostics/on-path(command, search).is-some() return
+    self.report("CFG402", path,
+      "cannot find executable `$command` for $name. Check the command and server PATH",
+      "the server cannot start until the executable is available")
+  }
+
+  fn finalize-languages(*self, check: bool) {
+    let cfg = self.effective
+    let servers = value/nested(cfg, "lsp", "servers")
+    let explicit = value/nested(self.explicit, "lsp", "servers")
+    let check-tools = check and value/yes(value/nested(cfg, "lsp", "enabled"), true)
+    if check-tools {
+      for row in sorted(explicit) {
+        if row.value.get("command").is-none() continue
+        if servers.get(row.key) is :some spec {
+          self.server-command(row.key, ["lsp", "servers", row.key, "command"], spec)
+        }
+      }
+    }
+    let languages = value/field(cfg, "languages")
+    for row in sorted(languages) {
+      if language-problem(row.key, row.value, servers) is :some why {
+        self.report("CFG401", ["languages", row.key], why, "quarantined only the affected language")
+        self.effective = replace(self.effective, ["languages", row.key], :none)
+        continue
+      }
+      if not check-tools continue
+      let local = value/field(value/nested(self.explicit, "languages", row.key), "lsp")
+      if local.get("command").is-none() continue
+      let name = value/str(value/field(local, "server"), row.key)
+      if explicit.get(name).is-none() {
+        self.server-command(name, ["languages", row.key, "lsp", "command"], local)
+      }
+    }
+  }
+
+  fn finalize(*self, check: bool, custom: bool) {
+    if self.restricted {
+      self.effective = restricted-settings(self.effective)
+      return
+    }
+    self.missing-plugins()
+    self.finalize-languages(check)
+    let theme = value/prop(self.effective, "theme")
+    if check or self.explicit.get("theme").is-some() {
+      if screen/resolve-theme(theme) is :err reason {
+        self.report("CFG302", ["theme"], "configured theme could not be loaded: $reason",
+                    "used the embedded default theme")
+        self.effective = value/with-field(self.effective, "theme", :str "red.json")
+      }
+    }
+    if check and ((not custom) or self.explicit.get("log_file").is-some()) {
+      if self.effective.get("log_file") is :some :str file and check-log(file) is :err reason {
+        self.report("CFG303", ["log_file"], "configured log file could not be opened: $reason",
+                    "disabled logging")
+        self.effective = without(self.effective, "log_file")
+      }
+    }
+  }
+}

@@ -254,6 +254,7 @@ class PackageTest(unittest.TestCase):
         (self.lua / "indent.scm").write_text('"{" @indent.begin\n"}" @indent.end')
         self.cli("install", "--path", self.lua)
         (self.root / "test.extra").write_text("{}\n")
+        (self.dir.parent / "config.toml").write_text("[languages.extra]\ntabstop=2\n")
         result = subprocess.run(
             [BINARY, "language", "detect", "--json", "test.extra"],
             cwd=self.root,

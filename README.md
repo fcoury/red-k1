@@ -99,7 +99,11 @@ Start with [examples/config.toml](examples/config.toml). Options load in order f
 ./bin/red-k1 --print-config -c theme=red-light.json
 ```
 
-`--print-config` emits the effective TOML and a commented copy of the resolved theme. `--check-config` validates it. Helix defaults to no wrapping and five rows of scrolloff. In Vim mode ordinary yanks sync to the clipboard by default. To keep them local, set `clipboard.sync_on_yank = false`.
+`--print-config` emits the effective TOML and a commented copy of the resolved theme. `--check-config` reports the file, line, column and fallback for each problem. The editor keeps valid fields when another field fails. If the entire file is unreadable or malformed it disables plugins, language servers, AI and format-on-save. Each `-c` override must pass validation before the next one applies.
+
+Use `extensions` and `shebangs` inside `[languages.NAME]`. Language-server document selectors use `file_extensions`.
+
+Helix defaults to no wrapping and five rows of scrolloff. In Vim mode ordinary yanks sync to the clipboard by default. To keep them local, set `clipboard.sync_on_yank = false`.
 
 ## Coding tools
 
