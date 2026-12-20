@@ -41,6 +41,8 @@ cargo run --locked --example red_k1_oracle -- /path/to/red-k1/tests/reference.js
 
 The driver uses Red's production test harness and bundled key config with services disabled. It overwrites only its designated test output. Review any changes before updating the reference. The K1 test compares every state and prints the first difference per scenario.
 
+Run the [expanded live comparison](../tests/parity/README.md#compare-every-key-with-recovery-state) to check every buffer, split, viewport, register, mark and undo branch exposed by the session model. The original fixture still runs as part of `make verify` without a Rust build.
+
 ## Check both session clients
 
 Copy [tools/wire-check.rs](../tools/wire-check.rs) to `examples/red_k1_wire.rs` in the isolated Red checkout. Build the example with `cargo build --locked --example red_k1_wire` there. From this repository run the following check with the two Rust executables. It creates a temporary home, waits for each owner to publish a private endpoint and checks file contents after disconnect and explicit save.

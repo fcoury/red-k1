@@ -1,6 +1,6 @@
 # red-k1
 
-A standalone rewrite of [Red](https://github.com/codersauce/red) in [K1](https://github.com/kolemannix/k1). The terminal and macOS desktop app share one editor. Neither runs Rust Red.
+A standalone rewrite of [Red](https://github.com/codersauce/red) in [K1](https://github.com/kolemannix/k1). The terminal and the AppKit, GTK and Win32 frontends share one editor. They run independently of Rust Red.
 
 **0.1 is a preview.** You can edit projects, use Vim or selection-first Helix controls, and try language servers and approved inline edits. Keep Rust Red available for workflows that need its full plugin host, agent pane, or desktop features. See the [compatibility guide](docs/compatibility.md) for tested behavior and limitations.
 
@@ -30,8 +30,9 @@ make verify
 ```
 
 - `make bootstrap` checks the SHA-256 digest of [K1 v2026.12.02](https://github.com/kolemannix/k1/releases/tag/v2026.12.02) and extracts the matching compiler, modules and bindgen into `.toolchain/`. Set `K1_HOME` to reuse an existing installation of that version.
-- The first build checksums and compiles the native sources listed in [vendor/sources.json](vendor/sources.json) and [tools/patterns.sh](tools/patterns.sh). Matching Cargo archives can be reused. Rust and Cargo are optional test tools.
+- The first build checksums and compiles the native sources listed in [vendor/sources.json](vendor/sources.json) and [tools/patterns.sh](tools/patterns.sh). Matching Cargo archives can be reused. Native builds use the K1 release compiler. Cross-builds also need Cargo to build a patched compiler.
 - `make desktop` builds and locally signs `bin/Red K1.app` on macOS. Double-click the app and use **⌘O** to open files or a directory. The terminal binary also works on its own.
+- On Linux, `make desktop` builds `bin/red-k1-desktop` with GTK 3 development files and pkg-config. The [cross-build instructions](docs/testing.md#cross-build-for-intel-macs-and-windows) cover Windows and Intel Mac builds from Apple Silicon.
 - `make sanitize` runs the native K1 tests with the compiler's sanitizer option. `make bench` measures redraw memory and terminal output latency.
 
 ## Common tasks

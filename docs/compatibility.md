@@ -16,7 +16,7 @@ This preview targets [Rust Red at 705bf1bd](https://github.com/codersauce/red/tr
 | Assistance | Explicit, ephemeral Codex or Claude requests. Single-target edits require review. Copilot suggestions require opt-in. | No full agent conversation pane, persistent provider threads, automatic completion or built-in Copilot login. Model integration was tested with local fixtures. |
 | Recovery | Private checkpoints, schema 2 read/write, normal workspace reopening, `--resume`, branching undo, marks, jumps, registers and NeoTree folders | Recovery detaches paths that diverge from the saved base. Older plugin metadata may survive without an active view. Resuming a provider conversation and every legacy format remain unverified. Abrupt kills can lose input since the last checkpoint. |
 | Live sessions | Authenticated Unix socket, v5 handshake, key and mouse input, chunked paste, row deltas, detach, reconnect and stop | One local client. K1 owners keep a private endpoint. If a K1 token is absent, `--attach` and `--stop` also recognize a same-user Rust Red endpoint and verify its owner PID. A shell filter may finish while detached. No SSH transport or server-side clipboard reads. |
-| Desktop | Apple Silicon AppKit frontend with native menus, input-method hooks, keyboard, mouse and clipboard | Uses K1's cell renderer. Revide-specific effects and image surfaces are absent. IME, accessibility and external displays need hands-on testing. |
+| Desktop | AppKit, GTK 3 and Win32 frontends share the editor, keyboard, mouse, clipboard and cell renderer. | The Windows tests ran under Wine. Revide effects and image surfaces are incomplete. IME, accessibility and external displays need hands-on testing. |
 
 ## Decisions that matter when switching
 
@@ -26,7 +26,7 @@ This preview targets [Rust Red at 705bf1bd](https://github.com/codersauce/red/tr
 - **Privacy.** Vim mode enables clipboard sync on yank by default. Set `clipboard.sync_on_yank = false` to keep ordinary yanks local. Normal and Insert mode macros do not trigger assisted submissions. The displayed context may include unsaved text.
 - **Shell commands.** `:!` runs an explicit command through your shell. Ranged filters require the source revision to be unchanged. Commands can still change files or other state with your normal OS permissions.
 - **Processes.** Configured language servers, provider CLIs and trusted native RPC plugins run with the user's permissions. Only choose executables and workspaces you trust. Native plugin processes are not sandboxed.
-- **Distribution.** Terminal builds target Apple Silicon macOS and x86-64 Linux. The desktop preview is locally signed on macOS. Windows, Intel macOS and Linux ARM64 need separate toolchain and platform work.
+- **Distribution.** Local packages ran on Apple Silicon macOS and Debian x86-64 under QEMU. Intel Mac binaries passed architecture and signature checks only. Windows x86-64 builds use MinGW. The terminal ZIP and desktop installer ran in a disposable Wine profile. Native Intel Mac and Windows validation, release signing and notarization remain open. See [builds and checks](testing.md#cross-build-for-intel-macs-and-windows).
 
 ## What to test before regular use
 
