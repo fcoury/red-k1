@@ -79,6 +79,7 @@ ns for app {
     owned/set(p.title.&, value/prop(params, "title"))
     owned/set(p.tag.&, value/prop(params, "id"))
     let options = value/field(params, "options")
+    let _ = p.options.set(options)
     let initial = value/prop(options, "initial_selection")
     owned/set(p.status.&, value/prop(options, "status"))
     owned/set(p.badges.&, sdk/lines(value/field(options, "badges"), " "))
@@ -89,12 +90,19 @@ ns for app {
       let id = value/prop(entry, "id")
       if id == initial { selected = p.entries.len }
       let label = value/prop(entry, "label")
+      if value/prop(entry, "kind") == "FileMatch" {
+        let annotation = value/prop(entry, "annotation")
+        let parts = annotation.split-once(":")
+        if parts.after is :some coords { label = "${parts.before}$label:$coords" }
+      }
       let detail = value/prop(entry, "detail")
       let path = value/str(value/nested(entry, "preview", "path"), "")
-      // Only offer previews for already open documents.
+      // Live text takes precedence. File previews must remain in this workspace.
+      let local = if w.rpc or w.path.starts-with("fixture:") "" else grep/relative(self.root, path) ? ""
+      let row = value/number(value/nested(entry, "preview", "line"), 0).min(100000000).max(0) + 1
       let buffer = if path.non-empty() self.existing(path) else :none
       let number = if buffer is :some b b.data.id else 0
-      p.add(.0 | .{ title = label, detail, id = number, payload = std/json/to-string(entry) })
+      p.add(.0 | .{ title = label, detail, id = number, row, path = local, payload = std/json/to-string(entry) })
     }
     p.rank("", true)
     p.index = selected
@@ -108,7 +116,15 @@ ns for app {
     if close { picker.close(); self.normal() }
     for w in self.workers {
       if w.path == owner and w.ready and not (w.failed or w.rpc) {
-        self.send-step(w, message, true)
+        // Multiple keystrokes can arrive in one terminal read. A queued
+        // query can be superseded until a selection or other event follows.
+        let n = w.inbox.len
+        if event == "query" and n > 0 and w.inbox.[n - 1].query {
+          owned/set(w.inbox.[n - 1].data.&, message)
+        } else {
+          self.send-step(w, message, true)
+          if w.inbox.len > n { w.inbox.[n].query = event == "query" }
+        }
         return
       }
     }
@@ -203,6 +219,7 @@ ns for app {
         changed = true
         if w.failed break
       }
+      if (not w.failed) and w.search.poll(self, w) { changed = true }
       self.dispatch-next(w)
       if w.rpc and w.ready and (not w.failed) and w.pending == 0 and w.queued.non-empty() {
         if self.active().data.id == w.queued-id and self.active().data.revision == w.queued-revision {

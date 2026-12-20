@@ -23,7 +23,7 @@ let METHODS: span[string] = [
 ]
 
 type timer = { id: size, start: u64, delay: size }
-type packet = { data: string, document: size, revision: size }
+type packet = { data: string, document: size, revision: size, query: bool }
 
 type worker = {
   path: string,
@@ -37,6 +37,7 @@ type worker = {
   clock: u64,
   next-timer: size,
   timers: list[timer],
+  search: grep/job,
   inbox: list[packet],
   failed: bool,
   serial: size,
@@ -86,6 +87,7 @@ fn matches(names: list[string], target: string): bool {
 ns for worker {
   fn destroy(*self) {
     self.child.destroy()
+    self.search.close()
     self.timers.inner-buffer().free-in(heap)
     for item in self.inbox { owned/free(item.data) }
     self.inbox.inner-buffer().free-in(heap)

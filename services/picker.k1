@@ -33,6 +33,7 @@ type state = {
   badges: string,
   busy: bool,
   external-filter: bool,
+  options: plugins/model,
   doc-id: size,
   revision: size,
   caret: size,
@@ -105,6 +106,7 @@ ns for state {
     owned/free(self.tag)
     owned/free(self.status)
     owned/free(self.badges)
+    self.options.clear()
     owned/free(self.preview)
     owned/free(self.preview-key)
     owned/free(self.issue)
@@ -166,10 +168,13 @@ ns for state {
     }
   }
 
-  fn local-files(*self) {
+  fn local-files(*self) { self.local-files-with(false) }
+
+  fn local-files-with(*self, follow: bool) {
     self.outside-git = true
-    let _ = self.spawn([
-      "find",
+    let args: list[string] = ["find"]
+    if follow args.append("-L")
+    args.append-span([
       ".",
       "(",
       "-name",
@@ -196,6 +201,7 @@ ns for state {
       "f",
       "-print0"
     ])
+    let _ = self.spawn(args.as-span())
   }
 
   fn find-files(*self) {

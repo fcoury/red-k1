@@ -116,8 +116,18 @@ local function input(frame)
         event(frame.event, frame.payload)
     elseif frame.reply then
         local name = names[frame.reply] or frame.reply
-        local list = assert(deferred[name], "No pending request: " .. name)
-        local task = assert(table.remove(list, frame.index or 1), "Unknown request index")
+        local list = deferred[name] or {}
+        local index = frame.index or 1
+        if frame.request_id then
+            index = nil
+            for i, task in ipairs(list) do
+                if task.id == frame.request_id then index = i; break end
+            end
+            -- A cancelled request can already have an in-flight response.
+            if not index then return end
+        end
+        assert(index >= 1 and index <= #list, "No pending request: " .. name)
+        local task = table.remove(list, index)
         finish(task, frame.value, frame.error)
     elseif frame.dialog then
         local previous = dialogs[frame.id]
@@ -140,6 +150,13 @@ end
 local function answer(reply)
     local task = assert(current, "Unexpected host response")
     current = nil
+    if reply.cancel then
+        for _, list in pairs(deferred) do
+            for i, pending in ipairs(list) do
+                if pending.id == reply.cancel then table.remove(list, i); break end
+            end
+        end
+    end
     if task.dialog then
         local key = tostring(reply.id or reply.value)
         dialogs[key] = task.dialog

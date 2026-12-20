@@ -16,6 +16,7 @@ ns for app {
       }
       w.inbox.append-in(heap, .{
         data     = owned/copy(data),
+        query    = false,
         document = if guarded self.view().buffer-id else 0,
         revision = self.active().data.revision
       })
@@ -102,6 +103,14 @@ ns for app {
         w.staged-warning = method == "PrintWarning"
         return :ok :null
       },
+      "SearchWorkspaceContent" -> {
+        let _ = w.search.start(self.root, id, first).try
+        return :ok :null
+      },
+      "CancelWorkspaceSearch" -> {
+        if w.search.request == value/number(first, -1) w.search.close()
+        return :ok :null
+      },
       "RevertTransaction" -> {
         if w.path != "builtin:agent" return :err "Revert requires the built-in history view"
         if history/revert(self, text) is :err reason self.warn(reason)
@@ -111,7 +120,17 @@ ns for app {
         return :ok :null
       },
       "OpenLocation" -> {
-        let location = std/json/to-value(.{ location = first, direction = value/arg(args, 1) })
+        let target = value/prop(first, "path")
+        if self.existing(target).is-none() {
+          require grep/relative(self.root, target) is :some local else { return :err "Location outside workspace" }
+          let previous = self.active()
+          let _ = self.open(local).try
+          self.switch-to(previous)
+          first = value/with-field(first, "path", :str local)
+        }
+        let order = value/str(value/arg(args, 1), "")
+        let direction = if order == "horizontal" or order == "vertical" order else ""
+        let location = std/json/to-value(.{ location = first, direction })
         let _ = self.plugin-host(w, "location", location).try
         w.from-id = self.view().buffer-id
         w.from-revision = self.active().data.revision
@@ -152,6 +171,10 @@ ns for app {
           value = .{ ok = false, error = reason }
         })
       }
+    }
+    if method == "SearchWorkspaceContent" and w.search.request == id { message = "{\"wait\":true}" }
+    if method == "CancelWorkspaceSearch" {
+      message = std/json/to-string(.{ cancel = value/number(value/arg(args, 0), -1) })
     }
     let started = w.started
     w.pending = 0

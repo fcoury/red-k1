@@ -196,6 +196,48 @@ red.command {
         self.assertNotIn("Custom browser", other.screen)
         other.quit()
 
+    def test_bundled_project_search_opens_utf8_byte_location(self):
+        folder = self.root / "src"
+        folder.mkdir()
+        target = folder / "sample.rs"
+        target.write_text("abc\n雪 found_here\n")
+        e = self.e
+        e.send(":ProjectSearch\r")
+        e.sees("Find in Files")
+        e.send("found_here")
+        e.sees("src/sample.rs:2:5")
+        e.sees("1 matches")
+        e.send("\r")
+        e.sees("NORMAL")
+        e.sees("2:4")
+        e.send("i!")
+        e.sees("雪 !found_here")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        e.send(":w\r")
+        e.sees("written")
+        self.assertEqual(target.read_text(), "abc\n雪 !found_here\n")
+        e.quit()
+
+    def test_search_toggle_hidden_persists_and_cancel_closes_busy_picker(self):
+        (self.root / ".hidden.txt").write_text("unique_test_phrase\n")
+        e = self.e
+        e.send(":ProjectSearch\r")
+        e.sees("Find in Files")
+        e.send("unique_test_phrase")
+        e.sees("0 matches")
+        e.send("\x1bh")
+        e.sees("+hidden")
+        e.sees(".hidden.txt:1:1")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        e.send(":ProjectSearch\r")
+        e.sees("+hidden")
+        e.send("mismatch")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        e.quit()
+
     def test_rpc_edits_are_versioned_and_undo_belongs_to_plugin(self):
         e = self.e
         e.send(f":RpcLoad {HERE / 'rpc-hello'}\r")

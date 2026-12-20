@@ -160,6 +160,19 @@ ns for app {
 
   fn picker-key(*self, key: string) {
     let p = self.chooser.&
+    if p.kind is :plugin and key.starts-with("<") {
+      for spec in value/elements(value/field(p.options.data, "actions")) {
+        for label in value/prop(spec, "key").split(" / ") {
+          let binding = if label.starts-with("Ctrl-") "<C-${label.drop(5)}>"
+                        else if label.starts-with("Alt-") "<A-${label.drop(4)}>"
+                        else "<$label>"
+          if binding == key {
+            self.plugin-choice("action", value/prop(spec, "action"))
+            return
+          }
+        }
+      }
+    }
     if (p.kind is :git) and key == "<C-d>" and p.current() is :some item {
       let path = item.path.copied()
       self.cancel-picker()
