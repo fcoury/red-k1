@@ -1,0 +1,171 @@
+ns editor
+use std/json/json
+
+// Each editable row references one of Red's 25 status-line sections.
+type status-fields = { ids: array[size, 25], len: size }
+type status-layout = {
+  open: bool,
+  left: status-fields,
+  right: status-fields,
+  focus: size,
+  selected: array[size, 3],
+  top: array[size, 3],
+  rows: size
+}
+
+ns for status-fields {
+  fn from-list(items: span[json]): result[status-fields, string] {
+    let out = status-fields.0
+    if items.len() > config/SECTIONS.len() return :err "Too many status-line fields to edit"
+    for item in items {
+      let name = value/str(item, "")
+      require config/SECTIONS.find-index(fn[name] id. id == name) is :some index else {
+        return :err "Unknown status-line field $name"
+      }
+      out.append(index)
+    }
+    :ok out
+  }
+
+  fn settings(*self): json {
+    let items: list[json] = []
+    for i in 0.until(self.len) { items.append(:str config/SECTIONS.[self.ids.[i]]) }
+    :array items.as-span()
+  }
+
+  fn contains(*self, id: size): bool {
+    for i in 0.until(self.len) { if self.ids.[i] == id return true }
+    false
+  }
+
+  fn remove(*self, id: size) {
+    let count: size = 0
+    for i in 0.until(self.len) {
+      if self.ids.[i] == id continue
+      self.ids.[count] = self.ids.[i]
+      count = count + 1
+    }
+    self.len = count
+  }
+
+  fn append(*self, id: size) {
+    self.ids.[self.len] = id
+    self.len = self.len + 1
+  }
+}
+
+ns for status-layout {
+  fn group(*self, slot: size): status-fields {
+    if slot == 1 return self.left
+    if slot == 2 return self.right
+    let available = status-fields.0
+    for i in 0.until(config/SECTIONS.len()) {
+      if self.left.contains(i) or self.right.contains(i) continue
+      available.append(i)
+    }
+    available
+  }
+
+  fn clamp(*self) {
+    for slot in 0.until(3) {
+      let count = self.group(slot).len
+      let selected = self.selected.[slot].max(0).min((count - 1).max(0))
+      self.selected.[slot] = selected
+      self.top.[slot] = self.top.[slot].min(selected).max(selected + 1 - self.rows.max(1)).max(0)
+    }
+  }
+
+  fn move-to(*self, target: size) {
+    let fields = self.group(self.focus)
+    if fields.len == 0 return
+    let id = fields.ids.[self.selected.[self.focus]]
+    let destination = self.group(target)
+    if target != 0 and destination.len >= 25 and not destination.contains(id) return
+    self.left.remove(id)
+    self.right.remove(id)
+    if target == 1 self.left.append(id)
+    if target == 2 self.right.append(id)
+    self.focus = target
+    self.selected.[target] = self.group(target).len - 1
+    self.clamp()
+  }
+
+  fn reorder(*self, delta: size) {
+    if self.focus == 0 return
+    let fields = if (self.focus == 1) self.left.& else self.right.&
+    let index = self.selected.[self.focus]
+    let to = index + delta
+    if to < 0 or to >= fields.len return
+    let id = fields.ids.[index]
+    fields.ids.[index] = fields.ids.[to]
+    fields.ids.[to] = id
+    self.selected.[self.focus] = to
+    self.clamp()
+  }
+}
+
+ns for app {
+  fn status-editor(*self) {
+    let status = value/field(self.config, "statusline")
+    let next = status-layout.0 | .{ open = true }
+    if status-fields/from-list(value/elements(value/field(status, "left"))) is {
+      :ok fields -> { next.left = fields }, :err why -> { self.warn(why); return }
+    }
+    if status-fields/from-list(value/elements(value/field(status, "right"))) is {
+      :ok fields -> { next.right = fields }, :err why -> { self.warn(why); return }
+    }
+    if next.group(0).len == 0 { next.focus = 1 }
+    self.status = next
+    self.refresh = true
+  }
+
+  fn persist-settings(*self, changes: span[config/assignment]): result[empty, string] {
+    let file = self.startup.file
+    if file.is-empty() return :err "No user config path"
+    if disk/canonical(file) is :ok path and self.existing(path) is :some buffer {
+      if buffer.data.dirty or buffer.data.recording return :err "Save the open config buffer first"
+    }
+    let _ = config/persist(file, changes).try
+    let patch: json = :object []
+    for item in changes { patch = config/replace(patch, item.path, :some item.value) }
+    self.config = self.overrides.apply(self.config, patch)
+    self.refresh = true
+    :ok
+  }
+
+  fn save-layout(*self) {
+    let draft = self.status.&
+    let icons = value/nested(self.config, "statusline", "icons")
+    let changes: span[config/assignment] = [
+      .{ path = ["statusline", "left"], value = draft.left.settings() },
+      .{ path = ["statusline", "right"], value = draft.right.settings() },
+      .{ path = ["statusline", "icons", "style"], value = value/field(icons, "style") },
+      .{ path = ["statusline", "icons", "color"], value = value/field(icons, "color") }
+    ]
+    if self.persist-settings(changes) is {
+      :ok -> { draft.open = false; self.say("saved status-line layout") },
+      :err why -> self.warn("could not save status-line layout: $why")
+    }
+  }
+
+  fn status-key(*self, key: string) {
+    let draft = self.status.&
+    let focus = draft.focus
+    if key is {
+      "<Esc>" or "<C-c>" -> { draft.open = false; self.say("") },
+      "s" -> self.save-layout(),
+      "<Left>" or "h" or "<S-Tab>" -> { draft.focus = (focus - 1).max(0) },
+      "<Right>" or "l" or "<Tab>" -> { draft.focus = (focus + 1).min(2) },
+      "j" or "<Down>" -> { draft.selected.[focus] = draft.selected.[focus] + 1 },
+      "k" or "<Up>" -> { draft.selected.[focus] = draft.selected.[focus] - 1 },
+      "H" -> draft.move-to(1),
+      "L" -> draft.move-to(2),
+      "x" -> draft.move-to(0),
+      "K" -> draft.reorder(-1),
+      "J" -> draft.reorder(1),
+      _ -> {}
+    }
+    draft.clamp()
+    self.refresh = true
+  }
+}

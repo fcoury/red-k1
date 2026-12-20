@@ -1,0 +1,21 @@
+// The launch snapshot outlives the editor. UI changes use a separate
+// replaceable region, so saving a preview cannot retain earlier drafts.
+ns config
+use std/json/json
+
+type overrides = { original: json, memory: lifetime/region, patch: json }
+
+ns for overrides {
+  fn apply(*self, current: json, changes: json): json {
+    if self.memory.memory.is-none() { self.original = current }
+    let next = lifetime/region.0
+    let arena = next.space()
+    let text = std/json/to-string(self.patch.merge(changes))
+    let patch = mem/with-arena(arena, std/json/parse[json](text.copied())).!
+    let result = mem/with-arena(arena, self.original.merge(patch))
+    self.memory.release()
+    self.memory = next
+    self.patch = patch
+    result
+  }
+}

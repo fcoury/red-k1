@@ -96,6 +96,8 @@ bin/red-k1 plugin try demo-picker DemoPicker --fixture demo-picker/tests/two-buf
 
 Use `:PluginLoad path/to/plugin.hk` or `:PluginLoad path/to/Husk.toml` for a trusted legacy extension. The editor also loads configured local scripts from `[plugins]` at startup. Husk commands share the Lua plugin worker’s limits and host permissions. The `plugin check`, `test` and `try` author tools accept Lua entries.
 
+Use `:statusline` to preview the layout. Move between columns with **h/l**, select a field with **j/k**, and move it left or right with **H/L**. **K/J** reorders it, **x** removes it, **s** saves, and **Esc** cancels.
+
 Use `:config-diagnostics` to inspect ignored settings and jump to a reported line. `:plugin-status` shows current plugin activity and rejected reloads. Pick a syntax with `:ft` or restore automatic detection with `:syntax auto`.
 
 Run `:!command` for a shell job or `:%!command` to filter a document. **Esc** returns to editing while the job continues. Use `:jobs` to review captured output or cancel the selected command with **Ctrl-C**. Use `:messages` for warnings. In either view **/** searches, **f** changes the filter, and **d** acknowledges the selected item.

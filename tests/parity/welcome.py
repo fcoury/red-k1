@@ -63,23 +63,27 @@ def first_launch(exe, reference, scratch=None):
             yield editor, directory
             assert source.read_text() == "untouched\n"
         finally:
-            if editor:
-                try:
-                    if editor.proc.poll() is None:
-                        editor.send("\x1c", frame=False)
-                        editor.wait(lambda: editor.proc.poll() is not None)
-                finally:
+            try:
+                if editor and editor.proc.poll() is None:
+                    # Avoid joining a previous Esc into an Alt chord on
+                    # error paths that exit while the decoder is waiting.
+                    editor.pump(0.05)
+                    editor.send("\x1c", frame=False)
+                    editor.wait(lambda: editor.proc.poll() is not None)
+            finally:
+                if editor:
                     editor.close()
-            if proc.poll() is None and (endpoint / "tour.pid").is_file():
-                subprocess.run(
-                    [BINARY, "--stop", "tour"], env=env, cwd=root, timeout=6, check=True,
-                )
-            if proc.poll() is None and not (endpoint / "tour.pid").is_file():
                 try:
-                    proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    proc.terminate()
-            proc.wait(timeout=6)
+                    if proc.poll() is None and (endpoint / "tour.pid").is_file():
+                        subprocess.run(
+                            [BINARY, "--stop", "tour"], env=env, cwd=root, timeout=6, check=True,
+                        )
+                finally:
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.terminate()
+                        proc.wait(timeout=6)
 
 
 def state(path):
