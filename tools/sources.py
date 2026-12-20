@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Build native C sources from checksum-pinned crates. Cargo is not needed."""
+
 import hashlib
 import io
 import json
@@ -58,8 +59,20 @@ def compile_c(unit):
     obj = CACHE / f"{tag}-{file.stem}-{cache_key}.o"
     if not obj.exists() or obj.stat().st_mtime < file.stat().st_mtime:
         tmp = obj.with_suffix(".tmp")
-        subprocess.run([compiler, "-std=gnu11", "-O2", "-w", "-c", str(file),
-                        *args, "-o", str(tmp)], check=True)
+        subprocess.run(
+            [
+                compiler,
+                "-std=gnu11",
+                "-O2",
+                "-w",
+                "-c",
+                str(file),
+                *args,
+                "-o",
+                str(tmp),
+            ],
+            check=True,
+        )
         tmp.replace(obj)
     return obj
 
@@ -82,14 +95,22 @@ def main():
         path = source(dep)
         if name == "lua-src":
             lua = path / "lua-5.5.1"
-            units = [(src, ["-DLUA_USE_POSIX"], "lua") for src in sorted(lua.glob("*.c"))
-                     if src.name not in ("lua.c", "luac.c")]
+            units = [
+                (src, ["-DLUA_USE_POSIX"], "lua")
+                for src in sorted(lua.glob("*.c"))
+                if src.name not in ("lua.c", "luac.c")
+            ]
             build(units, "liblua")
             for header in lua.glob("*.h"):
                 shutil.copyfile(header, LIBS / header.name)
         elif name == "tree-sitter":
-            trees.append((path / "src/lib.c", ["-I" + str(path / "include"),
-                                               "-I" + str(path / "src")], "trees"))
+            trees.append(
+                (
+                    path / "src/lib.c",
+                    ["-I" + str(path / "include"), "-I" + str(path / "src")],
+                    "trees",
+                )
+            )
         else:
             for parser in sorted(path.rglob("parser.c")):
                 if "tree-sitter-markdown-inline" in parser.parts:

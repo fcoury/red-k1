@@ -1,0 +1,52 @@
+# Testing red-k1
+
+Run `make verify` to build the optimized terminal binary and run both K1 test configurations, the Red replay corpus and Python process tests. `make sanitize` also exercises K1's sanitizer mode. A real model, account or clipboard is unnecessary for the test suite.
+
+## What each check establishes
+
+| Check | Evidence |
+|---|---|
+| [Fourteen terminal replays](../tests/red-k1-pty.json) | Real key bytes, process exit, exact saved content and restored terminal modes for Red 0.16.3 and red-k1 |
+| [Per-key reference states](../tests/reference.json) | 51 sequences and 330 checkpoints for text, dirty flag, mode, grapheme cursor, windows and selection. Three CRLF states have an explicit, byte-checked exception. |
+| [Helix reference](../tests/select-change.json) | Red's 17-step change of two matches, buffer switch, undo and redo, including directed selection ranges |
+| [Randomized edits](../tests/text.k1) and [input](../tests/invariants.k1) | 4,000 replacements against flat text and two deterministic runs of mixed keys, Unicode, splits and resizes |
+| [Process tests](../tests/) | Crash recovery, storage permissions, stale edits, LSP, providers, plugins, project navigation, Git and live sessions |
+| [Session client](../tools/wire-check.rs) | Rust Red's own version 5 client attaches, edits, pastes, resizes, detaches, reconnects and stops a K1 owner |
+| [Desktop test](../desktop/bridge.k1) | Native keyboard handling, undo, project tree and an image of the AppKit view |
+
+Both native test fixtures and terminal inputs reach the production mutation path. A passing subset does not cover every mapping or every provider response.
+
+## Reproduce the terminal checks
+
+```fish
+make build
+python3 tests/replay.py --k1 bin/red-k1
+python3 tests/replay.py --red red
+python3 -m unittest discover -s tests -p '*_test.py' -v
+```
+
+Use an isolated copy of [Red's pinned source](https://github.com/codersauce/red/tree/9887f406e619eaad4c4599b5841a01e524690364) to regenerate the per-key fixture. Copy [tools/oracle.rs](../tools/oracle.rs) to that copy's `examples/red_k1_oracle.rs`. From that directory, pass the current fixture as input and write to a new path.
+
+```fish
+cargo run --locked --example red_k1_oracle -- /path/to/red-k1/tests/reference.json /tmp/red-reference.json
+```
+
+The driver uses Red's production test harness and bundled key config with services disabled. It overwrites only its designated test output. Review any changes before updating the reference. The K1 test compares every state and prints the first difference per scenario.
+
+## Measure interactive work
+
+```fish
+./bin/red-k1 --bench
+python3 tools/latency.py --red red
+```
+
+The first command runs 100,000 movement and redraw events and samples scratch and retained frame bytes. The second launches both programs with background services disabled. At two terminal sizes and three file sizes it times each unique glyph until its UTF-8 bytes appear on the terminal stream. It verifies all text after saving. It excludes actual display time. Red's startup time includes terminal negotiation with a synthetic terminal.
+
+## Check the desktop app
+
+From an interactive macOS login session, run `make desktop`. Select a new output path for each capture. The test uses a hidden window.
+
+```fish
+"./bin/Red K1.app/Contents/MacOS/red-k1-desktop" --desktop-test /tmp/red-k1-view.png document/history.k1
+```
+

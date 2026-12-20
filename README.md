@@ -1,0 +1,87 @@
+# red-k1
+
+A standalone rewrite of [Red](https://github.com/codersauce/red) in [K1](https://github.com/kolemannix/k1). The terminal and macOS desktop app share one editor. Neither runs Rust Red.
+
+**0.1 is a preview.** You can edit projects, use Vim or selection-first Helix controls, and try language servers and approved inline edits. Keep Rust Red available for workflows that need its full plugin host, agent pane, or desktop features. See the [compatibility guide](docs/compatibility.md) for tested behavior and limitations.
+
+## Open a project
+
+Run the binary from a project directory. A directory argument opens the project tree.
+
+```fish
+./bin/red-k1 .
+./bin/red-k1 main.k1
+./bin/red-k1 -c editing_model=helix main.k1
+```
+
+Press **i** to insert, **Esc** to leave Insert mode, **u** to undo and **Ctrl-R** to redo. Type **:wq** and press Enter to save and close. **Space ?** opens the command palette. **F1** shows the keyboard guide.
+
+## Build from source
+
+Use Apple Silicon macOS 15 or newer, or x86-64 Linux. Install a C compiler and system headers, CMake, Make, Python 3.10+, curl and tar. On macOS, use the Xcode Command Line Tools. Git enables repository-aware file finding and version control. Ripgrep (`rg`) enables project search.
+
+```fish
+make bootstrap
+make build
+make verify
+./bin/red-k1
+```
+
+- `make bootstrap` checks the SHA-256 digest of [K1 v2026.12.02](https://github.com/kolemannix/k1/releases/tag/v2026.12.02) and extracts the matching compiler, modules and bindgen into `.toolchain/`. Set `K1_HOME` to reuse an existing installation of that version.
+- The first build checksums and compiles the native sources listed in [vendor/sources.json](vendor/sources.json) and [tools/patterns.sh](tools/patterns.sh). Matching Cargo archives can be reused. Rust and Cargo are optional test tools.
+- `make desktop` builds and locally signs `bin/Red K1.app` on macOS. Double-click the app and use **⌘O** to open files or a directory. The terminal binary also works on its own.
+- `make sanitize` runs the native K1 tests with the compiler's sanitizer option. `make bench` measures redraw memory and terminal output latency.
+
+## Common tasks
+
+| Task | Keys or command |
+|---|---|
+| Files, buffers, project search | **Ctrl-P**, **Space b**, **Space g** |
+| Project tree | **Ctrl-E**, **j k h l**, **Enter**, **Esc** to return, **q** to hide |
+| Split and focus | **Ctrl-W v**, **Ctrl-W s**, **Ctrl-W w**, **Ctrl-W h j k l** |
+| Find and replace | **/**, **?**, **n**, **N**, `:%s/pattern/replacement/gc` |
+| Edit history | **u**, **Ctrl-R**, **g-**, **g+** |
+| Select, copy, paste | **v**, **V**, **Ctrl-V**, **y**, **p**, `"+y` for the system clipboard |
+| Comment or change a function | **gcc**, **cif**, **daf** in supported syntax trees |
+| Inspect Git changes | **Space G**, **Ctrl-D** to view a diff, `:GitDiff` |
+| Switch between Red Dark and Red Light | **Space t** |
+| Save a one-time workspace snapshot | `:SessionSave work` |
+| Restore a snapshot | `red-k1 --session work` from the same project |
+| List and recover interrupted drafts | `red-k1 --list-recovery`, `red-k1 --recover NAME`, or `:recover` |
+| Start and leave a live session | `red-k1 --detach=work main.k1`, **Ctrl-\\** to detach |
+| Reconnect or stop | `red-k1 --attach work`, `red-k1 --stop work` |
+
+## Configuration
+
+Red K1 reads `$XDG_CONFIG_HOME/red-k1/config.toml` or `~/.config/red-k1/config.toml`. Runtime state goes under `$XDG_STATE_HOME/red-k1` or `~/.local/state/red-k1`. The editor leaves Rust Red's configuration and stored sessions alone.
+
+Start with [examples/config.toml](examples/config.toml). Options load in order from built-in defaults, the user file and repeated `-c key=value` arguments. `--config-file PATH` selects another TOML file for that launch.
+
+```fish
+./bin/red-k1 --check-config --config-file examples/config.toml
+./bin/red-k1 --print-config -c theme=red-light.json
+```
+
+## Coding tools
+
+- **Language servers.** Use `:LspStart` for the current language or configure a trusted command under `[lsp.servers.rust]`, `[lsp.servers.k1]`, or another language. Try **gd**, **K**, **D**, **Ctrl-Space** in Insert mode and `:format`. Configured language servers can run project code.
+- **Inline assistance.** Press **Space i** to inspect the selected text, enclosing function or current line. **Space A** opens a question. **Ctrl-S** sends the displayed context and instruction using the configured local provider. **Ctrl-C** stops it. Review **a** to apply unsaved, **s** to apply and save, or **d** to decline. **Esc** hides a running request. Reopen it with `:AgentResult`.
+- **Copilot.** Disabled by default. `:Copilot enable` enables requests for this session. **Alt-\\** sends the current file to an installed, authenticated language server. **F4** shows the whole suggestion, **Ctrl-L** accepts it, and **Esc** dismisses it. `:Copilot disable` stops the server.
+- **Plugins.** Try `:BufferPicker` and `:ThemeBrowser` to run the bundled Lua commands. `:PluginLoad path.lua` loads a Lua script in a restricted worker. `:RpcLoad directory` runs a native process with your user permissions. Only load packages you trust. `:plugins` shows loaded commands.
+
+### Edit red-k1 with its own language server
+
+From a trusted checkout with the project-local compiler, run the following in fish.
+
+```fish
+set -l k1home "$PWD/.toolchain/v2026.12.02"
+env K1_HOME="$k1home" PATH="$k1home:$PATH" ./bin/red-k1 -c lsp.servers.k1.command=k1lsp main.k1
+```
+
+## Project guide
+
+- [Architecture and ownership](docs/architecture.md)
+- [Compatibility and limits](docs/compatibility.md)
+- [Validation and reference fixtures](docs/testing.md)
+- [License](LICENSE) and [dependency notices](THIRD-PARTY.md)
+

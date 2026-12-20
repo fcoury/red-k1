@@ -1,4 +1,5 @@
 """Fixture for deliberately delayed, stale, unsafe and rejected LSP responses."""
+
 import json
 import sys
 import time
@@ -41,22 +42,45 @@ def main():
             return
         result = None
         if method == "initialize":
-            result = {"capabilities": {"textDocumentSync": {"change": 2, "save": {"includeText": True}}}}
+            result = {
+                "capabilities": {
+                    "textDocumentSync": {"change": 2, "save": {"includeText": True}}
+                }
+            }
         elif method == "textDocument/didOpen":
             uri = doc["uri"]
-            send({"method": "textDocument/publishDiagnostics", "params": {
-                "uri": uri, "version": doc["version"],
-                "diagnostics": [{"range": change(0, 2, "")["range"],
-                                 "message": "fixture diagnostic", "severity": 1}],
-            }})
+            send(
+                {
+                    "method": "textDocument/publishDiagnostics",
+                    "params": {
+                        "uri": uri,
+                        "version": doc["version"],
+                        "diagnostics": [
+                            {
+                                "range": change(0, 2, "")["range"],
+                                "message": "fixture diagnostic",
+                                "severity": 1,
+                            }
+                        ],
+                    },
+                }
+            )
         elif method == "textDocument/inlineCompletion":
-            result = {"items":[{"insertText":"suggested", "range":change(0,0,"")["range"]}]}
+            result = {
+                "items": [
+                    {"insertText": "suggested", "range": change(0, 0, "")["range"]}
+                ]
+            }
         elif method == "textDocument/formatting":
             time.sleep(0.25)
             result = [change(2, 5, "abc")]
         elif method == "textDocument/rename":
-            result = {"changes": {uri: [change(2, 5, "z")],
-                                  "file:///other.rs": [change(0, 1, "x")]}}
+            result = {
+                "changes": {
+                    uri: [change(2, 5, "z")],
+                    "file:///other.rs": [change(0, 1, "x")],
+                }
+            }
         elif method == "textDocument/hover":
             result = {"contents": {"kind": "plaintext", "value": "example function"}}
         elif method == "textDocument/definition":

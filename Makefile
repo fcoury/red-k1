@@ -24,3 +24,15 @@ desktop:
 	cp desktop/RedK1.icns "$(APP)/Resources/"
 	codesign --force -s - "bin/Red K1.app"
 	codesign --verify --strict "bin/Red K1.app"
+
+.PHONY: verify sanitize bench
+verify: build
+	./tools/k1 test .
+	./tools/k1 test . --optimize
+	python3 tests/replay.py --k1 bin/red-k1
+	python3 -m unittest discover -s tests -p '*_test.py' -v
+sanitize:
+	./tools/k1 test . --sanitize
+bench: build
+	bin/red-k1 --bench
+	python3 tools/latency.py

@@ -1,6 +1,6 @@
 """Protocol 5, live reconnect, dirty owner shutdown and a real attached TUI."""
+
 import json
-import os
 import socket
 import subprocess
 import tempfile
@@ -16,14 +16,20 @@ class DetachTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="rk", dir="/tmp")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.env = {"HOME": str(self.root), "XDG_STATE_HOME": str(self.root / "state"),
-                    "XDG_CONFIG_HOME": str(self.root / "config"), "PATH": "/usr/bin:/bin"}
+        self.env = {
+            "HOME": str(self.root),
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "XDG_CONFIG_HOME": str(self.root / "config"),
+            "PATH": "/usr/bin:/bin",
+        }
         self.run = self.root / "state/red-k1/run"
         self.file = self.root / "main.txt"
         self.file.write_bytes(b"abc\n")
 
     def owner(self):
-        proc = subprocess.Popen([BINARY, "--serve", "test", self.file], cwd=self.root, env=self.env)
+        proc = subprocess.Popen(
+            [BINARY, "--serve", "test", self.file], cwd=self.root, env=self.env
+        )
 
         def cleanup():
             if proc.poll() is None:
@@ -46,8 +52,14 @@ class DetachTest(unittest.TestCase):
         sock.connect(str(self.run / "test.sock"))
         stream = sock.makefile("rwb")
         self.addCleanup(stream.close)
-        msg = {"type": "connect", "columns": 80, "rows": 24, "protocol_version": 5,
-               "reconnect_token": self.token, **options}
+        msg = {
+            "type": "connect",
+            "columns": 80,
+            "rows": 24,
+            "protocol_version": 5,
+            "reconnect_token": self.token,
+            **options,
+        }
         return stream, self.exchange(stream, msg)
 
     def exchange(self, stream, msg):
@@ -57,12 +69,22 @@ class DetachTest(unittest.TestCase):
 
     def key(self, stream, key, n):
         code = {"character": key} if len(key) == 1 else key
-        return self.exchange(stream, {"type": "input", "sequence": n,
-                                      "event": {"kind": "key", "code": code, "modifiers": []}})
+        return self.exchange(
+            stream,
+            {
+                "type": "input",
+                "sequence": n,
+                "event": {"kind": "key", "code": code, "modifiers": []},
+            },
+        )
 
     def test_authentication_size_and_lease(self):
         p = self.owner()
-        for kwargs in ({"reconnect_token": "bad"}, {"protocol_version": 4}, {"columns": 4096, "rows": 5}):
+        for kwargs in (
+            {"reconnect_token": "bad"},
+            {"protocol_version": 4},
+            {"columns": 4096, "rows": 5},
+        ):
             self.assertEqual(self.connect(**kwargs)[1]["type"], "error")
         s, first = self.connect()
         self.assertEqual(first["type"], "connected")
@@ -128,17 +150,35 @@ class DetachTest(unittest.TestCase):
         p = self.owner()
         s, _ = self.connect()
         for i, text in enumerate(["one 🟢", "\nsecond"]):
-            self.exchange(s, {"type": "input", "sequence": 1+i,
-                              "event": {"kind":"paste_chunk", "text":text, "final_chunk":i==1}})
+            self.exchange(
+                s,
+                {
+                    "type": "input",
+                    "sequence": 1 + i,
+                    "event": {
+                        "kind": "paste_chunk",
+                        "text": text,
+                        "final_chunk": i == 1,
+                    },
+                },
+            )
         self.key(s, "u", 3)
-        result = subprocess.run([BINARY, "--stop", "test"], env=self.env, capture_output=True, timeout=5)
+        result = subprocess.run(
+            [BINARY, "--stop", "test"], env=self.env, capture_output=True, timeout=5
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(s.readline())["type"], "stopped")
         self.assertEqual(p.wait(timeout=5), 0)
 
     def test_actual_detach_and_reattach(self):
         def stop():
-            subprocess.run([BINARY, "--stop", "refactor"], env=self.env, capture_output=True, timeout=5)
+            subprocess.run(
+                [BINARY, "--stop", "refactor"],
+                env=self.env,
+                capture_output=True,
+                timeout=5,
+            )
+
         self.addCleanup(stop)
         e = Editor(self.root, ["--detach=refactor", "main.txt"])
         self.addCleanup(e.close)

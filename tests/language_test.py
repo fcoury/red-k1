@@ -1,4 +1,5 @@
 """Drive Red's LSP fixture through real key events and nonblocking pipes."""
+
 import hashlib
 import json
 import sys
@@ -24,7 +25,9 @@ class LanguageTest(unittest.TestCase):
         argv = [str(SERVER), "--mode", mode, "--state", str(self.state), *extra]
         cfg = self.root / "config/red-k1/config.toml"
         cfg.parent.mkdir(parents=True)
-        cfg.write_text(f"[lsp.servers.rust]\ncommand={json.dumps(sys.executable)}\nargs={json.dumps(argv)}\n")
+        cfg.write_text(
+            f"[lsp.servers.rust]\ncommand={json.dumps(sys.executable)}\nargs={json.dumps(argv)}\n"
+        )
         editor = Editor(self.root, [self.file.name])
         self.addCleanup(editor.close)
         self.synced(editor, text)
@@ -64,7 +67,9 @@ class LanguageTest(unittest.TestCase):
         args = [str(SERVER.with_name("service_fixture.py")), str(log)]
         cfg = self.root / "config/red-k1/config.toml"
         cfg.parent.mkdir(parents=True)
-        cfg.write_text(f"[lsp.servers.rust]\ncommand={json.dumps(sys.executable)}\nargs={json.dumps(args)}\n")
+        cfg.write_text(
+            f"[lsp.servers.rust]\ncommand={json.dumps(sys.executable)}\nargs={json.dumps(args)}\n"
+        )
         e = Editor(self.root, [self.file.name])
         self.addCleanup(e.close)
         e.wait(lambda: log.exists() and "didOpen" in log.read_text())
@@ -119,8 +124,16 @@ class LanguageTest(unittest.TestCase):
         self.file.write_text("text\n")
         log = self.root / "events"
         args = [str(SERVER.with_name("service_fixture.py")), str(log)]
-        e = Editor(self.root, ["-c", f"copilot.command={json.dumps(sys.executable)}",
-                              "-c", f"copilot.args={json.dumps(args)}", self.file.name])
+        e = Editor(
+            self.root,
+            [
+                "-c",
+                f"copilot.command={json.dumps(sys.executable)}",
+                "-c",
+                f"copilot.args={json.dumps(args)}",
+                self.file.name,
+            ],
+        )
         self.addCleanup(e.close)
         e.sees("NORMAL")
         e.send(":Copilot request\r")

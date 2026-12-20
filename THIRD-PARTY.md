@@ -1,0 +1,16 @@
+# Dependency notices
+
+The original editor, test inputs, Lua examples, logo and themed presentation derive from [codersauce/red](https://github.com/codersauce/red) under its [MIT license](LICENSE). The K1 editor is a new implementation. Rust Red and Vimlet are not linked into the editor.
+
+| Component | Version or source | License files |
+|---|---|---|
+| [K1](https://github.com/kolemannix/k1) and core support routines | v2026.12.02 | [K1](licenses/k1.txt), [musl](licenses/musl.txt), [Ryu](licenses/ryu.txt), [libbacktrace](licenses/libbacktrace.txt) |
+| [libuv](https://github.com/libuv/libuv) | K1's vendored 1.52.1 | [libuv](licenses/libuv.txt), [additional notices](licenses/libuv-extra.txt) |
+| [utf8proc](https://github.com/JuliaStrings/utf8proc) | v2.12.0 | [utf8proc and Unicode data](licenses/utf8proc.md) |
+| [tomlc17](https://github.com/cktan/tomlc17) | 93f6a3e | [tomlc17](licenses/tomlc17.txt) |
+| [PCRE2](https://github.com/PCRE2Project/pcre2) | 10.49 | [PCRE2](licenses/pcre2.md) |
+| [Lua](https://www.lua.org/) and [json.lua](https://github.com/rxi/json.lua) | 5.5.1 and dbf4b2d | [Lua](licenses/lua-MIT.txt), [Lua sources](licenses/lua-src.txt), [json.lua](licenses/json-lua.txt) |
+| [Tree-sitter](https://github.com/tree-sitter/tree-sitter) and grammars | [Version and checksum list](vendor/sources.json) | [Runtime and grammar notices](licenses/) |
+
+Language servers and model providers are separate installations. The Claude integration uses the flags in the [Claude Code CLI reference](https://code.claude.com/docs/en/cli-reference).
+

@@ -1,4 +1,5 @@
 """Assert context disclosure, review, save, cancellation and stale-edit checks."""
+
 import json
 import shutil
 import tempfile
@@ -24,8 +25,16 @@ class AssistTest(unittest.TestCase):
 
     def start(self, backend="codex", path="file.txt"):
         option = "command" if backend == "codex" else "claude_command"
-        e = Editor(self.root, ["-c", f"agent.{option}={json.dumps(str(self.provider))}",
-                              "-c", f"agent.backend={backend}", path])
+        e = Editor(
+            self.root,
+            [
+                "-c",
+                f"agent.{option}={json.dumps(str(self.provider))}",
+                "-c",
+                f"agent.backend={backend}",
+                path,
+            ],
+        )
         self.addCleanup(e.close)
         e.sees("NORMAL")
         return e
@@ -41,7 +50,9 @@ class AssistTest(unittest.TestCase):
         e.sees("PROPOSED")
         sent = [json.loads(line) for line in self.log.read_text().splitlines()]
         turn = next(x for x in sent if x.get("method") == "turn/start")
-        self.assertEqual(json.loads(turn["params"]["input"][0]["text"])["source"], "sec")
+        self.assertEqual(
+            json.loads(turn["params"]["input"][0]["text"])["source"], "sec"
+        )
         e.send("a")
         e.sees("Editedond")
         self.assertEqual(self.file.read_text(), "first\nsecond\n")

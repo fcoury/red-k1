@@ -1,13 +1,14 @@
 """Live workspace, picker and source-rendering behaviors."""
+
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
-from terminal_test import Editor, BINARY
+from terminal_test import BINARY, Editor
 
 
 class WorkspaceTest(unittest.TestCase):
@@ -61,7 +62,12 @@ class WorkspaceTest(unittest.TestCase):
         cfg.write_text('theme = "red-light.json"\nwrap = false\ntabstop = 3\n')
         e = self.start("-c", "tabstop=8")
         self.assertIn(b"250;248;247", e.raw)
-        cmd = subprocess.run([BINARY, "--print-config", "-c", "tabstop=8"], env=e.env, capture_output=True, check=True)
+        cmd = subprocess.run(
+            [BINARY, "--print-config", "-c", "tabstop=8"],
+            env=e.env,
+            capture_output=True,
+            check=True,
+        )
         self.assertEqual(json.loads(cmd.stdout)["tabstop"], 8)
         e.send(" ?wrap\r")
         e.send(":set wrap?\r")
@@ -83,14 +89,26 @@ class WorkspaceTest(unittest.TestCase):
 
     def test_git_inspect_stage_and_unstage(self):
         def git(*args):
-            return subprocess.check_output(["git", *args], cwd=self.root, env={
-                "HOME": str(self.root), "PATH": "/usr/bin:/bin",
-            })
+            return subprocess.check_output(
+                ["git", *args],
+                cwd=self.root,
+                env={
+                    "HOME": str(self.root),
+                    "PATH": "/usr/bin:/bin",
+                },
+            )
 
         git("init", "-q")
         git("add", "a.txt", "src/main.rs")
-        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-            "commit", "-qm", "initial")
+        git(
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "-qm",
+            "initial",
+        )
         (self.root / "a.txt").write_text("new text\n")
         e = self.start("a.txt")
         e.send(" G")
@@ -123,8 +141,10 @@ class WorkspaceTest(unittest.TestCase):
     def test_language_tabs_and_keymap(self):
         cfg = self.root / "config/red-k1/config.toml"
         cfg.parent.mkdir(parents=True)
-        cfg.write_text('[languages.rust]\nshiftwidth=2\nexpandtab=true\n'
-                       '[keys.normal." "]\ns=":w"\n[keys.insert]\n"Ctrl-s"=[{ EnterMode="Normal" }, "SaveBuffer"]\n')
+        cfg.write_text(
+            "[languages.rust]\nshiftwidth=2\nexpandtab=true\n"
+            '[keys.normal." "]\ns=":w"\n[keys.insert]\n"Ctrl-s"=[{ EnterMode="Normal" }, "SaveBuffer"]\n'
+        )
         e = self.start("src/main.rs")
         e.send("i\t\x13")
         e.sees("written")

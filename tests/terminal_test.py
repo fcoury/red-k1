@@ -1,4 +1,5 @@
 """Integration tests for the editor process. Uses only temporary files and PTYs."""
+
 import fcntl
 import os
 import pty
@@ -22,19 +23,28 @@ POSITION = re.compile(rb"\x1b\[(\d+);(\d+)H")
 
 class Editor:
     """Read successive frames and retain rows that did not change."""
+
     def __init__(self, root, args, env=None):
         self.master, self.slave = pty.openpty()
         self.before = termios.tcgetattr(self.slave)
         self.resize(96, 26)
         self.env = {
-            "HOME": str(root), "XDG_CONFIG_HOME": str(root / "config"),
-            "XDG_STATE_HOME": str(root / "state"), "TERM": "xterm-256color",
-            "COLORTERM": "truecolor", "PATH": "/usr/bin:/bin",
+            "HOME": str(root),
+            "XDG_CONFIG_HOME": str(root / "config"),
+            "XDG_STATE_HOME": str(root / "state"),
+            "TERM": "xterm-256color",
+            "COLORTERM": "truecolor",
+            "PATH": "/usr/bin:/bin",
             **(env or {}),
         }
         self.proc = subprocess.Popen(
-            [str(BINARY), *args], stdin=self.slave, stdout=self.slave, stderr=self.slave,
-            cwd=root, env=self.env, start_new_session=True,
+            [str(BINARY), *args],
+            stdin=self.slave,
+            stdout=self.slave,
+            stderr=self.slave,
+            cwd=root,
+            env=self.env,
+            start_new_session=True,
         )
         self.pending = b""
         self.raw = b""
@@ -43,7 +53,9 @@ class Editor:
         self.frames = 0
 
     def resize(self, cols, rows):
-        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        fcntl.ioctl(
+            self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0)
+        )
         self.cols, self.rows = cols, rows
         if hasattr(self, "proc"):
             self.proc.send_signal(signal.SIGWINCH)
@@ -59,11 +71,13 @@ class Editor:
             self.frames += 1
             for m in POSITION.finditer(frame):
                 y, x = map(int, m.groups())
-                rest = frame[m.end():]
+                rest = frame[m.end() :]
                 if rest.startswith(b"\x1b[?25h"):
                     self.cursor = (x, y)
                 elif x == 1:
-                    line = SGR.sub(b"", rest).removeprefix(b"\x1b[2K").split(b"\x1b", 1)[0]
+                    line = (
+                        SGR.sub(b"", rest).removeprefix(b"\x1b[2K").split(b"\x1b", 1)[0]
+                    )
                     self.lines[y] = line.decode("utf-8", errors="strict").rstrip()
 
     @property
@@ -74,7 +88,9 @@ class Editor:
         stop = time.monotonic() + timeout
         while not condition():
             if time.monotonic() > stop:
-                raise AssertionError(f"Timed out (exit {self.proc.poll()})\n{self.screen}\n{self.raw[-200:]!r}")
+                raise AssertionError(
+                    f"Timed out (exit {self.proc.poll()})\n{self.screen}\n{self.raw[-200:]!r}"
+                )
             self.pump()
 
     def send(self, data, *, frame=True):
@@ -180,8 +196,10 @@ class EditorTest(unittest.TestCase):
         e = self.start()
         e.send("i🟢 ")
         e.send("\x1b")
+
         def records():
             return list((self.root / "state/red-k1").glob("*.rk"))
+
         e.wait(records)
         checkpoint = records()[0]
         self.assertEqual(checkpoint.stat().st_mode & 0o777, 0o600)
@@ -204,7 +222,11 @@ class EditorTest(unittest.TestCase):
         e.proc.terminate()
         e.wait(lambda: e.proc.poll() is not None)
         e.check_modes()
-        records = subprocess.check_output([BINARY, "--list-recovery"], env=e.env).decode().splitlines()
+        records = (
+            subprocess.check_output([BINARY, "--list-recovery"], env=e.env)
+            .decode()
+            .splitlines()
+        )
         self.assertEqual(len(records), 1)
         e = self.start("--recover", records[0])
         e.sees("work initial")
@@ -215,7 +237,7 @@ class EditorTest(unittest.TestCase):
         e = self.start()
         e.send("\x1a", frame=False)
         e.wait(lambda: b"\x1b[?1049l" in e.raw)
-        time.sleep(.05)
+        time.sleep(0.05)
         e.check_modes()
         e.proc.send_signal(signal.SIGCONT)
         e.wait(lambda: e.raw.count(b"\x1b[?1049h") == 2)

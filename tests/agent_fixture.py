@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Local structured-output fixtures. No network or model calls."""
+
 import json
 import sys
 import time
@@ -22,7 +23,16 @@ def main():
         assert "--no-session-persistence" in sys.argv
         msg = json.loads(sys.stdin.read().splitlines()[-1])
         LOG.write_text(json.dumps(msg))
-        print(json.dumps({"structured_output": {"message": "Claude fixture", "replacement": "Edited"}}))
+        print(
+            json.dumps(
+                {
+                    "structured_output": {
+                        "message": "Claude fixture",
+                        "replacement": "Edited",
+                    }
+                }
+            )
+        )
         return
     assert "app-server" in sys.argv
     for line in sys.stdin:
@@ -37,7 +47,11 @@ def main():
         if name == "config/read":
             result = {"config": {"mcp_servers": {"must_be_disabled": {}}}}
         elif name == "configRequirements/read":
-            result = {"requirements": {"featureRequirements": {"hooks": Path("hooks").exists()}}}
+            result = {
+                "requirements": {
+                    "featureRequirements": {"hooks": Path("hooks").exists()}
+                }
+            }
         elif name == "thread/start":
             assert p["ephemeral"] and p["environments"] == []
             assert p["approvalPolicy"] == "never" and p["sandbox"] == "read-only"
@@ -48,11 +62,20 @@ def main():
             send(id_=req["id"], result={"turn": {"id": "turn"}})
             info = json.loads(p["input"][0]["text"])
             if info["instruction"] == "slow":
-                time.sleep(.5)
+                time.sleep(0.5)
             reply = {"message": "Test proposal", "replacement": "Edited"}
-            send("item/completed", {"threadId": "test", "turnId": "turn",
-                 "item": {"type": "agentMessage", "text": json.dumps(reply)}})
-            send("turn/completed", {"threadId": "test", "turn": {"id": "turn", "status": "completed"}})
+            send(
+                "item/completed",
+                {
+                    "threadId": "test",
+                    "turnId": "turn",
+                    "item": {"type": "agentMessage", "text": json.dumps(reply)},
+                },
+            )
+            send(
+                "turn/completed",
+                {"threadId": "test", "turn": {"id": "turn", "status": "completed"}},
+            )
             continue
         send(id_=req["id"], result=result)
 

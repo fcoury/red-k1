@@ -1,0 +1,31 @@
+# What 0.1 supports
+
+This preview targets [Rust Red at 9887f406](https://github.com/codersauce/red/tree/9887f406e619eaad4c4599b5841a01e524690364). The K1 implementation has its own releases and storage. It covers a useful subset of Red. Passing the reference scenarios does not establish complete parity.
+
+| Area | Available in red-k1 | Limits |
+|---|---|---|
+| Documents | UTF-8, joined emoji, tabs, CRLF, branching undo, splits, guarded save, disk-change detection | 64 MiB per buffer. History starts a new tree at its size limit. Only regular UTF-8 files are editable. Filesystem locks are advisory. |
+| Vim | Motions, counts, operators, text objects, registers, marks, visual blocks, search, substitutions, dot and bounded macro playback | The command grammar, repeat semantics and Ex command set cover part of Vimlet. Regex matching uses PCRE2. |
+| Helix | Directed selections, select and split by regex, change, yank, put, multi-cursor insertion and selection history | The multi-selection reference example is covered. The full Felix command and conformance suite is outside this release. |
+| Projects | Tree, file and buffer pickers, preview, project grep, Git changes and diff, explicit per-file stage and unstage | Search uses local Git, find and ripgrep. Ranking differs from FFF. The built-in tree and Git views cover only part of NeoTree and Git. |
+| Presentation | Styled cells, incremental row output, wrap, line numbers, mouse, Red Dark and Light | A line over 16 KiB scrolls horizontally. Some Unicode widths depend on terminal fonts. No inline images or rendered Markdown diagrams. |
+| Syntax | Incremental Tree-sitter and syntax-aware targets in supported grammars. K1 has a lexical highlighter. | Trees are bounded by time and file size. The editor falls back to lexical coloring. It does not run all of Red's grammar queries. |
+| Language servers | Full/incremental sync, diagnostics, completion, hover, definitions, references, symbols, formatting, rename and edit-only actions | UTF-16 only. No arbitrary server commands. Ambiguous or cross-file edits are refused. Snippet sessions and most automatic actions are absent. |
+| Extensions | Selected Lua commands, pickers, messages and text panels. Explicitly trusted RPC packages can use a listed set of v1 methods. | The host implements part of Red API 0.23.0. Unsupported methods return errors. Husk, package installation, and the complete Lua SDK are absent. |
+| Assistance | Explicit, ephemeral Codex or Claude requests. Single-target edits require review. Copilot suggestions require opt-in. | No full agent conversation pane, persistent provider threads, automatic completion or built-in Copilot login. Model integration was tested with local fixtures. |
+| Recovery | Private per-buffer checkpoints, named workspace snapshots, explicit read-only import of Red schema 2 documents and window trees | Restored edits can be undone as one change. Older undo trees, panel state, credentials and conversations are excluded. Abrupt process kills can lose input after the last checkpoint. |
+| Live sessions | Authenticated Unix socket, v5 handshake, key and mouse input, chunked paste, row deltas, detach, reconnect and stop | One local client. Socket and token paths are independent of Rust Red. No SSH transport or server-side clipboard reads. |
+| Desktop | Apple Silicon AppKit frontend with native menus, input-method hooks, keyboard, mouse and clipboard | Uses K1's cell renderer. Revide-specific effects and image surfaces are absent. IME, accessibility and external displays need hands-on testing. |
+
+## Decisions that matter when switching
+
+- **Line endings.** Opening a line with `o` in a CRLF document preserves CRLF for the new line. Rust Red 0.16.3 writes LF there. The tests retain Red's original expectations and validate this difference explicitly.
+- **Settings.** The parser accepts TOML and common Red configuration fields. Unsupported keys may have no effect. Named action mappings cover a subset of Red's catalog. Runtime settings such as a theme change apply to the current session.
+- **Privacy.** Ordinary yanks stay local by default. Set `clipboard.sync_on_yank = true` to opt in. Normal and Insert mode macros do not trigger assisted submissions. The displayed context may include unsaved text.
+- **Processes.** Configured language servers, provider CLIs and trusted native RPC plugins run with the user's permissions. Only choose executables and workspaces you trust. Native plugin processes are not sandboxed.
+- **Distribution.** Terminal builds target Apple Silicon macOS and x86-64 Linux. The desktop preview is locally signed on macOS. Windows, Intel macOS and Linux ARM64 need separate toolchain and platform work.
+
+## What to test before regular use
+
+Work in a disposable project first. Exercise an external disk edit, recover an interrupted draft and inspect the file bytes after saves. Try your actual mappings, target language and terminal. Keep the Rust editor available until these workflows match your needs.
+

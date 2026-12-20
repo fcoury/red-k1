@@ -1,4 +1,5 @@
 """Actions run through the production Lua and line-delimited RPC workers."""
+
 import shutil
 import tempfile
 import unittest
@@ -59,9 +60,11 @@ class PluginsTest(unittest.TestCase):
     def test_native_modules_and_infinite_loop_rejected(self):
         e = self.e
         script = self.root / "limited.lua"
-        script.write_text('assert(os==nil and io==nil and debug==nil and load==nil and package==nil)\n'
-                          'require("red").command{name="Spin",run=function(ctx) '
-                          'ctx.ui.message("staged"); while true do end end}\n')
+        script.write_text(
+            "assert(os==nil and io==nil and debug==nil and load==nil and package==nil)\n"
+            'require("red").command{name="Spin",run=function(ctx) '
+            'ctx.ui.message("staged"); while true do end end}\n'
+        )
         e.send(":PluginLoad limited.lua\r")
         e.sees("Loaded limited")
         e.send(":Spin\r")
