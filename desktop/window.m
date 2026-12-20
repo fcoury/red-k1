@@ -286,6 +286,7 @@ int rk_gui_event(RKInput *input, int timeout) {
             [NSApp updateWindows];
         }
         if (!events.count) return 0;
+        // Keep the borrowed bytes alive until K1 asks for the next event.
         delivered = events.firstObject;
         [events removeObjectAtIndex:0];
         *input = delivered.input;

@@ -56,6 +56,7 @@ int rk_kind(const char *path) {
 }
 
 int rk_open(const char *path, int mode) {
+    /* Opening must preserve the old bytes until K1 has locked and compared them. */
     int flags = O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
     if (mode == 0) flags |= O_RDONLY;
     else if (mode == 1) flags |= O_RDWR;

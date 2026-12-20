@@ -19,5 +19,6 @@ if [ "$1" = desktop ]; then
 else
   set --
 fi
+# A new archive keeps a previous desktop build from leaking window.o into a terminal build.
 ar rcs libs/librk.next.a "$@" libs/endpoint.o libs/lua_vm.o libs/utf8proc.o libs/posix.o libs/files.o libs/toml.o libs/config.o libs/child.o
 mv libs/librk.next.a libs/librk.a

@@ -13,6 +13,7 @@ python3 -c 'import hashlib,sys
 if hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest()!=sys.argv[2]:
     sys.exit("Incorrect PCRE2 checksum")' "$archive" "$digest"
 if [ ! -d "$cache/$name" ]; then tar -xf "$archive" -C "$cache"; fi
+# CMake embeds absolute paths. Only .cache/sources is portable across checkouts.
 build=".cache/$name"
 cmake -S "$cache/$name" -B "$build" -DCMAKE_BUILD_TYPE=Release \
   -DPCRE2_BUILD_TESTS=OFF -DPCRE2_BUILD_PCRE2GREP=OFF -DPCRE2_SUPPORT_JIT=OFF \

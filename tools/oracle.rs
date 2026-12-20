@@ -42,6 +42,7 @@ async fn main() -> anyhow::Result<()> {
     let mut cases: Vec<Value> = serde_json::from_slice(&std::fs::read(input)?)?;
     for case in &mut cases {
         let mut config: Config = toml::from_str(include_str!("../default_config.toml"))?;
+        // Keep the trace deterministic. Process tests exercise the disabled integrations.
         config.clipboard.enabled = false;
         config.lsp.enabled = false;
         config.plugins.clear();
