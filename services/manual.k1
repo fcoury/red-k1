@@ -1,0 +1,70 @@
+// Generated at the pinned release by tools/cli_help.py. The standalone
+// executable does not start a plugin or a language server to show help.
+ns manual
+use std/json/json
+
+let PAGES: json = std/json/parse[json](catalog/read("cli-help.json")).!
+
+fn show(name: string, format: string): i32 {
+  let page = value/field(PAGES, name)
+  let text = value/str(value/field(page, format), value/prop(page, "help"))
+  let missing = format == "missing"
+  let fd: i32 = if missing 2 else 1
+  if std/fd/write-all(.{ raw = fd }, text.span-bytes()).is-ok() {
+    if missing 2 else 0
+  } else 1
+}
+
+fn has-child(page: json, token: string): bool {
+  for child in value/elements(value/field(page, "commands")) {
+    if value/str(child, "") == token return true
+  }
+  false
+}
+
+fn topic(args: span[string]): ?i32 {
+  if args.is-empty() return :none
+  let path = ""
+  let i: size = 0
+  // Husk has its own command parser, reached only in the first position.
+  if args.[0] == "husk" { path = "husk"; i = 1 }
+  let help = false
+  let leaf = false
+  while i < args.len() {
+    let token = args.[i]
+    i = i + 1
+    // Everything after the separator belongs to the file list or script.
+    if token == "--" return :none
+    if not help {
+      if token == "-h" return :some show(path, "brief")
+      if token == "--help" return :some show(path, "help")
+      if token == "-V" or token == "--version" return :none
+      if path.is-empty() and token.starts-with("-") {
+        if token is {
+          "-r" or "--root" or "-c" or "--config" or "--config-override" or
+          "--config-file" or "--attach" or "--stop" or "--core-session" or
+          "--session" or "--import-red" or "--recover" or "--serve" or
+          "--eject" or "--eject-force" or "--desktop-test" -> { i = i + 1 },
+          _ -> {}
+        }
+        continue
+      }
+      if token == "--json" and path.starts-with("plugin ") continue
+    }
+    if leaf continue
+    let page = value/field(PAGES, path)
+    if has-child(page, token) {
+      if (not help) and token == "help" { help = true; continue }
+      path = if path.is-empty() token else "$path $token"
+    } else if help {
+      let usage = value/prop(page, "help").split-once("Usage: ").after ? ""
+      eprintln("error: unrecognized subcommand '$token'\n\nUsage: ${usage.split-once("\n").before}\n\nFor more information, try '--help'.")
+      return :some 2
+    } else { leaf = true }
+  }
+  if help return :some show(path, "help")
+  if path.non-empty() and (not leaf) and has-child(value/field(PAGES, path), "help") {
+    return :some show(path, "missing")
+  }
+  :none
+}

@@ -22,6 +22,10 @@ Run `make verify` to build the optimized terminal binary and run both K1 test co
 
 Both native test fixtures and terminal inputs reach the production mutation path. A passing subset does not cover every mapping or every provider response.
 
+## Compare command help
+
+Run `python3 tools/cli_help.py /path/to/red --k1 bin/red-k1` with the pinned Rust release build. It checks the embedded command tree, nested help routes, long and short forms, exit codes and output streams. `--write` refreshes the manual from the reference. Only the executable name on the usage line changes. Use `red-k1 --help-k1` to see the additional preview switches.
+
 ## Reproduce the terminal checks
 
 ```fish

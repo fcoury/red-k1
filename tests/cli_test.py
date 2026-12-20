@@ -31,6 +31,35 @@ class UtilityTest(unittest.TestCase):
             timeout=8,
         )
 
+    def test_manual_pages_never_load_config_or_activate_plugins(self):
+        (self.home / "config.toml").write_text("invalid = [")
+        self.assertEqual(self.cli("-V").stdout, self.cli("--version").stdout)
+        self.assertEqual(self.cli("husk", "-V").stdout.strip(), "husk 0.1.0")
+        self.assertIn("Usage: red-k1 ", self.cli("-h").stdout)
+        long = self.cli("--help").stdout
+        self.assertEqual(self.cli("help").stdout, long)
+        self.assertIn("languages.rust.indent_width=2", long)
+        self.assertIn("--config-override", long)
+        self.assertIn("--recover", self.cli("--help-k1").stdout)
+        api = self.cli("plugin", "api", "describe", "--help").stdout
+        self.assertEqual(self.cli("help", "plugin", "api", "describe").stdout, api)
+        self.assertEqual(self.cli("plugin", "help", "api", "describe").stdout, api)
+        self.assertEqual(
+            self.cli("husk", "help", "run").stdout,
+            self.cli("husk", "run", "--help").stdout,
+        )
+        missing = self.cli("plugin", "api", check=False)
+        self.assertEqual(missing.returncode, 2)
+        self.assertEqual(missing.stdout, "")
+        self.assertEqual(missing.stderr, self.cli("plugin", "api", "--help").stdout)
+
+    def test_separator_protects_utility_names_and_help_flags(self):
+        for name in ("--help", "help", "plugin", "language", "husk"):
+            with self.subTest(name=name):
+                result = self.cli("--self-check", "--", name, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("cannot be used with files", result.stderr)
+
     def test_effective_toml_and_cli_precedence(self):
         (self.home / "config.toml").write_text("scrolloff=9\n")
         report = self.cli(

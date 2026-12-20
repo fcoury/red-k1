@@ -37,6 +37,8 @@ make verify
 
 ## Common tasks
 
+Use `red-k1 --help`, `red-k1 help plugin api` or `red-k1 husk help run` to discover commands. `red-k1 --help-k1` lists additional preview switches. [Compatibility](docs/compatibility.md) tracks behavior still being ported.
+
 | Task | Keys or command |
 |---|---|
 | Files, buffers, project search | **Ctrl-P**, **Space b**, **Space g** |
