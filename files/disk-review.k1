@@ -1,0 +1,108 @@
+// An overwrite authorizes exactly the versions displayed in the dialog.
+// Reuse the normal locked writer with the reviewed disk version as its
+// baseline. Do not pass a blanket force flag to the writer.
+ns editor
+
+type disk-review = {
+  memory: lifetime/region,
+  open: bool,
+  id: size,
+  revision: size,
+  observed: disk/backing,
+  digest: string,
+  diff: string,
+  overwrite: bool,
+  top: size,
+  limit: size
+}
+
+ns for disk-review {
+  fn close(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn scroll(*self, delta: size) {
+    self.top = (self.top + delta).max(0).min(self.limit)
+  }
+
+  fn approve(*self, a: *app): result[empty, string] {
+    let b = a.active()
+    let target = self.observed.path
+    if b.readonly return :err "Read-only buffer"
+    if b.data.id != self.id or b.data.revision != self.revision or b.file.path != target {
+      return :err "Buffer changed during comparison. Run :diffdisk again"
+    }
+    let old = ""
+    if self.observed.present {
+      let now = disk/read(target, disk/LIMIT).try
+      if (not disk/unchanged(self.observed.info, now.info)) or grammar/sha256(now.content) != self.digest {
+        return :err "File changed during comparison. Run :diffdisk again"
+      }
+      old = now.content
+    } else if disk/os/kind(target.to-c()) != -2 {
+      return :err "File reappeared during comparison. Run :diffdisk again"
+    }
+    a.write-revision(b, target, self.observed, old, false)
+  }
+}
+
+ns for app {
+  fn compare-disk(*self) {
+    let b = self.active()
+    let file = b.file.path
+    if file.is-empty() { self.warn("No file name"); return }
+    let existing = disk/os/kind(file.to-c()) != -2
+    let old = "[file was deleted on disk]\n"
+    let info = disk/stamp.0
+    if existing {
+      if disk/read(file, disk/LIMIT) is {
+        :ok image -> { old = image.content; info = image.info },
+        :err why -> { self.warn(why); return }
+      }
+      if not std/utf8/is-valid(old.span-bytes()) { self.warn("Disk file is not valid UTF-8"); return }
+    }
+    let diff = line-diff/unified(old, b.data.text.contents(), "file on disk", "editor buffer")
+    if existing and diff.is-empty() {
+      b.conflict = false
+      b.missing = false
+      b.file.info = info
+      b.file.present = true
+      self.say("✓ The editor buffer already matches the file on disk")
+      return
+    }
+    let view = self.comparison.&
+    view.close()
+    let a = view.memory.space()
+    view.observed = .{ path = file.copied-in(a), present = existing, info }
+    if existing { view.digest = grammar/sha256(old).copied-in(a) }
+    view.diff = diff.copied-in(a)
+    view.id = b.data.id
+    view.revision = b.data.revision
+    view.open = true
+  }
+
+  fn comparison-key(*self, key: string) {
+    let review = self.comparison.&
+    if key is {
+      "<Esc>" or "<C-c>" or "n" or "N" -> { review.overwrite = false },
+      "y" or "Y" -> { review.overwrite = true },
+      "<Enter>" -> {},
+      "<Tab>" or "<S-Tab>" or "<Left>" or "<Right>" or "h" or "j" or "k" or "l" -> {
+        review.overwrite = not review.overwrite
+        return
+      },
+      "<Up>" -> { review.scroll(-1); return },
+      "<Down>" -> { review.scroll(1); return },
+      "<PageUp>" -> { review.scroll(0 - (self.rows - 10).max(1)); return },
+      "<PageDown>" -> { review.scroll((self.rows - 10).max(1)); return },
+      _ -> { return }
+    }
+    defer review.close()
+    if not review.overwrite {
+      self.say("Local edits kept. The file on disk was not changed")
+      return
+    }
+    if review.approve(self) is :err why self.warn(why)
+  }
+}

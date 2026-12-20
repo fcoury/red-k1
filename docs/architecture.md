@@ -54,6 +54,7 @@ The event loop owns the editor. A retained allocation belongs to the shortest li
 | Document | Buffer installation through removal | Text and line capacity grow with the largest live edit. The saved baseline changes on successful writes. Selection storage belongs to its current holder. |
 | Pending edit | Transaction start through commit or cancellation | Coalesce typing without retaining obsolete prefixes. Transfer only finalized changes and selection snapshots. |
 | Undo tree | Until rollover or document close | Rollover preserves the newest complete transaction, including when that transaction exceeds the usual budget. |
+| Disk comparison | Until dismissal or confirmation | Temporary line offsets and the edit trace expire after computing the diff. The dialog keeps a bounded preview, file identity, digest and buffer revision. The locked writer checks the reviewed baseline again. |
 | Command palette and shortcuts | Open picker or keyboard guide | Copy command declarations from live plugin workers before ranking. The picker releases these copies on close. Keyboard help keeps a separate query so dismissing it restores the original draft. |
 | Prompt history | Accepted commands and searches last through the session | Each list retains up to 100 entries. Completion candidates and the recalled draft live in a separate region released on the next edit. |
 | Modal commands | One prompt, recording, search, substitution or snippet | Replace register contents independently. Bound jump, selection and command histories. |

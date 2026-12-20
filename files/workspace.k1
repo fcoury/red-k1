@@ -55,10 +55,16 @@ ns for app {
       return :err "Destination is open in another buffer"
     }
     if b.conflict and path == b.file.path and not force return :err disk/CONFLICT
+    self.write-revision(b, path, b.file, b.data.saved, force)
+  }
+
+  fn write-revision(
+    *self, b: *item, path: string, prior: disk/backing, baseline: string, force: bool
+  ): result[empty, string] {
     // Keep recovery data until the write and identity checks both succeed.
     let _ = self.checkpoint(b).try
     let contents = b.data.text.contents()
-    let stamp = disk/write(path, b.file, b.data.saved, contents, force).try
+    let stamp = disk/write(path, prior, baseline, contents, force).try
     if path != b.file.path {
       self.rebind(b, path)
     }

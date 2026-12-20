@@ -1,0 +1,42 @@
+ns editor
+
+fn draw-comparison(a: *app, f: *screen/frame) {
+  let review = a.comparison.&
+  f.hide = true
+  if f.cols < 24 or f.rows < 7 { centered(f, 0, "Esc  Keep edits", :accent); return }
+  let w = (f.cols * 4 / 5 + 2).max(24).min(120)
+  let width = w - 4
+  let message = "Overwrite replaces the disk version. Keep edits preserves both versions."
+  let raw = string-builder/new()
+  raw.writeln(review.observed.path)
+  raw.writeln("")
+  raw.write(review.diff)
+  raw.writeln("")
+  raw.writeln(message)
+  raw.write("Use :e! to reload or :w <file> to save a copy.")
+  let lines = wrap-guidance(raw.build().split("\n").to-list().as-span(), width)
+  let h = (lines.len() + 5).min(f.rows - 1).max(6)
+  let x = (f.cols - w) / 2
+  let y = (f.rows - h) / 2
+  let box: rect = .{ x, y, width = w, height = h }
+  overlay(f, box, "File changed on disk", "Tab Select · Enter Confirm · Esc Keep edits")
+  let height = h - 4
+  review.limit = (lines.len() - height).max(0)
+  review.top = review.top.min(review.limit)
+  for line in lines.drop(review.top).take(height) {
+    let color: screen/role = if line.starts-with("@@") :cyan
+      else if line.starts-with("+") :green else if line.starts-with("-") :accent else :text
+    let _ = f.label(x + 2, y + it-index + 1, width, line, color, :active, false)
+  }
+  if w < 32 {
+    center-in(f, box, h - 2, if review.overwrite "[ Overwrite ]" else "[ Keep edits ]", :amber, true)
+    return
+  }
+  let start = x + (w - 29) / 2
+  for label in ["[ Overwrite ]", "[ Keep edits ]"]: span[string] {
+    let selected = review.overwrite == (it-index == 0)
+    let _ = f.label(start, y + h - 2, label.len(), label,
+                    if selected :bright else :dim, if selected :selection else :active, selected)
+    start = start + label.len() + 2
+  }
+}
