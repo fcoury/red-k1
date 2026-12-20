@@ -6,6 +6,8 @@ use std/json/json
 type model = { memory: ?*arena, data: json, bytes: size }
 type surface = either(u8) { panel, workspace, overlay, decorations, gutter, bar }
 type view = {
+  owner: lifetime/region,
+  status-storage: lifetime/bytes,
   id: string,
   kind: surface,
   options: model,
@@ -21,16 +23,16 @@ type view = {
 
 ns for model {
   fn clear(*self) {
-    if self.memory is :some memory memory.release()
+    if self.memory is :some memory lifetime/release(memory)
     self.* = .0
   }
 
   fn set(*self, data: json): result[empty, string] {
     let raw = std/json/to-string(data)
     if raw.len() > FRAME_LIMIT return :err "View model exceeds 8 MiB"
-    let memory = arena/init(4096)
+    let memory = lifetime/create(4096)
     let copy = mem/with-arena(memory, std/json/parse[json](raw.copied()))
-    require copy is :ok item else { memory.release(); return :err "Invalid view model" }
+    require copy is :ok item else { lifetime/release(memory); return :err "Invalid view model" }
     self.clear()
     self.memory = :some memory
     self.bytes = raw.len()
@@ -43,9 +45,8 @@ ns for view {
   fn destroy(*self) {
     self.options.clear()
     self.content.clear()
-    owned/free(self.id)
-    owned/free(self.status)
-    heap.free-t(self)
+    self.status-storage.release()
+    self.owner.release()
   }
 
   fn rows(*self): span[json] {
@@ -74,15 +75,19 @@ ns for worker {
   fn surface-for(*self, kind: surface, id: string, window: size): result[*view, string] {
     if self.lookup(kind, id, window) is :some existing return :ok existing
     if self.views.len >= 128 or id.is-empty() or id.len() > 256 return :err "Invalid or excessive plugin views"
-    let layer = heap.new(view.0 | .{ kind, id = owned/copy(id), visible = true, window })
-    self.views.append-in(heap, layer)
+    let owner = lifetime/region.0
+    let a = owner.space()
+    let layer = a.new(view.0 | .{ owner, kind, id = id.copied-in(a), visible = true, window })
+    self.views.append-in(self.memory.space(), layer)
     :ok layer
   }
 
   fn discard(*self, kind: surface, id: string) {
+    // The caller can pass the ID of a layer which this loop discards.
+    let key = id.copied()
     let keep: size = 0
     for view in self.views {
-      if view.kind == kind and view.id == id view.destroy()
+      if view.kind == kind and view.id == key view.destroy()
       else { self.views.[keep] = view; keep = keep + 1 }
     }
     self.views.len = keep

@@ -43,7 +43,7 @@ ns for app {
         let params = app/plugin-input(w, cmd, arg)
         if not w.rpc { self.send-step(w, params, true); return true }
         if w.pending > 0 and w.queued.is-empty() and params.len() < plugins/FRAME_LIMIT {
-          owned/set(w.queued.&, params)
+          w.set-text(w.queued.&, params)
           w.queued-id = self.active().data.id
           w.queued-revision = self.active().data.revision
           return true
@@ -83,7 +83,7 @@ ns for app {
         let launch = if arg.is-empty() command else "$command $arg"
         for w in self.workers {
           if w.path == pkg.root and not (w.ready or w.failed) {
-            if w.launch.is-empty() owned/set(w.launch.&, launch) else self.warn("Plugin still starting")
+            if w.launch.is-empty() w.set-text(w.launch.&, launch) else self.warn("Plugin still starting")
             return true
           }
         }
@@ -152,7 +152,8 @@ ns for app {
         // query can be superseded until a selection or other event follows.
         let n = w.inbox.len
         if event == "query" and n > 0 and w.inbox.[n - 1].query {
-          owned/set(w.inbox.[n - 1].data.&, message)
+          let packet = w.inbox.[n - 1].&
+          packet.data = packet.storage.store(message)
         } else {
           self.send-step(w, message, true)
           if w.inbox.len > n { w.inbox.[n].query = event == "query" }
@@ -199,7 +200,7 @@ ns for app {
     if msg.get("error") is :some error {
       self.warn("${w.name}: ${value/prop(error, "message")}")
       w.pending = 0
-      owned/set(w.staged.&, "")
+      w.set-text(w.staged.&, "")
       if not w.ready { w.failed = true }
       return
     }
@@ -259,7 +260,7 @@ ns for app {
           w.from-id = w.queued-id
           w.from-revision = w.queued-revision
         } else self.warn("Document changed. Cancelled queued plugin command")
-        owned/set(w.queued.&, "")
+        w.set-text(w.queued.&, "")
       }
       let timeout = w.pending > 0 and std/time/elapsed-ms(w.started) > 5000
       if w.failed or w.child.ended or w.child.failed or timeout or w.child.incoming.view().len() > plugins/FRAME_LIMIT {

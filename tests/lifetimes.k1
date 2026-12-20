@@ -346,3 +346,57 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) plugin-churn-and-queued-cancellation() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("scratch", "one", :none)
+    let w = plugins/new-worker("fixture:editor", "editor")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    w.child = child/start(["cat"]).!
+    w.set-text(w.panel-title.&, "pinned")
+    let high: size = 0
+    for pass in 0.until(10) {
+      let mark = mem/current-arena().mark()
+      w.pending = 1
+      let held = lifetime/census/live
+      for i in 0.until(128) { a.send-step(w, "{\"i\":$i}", true) }
+      assert-equals(w.inbox.len, 128)
+      assert-equals(lifetime/census/live, held + 128)
+      for i in 0.until(128) {
+        w.pending = 0
+        a.dispatch-next(w)
+        assert(w.pending > 0)
+        assert-equals(w.inbox.len, 127 - i)
+        w.child.outgoing.consume(w.child.outgoing.view().len())
+      }
+      let idle = lifetime/census/live
+      assert-equals(idle, if pass == 0 held + 1 else held)
+      let id = a.live-action(w, "SetTimeout", [std/json/json:int 60000], 1).!
+      let _ = a.live-action(w, "CancelTimeout", [id], 2).!
+      assert(w.timers.is-empty())
+      let view = w.surface-for(:panel, "panel-$pass", 0).!
+      for i in 0.until(128) {
+        let data = std/json/to-value(.{ label = "row $i", id = "row" })
+        let _ = w.publish(view.content.&, :array [data]).!
+      }
+      for i in 0.until(2000) {
+        w.set-text(w.statusline.&, "working $pass/$i")
+        if pass < 2 { high = high.max(w.messages.reserved()) }
+        else assert(w.messages.reserved() <= high)
+      }
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(w.statusline, "working $pass/1999")
+      assert-equals(w.panel-title, "pinned")
+      assert-equals(value/prop(view.rows().[0], "label"), "row 127")
+      w.discard(:panel, view.id)
+      assert-equals(lifetime/census/live, idle)
+    }
+    a.send-step(w, "{}", true)
+    assert-equals(w.inbox.len, 1)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

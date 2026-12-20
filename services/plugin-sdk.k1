@@ -200,10 +200,10 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       }
     },
     "OpenInput" or "OpenConfirm" or "OpenComposer" -> {
-      owned/set(w.dialog.&, "input-$id")
-      owned/set(w.dialog-title.&, text)
+      w.set-text(w.dialog.&, "input-$id")
+      w.set-text(w.dialog-title.&, text)
       w.confirm = method == "OpenConfirm"
-      owned/set(w.input.&, value/str(second, ""))
+      w.set-text(w.input.&, value/str(second, ""))
       w.input-at = w.input.len()
       a.say("")
       return :ok :str w.dialog
@@ -250,7 +250,7 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
             if value/prop(row, "id") == value/str(second, "") { layer.index = it-index; break }
           }
         } else if method == "SetPanelVisible" { layer.visible = value/yes(second, false) }
-        else owned/set(layer.status.&, value/str(second, ""))
+        else { layer.status = layer.status-storage.store(value/str(second, "")) }
       }
     },
     "UpdateOverlayBusy" -> {
@@ -278,9 +278,9 @@ fn input-key(w: *worker, token: string, paste: bool): string {
     let dialog = if cancel "cancelled" else if w.confirm "selected" else "submitted"
     let result: json = if cancel :null else if w.confirm :bool true else :str w.input
     let reply = std/json/to-string(.{ dialog, id = w.dialog, value = result })
-    owned/set(w.dialog.&, "")
-    owned/set(w.dialog-title.&, "")
-    owned/set(w.input.&, "")
+    w.set-text(w.dialog.&, "")
+    w.set-text(w.dialog-title.&, "")
+    w.set-text(w.input.&, "")
     w.input-at = 0
     return reply
   }
@@ -306,7 +306,7 @@ fn input-key(w: *worker, token: string, paste: bool): string {
     _ -> { return "" }
   }
   let data = w.input.take(start).concat(replacement).concat(w.input.drop(end))
-  owned/set(w.input.&, data)
+  w.set-text(w.input.&, data)
   w.input-at = start + replacement.len()
   ""
 }

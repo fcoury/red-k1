@@ -23,9 +23,19 @@ let METHODS: span[string] = [
 ]
 
 type timer = { id: size, start: u64, delay: size }
-type packet = { data: string, document: size, revision: size, query: bool }
+type packet = {
+  storage: lifetime/bytes,
+  data: string,
+  document: size,
+  revision: size,
+  query: bool
+}
 
 type worker = {
+  owner: lifetime/region,
+  memory: lifetime/region,
+  messages: lifetime/region,
+  replaced: size,
   path: string,
   name: string,
   rpc: bool,
@@ -74,9 +84,14 @@ fn permitted(name: string): bool {
   true
 }
 
-fn free-names(names: list[string]) {
-  for name in names { owned/free(name) }
-  names.inner-buffer().free-in(heap)
+fn new-worker(path: string, id: string): *worker {
+  let owner = lifetime/region.0
+  let w = owner.pin(worker.0)
+  w.owner = owner
+  let a = w.memory.space()
+  w.path = path.copied-in(a)
+  w.name = id.copied-in(a)
+  w
 }
 
 fn matches(names: list[string], target: string): bool {
@@ -88,27 +103,35 @@ ns for worker {
   fn destroy(*self) {
     self.child.destroy()
     self.search.close()
-    self.timers.inner-buffer().free-in(heap)
-    for item in self.inbox { owned/free(item.data) }
-    self.inbox.inner-buffer().free-in(heap)
-    owned/free(self.staged)
-    owned/free(self.path)
-    owned/free(self.name)
-    owned/free(self.launch)
-    owned/free(self.queued)
-    owned/free(self.statusline)
-    owned/free(self.panel-id)
-    owned/free(self.panel-title)
-    owned/free(self.panel-text)
-    owned/free(self.dialog)
-    owned/free(self.dialog-title)
-    owned/free(self.input)
+    for i in 0.until(self.inbox.len) { self.inbox.[i].storage.release() }
     for view in self.views { view.destroy() }
-    self.views.inner-buffer().free-in(heap)
-    free-names(self.commands)
-    free-names(self.events)
-    free-names(self.declared)
-    heap.free-t(self)
+    self.messages.release()
+    self.memory.release()
+    self.owner.release()
+  }
+
+  // Keep just the latest text for each surface. A value can borrow another
+  // slot, so finish copying the whole generation before releasing it.
+  fn set-text(*self, slot: *string, text: string) {
+    if slot.* == text return
+    self.replaced = self.replaced + slot.len() + 8
+    slot.* = if text.is-empty() "" else text.copied-in(self.messages.space())
+    if self.replaced < 16384 return
+    let fields: span[*string] = [
+      self.staged.&, self.launch.&, self.queued.&, self.statusline.&,
+      self.panel-id.&, self.panel-title.&, self.panel-text.&,
+      self.dialog.&, self.dialog-title.&, self.input.&
+    ]
+    let live: size = 0
+    for field in fields { live = live + field.len() }
+    if self.replaced < live return
+    let next = lifetime/region.0
+    for field in fields {
+      if field.non-empty() { field.* = field.copied-in(next.acquire((live + 256).max(4096))) }
+    }
+    self.messages.release()
+    self.messages = next
+    self.replaced = 0
   }
 
   fn send(*self, text: string): bool {
@@ -149,21 +172,22 @@ ns for worker {
     let events = value/elements(value/field(response, "events"))
     if commands.len() > 256 or events.len() > 256 return false
     if self.rpc and commands.len() != self.declared.len return false
+    let a = self.memory.space()
     for c in commands {
       let name = value/prop(c, "name")
       if (not permitted(name)) or matches(self.commands, name) return false
       if self.rpc and not matches(self.declared, name) return false
-      self.commands.append-in(heap, owned/copy(name))
+      self.commands.append-in(a, name.copied-in(a))
     }
     for event in events {
       let name = value/str(event, "")
       if name.is-empty() or name.len() > 256 return false
-      self.events.append-in(heap, owned/copy(name))
+      self.events.append-in(a, name.copied-in(a))
     }
     if not self.rpc {
       let name = value/prop(response, "id")
       if not permitted(name) return false
-      owned/set(self.name.&, name)
+      self.name = name.copied-in(a)
       self.activating = true
     }
     self.clock = std/time/read-cpu-counter()
@@ -241,14 +265,12 @@ fn start(name: string, rpc: bool, launch: string, unchecked: bool): result[*work
   }
   if not permitted(id) return :err "Invalid plugin name"
   let job = child/spawn(args.as-span(), dir, :some environment()).try
-  let w: *worker = heap.new(worker.0 | .{
-    child  = job,
-    path   = owned/copy(path),
-    name   = owned/copy(id),
-    rpc,
-    launch = owned/copy(launch)
-  })
-  for name in declared { w.declared.append-in(heap, owned/copy(name)) }
+  let w = new-worker(path, id)
+  w.child = job
+  w.rpc = rpc
+  w.set-text(w.launch.&, launch)
+  let a = w.memory.space()
+  for name in declared { w.declared.append-in(a, name.copied-in(a)) }
   let params = .{
     protocol_versions = [1]: span[size],
     red_api_version   = "0.23.0",

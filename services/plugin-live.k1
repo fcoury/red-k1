@@ -14,8 +14,11 @@ ns for app {
         if guarded self.warn("Plugin queue full")
         return
       }
-      w.inbox.append-in(heap, .{
-        data     = owned/copy(data),
+      let storage = lifetime/bytes.0
+      let copy = storage.store(data)
+      w.inbox.append-in(w.memory.space(), .{
+        storage,
+        data     = copy,
         query    = false,
         document = if guarded self.view().buffer-id else 0,
         revision = self.active().data.revision
@@ -50,7 +53,7 @@ ns for app {
          (item.document == self.view().buffer-id and item.revision == self.active().data.revision) {
         self.send-step(w, item.data, true)
       } else self.warn("Document changed. Cancelled queued plugin command")
-      owned/free(item.data)
+      item.storage.release()
     }
   }
 
@@ -72,7 +75,7 @@ ns for app {
       if not self.run-plugin(call.before, call.after ? "") {
         self.warn("${w.name} does not declare ${call.before}")
       }
-      owned/set(w.launch.&, "")
+      w.set-text(w.launch.&, "")
     }
   }
 
@@ -85,7 +88,7 @@ ns for app {
         let delay = value/number(first, -1)
         if w.timers.len >= 256 or delay < 0 or delay > 2147483647 return :err "Invalid plugin timer"
         w.next-timer = w.next-timer + 1
-        w.timers.append-in(heap, .{ id = w.next-timer, start = std/time/read-cpu-counter(), delay })
+        w.timers.append-in(w.memory.space(), .{ id = w.next-timer, start = std/time/read-cpu-counter(), delay })
         return :ok :str "timer-${w.next-timer}"
       },
       "CancelTimeout" -> {
@@ -99,7 +102,7 @@ ns for app {
         return :ok :null
       },
       "Print" or "PrintWarning" -> {
-        owned/set(w.staged.&, text)
+        w.set-text(w.staged.&, text)
         w.staged-warning = method == "PrintWarning"
         return :ok :null
       },
@@ -150,7 +153,7 @@ ns for app {
       if w.staged.non-empty() and unchanged {
         if w.staged-warning self.warn(w.staged) else self.say(w.staged)
       }
-      owned/set(w.staged.&, "")
+      w.set-text(w.staged.&, "")
       return
     }
     let args = value/elements(value/field(result, "args"))
