@@ -61,6 +61,8 @@ The event loop owns the editor. A retained allocation belongs to the shortest li
 | Session | One core, client connection or imported snapshot | Disconnecting the client releases client queues. The core, documents and background jobs survive. |
 | Husk | REPL until reset, language server until exit | Rebuild one document index per revision. A failed submission preserves the last accepted REPL state. |
 
+[The arena review](arena-review.md) reports measured capacity during repeated use and release after teardown. [The lifecycle tests](../tests/lifetimes.k1) force small regions, list relocation, mid-edit snapshots, replacement and cancellation.
+
 ### Rules at ownership boundaries
 
 - Prefer an explicit destination allocator for helpers that copy data. A shallow copy of a list still borrows its elements' strings. Build the replacement before releasing the previous data when they can overlap.

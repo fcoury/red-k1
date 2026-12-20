@@ -1,6 +1,6 @@
 # Red K1 port plan
 
-**Complete the style review, migrate memory ownership, then match Rust Red and Revide feature by feature.** Keep each milestone in separate commits. [Milestone 1 passed](style-review.md) on macOS ARM64 and Linux x86-64. Milestone 1.5 starts from `91430f8`, preserving the parity work already completed.
+**Complete the style review, migrate memory ownership, then match Rust Red and Revide feature by feature.** Keep each milestone in separate commits. [Milestone 1 passed](style-review.md) on macOS ARM64 and Linux x86-64. [Milestone 1.5](arena-review.md) compares the existing port at `91430f8` with the arena migration at `6df672c`.
 
 ## Baselines
 
@@ -54,7 +54,7 @@ Start with [editor.k1](../editor.k1) and [build.k1](../build.k1). Give the long 
 
 ## Milestone 1.5 · Arena ownership
 
-Follow [Kole’s guidance](https://gist.github.com/kolemannix/f398c73b6f2cf91ed4e46da74bf130ec) and the [lifetime map](architecture.md#memory-ownership). Keep behavior, wire keys, saved data, settings and dependencies unchanged. The Windows checkpoint lives on a separate branch until parity work resumes.
+**Passed on macOS ARM64 and Linux x86-64.** The [migration report](arena-review.md) records the source audit, memory and latency measurements, and platform coverage. Future work follows [Kole’s guidance](https://gist.github.com/kolemannix/f398c73b6f2cf91ed4e46da74bf130ec) and the [lifetime map](architecture.md#memory-ownership). Keep behavior, wire keys, saved data, settings and dependencies unchanged. The migration kept Windows platform changes in a separate checkpoint.
 
 1. Measure the current tests, memory and latency. Add lifetime tests that force growth, scratch resets and repeated replacement. Prove memory levels off during use and returns to baseline after teardown.
 2. Finish the picker first. Review query replacement, cancellation and payloads that outlive a picker.
