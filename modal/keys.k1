@@ -1,0 +1,110 @@
+ns editor
+
+ns for app {
+  fn normal-key(*self, key: string) {
+    let w = self.view()
+    let t = self.text()
+    let row = t.row(w.cursor)
+    let count = self.count.max(1)
+    let pending = self.pending
+    if key == "<Esc>" or key == "<C-c>" { self.normal(); return }
+    if pending == "window" {
+      self.reset-keys()
+      self.window-command(key)
+      return
+    }
+    if pending == "g" {
+      if key == "g" self.moved(first-text(t, (count - 1).min(t.rows() - 1)))
+      self.reset-keys()
+      return
+    }
+    if key.len() == 1 and key.[0] >= '0' and key.[0] <= '9' and (key != "0" or self.count > 0) {
+      self.count = (self.count * 10 + key.[0].as-u8().as-size() - 48).min(100000)
+      return
+    }
+    if key is {
+      "i" or "<Insert>" -> self.start-insert(w.cursor),
+      "a" -> self.start-insert(self.sideways(true, 1)),
+      "A" -> self.start-insert(t.end(row)),
+      "I" -> self.start-insert(first-text(t, row)),
+      "o" or "O" -> self.open-line(key == "o"),
+      "h" or "<Left>" or "<BS>" -> self.moved(self.sideways(false, count)),
+      "l" or "<Right>" -> self.moved(self.sideways(true, count)),
+      "j" or "<Down>" -> self.vertical(count),
+      "k" or "<Up>" -> self.vertical(0 - count),
+      "0" or "<Home>" -> self.moved(t.start(row)),
+      "\$" or "<End>" -> self.moved(t.end((row + count - 1).min(t.rows() - 1))),
+      "^" -> self.moved(first-text(t, row)),
+      "w" or "W" or "e" or "E" or "b" or "B" or "<C-Right>" or "<C-Left>" -> self.moved(self.word(key, count)),
+      "g" -> { self.pending = "g"; return },
+      "G" -> self.moved(first-text(t, if self.count == 0 t.rows() - 1 else (count - 1).min(t.rows() - 1))),
+      "<PageDown>" or "<C-f>" -> self.vertical((w.area.height - 2).max(1) * count),
+      "<PageUp>" or "<C-b>" -> self.vertical(0 - (w.area.height - 2).max(1) * count),
+      "<C-d>" -> self.vertical((w.area.height / 2).max(1) * count),
+      "<C-u>" -> self.vertical(0 - (w.area.height / 2).max(1) * count),
+      "u" or "<C-r>" -> { for 0.until(count.min(10000)) { self.undo(key == "<C-r>") } },
+      "<C-w>" -> { self.pending = "window"; return },
+      ":" -> self.start-prompt(:command, ""),
+      "/" or "?" -> { self.backward = key == "?"; self.start-prompt(:search, "") },
+      "n" or "N" -> self.find-match(if key == "n" self.backward else not self.backward, count),
+      "<C-l>" -> { self.refresh = true },
+      "<C-z>" -> { self.suspend = true },
+      "<F1>" -> { self.mode = :help },
+      _ -> {}
+    }
+    self.reset-keys()
+  }
+
+  fn key(*self, key: string) {
+    self.splash = false
+    self.say("")
+    if self.mode is {
+      :insert -> self.insert-key(key),
+      :command or :search or :picker -> self.prompt-key(key),
+      :help -> self.normal(),
+      _ -> self.normal-key(key)
+    }
+  }
+
+  fn paste(*self, text: string) {
+    self.splash = false
+    if self.mode is {
+      :command or :search or :picker -> {
+        if text.contains-string("\n") or text.contains-string("\r") or text.contains-string("\0") {
+          self.warn("Paste must be one line in a prompt")
+        } else self.prompt-edit(self.prompt-at, self.prompt-at, text)
+      },
+      :insert -> self.type-text(text),
+      :help -> {},
+      _ -> {
+        self.start-insert(self.view().cursor)
+        if self.mode is :insert { self.type-text(text); self.finish-insert() }
+      }
+    }
+  }
+
+  fn event(*self, e: terminal/event) {
+    if e is {
+      :key value -> self.key(value),
+      :paste value -> self.paste(value),
+      :problem msg -> self.warn(msg),
+      :focus focused -> { self.refresh = focused },
+      _ -> {}
+    }
+  }
+}
+
+fn(test-runtime) edit-through-production-keys() {
+  let a = new()
+  defer destroy(a)
+  let b = a.install("", "abc", :none)
+  let steps: span[string] = ["i", "A", "👋", "<Enter>", "é", "<Esc>"]
+  for k in steps { a.key(k) }
+  assert(b.data.text.matches("A👋\néabc"))
+  assert-equals(a.view().cursor, 6)
+  a.key("u")
+  assert(not b.data.dirty)
+  assert-equals(a.view().cursor, 0)
+  a.key("<C-r>")
+  assert(b.data.text.matches("A👋\néabc"))
+}

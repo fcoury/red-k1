@@ -1,0 +1,115 @@
+ns editor
+
+fn prev-byte(t: *doc/text, at: size): size {
+  let row = t.row(at)
+  let base = t.start(row)
+  if at == base return if row == 0 0 else t.end(row - 1)
+  if at - base >= 2 and t.byte-at(at - 1) < 128 and t.byte-at(at - 2) < 128 return at - 1
+  base + unicode/previous(t.line(row), at - base)
+}
+
+fn next-byte(t: *doc/text, at: size): size {
+  if at >= t.len() return t.len()
+  if t.byte-at(at) < 128 and (at + 1 == t.len() or t.byte-at(at + 1) < 128) {
+    if t.byte-at(at) == 13 and at + 1 < t.len() and t.byte-at(at + 1) == 10 return at + 2
+    return at + 1
+  }
+  let row = t.row(at)
+  let start = t.start(row)
+  if at >= t.end(row) return t.after(row)
+  start + unicode/next(t.line(row), at - start, 0, 1).end
+}
+
+fn first-text(t: *doc/text, row: size): size {
+  let start = t.start(row)
+  let i = start
+  while i < t.end(row) and (t.byte-at(i) == 32 or t.byte-at(i) == 9) { i = i + 1 }
+  i
+}
+
+fn class(t: *doc/text, at: size, big: bool): size {
+  if at >= t.len() return 0
+  let c = t.byte-at(at)
+  if c <= 32 return 0
+  if big or c >= 128 or (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or c == 95 or (c >= 97 and c <= 122) 1 else 2
+}
+
+fn word-start(t: *doc/text, at: size, big: bool): size {
+  let n = at
+  let kind = class(t, at, big)
+  while n > 0 {
+    let prev = prev-byte(t, n)
+    if class(t, prev, big) != kind break
+    n = prev
+  }
+  n
+}
+
+fn word-stop(t: *doc/text, at: size, big: bool): size {
+  let n = at
+  let kind = class(t, at, big)
+  while n < t.len() and class(t, n, big) == kind { n = next-byte(t, n) }
+  n
+}
+
+fn forward-word(t: *doc/text, at: size, big: bool): size {
+  let n = word-stop(t, at, big)
+  if class(t, n, big) == 0 word-stop(t, n, big) else n
+}
+
+fn backward-word(t: *doc/text, at: size, big: bool): size {
+  let n = prev-byte(t, at)
+  if class(t, n, big) == 0 { n = prev-byte(t, word-start(t, n, big)) }
+  word-start(t, n, big)
+}
+
+ns for app {
+  fn at-row(*self, row: size): size {
+    let t = self.text()
+    let w = self.view()
+    let current = t.row(w.cursor)
+    if w.preferred < 0 {
+      w.preferred = unicode/column(t.line(current), w.cursor - t.start(current), self.options.tabstop)
+    }
+    let r = row.max(0).min(t.rows() - 1)
+    t.start(r) + unicode/at-column(t.line(r), w.preferred, self.options.tabstop)
+  }
+
+  fn vertical(*self, delta: size) {
+    let w = self.view()
+    w.cursor = self.at-row(self.text().row(w.cursor) + delta)
+    self.clamp(self.mode is :insert)
+  }
+
+  fn sideways(*self, right: bool, count: size): size {
+    let t = self.text()
+    let pos = self.view().cursor
+    let row = t.row(pos)
+    let limit = if right t.end(row) else t.start(row)
+    for 0.until(count) {
+      if pos == limit break
+      pos = if right next-byte(t, pos).min(limit) else prev-byte(t, pos).max(limit)
+    }
+    pos
+  }
+
+  fn word(*self, key: string, count: size): size {
+    let t = self.text()
+    let p = self.view().cursor
+    let big = key == "W" or key == "E" or key == "B"
+    for 0.until(count) {
+      let next = if key is {
+        "b" or "B" or "<C-Left>" -> backward-word(t, p, big),
+        "e" or "E" -> {
+          let n = next-byte(t, p)
+          if class(t, n, big) == 0 { n = word-stop(t, n, big) }
+          if n < t.len() prev-byte(t, word-stop(t, n, big)) else t.len()
+        },
+        _ -> forward-word(t, p, big)
+      }
+      if next == p break
+      p = next
+    }
+    p
+  }
+}

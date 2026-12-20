@@ -1,0 +1,165 @@
+ns editor
+
+fn display-name(root: string, path: string): string {
+  if path.is-empty() return "[No Name]"
+  if path.starts-with("$root/") path.drop(root.len() + 1) else path
+}
+
+ns for app {
+  fn existing(*self, path: string): ?*item {
+    let info = disk/stamp.0
+    let present = disk/os/stat(path.to-c(), info.&) == 0
+    for b in self.buffers {
+      if b.file.path == path or (present and b.file.present and disk/same(b.file.info, info)) return :some b
+    }
+    :none
+  }
+
+  fn open(*self, name: string): result[*item, string] {
+    let path = disk/canonical(name).try
+    if self.existing(path) is :some b { self.switch-to(b); return :ok b }
+    if disk/os/kind(path.to-c()) == -2 return :ok self.install(path, "", :none)
+    let img = disk/read(path, disk/LIMIT).try
+    if not std/utf8/is-valid(img.content.span-bytes()) return :err "File is not valid UTF-8"
+    :ok self.install(path, img.content, :some img.info)
+  }
+
+  fn checkpoint(*self, b: *item): result[empty, string] {
+    if b.record.location.non-empty() and b.record.revision == b.data.revision return :ok
+    let pos = if self.view().buffer-id == b.data.id self.view().cursor else b.cursor
+    let s: recovery/snapshot = .{
+      path = b.file.path, saved = b.data.saved, contents = b.data.text.contents(),
+      cursor = pos.min(b.data.text.len()), existed = b.file.present
+    }
+    recovery/write(b.record.&, self.state-dir, s, b.data.revision)
+  }
+
+  fn checkpoint-all(*self) {
+    for b in self.buffers {
+      if b.data.dirty {
+        if self.checkpoint(b) is :err reason { self.warn(reason) }
+      } else if b.record.location.non-empty() {
+        recovery/clear(b.record.&)
+      }
+    }
+  }
+
+  fn save(*self, b: *item, name: string, force: bool): result[empty, string] {
+    if b.readonly return :err "Read-only buffer"
+    let path = if name.is-empty() b.file.path else disk/canonical(name).try
+    if path.is-empty() return :err "No file name. Use :w path"
+    if self.existing(path) is :some other and other.data.id != b.data.id {
+      return :err "Destination is open in another buffer"
+    }
+    if b.conflict and path == b.file.path and not force return :err disk/CONFLICT
+    let _ = self.checkpoint(b).try
+    let contents = b.data.text.contents()
+    let stamp = disk/write(path, b.file, b.data.saved, contents, force).try
+    if path != b.file.path owned/set(b.file.path.&, path)
+    b.file.info = stamp
+    b.file.present = true
+    b.data.mark-saved(contents)
+    b.conflict = false
+    b.missing = false
+    recovery/clear(b.record.&)
+    if b.restored.non-empty() {
+      let _ = std/files/remove(b.restored)
+      owned/set(b.restored.&, "")
+    }
+    self.say("\"${display-name(self.root, b.file.path)}\"  ${b.data.text.rows()}L, ${contents.len()}B written")
+    :ok
+  }
+
+  fn dirty-buffer(*self): ?*item {
+    for b in self.buffers { if b.data.dirty return :some b }
+    :none
+  }
+
+  fn quit-all(*self, force: bool) {
+    if self.dirty-buffer() is :some b and not force {
+      self.warn("Unsaved changes in ${display-name(self.root, b.file.path)}. Use :w or :qa!")
+      return
+    }
+    for b in self.buffers { recovery/clear(b.record.&) }
+    self.quit = true
+  }
+
+  fn recover(*self, name: string): result[empty, string] {
+    let snap = recovery/load(self.state-dir, name).try
+    let match = false
+    let info: ?disk/stamp = :none
+    if snap.path.non-empty() and self.existing(snap.path) is :none {
+      if snap.existed {
+        if disk/read(snap.path, disk/LIMIT) is :ok img and img.content == snap.saved {
+          match = true
+          info = :some img.info
+        }
+      } else if disk/os/kind(snap.path.to-c()) == -2 { match = true }
+    }
+    let b = self.install(if match snap.path else "", snap.saved, info)
+    self.begin(:restore)
+    let _ = self.edit(0, snap.saved.len(), snap.contents)
+    self.moved(snap.cursor)
+    let _ = self.commit()
+    owned/set(b.restored.&, "${self.state-dir}/$name")
+    if match self.say("Recovered local changes. Check them before :w")
+    else self.warn("Recovered to a new buffer. Disk was left alone. Use :w path")
+    :ok
+  }
+
+  // Use one narrow replacement to preserve views anchored in unchanged text.
+  fn reconcile(*self, b: *item, text: string, source: doc/origin) {
+    let t = b.data.text.&
+    let old = t.contents()
+    let n = old.len().min(text.len())
+    let left: size = 0
+    while left < n and old.[left] == text.[left] { left = left + 1 }
+    while left > 0 and not t.is-boundary(left) { left = left - 1 }
+    let right: size = 0
+    while right < n - left and old.[old.len() - right - 1] == text.[text.len() - right - 1] {
+      right = right + 1
+    }
+    while right > 0 and not t.is-boundary(old.len() - right) { right = right - 1 }
+    let focused = b.data.id == self.view().buffer-id
+    let before = if focused self.view().cursor else b.cursor
+    b.data.begin(before, source)
+    let _ = self.change(b, b.data.revision, left, old.len() - right, text.slice(left, text.len() - right))
+    if focused self.clamp(false)
+    let _ = b.data.commit(if focused self.view().cursor else b.cursor.min(t.len()))
+  }
+
+  fn poll-file(*self, b: *item): bool {
+    if b.file.path.is-empty() or b.readonly return false
+    let info = disk/stamp.0
+    let rc = disk/os/stat(b.file.path.to-c(), info.&)
+    if rc < 0 {
+      if (not b.file.present) or b.missing return false
+      b.missing = true
+      b.conflict = true
+      self.warn("File no longer accessible. Buffer retained")
+      return true
+    }
+    if b.file.present and (not b.missing) and disk/unchanged(info, b.file.info) return false
+    require disk/read(b.file.path, disk/LIMIT) is :ok img else { return false }
+    b.missing = false
+    if b.data.saved == img.content {
+      b.file.present = true
+      b.file.info = img.info
+      b.conflict = false
+      return true
+    }
+    if b.data.dirty or b.data.recording or not std/utf8/is-valid(img.content.span-bytes()) {
+      if b.conflict return false
+      b.conflict = true
+      self.warn(disk/CONFLICT)
+      return true
+    }
+    self.reconcile(b, img.content, :disk)
+    b.data.mark-saved(img.content)
+    b.file.info = img.info
+    b.file.present = true
+    b.conflict = false
+    self.say("Reloaded ${disk/basename(b.file.path)} from disk. Use u to undo")
+    true
+  }
+}

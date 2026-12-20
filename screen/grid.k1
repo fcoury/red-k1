@@ -1,0 +1,160 @@
+// Cells borrow their text for a single frame. Only serialized rows live
+// across frames. A continuation cell is never written on its own.
+ns screen
+
+type role = either(u8) {
+  paper, text, active, panel, dim, edge, accent, bright, cyan, blue,
+  green, amber, violet, selection, match, ink
+}
+type cell = { text: string, fg: role, bg: role, wide: bool, tail: bool, bold: bool }
+type frame = {
+  cols: size, rows: size, cells: buffer[cell], light: bool,
+  cursor-x: size, cursor-y: size, bar: bool, hide: bool
+}
+type cache = { lines: list[string], cols: size }
+
+fn color(role: role, light: bool): string {
+  if light {
+    return if role is {
+      :paper -> "250;248;247", :text -> "43;42;48", :active -> "242;239;238",
+      :panel -> "238;235;234", :dim -> "113;110;121", :edge -> "198;194;199",
+      :accent -> "189;45;57", :bright -> "20;20;27", :cyan -> "44;114;104",
+      :blue -> "59;95;146", :green -> "59;117;57", :amber -> "154;101;16",
+      :violet -> "142;74;121", :selection -> "226;193;199", :match -> "250;221;158",
+      :ink -> "255;255;255"
+    }
+  }
+  if role is {
+    :paper -> "16;16;20", :text -> "216;216;222", :active -> "25;25;31",
+    :panel -> "33;33;41", :dim -> "142;142;157", :edge -> "81;81;95",
+    :accent -> "241;91;99", :bright -> "242;242;248", :cyan -> "126;202;192",
+    :blue -> "143;178;218", :green -> "152;193;145", :amber -> "230;185;113",
+    :violet -> "204;155;194", :selection -> "65;64;89", :match -> "105;73;41",
+    :ink -> "16;16;20"
+  }
+}
+
+fn blank(bg: role): cell { .0 | .{ text = " ", fg = :text, bg } }
+
+ns for frame {
+  fn new(cols: size, rows: size, light: bool): frame {
+    .0 | .{ cols, rows, light, cells = buffer/filled(cols * rows, blank(:paper)) }
+  }
+
+  fn put(*self, x: size, y: size, s: string, width: size, fg: role, bg: role, bold: bool) {
+    if x < 0 or y < 0 or x >= self.cols or y >= self.rows return
+    let at = y * self.cols + x
+    let wide = width == 2 and x + 1 < self.cols
+    let before = self.cells.[at]
+    if before.tail and x > 0 { self.cells.[at - 1] = blank(before.bg) }
+    if before.wide { self.cells.[at + 1] = blank(before.bg) }
+    if wide {
+      let old = self.cells.[at + 1]
+      if old.wide { self.cells.[at + 2] = blank(old.bg) }
+      self.cells.[at + 1] = blank(bg) | .{ tail = true }
+    }
+    let text = if width == 2 and not wide " " else s
+    self.cells.[at] = .{ text, fg, bg, wide, tail = false, bold }
+  }
+
+  fn fill(*self, x: size, y: size, width: size, bg: role) {
+    for col in x.until((x + width).min(self.cols)) { self.put(col, y, " ", 1, :text, bg, false) }
+  }
+
+  fn label(*self, x: size, y: size, width: size, s: string, fg: role, bg: role, bold: bool): size {
+    let col: size = 0
+    let at: size = 0
+    while at < s.len() and col < width {
+      let g = unicode/next(s, at, col, 1)
+      if col + g.cells > width break
+      let text = if g.printable s.slice(at, g.end) else "·"
+      self.put(x + col, y, text, g.cells, fg, bg, bold)
+      at = g.end
+      col = col + g.cells
+    }
+    col
+  }
+
+  fn row-text(*self, row: size): string {
+    let out = string-builder/new()
+    for x in 0.until(self.cols) {
+      let c = self.cells.[row * self.cols + x]
+      if not c.tail out.write(c.text)
+    }
+    out.build()
+  }
+
+  fn encode(*self, y: size): string {
+    let out = string-builder/with-capacity(self.cols + 128)
+    let previous = cell.0
+    for x in 0.until(self.cols) {
+      let c = self.cells.[y * self.cols + x]
+      if c.tail continue
+      if x == 0 or c.fg != previous.fg or c.bg != previous.bg or c.bold != previous.bold {
+        out.write(terminal/esc)
+        out.write(if c.bold "[0;1;38;2;" else "[0;38;2;")
+        out.write(color(c.fg, self.light))
+        out.write(";48;2;")
+        out.write(color(c.bg, self.light))
+        out.write("m")
+      }
+      out.write(c.text)
+      previous = c
+    }
+    out.build()
+  }
+}
+
+ns for cache {
+  fn clear(*self) {
+    for line in self.lines { owned/free(line) }
+    self.lines.clear()
+    self.cols = 0
+  }
+
+  fn destroy(*self) {
+    self.clear()
+    self.lines.inner-buffer().free-in(heap)
+  }
+
+  fn present(*self, f: *frame, reset: bool): string {
+    let esc = terminal/esc
+    if reset or self.cols != f.cols or self.lines.len != f.rows {
+      self.clear()
+      for 0.until(f.rows) { self.lines.append-in(heap, "") }
+      self.cols = f.cols
+    }
+    let out = string-builder/new()
+    out.write("${esc}[?2026h${esc}[?25l")
+    for row in 0.until(f.rows) {
+      let fresh = f.encode(row)
+      if self.lines.[row] == fresh continue
+      out.write("${esc}[${row + 1};1H")
+      out.write(fresh)
+      owned/set(self.lines.[row].&, fresh)
+    }
+    if not f.hide {
+      let y = f.cursor-y.max(0).min(f.rows - 1)
+      let x = f.cursor-x.max(0).min(f.cols - 1)
+      let shape = if f.bar 6 else 2
+      out.write("${esc}[0m${esc}[${shape} q${esc}[${y + 1};${x + 1}H${esc}[?25h")
+    }
+    out.write("${esc}[?2026l")
+    out.build()
+  }
+}
+
+fn(test-runtime) wide-overwrite-and-control-safety() {
+  let f = frame/new(8, 1, false)
+  let _ = f.label(0, 0, 8, "界👨‍👩‍👧‍👦", :text, :paper, false)
+  assert(f.cells.[3].tail)
+  let _ = f.label(1, 0, 7, "é${terminal/esc}", :text, :paper, false)
+  assert-equals(f.row-text(0), " é·     ")
+  assert(not f.row-text(0).contains-string(terminal/esc))
+  let c = cache.0
+  defer c.destroy()
+  let full = c.present(f.&, true)
+  let diff = c.present(f.&, false)
+  assert(diff.len() < full.len())
+  assert-equals(c.lines.[0], f.encode(0))
+}

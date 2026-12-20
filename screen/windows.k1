@@ -1,0 +1,138 @@
+ns editor
+
+ns for app {
+  fn alloc-pane(*self, parent: size, w: window): size {
+    let node = pane.0 | .{ used = true, parent, view = w }
+    for i in 1.until(self.panes.len) {
+      if not self.panes.[i].used {
+        self.panes.[i] = node
+        return i
+      }
+    }
+    self.panes.append-in(heap, node)
+    self.panes.len - 1
+  }
+
+  fn leaves(*self, id: size, result: *list[size]) {
+    let p = self.panes.[id]
+    if p.first == 0 result.append(id)
+    else { self.leaves(p.first, result); self.leaves(p.second, result) }
+  }
+
+  fn windows(*self): list[size] {
+    let result: list[size] = []
+    self.leaves(0, result.&)
+    result
+  }
+
+  fn split(*self, vertical: bool): bool {
+    if self.windows().len >= 32 { self.warn("Too many splits"); return false }
+    let id = self.focus
+    let w = self.view().*
+    let a = self.alloc-pane(id, w)
+    let b = self.alloc-pane(id, w)
+    self.panes.[id].first = a
+    self.panes.[id].second = b
+    self.panes.[id].vertical = vertical
+    self.focus = b
+    self.last-focus = a
+    self.normal()
+    self.layout()
+    true
+  }
+
+  fn place(*self, id: size, area: rect) {
+    let p = self.panes.[id].&
+    p.view.area = area
+    if p.first == 0 return
+    if p.vertical {
+      let left = area.width / 2
+      let edge = if area.width >= 3 1 else 0
+      self.place(p.first, area | .{ width = left })
+      self.place(p.second, area | .{ x = area.x + left + edge, width = area.width - left - edge })
+    } else {
+      let top = area.height / 2
+      self.place(p.first, area | .{ height = top })
+      self.place(p.second, area | .{ y = area.y + top, height = area.height - top })
+    }
+  }
+
+  fn layout(*self) {
+    self.place(0, .{ x = 0, y = 0, width = self.cols, height = (self.rows - 1).max(1) })
+  }
+
+  fn select-window(*self, index: size) {
+    if self.focus == index return
+    self.last-focus = self.focus
+    self.focus = index
+    self.normal()
+  }
+
+  fn close-view(*self, force: bool) {
+    if self.focus == 0 { self.quit-all(force); return }
+    let b = self.active()
+    if b.data.dirty and not force {
+      let shown = false
+      for i in self.windows() {
+        if i != self.focus and self.panes.[i].view.buffer-id == b.data.id { shown = true }
+      }
+      if not shown { self.warn("Unsaved changes. Use :w or :q!"); return }
+    }
+    b.cursor = self.view().cursor
+    let p = self.panes.[self.focus].parent
+    let parent = self.panes.[p]
+    let sibling = if self.focus == parent.first parent.second else parent.first
+    let promoted = self.panes.[sibling] | .{ parent = parent.parent }
+    self.panes.[self.focus] = .0
+    self.panes.[sibling] = .0
+    self.panes.[p] = promoted
+    if promoted.first != 0 {
+      self.panes.[promoted.first].parent = p
+      self.panes.[promoted.second].parent = p
+    }
+    self.focus = p
+    while self.panes.[self.focus].first != 0 { self.focus = self.panes.[self.focus].first }
+    self.last-focus = self.focus
+    self.layout()
+    self.normal()
+  }
+
+  fn window-command(*self, key: string) {
+    let ids = self.windows()
+    let n: size = 0
+    while n < ids.len and ids.[n] != self.focus { n = n + 1 }
+    if key is {
+      "v" or "|" or "d" -> { let _ = self.split(true) },
+      "s" -> { let _ = self.split(false) },
+      "n" -> { if self.split(false) { let _ = self.install("", "\n", :none) } },
+      "w" or "<C-w>" -> self.select-window(ids.[(n + 1) % ids.len]),
+      "W" -> self.select-window(ids.[(n + ids.len - 1) % ids.len]),
+      "p" -> self.select-window(self.last-focus),
+      "q" or "c" -> self.close-view(false),
+      "o" -> {
+        let v = self.view().*
+        self.panes.clear()
+        self.panes.append-in(heap, pane.0 | .{ view = v, used = true, parent = -1 })
+        self.focus = 0
+        self.last-focus = 0
+        self.layout()
+      },
+      "h" or "j" or "k" or "l" -> {
+        let here = self.view().area
+        let best = self.focus
+        let distance: size = 10000000
+        for i in ids {
+          let there = self.panes.[i].view.area
+          let dx = (there.x * 2 + there.width) - (here.x * 2 + here.width)
+          let dy = (there.y * 2 + there.height) - (here.y * 2 + here.height)
+          let along = if key is { "h" -> 0 - dx, "l" -> dx, "k" -> 0 - dy, _ -> dy }
+          let across = if key == "h" or key == "l" dy else dx
+          let score = along + 2 * across.abs()
+          if along > 0 and score < distance { best = i; distance = score }
+        }
+        self.select-window(best)
+      },
+      _ -> {}
+    }
+  }
+}

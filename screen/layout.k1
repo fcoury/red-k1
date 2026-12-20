@@ -1,0 +1,89 @@
+ns editor
+
+// Each segment describes a screen row within one logical line. The same
+// mapping drives rendering, cursor placement and mouse hit testing.
+type segment = { row: size, start: size, end: size, column: size, clipped: bool }
+type layout = {
+  gutter: size, width: size, y: size, height: size, header: bool, status: bool,
+  lines: span[segment], cursor-line: size, cursor-column: size
+}
+
+fn segments(t: *doc/text, row: size, width: size, tabs: size, wrap: bool, result: *list[segment]) {
+  let first = t.start(row)
+  let end = t.end(row)
+  if (not wrap) or end - first > 16384 {
+    result.append(.{ row, start = first, end, column = 0, clipped = true })
+    return
+  }
+  let line = t.line(row)
+  let start: size = 0
+  let byte: size = 0
+  let col: size = 0
+  let base: size = 0
+  while byte < line.len() {
+    let g = unicode/next(line, byte, col, tabs)
+    if col > base and col + g.cells - base > width {
+      result.append(.{ row, start = first + start, end = first + byte, column = base, clipped = false })
+      start = byte
+      base = col
+    }
+    col = col + g.cells
+    byte = g.end
+  }
+  result.append(.{ row, start = first + start, end, column = base, clipped = false })
+}
+
+fn measure(a: *app, id: size): layout {
+  let w = a.panes.[id].view.&
+  let b = a.lookup(w.buffer-id).!
+  let t = b.data.text.&
+  let row = t.row(w.cursor)
+  let rows = t.rows().max(row + 1)
+  let column = unicode/column(t.line(row), w.cursor - t.start(row), a.options.tabstop)
+  let area = w.area
+  let header = area.height >= 5
+  let status = area.height >= 2
+  let height = area.height - (if header 1 else 0) - (if status 1 else 0)
+  let gutter: size = if area.width < 12 0 else if a.options.number "${rows}".len().max(2) + 3 else 1
+  let width = (area.width - gutter).max(1)
+  let lines: list[segment] = []
+  let cursor: size = 0
+  let top: size = 0
+  let view-start = w.top + w.skip
+  for i in (row - height).max(0).until((row + height + 1).min(rows)) {
+    segments(t, i, width, a.options.tabstop, a.options.wrap, lines.&)
+  }
+  for line in lines {
+    if line.start <= w.cursor { cursor = it-index }
+    if line.start <= view-start { top = it-index }
+  }
+  let margin = a.options.scrolloff.min(((height - 1) / 2).max(0))
+  top = top.min(cursor - margin).max(cursor + 1 - height + margin).max(0)
+  top = top.min((lines.len - height).max(0))
+  let first = lines.[top]
+  w.top = t.start(first.row)
+  w.skip = first.start - w.top
+  let current = lines.[cursor]
+  if current.clipped {
+    let pad = (width / 4).min(3)
+    if column < w.left { w.left = (column - pad).max(0) }
+    if column >= w.left + width { w.left = (column + 1 - width + pad).max(0) }
+  } else { w.left = 0 }
+  let offset = if current.clipped w.left else current.column
+  .{ gutter, width, y = area.y + (if header 1 else 0), height, header, status,
+     lines = lines.as-span().slice(top, (top + height).min(lines.len)),
+     cursor-line = cursor - top, cursor-column = (column - offset).max(0).min(width - 1) }
+}
+
+fn selected(a: *app, t: *doc/text, at: size, row: size, col: size): bool {
+  let w = a.view()
+  if a.mode is :visual return at >= w.anchor.min(w.cursor) and at <= w.anchor.max(w.cursor)
+  if not a.visual() return false
+  let start = t.row(w.anchor)
+  let end = t.row(w.cursor)
+  if row < start.min(end) or row > start.max(end) return false
+  if a.mode is :lines return true
+  let left = unicode/column(t.line(start), w.anchor - t.start(start), a.options.tabstop)
+  let right = unicode/column(t.line(end), w.cursor - t.start(end), a.options.tabstop)
+  col >= left.min(right) and col <= left.max(right)
+}

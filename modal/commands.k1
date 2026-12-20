@@ -1,0 +1,169 @@
+ns editor
+
+ns for app {
+  fn switch-relative(*self, direction: size) {
+    let len = self.buffers.len
+    let current = self.view().buffer-id
+    for i in 0.until(len) {
+      if self.buffers.[i].data.id == current {
+        self.switch-to(self.buffers.[(i + direction + len) % len])
+        return
+      }
+    }
+  }
+
+  fn alternate(*self) {
+    if self.lookup(self.view().alternate) is :some b self.switch-to(b)
+    else self.warn("No alternate buffer")
+  }
+
+  fn open-path(*self, path: string) {
+    if self.open(path) is :err reason self.warn(reason)
+  }
+
+  fn write-command(*self, cmd: string, path: string, force: bool) {
+    if cmd == "wqa" or cmd == "wqall" or cmd == "wa" or cmd == "wall" or cmd == "xa" {
+      if path.non-empty() { self.warn("Write all does not take a path"); return }
+      for b in self.buffers {
+        if b.data.dirty {
+          if self.save(b, "", force) is :err reason { self.warn(reason); return }
+        }
+      }
+      if cmd != "wa" and cmd != "wall" self.quit-all(false)
+      return
+    }
+    let b = self.active()
+    if cmd != "x" or b.data.dirty or path.non-empty() {
+      if self.save(b, path, force) is :err reason { self.warn(reason); return }
+    }
+    if cmd == "wq" or cmd == "x" self.close-view(false)
+  }
+
+  fn command(*self, raw: string) {
+    let input = raw.trim-ascii-space()
+    let token = input.take-while(fn c. not c.is-ascii-space())
+    let force = token.ends-with("!")
+    let cmd = if force token.drop-right(1) else token
+    let arg = input.drop(token.len()).trim-ascii-space()
+    if cmd is {
+      "" -> {},
+      "w" or "write" or "saveas" or "wq" or "wqa" or "wqall" or "wa" or "wall" or "x" or "xa" ->
+        self.write-command(cmd, arg, force),
+      "q" or "quit" or "close" -> self.close-view(force),
+      "qa" or "qall" or "quitall" -> self.quit-all(force),
+      "sp" or "split" or "vs" or "vsp" or "vsplit" -> {
+        if self.split(cmd.starts-with("v")) and arg.non-empty() self.open-path(arg)
+      },
+      "only" -> self.window-command("o"),
+      "new" or "enew" -> { let _ = self.install("", "\n", :none) },
+      "e" or "edit" -> {
+        if arg.non-empty() self.open-path(arg)
+        else if self.active().file.path.non-empty() {
+          let b = self.active()
+          if b.data.dirty and not force { self.warn("Unsaved changes. Use :e! to reload"); return }
+          if disk/read(b.file.path, disk/LIMIT) is {
+            :err reason -> self.warn(reason),
+            :ok image -> {
+              if not std/utf8/is-valid(image.content.span-bytes()) { self.warn("Invalid UTF-8"); return }
+              self.reconcile(b, image.content, :disk)
+              b.data.mark-saved(image.content)
+              b.file.info = image.info
+              b.file.present = true
+              b.conflict = false
+              b.missing = false
+              self.say("Reloaded file")
+            }
+          }
+        }
+      },
+      "bn" or "bnext" -> self.switch-relative(1),
+      "bp" or "bprev" or "bprevious" -> self.switch-relative(-1),
+      "b" or "buffer" -> {
+        if arg == "#" self.alternate()
+        else if self.lookup(terminal/number(arg, -1)) is :some b self.switch-to(b)
+        else if arg.non-empty() self.open-path(arg)
+      },
+      "u" or "undo" -> self.undo(false),
+      "redo" -> self.undo(true),
+      "undoprev" or "undonext" -> {
+        if self.active().data.branch(cmd == "undonext") self.say("Selected branch. Press Ctrl-R to redo")
+        else self.say("No sibling branch here")
+      },
+      "recover" -> {
+        if self.recover(arg) is :err reason self.warn(reason)
+      },
+      "noh" or "nohlsearch" -> owned/set(self.pattern.&, ""),
+      "version" -> self.say("red-k1 0.1.0"),
+      "help" or "h" -> { self.mode = :help },
+      _ -> {
+        let line = terminal/number(cmd, -1)
+        if line >= 0 self.moved(self.text().start((line - 1).max(0).min(self.text().rows() - 1)))
+        else self.warn("Unknown command: $cmd")
+      }
+    }
+  }
+
+  fn start-prompt(*self, mode: mode, initial: string) {
+    self.reset-keys()
+    self.mode = mode
+    owned/set(self.prompt.&, initial)
+    self.prompt-at = initial.len()
+  }
+
+  fn prompt-edit(*self, from: size, to: size, value: string) {
+    if self.prompt.len() - to + from + value.len() > 4096 return
+    let updated = "${self.prompt.take(from)}$value${self.prompt.drop(to)}"
+    owned/set(self.prompt.&, updated)
+    self.prompt-at = from + value.len()
+  }
+
+  fn prompt-key(*self, key: string) {
+    let text = self.prompt
+    let at = self.prompt-at
+    if key is {
+      "<Esc>" or "<C-c>" -> self.normal(),
+      "<Enter>" -> {
+        let mode = self.mode
+        let command = text.copied()
+        self.normal()
+        if (mode is :command) self.command(command)
+        else {
+          if command.non-empty() owned/set(self.pattern.&, command)
+          self.find-match(self.backward, 1)
+        }
+      },
+      "<BS>" or "<C-h>" -> {
+        if text.is-empty() self.normal()
+        else self.prompt-edit(unicode/previous(text, at), at, "")
+      },
+      "<Delete>" -> self.prompt-edit(at, unicode/next(text, at, 0, 1).end, ""),
+      "<C-u>" -> self.prompt-edit(0, at, ""),
+      "<Left>" -> { self.prompt-at = unicode/previous(text, at) },
+      "<Right>" -> { self.prompt-at = unicode/next(text, at, 0, 1).end },
+      "<Home>" or "<C-a>" -> { self.prompt-at = 0 },
+      "<End>" or "<C-e>" -> { self.prompt-at = text.len() },
+      _ -> { if literal(key) self.prompt-edit(at, at, key) }
+    }
+  }
+
+  fn find-match(*self, backwards: bool, count: size) {
+    let term = self.pattern
+    if term.is-empty() { self.say("No search pattern"); return }
+    let source = self.text().contents()
+    let matches: list[size] = []
+    let pos: size = 0
+    let before: size = 0
+    while pos < source.len() {
+      require source.drop(pos).index-of-string(term) is :some offset else { break }
+      let at = pos + offset
+      matches.append(at)
+      if at < self.view().cursor or ((not backwards) and at == self.view().cursor) { before = before + 1 }
+      pos = at + term.len()
+    }
+    if matches.len == 0 { self.warn("Pattern not found: $term"); return }
+    let delta = if backwards matches.len - count % matches.len else count - 1
+    let index = (before + delta) % matches.len
+    self.moved(matches.[index])
+    self.say("${index + 1}/${matches.len}  $term")
+  }
+}

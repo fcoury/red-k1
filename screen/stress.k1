@@ -1,0 +1,32 @@
+ns benchmark
+
+// A deterministic workload. Only a real terminal can measure visible latency.
+fn run(): i32 {
+  let a = editor/new()
+  defer editor/destroy(a)
+  let buf = string-builder/new()
+  for i in 0.until(100) { buf.writeln("fn entry_$i() { 42 }") }
+  let _ = a.install("", buf.build(), :none)
+  let cache = screen/cache.0
+  defer cache.destroy()
+  let scratch = arena/init(2 * arena/mb)
+  defer scratch.release()
+  mem/push-arena(scratch)
+  defer { let _ = mem/pop-arena() }
+  let started = std/time/read-cpu-counter()
+  let high: size = 0
+  for step in 0.until(100000) {
+    scratch.reset()
+    a.key(if step % 128 < 64 "j" else "k")
+    let f = editor/paint(a)
+    let _ = cache.present(f.&, false)
+    high = high.max(scratch.used-bytes())
+    if step % 25000 == 999 {
+      let retained: size = 0
+      for line in cache.lines { retained = retained + line.len() }
+      println("frame ${step + 1} · scratch max $high bytes · retained frame $retained bytes")
+    }
+  }
+  println("100000 moves and redraws in ${std/time/elapsed-ms(started)} ms")
+  0
+}

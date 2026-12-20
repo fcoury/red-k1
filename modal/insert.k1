@@ -1,0 +1,90 @@
+ns editor
+
+fn spaces(count: size): string {
+  string/wrap-byte-buffer(buffer/filled(count.max(0), 32u8))
+}
+
+fn literal(key: string): bool {
+  key.non-empty() and (key.len() == 1 or key.[0] != '<')
+}
+
+ns for app {
+  fn start-insert(*self, at: size) {
+    if self.active().readonly { self.warn("Buffer is read-only"); return }
+    self.begin(:user)
+    self.mode = :insert
+    self.moved(at)
+  }
+
+  fn type-text(*self, value: string) {
+    let at = self.view().cursor
+    if self.edit(at, at, value) {
+      self.view().cursor = at + value.len()
+      self.view().preferred = -1
+    }
+  }
+
+  fn finish-insert(*self) {
+    let w = self.view()
+    let t = self.text()
+    if w.cursor > t.start(t.row(w.cursor)) { w.cursor = prev-byte(t, w.cursor) }
+    self.normal()
+    let _ = self.commit()
+  }
+
+  fn open-line(*self, below: bool) {
+    let t = self.text()
+    let row = t.row(self.view().cursor)
+    let indent = if self.options.autoindent t.slice(t.start(row), first-text(t, row)).copied() else ""
+    let newline = t.newline(row)
+    if below {
+      self.start-insert(t.end(row))
+      self.type-text(newline.concat(indent))
+    } else {
+      let start = t.start(row)
+      self.start-insert(start)
+      self.type-text(indent.concat(newline))
+      self.moved(start + indent.len())
+    }
+  }
+
+  fn backspace(*self, key: string) {
+    let t = self.text()
+    let at = self.view().cursor
+    let base = t.start(t.row(at))
+    let start = if key is {
+      "<C-w>" -> backward-word(t, at, false),
+      "<C-u>" -> base,
+      _ -> prev-byte(t, at)
+    }
+    if self.edit(start, at, "") self.moved(start)
+  }
+
+  fn insert-key(*self, key: string) {
+    let t = self.text()
+    let w = self.view()
+    let row = t.row(w.cursor)
+    if key is {
+      "<Esc>" or "<C-c>" or "<C-[>" -> self.finish-insert(),
+      "<BS>" or "<C-h>" or "<C-w>" or "<C-u>" -> self.backspace(key),
+      "<Delete>" -> { let _ = self.edit(w.cursor, next-byte(t, w.cursor), "") },
+      "<Enter>" or "<C-j>" or "<C-m>" -> {
+        let indent = if self.options.autoindent t.slice(t.start(row), first-text(t, row).min(w.cursor)) else ""
+        self.type-text(t.newline(row).concat(indent))
+      },
+      "<Tab>" -> {
+        let width = self.options.shiftwidth.max(1)
+        let col = unicode/column(t.line(row), w.cursor - t.start(row), self.options.tabstop)
+        self.type-text(if self.options.expandtab spaces(width - col % width) else "\t")
+      },
+      "<Up>" -> self.vertical(-1),
+      "<Down>" -> self.vertical(1),
+      "<Left>" -> self.moved(prev-byte(t, w.cursor)),
+      "<Right>" -> self.moved(next-byte(t, w.cursor)),
+      "<Home>" -> self.moved(t.start(row)),
+      "<End>" -> self.moved(t.end(row)),
+      "<C-Left>" or "<C-Right>" -> self.moved(self.word(key, 1)),
+      _ -> { if literal(key) self.type-text(key) }
+    }
+  }
+}

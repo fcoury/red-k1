@@ -1,0 +1,96 @@
+ns interactive
+use std/time
+
+fn run(a: *editor/app): i32 {
+  let device = terminal/device.0
+  if not terminal/init(device.&) {
+    eprintln("red-k1 needs a terminal. See --help for usage.")
+    return 2
+  }
+  defer terminal/close(device.&)
+  if not terminal/enter(device.&) return 1
+  let decoder = terminal/decoder.0
+  defer decoder.destroy()
+  let cache = screen/cache.0
+  defer cache.destroy()
+  let scratch = arena/init(2 * arena/mb)
+  defer scratch.release()
+  mem/push-arena(scratch)
+  defer { let _ = mem/pop-arena() }
+  let temp = mem/tmp().mark()
+  let input: array[u8, 8192] = .0
+  let redraw = true
+  let check = time/read-cpu-counter()
+  let checkpoint = check
+  let last-event = check
+  let timeout = false
+  let queued = false
+  while not a.quit {
+    scratch.reset()
+    mem/tmp().pop-to-mark(temp)
+    let signal = terminal/os/take-signal()
+    if signal == 1 {
+      terminal/leave(device.&)
+      a.checkpoint-all()
+      return 1
+    }
+    if signal == 2 or a.suspend {
+      a.suspend = false
+      a.checkpoint-all()
+      terminal/leave(device.&)
+      terminal/os/stop-self()
+      if not terminal/enter(device.&) return 1
+      a.refresh = true
+      redraw = true
+    }
+
+    if signal == 3 or time/elapsed-ms(check) >= 400 {
+      if terminal/measure(device.&) { redraw = true; a.refresh = true }
+      for b in a.buffers { if a.poll-file(b) { redraw = true } }
+      check = time/read-cpu-counter()
+    }
+    if time/elapsed-ms(checkpoint) >= 200 and
+       (time/elapsed-ms(last-event) >= 120 or time/elapsed-ms(checkpoint) >= 1500) {
+      let had-error = a.error
+      a.checkpoint-all()
+      if a.error and not had-error { redraw = true }
+      checkpoint = time/read-cpu-counter()
+    }
+
+    if redraw {
+      a.cols = device.cols
+      a.rows = device.rows
+      let frame = editor/paint(a)
+      if not terminal/emit(cache.present(frame.&, a.refresh)) {
+        a.checkpoint-all()
+        return 1
+      }
+      redraw = false
+      a.refresh = false
+    }
+
+    if not queued {
+      let delay: i32 = if decoder.escape-wait() 25 else 80
+      let n = terminal/os/read(input.data-ptr(), 8192, delay)
+      if n < 0 {
+        a.checkpoint-all()
+        return 1
+      }
+      timeout = n == 0
+      if n > 0 decoder.feed(string/wrap-raw(input.data-ptr(), n.as-size()))
+    }
+    queued = false
+    for i in 0.until(128) {
+      scratch.reset()
+      require decoder.take(timeout) is :some event else { break }
+      if not event is :ignore {
+        a.event(event)
+        redraw = true
+        last-event = time/read-cpu-counter()
+      }
+      if a.quit break
+      if i == 127 or a.suspend { queued = true; break }
+    }
+  }
+  0
+}

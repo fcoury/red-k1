@@ -1,0 +1,183 @@
+ns editor
+use screen/frame
+use screen/role
+
+fn mode-name(m: mode): string {
+  if m is {
+    :normal -> "NORMAL", :insert -> "INSERT", :visual -> "VISUAL", :lines -> "V-LINE",
+    :block -> "V-BLOCK", :command -> "COMMAND", :search -> "SEARCH", :picker -> "PICKER", :help -> "HELP"
+  }
+}
+
+fn mode-color(m: mode): role {
+  if m is {
+    :normal -> :cyan, :insert -> :green, :visual or :block or :lines -> :violet,
+    :command or :search -> :amber, _ -> :blue
+  }
+}
+
+fn draw-status(a: *app, f: *frame, w: *window, b: *item, active: bool) {
+  let area = w.area
+  let y = area.y + area.height - 1
+  let t = b.data.text.&
+  let row = t.row(w.cursor)
+  let col = unicode/column(t.line(row), w.cursor - t.start(row), a.options.tabstop)
+  let mark = if b.conflict " [!]" else if b.data.dirty " [+]" else if b.readonly " [RO]" else ""
+  let path = display-name(a.root, b.file.path)
+  let tone: role = if active mode-color(a.mode) else :edge
+  let badge = if active " ${mode-name(a.mode)} " else " ${b.data.id} "
+  let pos = " ${row + 1}:${col + 1} "
+  let right = if area.width >= 26 pos.len() else 0
+  f.fill(area.x, y, area.width, :panel)
+  let n = f.label(area.x, y, area.width, badge, :ink, tone, true)
+  let space = area.width - n - right - 2
+  if space > 0 {
+    let label = if path.len() + mark.len() <= space path
+                else if b.file.path.is-empty() path else disk/basename(b.file.path)
+    let used = f.label(area.x + n + 1, y, (space - mark.len()).max(0), label, :text, :panel, false)
+    let _ = f.label(area.x + n + 1 + used, y, space - used, mark, :amber, :panel, true)
+  }
+  if right > 0 { let _ = f.label(area.x + area.width - right, y, right, pos, :ink, tone, true) }
+}
+
+fn draw-header(a: *app, f: *frame, w: *window, b: *item, active: bool) {
+  let area = w.area
+  f.fill(area.x, area.y, area.width, :active)
+  let tone: role = if b.data.dirty :amber else if active :accent else :edge
+  let _ = f.label(area.x, area.y, area.width, " ● ", tone, :active, true)
+  let path = display-name(a.root, b.file.path)
+  let base = disk/basename(path)
+  let dir = path.drop-right(base.len())
+  let room = (area.width - 4).max(0)
+  let x = f.label(area.x + 3, area.y, (room - base.len()).max(0), dir, :dim, :active, false)
+  let _ = f.label(area.x + 3 + x, area.y, room - x, base, :bright, :active, active)
+}
+
+fn draw-source(a: *app, f: *frame, w: *window, b: *item, l: layout, part: segment, y: size, focus: bool) {
+  let t = b.data.text.&
+  let area = w.area
+  let cursor-row = t.row(w.cursor)
+  let active = focus and part.row == cursor-row
+  let paper: role = if active :active else :paper
+  f.fill(area.x, y, area.width, paper)
+  if l.gutter > 1 {
+    let num = if a.options.relative and part.row != cursor-row (part.row - cursor-row).abs() else part.row + 1
+    let label = if part.column > 0 "·" else "$num"
+    let x = area.x + l.gutter - 2 - (if part.column > 0 1 else label.len())
+    let _ = f.label(x, y, l.gutter - 2, label, if active :dim else :edge, paper, active)
+  }
+  let left = if part.clipped w.left else part.column
+  let col = part.column
+  let text = t.slice(part.start, part.end)
+  let at: size = 0
+  let match-end: size = 0
+  let pattern = if (a.mode is :search) a.prompt else a.pattern
+  while at < text.len() and col < left + l.width {
+    let g = unicode/next(text, at, col, a.options.tabstop)
+    let end = col + g.cells
+    if pattern.non-empty() and text.drop(at).starts-with(pattern) { match-end = at + pattern.len() }
+    if end > left {
+      let sel = focus and selected(a, t, part.start + at, part.row, col)
+      let bg: role = if sel :selection else if at < match-end :match else paper
+      let x = area.x + l.gutter + (col - left).max(0)
+      let cells = end.min(left + l.width) - col.max(left)
+      if text.[at] == '\t' or cells < g.cells {
+        f.fill(x, y, cells, bg)
+      } else if not g.printable {
+        f.put(x, y, "·", 1, :dim, bg, false)
+      } else { f.put(x, y, text.slice(at, g.end), g.cells, :text, bg, false) }
+    }
+    col = end
+    at = g.end
+  }
+  if focus and (a.mode is :lines) and selected(a, t, part.end, part.row, col) {
+    let start = (col - left).max(0).min(l.width)
+    f.fill(area.x + l.gutter + start, y, l.width - start, :selection)
+  }
+}
+
+fn draw-pane(a: *app, f: *frame, id: size) {
+  let pane = a.panes.[id].&
+  let w = pane.view.&
+  let area = w.area
+  if area.width < 1 or area.height < 1 return
+  if pane.first != 0 {
+    draw-pane(a, f, pane.first)
+    draw-pane(a, f, pane.second)
+    if pane.vertical and area.width >= 3 {
+      for y in area.y.until(area.y + area.height) {
+        f.put(area.x + area.width / 2, y, "│", 1, :edge, :paper, false)
+      }
+    }
+    return
+  }
+  let b = a.lookup(w.buffer-id).!
+  let focus = id == a.focus
+  let l = measure(a, id)
+  if l.header draw-header(a, f, w, b, focus)
+  if l.status draw-status(a, f, w, b, focus)
+  for part in l.lines { draw-source(a, f, w, b, l, part, l.y + it-index, focus) }
+  if focus {
+    f.cursor-y = l.y + l.cursor-line
+    f.cursor-x = area.x + l.gutter + l.cursor-column
+    f.bar = a.mode is :insert
+  }
+}
+
+fn footer(a: *app, f: *frame) {
+  let y = f.rows - 1
+  if a.mode is :command or a.mode is :search {
+    f.fill(0, y, f.cols, :paper)
+    let prefix = if (a.mode is :command) ":" else if a.backward "?" else "/"
+    let col = unicode/column(a.prompt, a.prompt-at, 1)
+    let start = unicode/at-column(a.prompt, (col + 3 - f.cols).max(0), 1)
+    let _ = f.label(0, y, f.cols, prefix, :accent, :paper, true)
+    let _ = f.label(1, y, f.cols - 1, a.prompt.drop(start), :bright, :paper, false)
+    f.cursor-x = 1 + col - unicode/column(a.prompt, start, 1)
+    f.cursor-y = y
+    f.bar = true
+  } else if f.rows > 1 {
+    let pending = if a.count > 0 "${a.count}" else ""
+    let sequence = "${a.op}$pending${a.pending}"
+    let msg = if a.msg.non-empty() a.msg
+              else if a.active().conflict "Disk changed · :w another-path to save a copy"
+              else if sequence.non-empty() sequence else ""
+    let _ = f.label(1, y, f.cols - 2, msg, if a.error :accent else :dim, :paper, false)
+  }
+}
+
+fn centered(f: *frame, y: size, text: string, fg: role) {
+  let width = unicode/column(text, text.len(), 1)
+  let _ = f.label(((f.cols - width) / 2).max(0), y, f.cols, text, fg, :paper, false)
+}
+
+fn intro(a: *app, f: *frame) {
+  f.hide = true
+  if f.rows < 13 or f.cols < 32 {
+    centered(f, f.rows / 2, "red-k1   ·   :help", :accent)
+    return
+  }
+  let y = ((f.rows - 13) / 2).max(1)
+  let logo: span[string] = ["                 ╷", "╭──╮   ╭──╮   ╭──┤", "│      ├──╯   │  │", "╵      ╰──╴   ╰──╯"]
+  for line in logo {
+    let _ = f.label(f.cols / 2 - 10, y + it-index, 19, line, :bright, :paper, true)
+  }
+  f.put(f.cols / 2 + 10, y + 3, "●", 1, :accent, :paper, true)
+  centered(f, y + 5, "red-k1   /   0.1.0", :dim)
+  let keys: span[string] = ["i", ":e path", ":help", ":q"]
+  let actions: span[string] = ["Start writing", "Open a file", "See shortcuts", "Quit"]
+  for key in keys {
+    let _ = f.label(f.cols / 2 - 13, y + 7 + it-index, 10, key, :accent, :paper, true)
+    let _ = f.label(f.cols / 2 - 1, y + 7 + it-index, 15, actions.[it-index], :text, :paper, false)
+  }
+  if (a.mode is :help) centered(f, f.rows - 1, "Press any key to return", :dim)
+}
+
+fn paint(a: *app): frame {
+  a.layout()
+  let f = frame/new(a.cols, a.rows, a.options.light)
+  draw-pane(a, f.&, 0)
+  footer(a, f.&)
+  if a.splash or a.mode is :help { intro(a, f.&) }
+  f
+}

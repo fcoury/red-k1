@@ -1,0 +1,189 @@
+// The event loop is the only writer of interactive state. Saved paths and
+// text are buffer-local. A view owns its cursor even when two views share text.
+ns editor
+
+type mode = either(u8) { normal, insert, visual, lines, block, command, search, picker, help }
+type item = {
+  data: doc/document, file: disk/backing, record: recovery/record,
+  restored: string, conflict: bool, missing: bool, readonly: bool, cursor: size
+}
+type rect = { x: size, y: size, width: size, height: size }
+type window = {
+  buffer-id: size, alternate: size, cursor: size, anchor: size, preferred: size,
+  top: size, skip: size, left: size, area: rect
+}
+type pane = {
+  used: bool, parent: size, first: size, second: size, vertical: bool, view: window
+}
+type settings = {
+  tabstop: size, shiftwidth: size, expandtab: bool, autoindent: bool,
+  scrolloff: size, number: bool, relative: bool, wrap: bool, light: bool
+}
+type app = {
+  buffers: list[*item], next-id: size,
+  panes: list[pane], focus: size, last-focus: size,
+  mode, options: settings, cols: size, rows: size,
+  msg: string, error: bool, prompt: string, prompt-at: size,
+  pattern: string, backward: bool, state-dir: string, root: string,
+  pending: string, op: string, count: size, op-count: size,
+  quit: bool, suspend: bool, refresh: bool, splash: bool
+}
+
+fn defaults(): settings {
+  .0 | .{ tabstop = 4, shiftwidth = 4, expandtab = true, autoindent = true, scrolloff = 3,
+          number = true, wrap = true }
+}
+
+fn new(): *app {
+  let a: *app = heap.new(app.0)
+  a.cols = 80
+  a.rows = 24
+  a.options = defaults()
+  a.state-dir = owned/copy(recovery/directory())
+  a.root = owned/copy(if disk/resolve(".") is :ok dir dir else ".")
+  a.panes.reserve-in(heap, 63)
+  a.panes.append-in(heap, pane.0 | .{ used = true, parent = -1 })
+  a
+}
+
+fn destroy-item(b: *item) {
+  b.data.destroy()
+  owned/free(b.file.path)
+  owned/free(b.record.location)
+  owned/free(b.restored)
+  heap.free-t(b)
+}
+
+fn destroy(a: *app) {
+  for b in a.buffers { destroy-item(b) }
+  a.buffers.inner-buffer().free-in(heap)
+  a.panes.inner-buffer().free-in(heap)
+  owned/free(a.msg)
+  owned/free(a.prompt)
+  owned/free(a.pattern)
+  owned/free(a.state-dir)
+  owned/free(a.root)
+  heap.free-t(a)
+}
+
+ns for app {
+  fn view(*self): *window { self.panes.[self.focus].view.& }
+
+  fn lookup(*self, id: size): ?*item {
+    for b in self.buffers { if b.data.id == id return :some b }
+    :none
+  }
+
+  fn active(*self): *item { self.lookup(self.view().buffer-id).! }
+  fn text(*self): *doc/text { self.active().data.text.& }
+
+  fn say(*self, message: string) {
+    owned/set(self.msg.&, message)
+    self.error = false
+  }
+
+  fn warn(*self, message: string) { self.say(message); self.error = true }
+
+  fn visual(*self): bool { self.mode is :visual or self.mode is :lines or self.mode is :block }
+
+  fn reset-keys(*self) {
+    self.count = 0
+    self.op-count = 0
+    self.op = ""
+    self.pending = ""
+  }
+
+  fn normal(*self) {
+    self.mode = :normal
+    self.reset-keys()
+    self.clamp(false)
+  }
+
+  fn clamp(*self, allow-end: bool) {
+    let w = self.view()
+    let t = self.text()
+    let row = t.row(w.cursor).min(if allow-end t.starts.len - 1 else t.rows() - 1)
+    let line = t.line(row)
+    let rel = (w.cursor - t.start(row)).max(0).min(line.len())
+    let byte = if (not allow-end) and rel == line.len() unicode/previous(line, rel)
+               else unicode/floor(line, rel)
+    w.cursor = t.start(row) + byte
+  }
+
+  fn moved(*self, at: size) {
+    self.view().cursor = at
+    self.clamp(self.mode is :insert)
+    self.view().preferred = -1
+  }
+
+  fn begin(*self, origin: doc/origin) {
+    self.active().data.begin(self.view().cursor, origin)
+  }
+
+  fn track(*self, id: size, d: doc/delta) {
+    for i in 0.until(self.panes.len) {
+      let p = self.panes.[i].&
+      if (not p.used) or p.first != 0 or p.view.buffer-id != id continue
+      let w = p.view.&
+      w.cursor = doc/map-anchor(w.cursor, d)
+      w.anchor = doc/map-anchor(w.anchor, d)
+      if d.at < w.top { w.top = doc/map-anchor(w.top, d) }
+      w.preferred = -1
+    }
+  }
+
+  fn change(*self, b: *item, revision: size, from: size, to: size, insert: string): bool {
+    if b.readonly { self.warn("Buffer is read-only"); return false }
+    if b.data.text.len() - (to - from) + insert.len() > disk/LIMIT {
+      self.warn("Edit exceeds the 64 MiB document limit")
+      return false
+    }
+    require b.data.replace(revision, from, to, insert) is :some d else { return false }
+    self.track(b.data.id, d)
+    true
+  }
+
+  fn edit(*self, from: size, to: size, insert: string): bool {
+    let b = self.active()
+    self.change(b, b.data.revision, from, to, insert)
+  }
+
+  fn commit(*self): bool {
+    self.clamp(self.mode is :insert)
+    self.active().data.commit(self.view().cursor)
+  }
+
+  fn undo(*self, redo: bool) {
+    let b = self.active()
+    if b.readonly { self.warn("Buffer is read-only"); return }
+    if b.data.replay(redo) is {
+      :some result -> {
+        for d in result.deltas { self.track(b.data.id, d) }
+        self.moved(result.cursor)
+      },
+      :none -> self.say(if redo "Already at newest change" else "Already at oldest change")
+    }
+  }
+
+  fn install(*self, path: string, contents: string, metadata: ?disk/stamp): *item {
+    self.next-id = self.next-id + 1
+    let b: *item = heap.new(item.0)
+    b.data = doc/document/new(self.next-id, contents)
+    b.file.path = owned/copy(path)
+    if metadata is :some info { b.file.present = true; b.file.info = info }
+    self.buffers.append-in(heap, b)
+    self.switch-to(b)
+    b
+  }
+
+  fn switch-to(*self, b: *item) {
+    let w = self.view()
+    let previous = w.buffer-id
+    if previous == b.data.id return
+    if self.lookup(previous) is :some old { old.cursor = w.cursor }
+    w.* = window.0 | .{ buffer-id = b.data.id, alternate = previous, cursor = b.cursor,
+                         preferred = -1, area = w.area }
+    self.splash = false
+    self.normal()
+  }
+}

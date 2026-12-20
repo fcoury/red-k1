@@ -1,0 +1,115 @@
+// A per-process checkpoint contains both the disk baseline and the working
+// bytes. A diverged file is restored into an unnamed buffer by the caller.
+ns recovery
+
+type snapshot = { path: string, saved: string, contents: string, cursor: size, existed: bool }
+type record = { location: string, revision: size }
+
+fn directory(): string {
+  let xdg = std/sys/env("XDG_STATE_HOME") ? ""
+  if xdg.starts-with("/") return "$xdg/red-k1"
+  let home = std/sys/env("HOME") ? ""
+  if home.starts-with("/") "$home/.local/state/red-k1" else ""
+}
+
+fn prepare(root: string): result[empty, string] {
+  if root.is-empty() return :err "Set HOME or XDG_STATE_HOME for recovery"
+  for i in 1.until(root.len()) {
+    if root.[i] == '/' {
+      let path = root.take(i)
+      if std/files/make-dir(path) is :err err and not err.already-exists() {
+        return :err "Cannot create state directory ${path}"
+      }
+    }
+  }
+  if disk/os/private-dir(root.to-c()) < 0 return :err "Recovery needs an owner-only directory at $root"
+  :ok
+}
+
+fn encode(s: snapshot): string {
+  let exists = if s.existed 1 else 0
+  let header = "red-k1 1 ${s.path.len()} ${s.saved.len()} ${s.contents.len()} ${s.cursor} $exists\n"
+  let out = string-builder/with-capacity(header.len() + s.path.len() + s.saved.len() + s.contents.len())
+  out.write(header)
+  out.write(s.path)
+  out.write(s.saved)
+  out.write(s.contents)
+  out.build()
+}
+
+fn decode(bytes: string): ?snapshot {
+  let parts = bytes.split-once("\n")
+  if parts.before.len() > 120 return :none
+  let body = parts.after.try
+  let fields = parts.before.split-by-ascii-space()
+  if fields.len != 7 or fields.[0] != "red-k1" or fields.[1] != "1" return :none
+  let n = terminal/number(fields.[2], -1)
+  let old = terminal/number(fields.[3], -1)
+  let new = terminal/number(fields.[4], -1)
+  let cursor = terminal/number(fields.[5], -1)
+  if n < 0 or n > 4096 or old < 0 or old > disk/LIMIT or new < 0 or new > disk/LIMIT return :none
+  if cursor < 0 or cursor > new or body.len() != n + old + new return :none
+  let path = body.take(n)
+  let saved = body.slice(n, n + old)
+  let contents = body.drop(n + old)
+  if path.contains-string("\0") or (path.non-empty() and not path.starts-with("/")) return :none
+  if (not std/utf8/is-valid(saved.span-bytes())) or not std/utf8/is-valid(contents.span-bytes()) return :none
+  if fields.[6] != "0" and fields.[6] != "1" return :none
+  :some .{ path, saved, contents, cursor, existed = fields.[6] == "1" }
+}
+
+fn write(r: *record, root: string, snap: snapshot, revision: size): result[empty, string] {
+  if r.location.non-empty() and r.revision == revision return :ok
+  let _ = prepare(root).try
+  if r.location.is-empty() {
+    owned/set(r.location.&, "${root}/${disk/os/pid()}-${std/sys/random(2147483647)}.rk")
+    r.revision = -1
+  }
+  let bytes = encode(snap)
+  let rc = disk/os/checkpoint(r.location.to-c(), bytes.data-ptr(), bytes.len())
+  if rc < 0 return :err "Recovery failed: ${disk/message(rc)}"
+  r.revision = revision
+  :ok
+}
+
+fn clear(r: *record) {
+  if r.location.non-empty() {
+    let _ = std/files/remove(r.location)
+    owned/free(r.location)
+    r.* = .0
+  }
+}
+
+fn available(name: string): bool {
+  if (not name.ends-with(".rk")) or name.contains-string("/") or name.contains-string("\0") return false
+  let pid = terminal/number(name.split-once("-").before, -1)
+  pid > 0 and disk/os/alive(pid.low[i32]) == 0
+}
+
+fn list-records(root: string): list[string] {
+  let result: list[string] = []
+  if root.is-empty() or disk/os/kind(root.to-c()) != 1 return result
+  if disk/os/private-dir(root.to-c()) < 0 return result
+  if std/files/list-dir(root) is :ok names {
+    for name in names { if available(name) result.append(name) }
+  }
+  result
+}
+
+fn load(root: string, name: string): result[snapshot, string] {
+  if not available(name) return :err "Unknown or active recovery record"
+  let _ = prepare(root).try
+  let image = disk/read("$root/$name", 2 * disk/LIMIT + 8192).try
+  require decode(image.content) is :some s else { return :err "Invalid recovery record" }
+  :ok s
+}
+
+fn(test-runtime) roundtrip() {
+  let bytes = encode(.{ path = "/a\nb", saved = "\n", contents = "💌\r\n", cursor = 4, existed = true })
+  let s = decode(bytes).!
+  assert-equals(s.contents, "💌\r\n")
+  assert-equals(s.path, "/a\nb")
+  assert(s.existed)
+  assert(decode(bytes.drop-right(1)) is :none)
+  assert(not available("../other.rk"))
+}
