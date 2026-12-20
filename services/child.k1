@@ -48,6 +48,8 @@ type process = {
   ended: bool,
   status: i32,
   failed: bool,
+  error-limit: size,
+  allow-closed-input: bool,
   close-after-write: bool
 }
 
@@ -111,7 +113,10 @@ ns for process {
       if out.non-empty() {
         let n = os/write(self.fds.[0], out.data-ptr(), out.len().min(65536).low[i32])
         if n > 0 self.outgoing.consume(n.as-size())
-        else if n == -2 { self.failed = true; self.close-fd(0) }
+        else if n == -2 {
+          if not self.allow-closed-input { self.failed = true }
+          self.close-fd(0)
+        }
       } else if self.close-after-write self.close-fd(0)
     }
     let buf: array[u8, 8192] = .0
@@ -124,8 +129,10 @@ ns for process {
         let chunk = string/wrap-raw(buf.data-ptr(), n.as-size())
         if i == 1 {
           if not self.incoming.append(chunk) { self.failed = true; break }
-        } else if self.errors.len < 8192 {
-          self.errors.append-span-in(heap, chunk.take(8192 - self.errors.len).span-bytes())
+        } else {
+          let limit = self.error-limit.max(8192)
+          if self.error-limit > 0 and self.errors.len + chunk.len() > limit { self.failed = true; break }
+          self.errors.append-span-in(heap, chunk.take(limit - self.errors.len).span-bytes())
         }
       }
     }

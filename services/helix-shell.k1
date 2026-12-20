@@ -1,0 +1,149 @@
+ns editor
+
+// Results belong to the exact window, revision and ordered selection set
+// that launched the command. Publish a single edit only after all jobs finish.
+type filter-batch = {
+  kind: string,
+  original: visit,
+  window: size,
+  mode,
+  outputs: list[string],
+  keep: list[bool],
+  bytes: size
+}
+
+ns for filter-batch {
+  fn destroy(*self) {
+    owned/free(self.kind)
+    self.original.ranges.destroy()
+    free-values(self.outputs.&)
+    self.keep.inner-buffer().free-in(heap)
+    self.* = .0
+  }
+
+  fn shared(*self): bool { self.kind == "!" or self.kind == "<A-!>" }
+}
+
+fn shell-query(op: string): bool {
+  op == "|" or op == "<A-|>" or op == "!" or op == "<A-!>" or op == "\$"
+}
+
+ns for app {
+  fn hx-shell-input(*self, key: string) {
+    let h = self.hx.&
+    let pending = h.shell-register
+    h.shell-register = false
+    if key == "<Esc>" or key == "<C-c>" or key == "<Enter>" {
+      self.mode = if h.query-select :visual else :normal
+      h.previous.destroy()
+      if key != "<Enter>" return
+      let history = h.history()
+      let last = if history.is-empty() "" else history.[0]
+      let command = if self.prompt.is-empty() last else self.prompt
+      if command.is-empty() return
+      if command != last h.add-history("|", command)
+      if self.shell.proc.pid > 0 { self.warn("A shell command is already running"); return }
+      if self.active().readonly and h.op != "<A-|>" and h.op != "\$" {
+        self.warn("Read-only buffer")
+        return
+      }
+      let s = self.shell.&
+      close-shell(s)
+      let b = self.active()
+      s.command = owned/copy(command)
+      s.id = b.data.id
+      s.generation = b.generation
+      s.revision = b.data.revision
+      s.batch = .0 | .{
+        kind     = owned/copy(h.op),
+        original = .{ id = s.id, ranges = self.hx-set().duplicate() },
+        window   = self.focus,
+        mode     = self.mode
+      }
+      if self.hx-launch-filter() is :err reason { self.warn(reason); close-shell(s) }
+      return
+    }
+    if key == "<C-r>" { h.shell-register = true; return }
+    if pending and hx-argument(key).non-empty() {
+      let values = self.hx-values(hx-argument(key))
+      if values.non-empty() self.prompt-edit(self.prompt-at, self.prompt-at, values.[0])
+      return
+    }
+    let _ = self.hx-prompt-key(key)
+  }
+
+  fn hx-launch-filter(*self): result[empty, string] {
+    let s = self.shell.&
+    let batch = s.batch.&
+    let r = batch.original.ranges.ranges.[batch.outputs.len]
+    s.proc = child/spawn(["/bin/sh", "-c", s.command], self.root, :none).try
+    s.proc.error-limit = 8388608
+    s.proc.allow-closed-input = true
+    if (not batch.shared()) and not s.proc.send(hx-fragment(self.text(), r)) {
+      return :err "Selection exceeds pipe input limit"
+    }
+    s.proc.close-after-write = true
+    :ok
+  }
+
+  fn hx-finish-filter(*self): result[bool, string] {
+    let s = self.shell.&
+    let batch = s.batch.&
+    let p = s.proc.&
+    let b = self.active()
+    if self.focus != batch.window or b.generation != s.generation or b.data.revision != s.revision or
+       self.mode != batch.mode or not batch.original.same(b.data.id, self.hx-set()) {
+      return :err "Discarded shell result because the document or selections changed"
+    }
+    let selections = batch.original.ranges.&
+    let success = p.status == 0 or p.errors.len > 0
+    if (not success) and batch.kind != "\$" return :err "Shell command failed: status ${p.status}"
+    let text = if p.errors.len > 0 string/wrap-bytes(p.errors.as-span()) else p.incoming.view()
+    if not std/utf8/is-valid(text.span-bytes()) return :err "Invalid UTF-8 shell output"
+    if batch.kind == "\$" or batch.kind == "<A-|>" { text = "" }
+    let r = selections.ranges.[batch.outputs.len]
+    if (not hx-fragment(self.text(), r).ends-with("\n")) and text.ends-with("\n") {
+      text = text.drop-right(1)
+      if text.ends-with("\r") { text = text.drop-right(1) }
+    }
+    loop {
+      batch.bytes = batch.bytes + text.len()
+      if batch.bytes > 8388608 return :err "Combined shell output exceeds 8 MiB"
+      batch.outputs.append-in(heap, owned/copy(text))
+      batch.keep.append-in(heap, success)
+      if (not batch.shared()) or batch.outputs.len >= selections.ranges.len break
+    }
+    p.destroy()
+    if batch.outputs.len < selections.ranges.len {
+      let _ = self.hx-launch-filter().try
+      return :ok false
+    }
+    if batch.kind == "<A-|>" return :ok true
+    if batch.kind == "\$" {
+      let kept: list[doc/directed] = []
+      let main: size = -1
+      for range in selections.ranges {
+        if not batch.keep.[it-index] continue
+        if it-index >= selections.primary and main < 0 { main = kept.len }
+        kept.append(range)
+      }
+      if kept.len == 0 return :err "No selections remaining"
+      self.hx-set().set(kept.as-span(), if main < 0 kept.len - 1 else main)
+      self.hx-cursor()
+      return :ok true
+    }
+    let plan = hx-plan.0 | .{ primary = selections.primary }
+    let offset: size = 0
+    for range in selections.ranges {
+      let start = if (batch.kind == "<A-!>") range.hi() else range.lo()
+      let end = if (batch.kind == "!") range.lo() else range.hi()
+      let data = batch.outputs.[it-index]
+      plan.add(start, end, data)
+      let from = start + offset
+      plan.ranges.append(hx-bounds(range, from, from + data.len()))
+      offset = offset + data.len() - (end - start)
+    }
+    self.hx-apply(plan.&, self.mode)
+    :ok true
+  }
+}

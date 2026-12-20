@@ -3,6 +3,7 @@
 ns editor
 
 type shell = {
+  batch: filter-batch,
   proc: child/process,
   filter: bool,
   id: size,
@@ -16,6 +17,7 @@ type shell = {
 
 fn close-shell(s: *shell) {
   s.proc.destroy()
+  s.batch.destroy()
   owned/free(s.command)
   owned/free(s.result)
   s.* = .0
@@ -90,6 +92,15 @@ ns for app {
       return true
     }
     if not p.done() return false
+    if s.batch.kind.non-empty() {
+      if self.hx-finish-filter() is {
+        :ok false -> { return false },
+        :ok true -> self.say(""),
+        :err reason -> self.warn(reason)
+      }
+      close-shell(s)
+      return true
+    }
     defer p.destroy()
     let text = p.incoming.view()
     let valid = std/utf8/is-valid(text.span-bytes())

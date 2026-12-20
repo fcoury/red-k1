@@ -160,6 +160,18 @@ class WorkspaceTest(unittest.TestCase):
         self.assertFalse(git("diff", "--cached", "--name-only"))
         e.quit()
 
+    def test_helix_filter_discards_stale_selections_and_stops(self):
+        e = self.start("-c", "editing_model=helix", "a.txt")
+        e.send("|sleep .2; printf replacement\r")
+        e.send("l")
+        e.sees("Discarded shell result")
+        self.assertIn("hello", e.screen)
+        e.send("|sleep 10; printf replacement\r")
+        e.send("\x03")
+        e.sees("Command stopped")
+        e.quit(":wq\r")
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"hello\n")
+
     def test_helix_multiple_cursors_through_real_keys(self):
         source = self.root / "a.txt"
         source.write_bytes("foo 👋 foo\r\n".encode())

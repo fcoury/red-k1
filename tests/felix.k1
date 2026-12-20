@@ -97,6 +97,8 @@
       "register_prompt" -> if a.hx.register-prompt.non-empty() :str a.hx.register-prompt else :null,
       "search" -> if a.hx.storage("/", false).is-some() and a.hx.stored("/").is-empty() :array [] else strings(a.hx.stored("/")),
       "last_search_register" -> :str(if a.hx.last-search.is-empty() "/" else a.hx.last-search),
+      "shell_error" -> if a.error :str a.msg else :null,
+      "shell_history" -> strings(a.hx.stored("|")),
       "shell_prompt" or "prompt" -> {
         if not a.mode is :select-query return :null
         let base: json = :object [
@@ -122,6 +124,18 @@
     let a = editor/new()
     defer editor/destroy(a)
     a.hx.enabled = true
+    let shell = name.starts-with("shell-")
+    let dir = "${std/sys/env("TMPDIR") ? "/tmp"}/k1-shell-${disk/os/pid()}-${std/sys/random(2147483647)}"
+    if shell {
+      let _ = std/files/make-dir(dir).!
+      owned/set(a.root.&, dir)
+    }
+    defer {
+      if shell {
+        let _ = std/files/remove("$dir/seen")
+        let _ = std/files/remove-dir(dir)
+      }
+    }
     let source = value/elements(value/field(test, "events"))
     let path = value/prop(source.[0], "document")
     let file = if (name == "register-document-path") path else disk/basename(path)
@@ -141,6 +155,14 @@
       let k = value/prop(step, "key")
       if step.get("paste") is :some paste { a.paste(value/str(paste, "")) }
       else a.key(key(k))
+      if shell and a.shell.proc.pid > 0 {
+        let started = std/time/read-cpu-counter()
+        while a.shell.proc.pid > 0 {
+          let _ = a.poll-shell()
+          if std/time/elapsed-ms(started) > 8000 { a.cancel-shell(); return false }
+          std/thread/sleep-ms(1)
+        }
+      }
       a.hx-reveal(a.hx-viewport(), false)
       require step is :object fields else { return false }
       for f in fields {
@@ -175,6 +197,7 @@
     assert-equals(steps, keys)
   }
 
+  fn(test-runtime) conformance-shell() { conformance("shell", 10, 99) }
   fn(test-runtime) conformance-comments() { conformance("comments", 8, 62) }
   fn(test-runtime) conformance-increments() { conformance("increments", 10, 85) }
   fn(test-runtime) conformance-registers() { conformance("registers", 16, 366) }
