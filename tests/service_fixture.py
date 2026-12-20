@@ -49,6 +49,8 @@ def main():
                 "diagnostics": [{"range": change(0, 2, "")["range"],
                                  "message": "fixture diagnostic", "severity": 1}],
             }})
+        elif method == "textDocument/inlineCompletion":
+            result = {"items":[{"insertText":"suggested", "range":change(0,0,"")["range"]}]}
         elif method == "textDocument/formatting":
             time.sleep(0.25)
             result = [change(2, 5, "abc")]

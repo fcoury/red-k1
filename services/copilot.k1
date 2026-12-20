@@ -1,0 +1,175 @@
+// One explicitly requested inline completion. No automatic source upload.
+ns editor
+use std/json/json
+
+fn(extern("fnmatch")) glob(pattern: *u8, path: *u8, options: i32): i32
+
+type copilot = {
+  enabled: bool, server: ?*lsp/server, document: lsp/attachment,
+  id: size, revision: size, at: size, path: string, suggestion: string,
+  preview: bool, wanted: bool, message-id: size, since: u64
+}
+
+ns for copilot {
+  fn clear(*self) {
+    owned/set(self.suggestion.&, "")
+    self.preview = false
+    self.wanted = false
+    self.message-id = 0
+  }
+
+  fn close(*self) {
+    self.document.close()
+    if self.server is :some s { s.shutdown() }
+    owned/free(self.suggestion)
+    owned/free(self.path)
+    self.* = .0
+  }
+}
+
+ns for app {
+  fn copilot-command(*self, cmd: string) {
+    let c = self.copilot.&
+    if cmd == "disable" { c.close(); self.say("Copilot disabled"); return }
+    if value/yes(value/field(self.config, "disable_ai"), false) { self.warn("AI disabled"); return }
+    if cmd == "enable" {
+      c.enabled = true
+      self.say("Copilot enabled for this session. Alt-\\ sends the current file for a suggestion")
+      return
+    }
+    if cmd != "request" {
+      self.say(if c.enabled "Alt-\\ requests a completion · Ctrl-L accepts"
+               else "Disabled. :Copilot enable allows requests with the current file")
+      return
+    }
+    if (not c.enabled) or self.vim.depth != 0 { self.warn("Copilot disabled. Use :Copilot enable"); return }
+    let cfg = value/field(self.config, "copilot")
+    let b = self.active()
+    let path = b.file.path
+    let limit = value/number(value/field(cfg, "max_file_bytes"), 262144).max(0).min(1048576)
+    if b.readonly or path.is-empty() or agent/sensitive(path) or path.contains-string("/.git/") or
+       b.data.text.len() > limit or (not path.starts-with("${self.root}/")) {
+      self.warn("Document excluded from Copilot")
+      return
+    }
+    for item in value/elements(value/field(cfg, "excluded_patterns")) {
+      let rule = value/str(item, "")
+      if glob(rule.to-c(), path.to-c(), 0) == 0 or glob(rule.to-c(), disk/basename(path).to-c(), 0) == 0 or
+         glob(rule.to-c(), display-name(self.root, path).to-c(), 0) == 0 {
+        self.warn("Document excluded from Copilot")
+        return
+      }
+    }
+    if c.server is :none {
+      let defaults = "{\"command\":\"copilot-language-server\",\"args\":[\"--stdio\"],\"initialization_options\":{\"editorInfo\":{\"name\":\"Red K1\",\"version\":\"0.1.0\"},\"editorPluginInfo\":{\"name\":\"Red K1 Copilot\",\"version\":\"0.1.0\"}}}"
+      let spec = std/json/parse[json](defaults).!
+      let config = if (cfg is :object _) spec.merge(cfg) else spec
+      if lsp/spawn("copilot", config, self.root) is {
+        :ok s -> { c.server = :some s },
+        :err why -> { self.warn(why); return }
+      }
+    }
+    c.clear()
+    if c.path != path or c.id != b.data.id {
+      c.document.close()
+      c.document.server = c.server
+      owned/set(c.server.!.language-id.&, b.syntax.lang)
+      owned/set(c.path.&, path)
+    }
+    c.id = b.data.id
+    c.revision = b.data.revision
+    c.at = self.view().cursor
+    c.since = std/time/read-cpu-counter()
+    c.wanted = true
+    self.say("Requesting Copilot completion…")
+  }
+
+  fn copilot-current(*self): bool {
+    let c = self.copilot.&
+    let b = self.active()
+    b.data.id == c.id and b.data.revision == c.revision and b.file.path == c.path and self.view().cursor == c.at
+  }
+
+  fn copilot-reply(*self, result: json) {
+    let c = self.copilot.&
+    if not self.copilot-current() return
+    for item in value/elements(result.get("items") ? result) {
+      let text = value/prop(item, "insertText")
+      if text.is-empty() or text.len() > 65536 or not std/utf8/is-valid(text.span-bytes()) continue
+      if item.get("range") is :some range {
+        require lsp/offset(self.text(), value/field(range, "start")) is :some start else { continue }
+        require lsp/offset(self.text(), value/field(range, "end")) is :some stop else { continue }
+        if stop != c.at or start > stop continue
+        let prefix = self.text().slice(start, stop)
+        if not text.starts-with(prefix) continue
+        text = text.drop(prefix.len())
+      }
+      if text.is-empty() continue
+      owned/set(c.suggestion.&, text)
+      let preview = text.split-once("\n")
+      let more = if preview.after.is-some() " …" else ""
+      self.say("Ctrl-L accept · F4 inspect · ${preview.before}$more")
+      return
+    }
+    self.say("No inline suggestion")
+  }
+
+  fn accept-copilot(*self) {
+    let c = self.copilot.&
+    if c.suggestion.is-empty() or (not self.copilot-current()) or self.vim.depth != 0 return
+    let changes: list[lsp/patch] = [.{ start = c.at, stop = c.at, text = c.suggestion }]
+    if self.apply-patches(changes.&, :copilot) is :err why self.warn(why)
+    else self.moved(c.at + c.suggestion.len())
+    c.clear()
+  }
+
+  fn poll-copilot(*self): bool {
+    let c = self.copilot.&
+    require c.server is :some srv else { return false }
+    let changed = false
+    if (c.wanted or c.message-id > 0 or c.suggestion.non-empty()) and not self.copilot-current() {
+      c.clear()
+      changed = true
+    }
+    if c.wanted and srv.ready {
+      c.wanted = false
+      let b = self.active()
+      c.document.publish(b.data.&, b.file.path)
+      let doc = .{ uri = c.document.uri, version = b.data.revision + 1 }
+      srv.notify("textDocument/didFocus", std/json/to-string(.{ textDocument = .{ uri = doc.uri } }))
+      let payload = std/json/to-string(.{
+        textDocument = doc, position = lsp/locate(self.text(), c.at),
+        formattingOptions = .{ tabSize = b.indentation.shiftwidth, insertSpaces = b.indentation.expandtab }
+      })
+      c.message-id = srv.request("textDocument/inlineCompletion", "${payload.drop-right(1)},\"context\":{\"triggerKind\":1}}")
+    }
+    srv.child.pump()
+    for 0.until(32) {
+      let next = lsp/next(srv.child.incoming.&)
+      if next is :err _ { srv.failed = true; break }
+      require next is :ok :some msg else { break }
+      let method = value/prop(msg, "method")
+      if method.non-empty() {
+        if msg.get("id").is-some() srv.respond(msg, method)
+        continue
+      }
+      let id = value/number(value/field(msg, "id"), 0)
+      if id == 1 {
+        if not srv.initialized(msg) { srv.failed = true; break }
+        srv.sync = 1
+      } else if id != 0 and id == c.message-id {
+        c.message-id = 0
+        if msg.get("error") is :some err self.warn(value/prop(err, "message"))
+        else self.copilot-reply(value/field(msg, "result"))
+        changed = true
+      }
+    }
+    if srv.failed or srv.child.failed or srv.child.ended or
+       ((c.wanted or c.message-id != 0) and std/time/elapsed-ms(c.since) > 20000) {
+      c.close()
+      self.warn("Copilot stopped or timed out")
+      return true
+    }
+    changed
+  }
+}

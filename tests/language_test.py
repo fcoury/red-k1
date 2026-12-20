@@ -115,6 +115,29 @@ class LanguageTest(unittest.TestCase):
         e.quit(":wq\r")
         self.assertEqual(self.file.read_bytes(), "X👋xyz\r\n".encode())
 
+    def test_copilot_requires_explicit_opt_in_and_acceptance(self):
+        self.file.write_text("text\n")
+        log = self.root / "events"
+        args = [str(SERVER.with_name("service_fixture.py")), str(log)]
+        e = Editor(self.root, ["-c", f"copilot.command={json.dumps(sys.executable)}",
+                              "-c", f"copilot.args={json.dumps(args)}", self.file.name])
+        self.addCleanup(e.close)
+        e.sees("NORMAL")
+        e.send(":Copilot request\r")
+        e.sees("disabled")
+        self.assertFalse(log.exists())
+        e.send(":Copilot enable\r")
+        self.assertFalse(log.exists())
+        e.send("i\x1b\\")
+        e.sees("Ctrl-L accept")
+        self.assertEqual(self.file.read_text(), "text\n")
+        e.send("\x0c")
+        e.sees("suggestedtext")
+        e.send("\x1b")
+        e.send("u")
+        self.assertNotIn("suggestedtext", e.screen)
+        e.quit(":q\r")
+
     def test_incremental(self):
         self.exercise("incremental")
 
