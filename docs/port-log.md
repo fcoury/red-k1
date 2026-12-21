@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Starting an Agent conversation with explicit grants
+
+At `3350c36`, `[agent]` settings control the conversation process arguments and environment. The `enabled_mcp_servers` list grants access by exact server name. The `enabled_codex_features` list grants individual extensions. Both lists default to empty. Conversation web search follows the provider setting. The separate `:Ask` command keeps web search and external tools disabled.
+
+The [startup comparison](../tests/parity/agent_policy.py) used local fixtures in both native and editor-only modes. Apple Silicon matched Rust Red on ten launch screens, the arguments and test environment value, and eight complete `thread/start` requests after normalizing the project path. In two cases a required extension lacked a grant. Neither editor started a thread or sent a turn in those cases.
+
+The repeat comparisons matched 55 conversation screens, 30 model screens, 54 session browser screens and 53 lifecycle screens. Apple Silicon passed 231 tests per runtime configuration, 357 process tests, 22 keyboard cases and 63 terminal replays. AppKit and Windows under Wine passed their smoke checks.
+
 ### Previewing a rename across files
 
 At `71b4cae`, the Agent can preview a language-server rename across files. The preview keeps focus in the original window and expires after two minutes, when the turn ends or when a target changes. Applying it checks every target before changing any buffer. **Renames stay unsaved, including in files opened in the background.** Undo works separately in each file.
@@ -15,6 +23,8 @@ At `71b4cae`, the Agent can preview a language-server rename across files. The p
 The expanded [language-server comparison](../tests/parity/agent_language.py) matched 192 replies and 20 final screens, including 61 rename replies. It checked the order and contents of 43 server messages, excluding connection-specific RPC IDs. [Process tests](../tests/agent_language_test.py) checked independent undo and rejection of a whole plan after one file changed on disk. The [lifetime test](../tests/agent-language.k1) repeated 12 preview cycles.
 
 The separate editor tool comparison again matched 273 replies and 18 screens. The write comparison matched 103 replies and 58 screens. These results used local fixtures.
+
+At `71b4cae`, Apple Silicon and Debian x86-64 under QEMU each passed 230 tests per runtime configuration, 355 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package also passed all 63. The AppKit and Windows x64 smoke checks passed, with Windows running under Wine.
 
 ### Checking language-server status and diagnostics
 
@@ -256,6 +266,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `cdbbee6` | 6,172 | 1,262 | 4,906 | 4 |
 | `d7fb0f0` | 6,172 | 1,245 | 4,923 | 4 |
 | `0549c23` | 6,172 | 1,240 | 4,928 | 4 |
 | `bfb4d50` | 6,172 | 1,211 | 4,957 | 4 |
