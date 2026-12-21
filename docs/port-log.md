@@ -8,13 +8,33 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Typing while completion results arrive
+
+At `839113b`, words from open buffers and language-server suggestions share one menu while Insert mode stays active. K1 computes [matched characters](../services/skim.k1) for visible labels on demand. If you keep typing before a reply arrives, `5a8a8b2` adjusts validated UTF-16 edit ranges for the new prefix.
+
+On Apple Silicon, the comparisons against Rust Red covered the following cases.
+
+- **Word completion.** All 117 [terminal screens](../tests/parity/completion.py) matched, including popup colors, bold matches, selection, undo and redo. This included rapid typing after a search with completion enabled.
+- **Delayed replies.** A [local server](../tests/parity/completion_server.py) held replies while the user typed, selected a word or dismissed the menu. All 33 screens matched, including styled popup cells. Both editors saved identical bytes in eight files and sent the same positions and trigger information in six requests.
+- **Live language server.** With `clangd`, both editors completed `value.radius`, supported undo and redo, and saved identical bytes. Diagnostic rendering still differed at this revision.
+
+**Typing latency.** Keeping an empty filter available for Backspace reduced the 95th percentile from 4.857 ms to 0.312 ms in one 10 MiB, 80×24 [completion benchmark](testing.md#measure-interactive-work). The slowest sample afterward was 4.345 ms. The timer stops when the typed glyph reaches the terminal stream, before the display draws it.
+
+**Platform checks at `839113b`.** Apple Silicon passed 171 runtime tests in each ordinary, optimized and sanitized build, plus 277 process tests, 22 keyboard protocol cases and 63 terminal replays. The signed AppKit app passed input, undo, project tree and frame capture checks. Four cross-built binaries passed checks for Intel macOS and Windows. Native launch and input remain unverified.
+
+### Cursor positions and attached sessions
+
+At `503aaad`, the status line counts graphemes while mouse targets and the visible cursor use display cells. Apple Silicon matched all 17 [position screens](../tests/parity/positions.py) and 1,263 per-key states. A [project search check](../tests/plugin_test.py) at `f5f09cd` verifies that the byte offset after a wide character lands on the right text and that typing inserts there.
+
+At `8854525`, a K1 client attached to Rust Red asks for background frames every 100 ms. This removes a delay of up to three seconds while idle. K1 session owners already send frames when they change. Both directions of the version 5 protocol and all 20 [session tests](../tests/session_test.py) passed.
+
 ### Search highlights and remapped keys
 
 Mapping `zn` to `MoveRight` left stale highlights because the editor reported the final `n` as a repeat search. At `4da03ba`, plugins receive the action that the editor actually ran. The [Lua event test](../tests/plugin_test.py) checks movement, UTF-16 positions, search, clearing and mode changes in order.
 
 On Apple Silicon, [search background colors](../tests/parity/search_views.py) matched Rust on 80 screens at `6439df6` and all 90 at `85edf1c` after adding mapped motions. The checks include the block caret, current and secondary matches, both themes and the search plugin enabled or disabled. The rapid typing case disabled completion to keep the next row visible. Interaction with the completion popup remained open at this revision.
 
-- **At `6439df6`**, all 30 command grids matched. Each runtime build passed 166 tests, with 273 process tests, 22 keyboard protocol cases and 63 terminal replays. The AppKit check covered input, undo, the project tree and frame capture.
+- **At `6439df6`**, all 30 command grids matched. Apple Silicon and Debian x86-64 under QEMU each passed 166 runtime tests per build mode, 273 process tests and 63 terminal replays. The installed Linux package repeated all 63 successfully. Apple Silicon also passed 22 keyboard protocol cases and an AppKit check covering input, undo, the project tree and frame capture.
 - **At `85edf1c`**, all 30 command grids matched again, and 49 process tests and focused sanitizer checks passed. The [palette](../screen/palette.k1) now takes its capacity from the renderer’s color roles.
 
 **Memory and redraws.** The [lifetime test](../tests/lifetimes.k1) alternated two searches for 24 scans of 512 hits each. Reserved bytes stayed constant, and the live arena count returned to baseline after teardown. Across four paired [benchmark runs](testing.md#measure-interactive-work) on Apple Silicon with a Debian guest running, the median for 100,000 movement and redraw events was 1,679.5 ms at `5ee1dca` and 1,687.5 ms at `85edf1c`. Both used 68,808 scratch bytes and 4,394 retained frame bytes. Six terminal runs saved all 384 typed glyphs.
@@ -57,6 +77,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
 
@@ -102,10 +123,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `e680bcf` took **0.14 seconds to check and 0.40 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `85edf1c` took **0.15 seconds to check and 0.47 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `85edf1c` | 0.15 s | 0.47 s | 2.10 s |
 | K1 `e680bcf` | 0.14 s | 0.40 s | 1.82 s |
 | K1 `c85c9c5` | 0.14 s | 0.38 s | 1.99 s |
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
@@ -117,6 +139,7 @@ These are medians of three runs on the same Apple M5 Max with normal caching. Th
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `85edf1c` | 48,505 | 3,640 | 163 ms | 162 ms |
 | `e680bcf` | 45,337 | 3,640 | 161 ms | 162 ms |
 | `c85c9c5` | 43,522 | 3,629 | 159 ms | 161 ms |
 
