@@ -1,0 +1,144 @@
+// Validate a whole request before installing or removing any notes.
+// The editor owns the anchors. The provider sees only IDs and line ranges.
+ns agent-tools
+use editor/app
+use std/json/json
+
+type comment = { first: size, last: size, message: string }
+
+fn annotation-state(a: *app, included: bool): json {
+  let view = if included a.comments() else annotations/projection.0
+  let current = json:null
+  if view.at(a.text().row(a.view().cursor)) is :some group {
+    let entry = group.active()
+    let sample = entry.session.is-empty()
+    current = std/json/to-value(.{
+      id = entry.id, start_line = entry.first.row, end_line = entry.last.row,
+      message = entry.message, stale = entry.stale, kind = if sample "sample" else "agent",
+      session_id = if sample json:null else json:str entry.session,
+      turn_id = if sample json:null else json:str entry.turn
+    })
+  }
+  std/json/to-value(.{ visible_count = view.ordered.len(), current })
+}
+
+fn comment-text(raw: string): result[string, failure] {
+  let s = value/replace(value/replace(raw, "\r\n", "\n"), "\t", "    ")
+  let first = s.len()
+  let last: size = 0
+  let at: size = 0
+  while at < s.len() {
+    let cp = unicode/decode(s, at)
+    if not unicode/whitespace(cp.value) {
+      first = first.min(at)
+      last = cp.end
+    }
+    at = cp.end
+  }
+  if first >= last return :err failed("Agent annotation cannot be empty")
+  if last - first > 4096 return :err limit("Agent annotation exceeds 4096 bytes")
+  let message = s.slice(first, last)
+  for cp in std/utf8/code-points(message) {
+    let c = cp.i()
+    if (unicode/is-control(c) and c != 10) or (c >= 0x202A and c <= 0x202E) or (c >= 0x2066 and c <= 0x2069) {
+      return :err failed("Agent annotation contains control characters")
+    }
+  }
+  :ok message
+}
+
+fn check-revision(b: *editor/item, expected: size): result[empty, failure] {
+  if expected == b.data.revision return :ok
+  if expected >= DISK_BIT and expected == disk-revision(b.data.text.contents()) return :ok
+  :err stale("stale editor revision: expected $expected, current ${b.data.revision}")
+}
+
+fn annotate(a: *app, session: *conversation/session, args: json): result[json, failure] {
+  let tool = "add_annotations"
+  let _ = keys(tool, args, ["path", "expected_revision", "annotations"]).try
+  if args.get("path").is-none() return :err missing(tool, "path")
+  let revision = coordinate(tool, args, "expected_revision", true).try
+  require args.get("annotations") is :some data else { return :err missing(tool, "annotations") }
+  let rows = value/elements(data)
+  if rows.is-empty() or rows.len() > 16 return :err invalid("Agent annotation call must contain 1–16 comments")
+  let file = target(a, args).try
+  if not file.exists return :err .{ code = "not_found", message = "annotation file does not exist: ${file.absolute}" }
+  require session.current is :some request else { return :err failed("Agent annotation has no active turn") }
+  let b = document(a, file).try
+  let _ = check-revision(b, revision).try
+  let total = rows.len()
+  let local = total
+  for entry in a.notes.entries {
+    if entry.session.non-empty() { total = total + 1 }
+    if entry.buffer == b.data.id { local = local + 1 }
+  }
+  if total > annotations/SESSION_LIMIT return :err limit("Agent annotation limit reached; dismiss existing annotations first")
+  if local > annotations/BUFFER_LIMIT return :err limit("inline comment limit reached; dismiss existing comments first")
+  let comments: list[comment] = []
+  for row in rows {
+    let _ = keys(tool, row, ["start_line", "end_line", "message"]).try
+    let first = coordinate(tool, row, "start_line", true).try
+    let last = if (value/field(row, "end_line") is :null) first else coordinate(tool, row, "end_line", true).try
+    if first > last or last >= b.data.text.rows() return :err failed("Agent annotation range is outside the file")
+    require row.get("message") is :some message else { return :err missing(tool, "message") }
+    comments.append(.{ first, last, message = comment-text(value/str(message, "")).try })
+  }
+  let added: list[json] = []
+  for c in comments {
+    let entry = a.notes.add(b, c.first, c.last, c.message, session.thread, request.id)
+    if added.is-empty() and b.data.id == a.view().buffer-id a.focus-comment(entry)
+    added.append(std/json/to-value(.{
+      id = entry.id, href = "red://annotation/${entry.id}", start_line = c.first, end_line = c.last, message = c.message
+    }))
+  }
+  :ok std/json/to-value(.{
+    ok = true, path = file.absolute, revision = b.data.revision, dirty = b.data.dirty, annotations = added.as-span()
+  })
+}
+
+fn annotation-id(raw: string): result[string, failure] {
+  let id = raw.to-ascii-lower()
+  if id.starts-with("urn:uuid:") { id = id.drop(9) }
+  else if id.starts-with("{") and id.ends-with("}") { id = id.slice(1, id.len() - 1) }
+  if id.len() == 32 {
+    id = "${id.take(8)}-${id.slice(8, 12)}-${id.slice(12, 16)}-${id.slice(16, 20)}-${id.drop(20)}"
+  }
+  if id.len() != 36 return :err invalid("invalid annotation ID: $raw")
+  for c in id {
+    let i = it-index
+    let dash = i == 8 or i == 13 or i == 18 or i == 23
+    if (if dash c != '-' else c.to-ascii-hex-digit().is-none()) {
+      return :err invalid("invalid annotation ID: $raw")
+    }
+  }
+  :ok id
+}
+
+fn dismiss(a: *app, args: json): result[json, failure] {
+  let _ = keys("dismiss_annotations", args, ["annotation_ids"]).try
+  require args.get("annotation_ids") is :some data else { return :err missing("dismiss_annotations", "annotation_ids") }
+  let rows = value/elements(data)
+  if rows.is-empty() or rows.len() > 16 return :err invalid("dismiss call must contain 1–16 annotation IDs")
+  let ids: list[string] = []
+  for raw in rows {
+    let id = annotation-id(value/str(raw, "")).try
+    if ids.as-span().contains(id) return :err failed("duplicate annotation ID: ${value/str(raw, "")}")
+    ids.append(id)
+  }
+  let targets: list[*annotations/note] = []
+  for id in ids {
+    require a.notes.find(id) is :some entry and not a.inline-browser.open else {
+      return :err failed("annotation is not visible: $id")
+    }
+    require a.lookup(entry.buffer) is :some b and b.file.path.non-empty() else {
+      return :err failed("annotation buffer has no workspace file: $id")
+    }
+    let file = check-file(a.root, b.file.path, allow-sensitive(a)).try
+    if not file.exists return :err .{ code = "not_found", message = "annotation file no longer exists: ${file.absolute}" }
+    targets.append(entry)
+  }
+  for entry in targets { a.dismiss-comment(entry) }
+  let b = a.active()
+  let included = (not b.excluded-alias) and conversation/omit(a.root, b.file.path).is-none()
+  :ok std/json/to-value(.{ ok = true, dismissed = ids.as-span(), annotations = annotation-state(a, included) })
+}

@@ -39,19 +39,6 @@ fn typed-prompt(raw: string): string {
   text.split-once(CONTEXT).before.drop-right-while(fn c. c.is-ascii-space())
 }
 
-fn single-line(text: string): string {
-  let out = string-builder/new()
-  let space = false
-  for cp in std/utf8/code-points(text) {
-    if unicode/whitespace(cp.i()) { space = out.peek().non-empty(); continue }
-    if unicode/is-control(cp.i()) continue
-    if space out.write(" ")
-    space = false
-    std/utf8/write-codepoint(out.&, cp)
-  }
-  out.build()
-}
-
 fn source-label(data: json, red: bool): string {
   if red return "Red"
   let source = value/str(data, "")
@@ -88,10 +75,10 @@ fn summary(thread: json, scope: string, root: string, id: string, snippet: strin
   let updated = value/number(value/field(thread, "updatedAt"), 0).max(0)
   let age = ((std/time/unix-nanos() / 1000000000).i() - updated).max(0)
   let detail = "${relative-age(age)} · $source · ${disk/basename(cwd)}"
-  let label = single-line(value/prop(thread, "name"))
+  let label = unicode/single-line(value/prop(thread, "name"))
   if label.is-empty() {
     let preview = value/prop(thread, "preview")
-    label = single-line(typed-prompt(preview))
+    label = unicode/single-line(typed-prompt(preview))
     if label.is-empty() { label = if preview.starts-with(RECAP) "Continued conversation" else "Untitled session" }
   }
   :some .{
@@ -146,7 +133,7 @@ ns for session-search {
     let _ = self.seen.add-in(alloc, id.copied-in(alloc))
     let snippet = ""
     if self.searching {
-      snippet = single-line(value/prop(entry, "snippet"))
+      snippet = unicode/single-line(value/prop(entry, "snippet"))
       for i in 0.until(self.entries.len) {
         let listed = self.entries.[i].&
         if listed.id != id continue

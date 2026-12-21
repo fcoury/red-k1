@@ -1,0 +1,205 @@
+// A comment follows the starts of two inclusive lines. Both ends stick
+// to the text on their right, unlike an exclusive selection endpoint.
+ns annotations
+use editor/item
+
+let BUFFER_LIMIT: size = 256
+let SESSION_LIMIT: size = 512
+type mark = { byte: size, row: size }
+type note = {
+  memory: lifetime/region, serial: size, id: string, buffer: size,
+  first: mark, last: mark, message: string, session: string, turn: string,
+  fingerprint: string, stale: bool
+}
+type store = { memory: lifetime/region, serial: size, entries: list[*note] }
+type group = { members: span[*note], selected: size }
+type projection = { ordered: span[*note], groups: span[group] }
+type motion = either(u8) { next, previous, next-here, previous-here }
+type destination = { entry: *note, ordinal: size, count: size }
+
+ns for motion {
+  fn local(self): bool { self is :next-here or self is :previous-here }
+  fn backwards(self): bool { self is :previous or self is :previous-here }
+}
+
+fn destination-at(entries: span[*note], index: size): destination {
+  .{ entry = entries.[index], ordinal = index + 1, count = entries.len() }
+}
+
+fn line(t: *doc/text, row: size): mark { .{ byte = t.start(row), row } }
+
+fn fingerprint(t: *doc/text, first: size, last: size): string {
+  let from = t.start(first)
+  let to = t.after(last)
+  if to - from > 256 * 1024 return ""
+  grammar/sha256(t.slice(from, to))
+}
+
+ns for mark {
+  fn track(*self, t: *doc/text, d: doc/delta) {
+    if d.at <= self.byte and self.byte < d.at + d.removed {
+      // A replacement can cover the whole range. Retain the old line
+      // offset within the replacement, clamping to its final source line.
+      let first = t.row(d.at).min(t.rows() - 1)
+      let end = (d.at + d.inserted - 1).max(d.at)
+      let last = t.row(end).min(t.rows() - 1)
+      self.* = line(t, self.row.max(first).min(last))
+    } else {
+      self.byte = doc/map-mark(self.byte, d, true)
+      self.row = t.row(self.byte).min(t.rows() - 1)
+    }
+  }
+}
+
+ns for note {
+  fn destroy(*self) {
+    let memory = self.memory
+    memory.release()
+  }
+
+  fn track(*self, t: *doc/text, deltas: span[doc/delta]) {
+    // Undo and redo deliver all offsets together with the final text.
+    // Checking a partially moved range against it can falsely mark it stale.
+    for d in deltas {
+      self.first.track(t, d)
+      self.last.track(t, d)
+    }
+    if self.last.row < self.first.row { self.last = self.first }
+    if deltas.len() == 1 {
+      let d = deltas.[0]
+      if d.at + d.inserted < t.start(self.first.row) or d.at > t.after(self.last.row) return
+    }
+    let mark = mem/current-arena().mark()
+    defer mem/current-arena().pop-to-mark(mark)
+    self.stale = self.fingerprint.is-empty() or self.fingerprint != fingerprint(t, self.first.row, self.last.row)
+  }
+}
+
+ns for store {
+  fn add(*self, b: *item, first: size, last: size, message: string, session: string, turn: string): *note {
+    let t = b.data.text.&
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    self.serial = self.serial + 1
+    let entry = alloc.new(note.{
+      memory, serial = self.serial, id = doc/transaction-id().copied-in(alloc), buffer = b.data.id,
+      first = line(t, first), last = line(t, last),
+      message = message.copied-in(alloc), session = session.copied-in(alloc), turn = turn.copied-in(alloc),
+      fingerprint = fingerprint(t, first, last).copied-in(alloc), stale = false
+    })
+    self.entries.append-in(self.memory.space(), entry)
+    entry
+  }
+
+  fn track(*self, b: *item, deltas: span[doc/delta]) {
+    for entry in self.entries {
+      if entry.buffer == b.data.id entry.track(b.data.text.&, deltas)
+    }
+  }
+
+  fn find(*self, id: string): ?*note {
+    for entry in self.entries { if entry.id == id return :some entry }
+    :none
+  }
+
+  fn remove(*self, serial: size) {
+    for entry in self.entries {
+      if entry.serial != serial continue
+      self.entries.remove(it-index)
+      entry.destroy()
+      return
+    }
+  }
+
+  fn clear(*self, buffer: size) {
+    let retained: size = 0
+    for entry in self.entries {
+      if entry.buffer == buffer entry.destroy()
+      else {
+        self.entries.[retained] = entry
+        retained = retained + 1
+      }
+    }
+    self.entries.len = retained
+  }
+
+  fn destroy(*self) {
+    for entry in self.entries { entry.destroy() }
+    self.memory.release()
+    self.* = .0
+  }
+
+  // Sort once for painting, navigation and tool state. Overlap is
+  // transitive. Select the newest member unless this window chose one.
+  fn project(*self, buffer: size, selected: size): projection {
+    let ordered: list[*note] = []
+    for entry in self.entries {
+      if entry.buffer == buffer ordered.append(entry)
+    }
+    if ordered.is-empty() return .0
+    ordered.as-buffer().sort-with(fn (l, r) {
+      if l.first.row == r.first.row l.serial.compare(r.serial)
+      else l.first.row.compare(r.first.row)
+    })
+    let groups: list[group] = []
+    let at: size = 0
+    while at < ordered.len {
+      let start = at
+      let current = at
+      let last = ordered.[at].last.row
+      while at < ordered.len and ordered.[at].first.row <= last {
+        let entry = ordered.[at]
+        let prior = ordered.[current].serial
+        if entry.serial == selected or (prior != selected and entry.serial > prior) { current = at }
+        last = last.max(entry.last.row)
+        at = at + 1
+      }
+      groups.append(.{ members = ordered.as-span().slice(start, at), selected = current - start })
+    }
+    .{ ordered = ordered.as-span(), groups = groups.as-span() }
+  }
+}
+
+ns for group {
+  fn active(self): *note { self.members.[self.selected] }
+  fn neighbor(self, backwards: bool): *note {
+    let n = self.members.len()
+    self.members.[(self.selected + (if backwards n - 1 else 1)) % n]
+  }
+}
+
+ns for projection {
+  fn at(self, row: size): ?group {
+    for g in self.groups {
+      for entry in g.members {
+        if entry.first.row <= row and row <= entry.last.row return :some g
+      }
+    }
+    :none
+  }
+
+  fn move(self, row: size, direction: motion): ?destination {
+    let backwards = direction.backwards()
+    let n = self.ordered.len()
+    if n == 0 return :none
+    let here = self.at(row)
+    if direction.local() {
+      let g = here.try
+      let count = g.members.len()
+      let index = (g.selected + (if backwards count - 1 else 1)) % count
+      return :some destination-at(g.members, index)
+    }
+    let index: size = 0
+    for entry in self.ordered {
+      if here is :some group {
+        if entry.serial != group.active().serial continue
+        index = it-index + (if backwards n - 1 else 1)
+      } else {
+        if entry.first.row < row continue
+        index = it-index + (if backwards n - 1 else 0)
+      }
+      return :some destination-at(self.ordered, index % n)
+    }
+    :some destination-at(self.ordered, if backwards n - 1 else 0)
+  }
+}

@@ -15,11 +15,12 @@ fn editor-state(a: *app, args: json): result[json, failure] {
   let w = a.view()
   let selection = json:null
   if a.visual() {
-    let range = a.selection()
+    let lo = w.cursor.min(w.anchor)
+    let hi = w.cursor.max(w.anchor)
     let kind = if a.mode is { :lines -> "line", :block -> "block", _ -> "character" }
-    let text = if included json:str t.slice(range.from, range.to) else json:null
+    let text = if included json:str conversation/selected-text(a, LIMIT + 1) else json:null
     selection = std/json/to-value(.{
-      kind, text, start = lsp/locate(t, range.from), end = lsp/locate(t, range.to)
+      kind, text, start = lsp/locate(t, lo), end = lsp/locate(t, editor/next-byte(t, hi))
     })
   }
   let views: list[json] = []
@@ -32,7 +33,7 @@ fn editor-state(a: *app, args: json): result[json, failure] {
     ok = true, file = value/field(info, "file"), mode = editor/event-mode(a.mode).to-ascii-lower(),
     dirty = b.data.dirty, revision = b.data.revision, cursor = lsp/locate(t, w.cursor),
     selection, windows = views.as-span(),
-    annotations = .{ visible_count = 0, current = json:null }
+    annotations = annotation-state(a, included)
   })
   :ok value/with-field(state, "context", info)
 }

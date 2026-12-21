@@ -6,10 +6,21 @@ use screen/frame
 type activity = { id: string, first: size, last: size, label: string }
 type card-row = { id: string, label: string, edge: string, guide: string, padding: size, width: size }
 
-fn inline-activity(a: *app, b: *item): span[activity] {
-  if a.drafts.is-empty() or a.inline-browser.open return []
+fn inline-activity(a: *app, b: *item, w: *window): span[activity] {
+  if a.inline-browser.open or (a.drafts.is-empty() and a.notes.entries.is-empty()) return []
   let t = b.data.text.&
   let result: list[activity] = []
+  for group in a.notes.project(b.data.id, w.annotation).groups {
+    let entry = group.active()
+    let label = if entry.stale "[outdated] ${entry.message}" else entry.message
+    if group.members.len() > 1 {
+      let ascii = value/yes(value/field(a.config, "window_borders_ascii"), false)
+      let prior = if ascii "<" else "‹"
+      let next = if ascii ">" else "›"
+      label = "$prior ${group.selected + 1}/${group.members.len()} $next · Space v\n$label"
+    }
+    result.append(.{ id = entry.id, first = entry.first.row, last = entry.last.row, label })
+  }
   for draft in a.drafts {
     let mark = draft.at
     if mark.buffer != b.data.id or mark.detached or mark.end > t.len() continue
@@ -30,13 +41,16 @@ fn activity-card(lines: *list[segment], row: segment, card: activity, width: siz
   let padding = ((width - 1) / 2).min(2)
   let edge: size = if height >= 4 1 else 0
   let room = width - 2 * padding
-  let text = prompt-rows(card.label, room)
-  let count = (height - 1 - 2 * edge).min(4).min(text.len())
+  let text: list[prompt-row] = []
+  for line in card.label.split("\n") {
+    for row in prompt-rows(line, room) { text.append(row) }
+  }
+  let count = (height - 1 - 2 * edge).min(4).min(text.len)
   let rows: list[string] = []
   let longest: size = 0
   for i in 0.until(count) {
     let value = text.[i].text.trim-ascii-space()
-    if i == count - 1 and text.len() > count {
+    if i == count - 1 and text.len > count {
       value = value.take(unicode/at-column(value, room - 1, 1)).concat("…")
     }
     longest = longest.max(display-cells(value))

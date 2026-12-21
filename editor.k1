@@ -52,6 +52,7 @@ type window = {
   jumps,
   identity: size,
   destination: size,
+  annotation: size,
   markup: markdown/overrides,
   wrap: ?bool,
   scroll-lines: ?size,
@@ -137,6 +138,8 @@ type app = {
   inline-browser: inline-log/browser,
   inline-form: inline-form,
   drafts: list[*inline-log/draft],
+  notes: annotations/store,
+  comment-view,
   git-job,
   tree: tree/state,
   workers: list[*plugins/worker],
@@ -242,6 +245,7 @@ fn destroy(a: *app) {
   if a.practice-dir.non-empty() a.discard-note()
   a.explore.clear()
   for draft in a.drafts { draft.destroy() }
+  a.notes.destroy()
   a.inline-browser.close()
   a.inline-history.destroy()
   a.shortcuts.close()
@@ -364,8 +368,13 @@ ns for app {
 
   // An edit can move marks and jumps even in windows showing another buffer.
   // Helix updates its own ranges while applying a multi-selection edit.
-  fn track(*self, id: size, d: doc/delta) {
-    let b = self.lookup(id).!
+  fn track(*self, b: *item, deltas: span[doc/delta]) {
+    self.notes.track(b, deltas)
+    for d in deltas { self.track-delta(b, d) }
+  }
+
+  fn track-delta(*self, b: *item, d: doc/delta) {
+    let id = b.data.id
     self.inline-history.track(id, d)
     for draft in self.drafts { let _ = draft.at.track(id, d) }
     b.cursor = doc/map-anchor(b.cursor, d)
@@ -440,7 +449,7 @@ ns for app {
     require b.data.replace(revision, from, to, insert) is :some d else { return false }
     change.new = syntax/location(t, from + d.inserted)
     b.syntax.update(revision, change)
-    self.track(b.data.id, d)
+    self.track(b, [d])
     true
   }
 
@@ -475,7 +484,7 @@ ns for app {
     let previous = b.data.current
     if b.data.replay(redo) is {
       :some result -> {
-        for d in result.deltas { self.track(b.data.id, d) }
+        self.track(b, result.deltas)
         let tx = b.data.nodes.[if redo b.data.current else previous]
         if tx.origin is :agent { self.inline-history.replayed(self, b, tx.id, redo, result.deltas) }
         self.moved(result.cursor)
@@ -491,19 +500,35 @@ ns for app {
     }
   }
 
-  fn install(*self, path: string, contents: string, metadata: ?disk/stamp): *item {
+  fn allocate-buffer-id(*self): size {
     self.next-id = self.next-id + 1
+    self.next-id
+  }
+
+  fn install(*self, path: string, contents: string, metadata: ?disk/stamp): *item {
+    self.install-buffer(self.allocate-buffer-id(), path, contents, metadata)
+  }
+
+  fn install-buffer(*self, id: size, path: string, contents: string, metadata: ?disk/stamp): *item {
+    let b = self.register-buffer(id, path, contents, metadata)
+    self.switch-to(b)
+    self.attach-language(b, false)
+    b
+  }
+
+  // Tools may need a document for annotations or an edit without
+  // replacing the focused window or recording an alternate file.
+  fn register-buffer(*self, id: size, path: string, contents: string, metadata: ?disk/stamp): *item {
+    self.next-id = self.next-id.max(id)
     let owner = lifetime/region.0
     let b = owner.pin(item.0)
     b.owner = owner
-    b.data = doc/document/new(self.next-id, contents)
+    b.data = doc/document/new(id, contents)
     b.syntax = self.syntax-for(language/syntax-for(path, contents, self.config))
     b.indentation = indentation-for(self.config, self.options, b.syntax.lang)
     b.file.path = b.filename.store(path)
     if metadata is :some info { b.file.present = true; b.file.info = info }
     self.buffers.append-in(self.registry.space(), b)
-    self.switch-to(b)
-    self.attach-language(b, false)
     b
   }
 

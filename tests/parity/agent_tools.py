@@ -5,10 +5,48 @@ import json
 from pathlib import Path
 import sys
 import time
+from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from conversation import BINARY, messages, setup, terminal, wait
-from agent_tools_test import pages, reads, replies, request, workspace
+from agent_tools_test import (
+    boundaries, guards, navigation, notes, overlapping, pages, reads, replies, request, workspace,
+)
+
+
+SEQUENCES = dict(navigation=navigation, boundaries=boundaries, notes=notes,
+                 overlapping=overlapping, guards=guards)
+
+
+def with_local_ids(data):
+    # Preserve the identity relation between adds, links, current state,
+    # errors and dismissals. Only rewrite IDs issued in this turn.
+    ids = {}
+    turns = set()
+    for packet in data:
+        payload = packet["result"]["contentItems"][0]["text"]
+        field = payload.get("annotations")
+        if isinstance(field, list):
+            for item in field:
+                uid = item["id"]
+                assert UUID(uid).version == 4 and uid not in ids
+                assert item["href"] == f"red://annotation/{uid}"
+                ids[uid] = f"$NOTE{len(ids)}"
+        elif isinstance(field, dict) and field["current"]:
+            note = field["current"]
+            assert note["id"] in ids
+            assert note["session_id"] == "local-session"
+            assert UUID(note["turn_id"]).version == 4
+            turns.add(note["turn_id"])
+        for uid in payload.get("dismissed", []):
+            assert uid in ids
+    assert len(turns) <= 1 and not turns.intersection(ids)
+    text = json.dumps(data, ensure_ascii=False)
+    for uid in turns:
+        text = text.replace(uid, "$TURN")
+    for uid, name in ids.items():
+        text = text.replace(uid, name)
+    return text
 
 
 def prepare(root, helper, cfg):
@@ -25,6 +63,8 @@ def trial(exe, reference, case):
             wait(view, "NORMAL", "雪first")
             send("vll")
             wait(view, "VISUAL")
+        elif case in SEQUENCES:
+            calls = SEQUENCES[case]()
         elif case == "pages":
             calls = pages(root)
         elif case in ("split", "vsplit", "replace", "nested"):
@@ -47,13 +87,18 @@ def trial(exe, reference, case):
                      absent=("agent working", "Thinking…", "Writing…", "Working…"), timeout=30)
         data = replies(root)
         assert len(data) == len(calls)
-        if case != "pages":
+        if case == "navigation":
+            assert not (root / "new.txt").exists() and not (root / "retired.txt").exists()
+            assert data[19]["result"] == data[-1]["result"]
+        elif case != "pages" and case not in SEQUENCES:
             assert data[0]["result"] == data[-1]["result"]
         thread, = messages(root, "thread/start")
         tools = {tool["name"]: tool for tool in thread["dynamicTools"]}
         assert {c["tool"] for c in calls} - {"unknown_tool"} <= set(tools)
         assert (root / "dir/notes.txt").read_bytes() == "hello\r\nsecond 東京\r\ntail".encode()
-        normalized = json.loads(json.dumps(data, ensure_ascii=False).replace(str(root), "$PROJECT"))
+        if case != "unsaved":
+            assert (root / "demo.txt").read_bytes() == b"first\nsecond\nthird\n"
+        normalized = json.loads(with_local_ids(data).replace(str(root), "$PROJECT"))
     return normalized, frame, tools
 
 
@@ -89,4 +134,4 @@ if __name__ == "__main__":
     parser.add_argument("red", type=Path)
     parser.add_argument("cases", nargs="*")
     options = parser.parse_args()
-    compare(options.red.resolve(), options.cases or ("clean", "unsaved", "pages", "split", "vsplit", "replace", "nested"))
+    compare(options.red.resolve(), options.cases or ("clean", "unsaved", "pages", "split", "vsplit", "replace", "nested", *SEQUENCES))

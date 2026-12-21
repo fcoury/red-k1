@@ -1,0 +1,196 @@
+ns agent-tools
+use std/json/json
+use editor/app
+use lsp/position
+
+fn missing(tool: string, key: string): failure {
+  invalid("invalid $tool arguments: missing field `$key`")
+}
+
+fn keys(tool: string, args: json, names: span[string]): result[empty, failure] {
+  require args is :object fields else { return :err invalid("invalid $tool arguments: expected an object") }
+  for item in fields {
+    if names.contains(item.key) continue
+    let expected = "expected one of `${string/join(names, "`, `")}`"
+    if names.len() == 1 { expected = "expected `${names.[0]}`" }
+    if names.len() == 2 { expected = "expected `${names.[0]}` or `${names.[1]}`" }
+    return :err invalid("invalid $tool arguments: unknown field `${item.key}`, $expected")
+  }
+  :ok
+}
+
+// Share the provider's enum vocabulary with validation. A validated name
+// must still have a typed editor action before it can run.
+fn choice(tool: string, args: json, field: string, default: string): result[string, failure] {
+  require args.get(field) is :some raw else {
+    if default.is-empty() return :err missing(tool, field)
+    return :ok default
+  }
+  let name = value/str(raw, "")
+  for schema in CATALOG {
+    if value/prop(schema, "name") != tool continue
+    let props = value/nested(schema, "inputSchema", "properties")
+    let names: list[string] = []
+    for entry in value/elements(value/nested(props, field, "enum")) {
+      let option = value/str(entry, "")
+      if name == option return :ok name
+      names.append("`$option`")
+    }
+    return :err invalid("invalid $tool arguments: unknown variant `$name`, expected one of ${string/join(names, ", ")}")
+  }
+  :err invalid("invalid $tool arguments")
+}
+
+fn coordinate(tool: string, args: json, key: string, required: bool): result[size, failure] {
+  require args.get(key) is :some data else {
+    if required return :err missing(tool, key)
+    return :ok 0
+  }
+  let n = value/number(data, -1)
+  if n < 0 return :err invalid("invalid $tool arguments: invalid value: integer `${std/json/to-string(data)}`, expected usize")
+  :ok n
+}
+
+fn point(tool: string, args: json, key: string): result[position, failure] {
+  require args.get(key) is :some data else { return :err missing(tool, key) }
+  let _ = keys(tool, data, ["line", "character"]).try
+  :ok .{
+    line = coordinate(tool, data, "line", true).try,
+    character = coordinate(tool, data, "character", true).try
+  }
+}
+
+fn offset(t: *doc/text, p: position): result[size, failure] {
+  if p.line >= t.starts.len or (p.line >= t.rows() and t.len() > 0) {
+    return :err invalid("editor position line is out of bounds")
+  }
+  if p.byte(t) is :some at return :ok at
+  if p.character <= unicode/utf16-length(t.line(p.line)) {
+    return :err failed("editor position splits a UTF-16 surrogate pair")
+  }
+  :err invalid("editor position character is out of bounds")
+}
+
+// Load through the checked workspace root. Only a navigation request
+// should switch the window. Other tools can address a hidden buffer.
+fn document(a: *app, file: file-target): result[*editor/item, failure] {
+  if file.directory return :err failed("Is a directory (os error 21)")
+  if a.existing(file.absolute) is :some b return :ok b
+  let source = "\n"
+  let info: ?disk/stamp = :none
+  if file.exists {
+    require disk/read-beneath(a.root, file.relative, disk/LIMIT) is :ok image else {
+      return :err failed("Cannot read the workspace file")
+    }
+    if (not std/utf8/is-valid(image.content.span-bytes())) or image.content.contains-string("\0") {
+      return :err failed("Cannot open binary data")
+    }
+    source = image.content
+    info = :some image.info
+  }
+  let b = a.register-buffer(a.allocate-buffer-id(), file.absolute, source, info)
+  a.attach-language(b, false)
+  :ok b
+}
+
+fn reveal(a: *app, file: file-target, p: position, direction: string): result[empty, failure] {
+  let b = document(a, file).try
+  let previous = a.location-here()
+  if direction != "current" {
+    if not a.split(direction == "vertical") return :err failed("Cannot split window")
+    // The old buffer remains visible in the first split. Remember its
+    // actual cursor when switching the new leaf to another buffer.
+    a.moved(previous.byte)
+  }
+  a.switch-to(b)
+  let t = a.text()
+  let line = p.line.min(t.rows() - 1)
+  let text = t.line(line)
+  let at = unicode/from-utf16(text, p.character) ? text.len()
+  if previous.id != a.active().data.id a.view().jumps.remember(previous)
+  a.moved(t.start(line) + unicode/floor(text, at))
+  :ok
+}
+
+fn select(a: *app, start: position, end: position, kind: string): result[empty, failure] {
+  let t = a.text()
+  let from = offset(t, start).try
+  let to = offset(t, end).try
+  if from > to and kind != "block" {
+    return :err invalid("character and line selections must end at or after their start")
+  }
+  if from == to {
+    a.normal()
+    a.moved(from)
+    return :ok
+  }
+  // The wire end is exclusive. Vim's active endpoint sits on the final
+  // selected grapheme, including when the range ends at the next line.
+  let last = end.line
+  let stop = to - t.start(last)
+  if end.character == 0 and end.line > start.line and kind != "block" {
+    last = end.line - 1
+    stop = t.line(last).len()
+  }
+  a.mode = if kind is { "line" -> :lines, "block" -> :block, _ -> :visual }
+  a.view().anchor = t.start(start.line) + unicode/floor(t.line(start.line), from - t.start(start.line))
+  a.moved(t.start(last) + unicode/previous(t.line(last), stop))
+  :ok
+}
+
+fn navigate(a: *app, tool: string, args: json): result[json, failure] {
+  if not (a.mode is :normal or a.visual()) {
+    return :err .{ code = "editor_conflict", message = "Finish the current editor operation before navigating" }
+  }
+  if tool == "run_editor_action" {
+    let _ = keys(tool, args, ["action"]).try
+    let action = choice(tool, args, "action", "").try
+    if action is {
+      "jump_back" -> a.traverse(false, 1),
+      "jump_forward" -> a.traverse(true, 1),
+      "next_buffer" -> a.switch-relative(1),
+      "previous_buffer" -> a.switch-relative(-1),
+      "go_to_definition" or "hover" -> {
+        if a.active().language.server.is-some() {
+          a.request-language(if action == "hover" :hover else :definition, "")
+        }
+      },
+      "next_annotation" -> a.move-comment(:next),
+      "previous_annotation" -> a.move-comment(:previous),
+      "next_overlapping_annotation" -> a.move-comment(:next-here),
+      "previous_overlapping_annotation" -> a.move-comment(:previous-here),
+      "signature_help" -> {
+        // Signature help is suppressed while an editor panel owns focus.
+        if a.current-panel().is-none() and a.active().language.server.is-some() {
+          return :err .{ code = "unsupported", message = "Signature help is unavailable" }
+        }
+      },
+      "refresh_diagnostics" -> {
+        let b = a.active()
+        if b.language.server.is-some() b.language.publish(b.data.&, b.file.path)
+      },
+      _ -> return :err .{ code = "unsupported", message = "Unsupported editor action $action" }
+    }
+  } else {
+    let opening = tool == "open_file"
+    let allowed: span[string] = if opening ["path", "line", "character", "target"] else ["path", "start", "end", "kind"]
+    let _ = keys(tool, args, allowed).try
+    if args.get("path").is-none() return :err missing(tool, "path")
+    let file = target(a, args).try
+    if opening {
+      let direction = choice(tool, args, "target", "current").try
+      let location: position = .{
+        line = coordinate(tool, args, "line", false).try,
+        character = coordinate(tool, args, "character", false).try
+      }
+      let _ = reveal(a, file, location, direction).try
+    } else {
+      let start = point(tool, args, "start").try
+      let end = point(tool, args, "end").try
+      let kind = choice(tool, args, "kind", "character").try
+      let _ = reveal(a, file, start, "current").try
+      let _ = select(a, start, end, kind).try
+    }
+  }
+  editor-state(a, :object [])
+}

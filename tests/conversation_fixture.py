@@ -186,6 +186,11 @@ for line in sys.stdin:
                 args = item.get("arguments", {})
                 if "from_read" in item:
                     args["expected_revision"] = results[item["from_read"]]["revision"]
+                if "from_annotations" in item:
+                    args["annotation_ids"] = [
+                        results[batch]["annotations"][index]["id"]
+                        for batch, index in item["from_annotations"]
+                    ]
                 request = dict(threadId=item.get("threadId", thread), turnId=item.get("turnId", turn),
                                tool=item["tool"], arguments=args, callId=f"call-{i}")
                 send(id=tool_id, method="item/tool/call", params=request)

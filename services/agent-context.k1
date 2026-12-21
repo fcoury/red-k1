@@ -115,6 +115,35 @@ fn omitted(reason: string): string {
   "Active editor context from red-buffer://omitted:\n\n```text\nEditor context omitted: the active file is $reason.\n```"
 }
 
+// The block tool uses grapheme columns, independent of the terminal's
+// tab stop and cell widths. Each selected line contributes a newline.
+fn selected-text(a: *app, limit: size): string {
+  let t = a.text()
+  if not a.mode is :block {
+    let range = a.selection()
+    let end = (range.from + limit).min(range.to)
+    while end > range.from and not t.is-boundary(end) { end = end - 1 }
+    return t.slice(range.from, end)
+  }
+  let w = a.view()
+  let first = t.row(w.anchor)
+  let last = t.row(w.cursor)
+  let start = unicode/grapheme-index(t.line(first), w.anchor - t.start(first))
+  let stop = unicode/grapheme-index(t.line(last), w.cursor - t.start(last))
+  let out = string-builder/new()
+  for row in first.min(last).until(first.max(last) + 1) {
+    let line = t.line(row)
+    let left = unicode/grapheme-byte(line, start.min(stop))
+    let right = unicode/grapheme-byte(line, start.max(stop) + 1)
+    let part = line.slice(left, right)
+    let room = limit - out.peek().len()
+    if room <= part.len() { out.write(part.take(unicode/floor(part, room))); break }
+    out.writeln(part)
+    if out.peek().len() >= limit break
+  }
+  out.build()
+}
+
 fn describe(a: *app): json {
   let b = a.active()
   let t = a.text()
@@ -148,7 +177,8 @@ fn describe(a: *app): json {
   // Cap the slice before decoding. UTF-8 uses at most four bytes per scalar.
   let stop = (from + MAX_CHARS * 4).min(to)
   while stop > from and not t.is-boundary(stop) { stop = stop - 1 }
-  let text = t.slice(from, stop)
+  let text = if (a.mode is :block) selected-text(a, MAX_CHARS * 4 + 1) else t.slice(from, stop)
+  if a.mode is :block { to = from + text.len() }
   let index: size = 0
   for 0.until(MAX_CHARS) {
     if index == text.len() break

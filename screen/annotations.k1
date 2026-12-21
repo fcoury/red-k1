@@ -1,0 +1,83 @@
+ns editor
+use screen/frame
+
+fn comment-actions(current: ?annotations/group, compact: bool): list[dialog-action] {
+  let items: list[dialog-action] = [
+    .{ key = "Esc", label = "close", token = "<Esc>", priority = 0 }
+  ]
+  if compact items.append(.{ key = "v", label = "full comment", token = "v", priority = 0 })
+  items.append(.{ key = "x", label = "dismiss", token = "x", priority = 0 })
+  if current is :some group and group.members.len() > 1 {
+    items.append(.{ key = "c", label = "choose inline", token = "c", priority = 0 })
+    items.append(.{ key = "h", label = "previous inline", token = "h", priority = 2 })
+    items.append(.{ key = "l", label = "next inline", token = "l", priority = 2 })
+  }
+  items
+}
+
+fn draw-comment(a: *app, f: *frame) {
+  require a.current-comment() is :some g else { return }
+  let entry = g.active()
+  let l = measure(a, a.focus)
+  if f.cols < 8 or l.height < 4 return
+  let title = if g.members.len() == 1 "Inline comment" else "Inline ${g.selected + 1} of ${g.members.len()}"
+  let stale = if entry.stale " · outdated" else ""
+  let range = "Lines ${entry.first.row + 1}–${entry.last.row + 1}$stale"
+  let source = if entry.session.is-empty() "sample" else "Agent annotation · turn ${entry.turn}"
+  let message = entry.message
+  if a.comment-view.compact {
+    let at: size = 0
+    for 0.until(240) {
+      if at >= message.len() break
+      at = unicode/decode(message, at).end
+    }
+    if at < message.len() { message = message.take(at).concat("…") }
+  }
+  let rows: list[string] = []
+  let width: size = 24
+  let room = (f.cols - 2).min(100)
+  for line in "$range\n$source\n\n$message".split("\n") {
+    for part in prompt-rows(unicode/single-line(line), room) {
+      let text = part.text.trim-ascii-space()
+      width = width.max(display-cells(text))
+      rows.append(text)
+    }
+  }
+  width = width.min(room)
+  let height = (rows.len + 3).min(l.height)
+  let x = (a.view().area.x + l.gutter).min(f.cols - width - 2)
+  // The card and its entire annotated range should stay visible when
+  // the window has room. Use the same wrapped segments as hit testing.
+  let first = l.height
+  let after: size = 0
+  for part in l.lines {
+    if part.row < entry.first.row or part.row > entry.last.row continue
+    first = first.min(it-index)
+    after = it-index + 1
+  }
+  let below = l.height - after
+  let y = l.y + (if height <= below or below >= first after.min(l.height - height) else (first - height).max(0))
+  let box: rect = .{ x, y, width = width + 2, height }
+  picker-box(f, box, title)
+  let top = a.comment-view.scroll.min((rows.len + 3 - height).max(0))
+  for i in 0.until(height - 3) {
+    let _ = f.label(x + 1, y + i + 1, width, rows.[top + i], :dialog-text, :active, false)
+  }
+  draw-dialog-bar(f, x + 1, y + height - 2, width, comment-actions(:some g, a.comment-view.compact).as-span())
+  f.hide = true
+}
+
+fn draw-comments(a: *app, f: *frame) {
+  let p = a.chooser.&
+  let area = draw-filter(a, f, picker/title(p.kind), "Find an inline item", "", false)
+  let inset: size = if picker-style(a) == "none" 2 else 4
+  for i in p.first.until((p.first + area.height).min(p.hits.len)) {
+    let y = area.y + i - p.first
+    let selected = i == p.index
+    let bg: screen/role = if selected :selection else :active
+    f.fill(area.x, y, area.width, bg)
+    if selected f.put(area.x, y, "›", 1, :accent, bg, true)
+    let text = p.entries.[p.hits.[i].index].title
+    let _ = f.label(area.x + inset, y, (area.width - inset).max(0), text, :text, bg, selected)
+  }
+}

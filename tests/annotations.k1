@@ -1,0 +1,145 @@
+#if k1/test ns annotation-tests {
+  fn(test-runtime) comment-anchors-follow-line-edits-and-undo() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let b = a.install("", "alpha\nbeta\ngamma\ndelta\n", :none)
+    let note = a.notes.add(b, 1, 2, "about beta and gamma", "session", "turn")
+    a.begin(:user)
+    assert(a.edit(0, 0, "new\n"))
+    assert(a.commit())
+    assert-equals(note.first.row, 2)
+    assert-equals(note.last.row, 3)
+    assert(not note.stale)
+    a.undo(false)
+    assert-equals(note.first.row, 1)
+    assert-equals(note.last.row, 2)
+    a.undo(true)
+    assert-equals(note.first.row, 2)
+    a.begin(:user)
+    assert(a.edit(b.data.text.start(2), b.data.text.start(4), "left\nright\n"))
+    assert(a.commit())
+    assert-equals(note.first.row, 2)
+    assert-equals(note.last.row, 3)
+    assert(note.stale)
+    a.undo(false)
+    assert-equals(note.first.row, 2)
+    assert-equals(note.last.row, 3)
+    assert(not note.stale)
+    a.undo(true)
+    assert(note.stale)
+    a.undo(false)
+    a.undo(false)
+    assert(not note.stale)
+    assert(b.data.text.matches("alpha\nbeta\ngamma\ndelta\n"))
+  }
+
+  fn(test-runtime) inline-navigation-records-the-cursor-in-the-jump-list() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let b = a.install("", "zero\none\ntwo\nthree\nfour\nfive\n", :none)
+    let _ = a.notes.add(b, 2, 2, "first comment", "", "")
+    let _ = a.notes.add(b, 5, 5, "second comment", "", "")
+    for key in [" ", "]", "c"]: span[string] { a.key(key) }
+    assert-equals(a.view().cursor, b.data.text.start(2))
+    a.key("<C-o>")
+    assert-equals(a.view().cursor, 0)
+  }
+
+  fn(test-runtime) redo-above-comment-checks-the-final-range() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let b = a.install("", "first\nsecond\nthird\n", :none)
+    let entry = a.notes.add(b, 0, 1, "Keep both lines", "session", "turn")
+    for key in ["O", "a", "b", "o", "v", "e", "<Esc>", "u", "<C-r>"]: span[string] { a.key(key) }
+    assert(b.data.text.matches("above\nfirst\nsecond\nthird\n"))
+    assert-equals(entry.first.row, 1)
+    assert-equals(entry.last.row, 2)
+    assert(not entry.stale)
+  }
+
+  fn(test-runtime) cards-and-overlap-groups-release-retained-text-together() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let b = a.install("", "one\ntwo\nthree\nfour\n", :none)
+    let retained: size = 0
+    let first = a.notes.add(b, 0, 0, "oldest", "", "")
+    let last = a.notes.add(b, 3, 3, "separate", "", "")
+    // The serial grows beyond the number of live notes. It may only
+    // break ties on a line, never change ordering across lines.
+    for n in 0.until(270) {
+      let mark = mem/current-arena().mark()
+      let second = a.notes.add(b, 0, 1, "雪 $n", "session-$n", "turn-$n")
+      let third = a.notes.add(b, 1, 2, "third $n", "session-$n", "turn-$n")
+      mem/current-arena().pop-to-mark(mark)
+      let groups = a.comments()
+      assert-equals(groups.groups.len(), 2)
+      assert-equals(groups.at(0).!.active().serial, third.serial)
+      assert-equals(groups.at(3).!.active().serial, last.serial)
+      a.focus-comment(first)
+      a.move-comment(:next-here)
+      assert-equals(a.view().annotation, second.serial)
+      assert-equals(second.message, "雪 $n")
+      assert-equals(second.session, "session-$n")
+      assert-equals(second.turn, "turn-$n")
+      a.dismiss-comment(second)
+      assert-equals(a.view().annotation, third.serial)
+      a.dismiss-comment(third)
+      assert-equals(a.notes.entries.len, 2)
+      mem/current-arena().pop-to-mark(mark)
+      if n == 0 { retained = lifetime/census/live }
+      assert-equals(lifetime/census/live, retained)
+    }
+    assert-equals(b.data.revision, 0)
+    assert(not b.data.dirty)
+    a.delete-buffer(false)
+    assert(a.notes.entries.is-empty())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) private-context-hides-annotation-content-and-identity() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let b = a.install("${a.root}/.env", "sensitive text\n", :none)
+    let note = a.notes.add(b, 0, 0, "sensitive comment", "session", "turn")
+    let state = agent-tools/editor-state(a, :object []).!
+    let notes = value/field(state, "annotations")
+    assert-equals(value/number(value/field(notes, "visible_count"), -1), 0)
+    assert(value/field(notes, "current") is :null)
+    assert(not std/json/to-string(state).contains-string(note.id))
+    let encoded = std/json/to-string(state)
+    assert(not encoded.contains-string("sensitive text"))
+    assert(not encoded.contains-string(note.message))
+  }
+
+  fn(test-runtime) sample-comment-replacement-and-clear-keep-the-document-clean() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let b = a.install("", "one\ntwo\n", :none)
+    for 0.until(20) {
+      let previous = if a.notes.entries.is-empty() "" else a.notes.entries.[0].message.copied()
+      a.key(" ")
+      a.key("C")
+      assert-equals(a.notes.entries.len, 1)
+      assert(previous != a.notes.entries.[0].message)
+    }
+    a.key(" ")
+    a.key("v")
+    assert(a.comment-view.open)
+    a.key("x")
+    assert(not a.comment-view.open)
+    assert(a.notes.entries.is-empty())
+    a.sample-comment()
+    a.key(" ")
+    a.key("X")
+    assert(a.notes.entries.is-empty())
+    assert-equals(b.data.revision, 0)
+    assert(not b.data.dirty)
+  }
+}

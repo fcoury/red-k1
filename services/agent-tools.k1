@@ -7,7 +7,7 @@ use editor/app
 let LIMIT: size = 960 * 1024
 let CATALOG: span[json] = std/json/parse[span[json]](catalog/read("agent-tools.json")).!
 
-type operation = either(u8) { read, state, files, search }
+type operation = either(u8) { read, state, files, search, navigate, annotate, dismiss }
 type failure = { code: string, message: string }
 
 fn invalid(message: string): failure { .{ code = "invalid_argument", message } }
@@ -17,10 +17,13 @@ fn limit(message: string): failure { .{ code = "limit_exceeded", message } }
 
 fn resolve(name: string): ?operation {
   if name is {
+    "add_annotations" -> :some :annotate,
+    "dismiss_annotations" -> :some :dismiss,
     "list_files" -> :some :files,
     "search_files" -> :some :search,
     "read_file" -> :some :read,
     "get_editor_state" -> :some :state,
+    "open_file" or "select_text" or "run_editor_action" -> :some :navigate,
     _ -> :none
   }
 }
@@ -108,6 +111,9 @@ fn handle(a: *app, connection: *conversation/session, id: json, params: json): r
     :err why -> :err why,
     :ok :read -> read-file(a, args),
     :ok :state -> editor-state(a, args),
+    :ok :annotate -> annotate(a, connection, args),
+    :ok :dismiss -> dismiss(a, args),
+    :ok :navigate -> navigate(a, name, args),
     :ok op -> {
       if start-scan(connection, id, name, op, args, allow-sensitive(a)) is {
         :ok -> return :ok,

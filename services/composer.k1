@@ -105,19 +105,21 @@ ns for state {
     self.* = .0
   }
 
-  fn begin(*self, query: string, previous: span[json]) {
+  fn begin(*self, id: size, query: string, previous: span[json]) {
     self.close()
-    self.install(query)
+    self.install(id, query)
     self.set-history(previous)
   }
 
-  fn install(*self, query: string) {
+  // Fileless drafts and project buffers share an ID sequence, as in
+  // Red. The draft's private editor still owns every edit and register.
+  fn install(*self, id: size, query: string) {
     let a = editor/new()
     a.config = editor/PRACTICE_CONFIG
     a.prompt-buffer = true
     let initial = normalize(query)
     if initial.len() > LIMIT { self.status = TOO_LARGE; initial = "" }
-    let _ = a.install("", initial, :none)
+    let _ = a.install-buffer(id, "", initial, :none)
     a.start-insert(initial.len())
     self.identity = doc/transaction-id().copied-in(a.registry.space())
     self.area = :some a
@@ -145,8 +147,9 @@ ns for state {
     require self.area is :some a else { return }
     // A submitted draft must not be recoverable from the next draft's
     // undo tree, registers or dot replay.
+    let id = a.active().data.id
     editor/destroy(a)
-    self.install("")
+    self.install(id, "")
     self.index = 0
     self.original = ""
     self.scratch.release()

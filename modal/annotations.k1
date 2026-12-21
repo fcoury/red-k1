@@ -1,0 +1,155 @@
+ns editor
+
+ns for app {
+  fn comments(*self): annotations/projection {
+    if self.inline-browser.open return .0
+    let w = self.view()
+    self.notes.project(w.buffer-id, w.annotation)
+  }
+
+  fn focus-comment(*self, entry: *annotations/note) {
+    self.view().annotation = entry.serial
+    self.moved(self.text().start(entry.first.row))
+  }
+
+  fn move-comment(*self, direction: annotations/motion) {
+    let row = self.text().row(self.view().cursor)
+    require self.comments().move(row, direction) is :some dest else {
+      if self.current-panel().is-none() {
+        self.warn(if direction.local() "! No more inline items to move to" else "! no inline comments in this buffer")
+      }
+      return
+    }
+    if not direction.local() self.view().jumps.remember(self.location-here())
+    self.focus-comment(dest.entry)
+    if self.current-panel().is-some() return
+    if direction.local() {
+      self.say("inline ${dest.ordinal} of ${dest.count} here · [i previous · ]i next · Space v open")
+    } else {
+      self.say("comment ${dest.ordinal}/${dest.count} · Space v view · Space x dismiss")
+    }
+  }
+
+  fn dismiss-comment(*self, entry: *annotations/note) {
+    // A tool may dismiss a note on another file. Keep the user's window,
+    // cursor and alternate-file order intact in that case.
+    let serial = entry.serial
+    if entry.buffer == self.view().buffer-id {
+      let view = self.notes.project(entry.buffer, serial)
+      if view.at(entry.first.row) is :some group {
+        self.view().annotation = 0
+        if group.members.len() > 1 self.focus-comment(group.neighbor(false))
+      }
+    }
+    self.notes.remove(serial)
+  }
+
+  fn comment-at-cursor(*self, dismiss: bool) {
+    let row = self.text().row(self.view().cursor)
+    require self.comments().at(row) is :some group else {
+      self.warn("! no inline comment at the cursor")
+      return
+    }
+    let entry = group.active()
+    if dismiss self.dismiss-comment(entry)
+    else {
+      self.view().annotation = entry.serial
+      self.comment-view = .0 | .{ open = true, serial = entry.serial }
+    }
+  }
+}
+
+type comment-view = { open: bool, compact: bool, serial: size, scroll: size, prefix: string }
+
+let SAMPLES: span[string] = [
+  "Consider handling the empty case here.",
+  "This is a good place to explain why this value is needed.",
+  "The happy path looks clear. What should happen if this operation fails?",
+  "This longer sample comment is here to exercise wrapping in narrow editor splits. It should stay aligned with the source column without changing the file or its line numbers.",
+  "Could this be expressed more directly? A small helper might make the intent easier to see."
+]
+
+ns for app {
+  fn clear-comments(*self) {
+    self.comment-view = .0
+    self.notes.clear(self.view().buffer-id)
+    self.view().annotation = 0
+  }
+
+  fn sample-comment(*self) {
+    let b = self.active()
+    let t = self.text()
+    let first = t.row(self.view().cursor)
+    let last = first
+    let comments = self.comments()
+    if self.mode is :lines or self.mode is :visual {
+      let anchor = t.row(self.view().anchor)
+      last = first.max(anchor)
+      first = first.min(anchor)
+    } else if comments.at(first) is :some g and g.active().first.row == first {
+      last = g.active().last.row
+    }
+    let random = buffer/allocate[u8](1)
+    std/sys/fill-random(random)
+    let index = random.[0].as-size() % SAMPLES.len()
+    let count = comments.ordered.len()
+    for entry in comments.ordered {
+      if entry.first.row != first or entry.session.non-empty() continue
+      if entry.message == SAMPLES.[index] { index = (index + 1) % SAMPLES.len() }
+      self.notes.remove(entry.serial)
+      count = count - 1
+      break
+    }
+    if count >= annotations/BUFFER_LIMIT {
+      self.warn("inline comment limit reached; dismiss existing comments first")
+      return
+    }
+    let entry = self.notes.add(b, first, last, SAMPLES.[index], "", "")
+    self.view().annotation = entry.serial
+  }
+
+  fn current-comment(*self): ?annotations/group {
+    let group = self.comments().at(self.text().row(self.view().cursor)).try
+    if group.active().serial == self.comment-view.serial :some group else :none
+  }
+
+  fn comment-input(*self, s: stroke) {
+    if s.paste return
+    let view = self.comment-view.&
+    require self.current-comment() is :some group else { view.* = .0; return }
+    self.say("")
+    let key = s.value
+    if view.prefix.non-empty() {
+      if key == "i" { key = if (view.prefix == "[") "h" else "l" }
+      view.prefix = ""
+    }
+    if key is {
+      "[" or "]" -> { view.prefix = if (key == "[") "[" else "]" },
+      "v" -> { view.compact = false; view.scroll = 0 },
+      "x" -> { view.* = .0; self.dismiss-comment(group.active()) },
+      "c" -> {
+        if group.members.len() < 2 return
+        view.* = .0
+        self.begin-picker(:annotations, "")
+        for entry in group.members {
+          let title = unicode/single-line(entry.message)
+          self.chooser.add(.0 | .{
+            title = "$title ${entry.first.row + 1}–${entry.last.row + 1}", payload = entry.id
+          })
+        }
+        self.chooser.rank("", true)
+        self.chooser.index = group.selected
+      },
+      "l" or "h" or "<Left>" or "<Right>" -> {
+        if group.members.len() < 2 return
+        self.move-comment(if key == "h" or key == "<Left>" :previous-here else :next-here)
+        view.serial = self.view().annotation
+        view.scroll = 0
+      },
+      "j" or "<Down>" -> { view.scroll = view.scroll + 1 },
+      "k" or "<Up>" -> { view.scroll = (view.scroll - 1).max(0) },
+      "<Esc>" or "<C-c>" or "q" -> { view.* = .0 },
+      _ -> {}
+    }
+  }
+}

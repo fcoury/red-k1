@@ -60,6 +60,16 @@ ns for app {
     if self.prompts.persist and p.history-key.non-empty() and self.prompt.trim-ascii-space().non-empty() {
       let _ = preferences/append-history("picker_history", p.history-key, self.prompt)
     }
+    if kind is :annotations {
+      let id = entry.payload.copied()
+      self.cancel-picker()
+      if self.notes.find(id) is :some note and note.buffer == self.view().buffer-id {
+        self.focus-comment(note)
+        self.comment-at-cursor(false)
+        self.comment-view.compact = true
+      }
+      return
+    }
     if kind is :outline { self.select-heading(entry.row - 1); return }
     if kind is :themes { self.choose-theme(); return }
     if kind is :copilot { self.answer-provider(entry.payload); return }
@@ -186,6 +196,11 @@ ns for app {
       "E" -> self.explore-command("toggle"),
       "H" -> self.open-history(),
       "N" -> self.last-inline(),
+      "[" or "]" -> { self.pending = if (key == "[") "Space [" else "Space ]" },
+      "C" or "X" or "v" or "x" -> {
+        let normal = value/nested(config/BUILTIN, "keys", "normal")
+        self.mapped-action(value/nested(normal, " ", key), 0)
+      },
       "b" -> self.begin-picker(:buffers, ""),
       "t" -> self.begin-picker(:themes, ""),
       "g" -> self.begin-picker(:grep, ""),
