@@ -10,6 +10,31 @@ use editor/item
 let UNAVAILABLE: string = "no language server is available for this file"
 let STALE: string = "document symbol response is no longer current"
 
+type search = either {
+  document,
+  workspace(string),
+  references({ position: lsp/position, include-declaration: bool })
+}
+
+ns for search {
+  fn method(self): string {
+    if self is {
+      :document -> "DocumentSymbols", :workspace _ -> "WorkspaceSymbols", :references _ -> "References"
+    }
+  }
+
+  fn stale(self): string {
+    if (self is :references _) "references response is no longer current" else STALE
+  }
+
+  fn capability(self): string {
+    if self is {
+      :document -> "documentSymbolProvider", :workspace _ -> "workspaceSymbolProvider",
+      :references _ -> "referencesProvider"
+    }
+  }
+}
+
 type call = {
   memory: lifetime/region,
   server: u64,
@@ -20,7 +45,7 @@ type call = {
   generation: size,
   revision: size,
   file: string,
-  query: ?string
+  search
 }
 
 fn failure(message: string): json { std/json/to-value(.{ ok = false, error = message }) }
@@ -29,31 +54,37 @@ ns for call {
   fn current(self, a: *app): ?*item {
     let b = a.lookup(self.document).try
     if b.generation != self.generation or b.file.path != self.file return :none
-    if self.query.is-none() and b.data.revision != self.revision return :none
+    if (not self.search is :workspace _) and b.data.revision != self.revision return :none
     let s = b.language.server.try
     if s.started != self.server or s.failed return :none
     :some b
   }
 
   fn issue(*self, b: *item, s: *lsp/server): result[empty, string] {
-    let provider = if self.query.is-some() "workspaceSymbolProvider" else "documentSymbolProvider"
-    if not lsp/capability(s.capabilities, provider) return :err UNAVAILABLE
+    if not lsp/capability(s.capabilities, self.search.capability()) return :err UNAVAILABLE
     b.language.publish(b.data.&, b.file.path)
-    if self.query is :some query {
-      self.wire = s.request("workspace/symbol", std/json/to-string(.{ query }))
-    } else {
-      let params = .{ textDocument = .{ uri = b.language.uri } }
-      self.wire = s.request("textDocument/documentSymbol", std/json/to-string(params))
+    let doc = .{ uri = b.language.uri }
+    self.wire = if self.search is {
+      :document -> s.request("textDocument/documentSymbol", std/json/to-string(.{ textDocument = doc })),
+      :workspace query -> s.request("workspace/symbol", std/json/to-string(.{ query })),
+      :references origin -> s.request("textDocument/references",
+        lsp/reference-params(b.language.uri, origin.position, origin.include-declaration))
     }
     :ok
   }
 
   fn response(self, a: *app, msg: json): result[json, string] {
     if msg.get("error") is :some error return :err value/prop(error, "message")
-    require self.current(a) is :some b else { return :err STALE }
+    require self.current(a) is :some b else { return :err self.search.stale() }
     let file = editor/display-name(a.root, b.file.path)
-    let symbols = normalize(a.root, file, value/field(msg, "result"), self.query.is-some()).try
-    if self.query.is-some() {
+    let data = value/field(msg, "result")
+    if self.search is :references origin {
+      let references = locations(a.root, data).try
+      return :ok std/json/to-value(.{ ok = true, file, position = origin.position, total = references.len(), references })
+    }
+    let workspace = self.search is :workspace _
+    let symbols = normalize(a.root, file, data, workspace).try
+    if workspace {
       return :ok std/json/to-value(.{ ok = true, total = symbols.len(), symbols })
     }
     :ok std/json/to-value(.{
@@ -66,16 +97,16 @@ ns for call {
   }
 }
 
-fn start(a: *app, w: *worker, id: size, arg: json, workspace: bool): json {
+fn start(a: *app, w: *worker, id: size, arg: json, method: string): json {
   if w.symbols.len >= 128 return failure("Too many pending symbol requests")
   let b = a.active()
-  if (not workspace) and not arg is :null {
+  if method == "DocumentSymbols" and not arg is :null {
     let index = value/number(arg, -1)
     if index < 0 or index >= a.buffers.len return failure("requested buffer does not exist")
     b = a.buffers.[index]
   }
   if b.file.path.is-empty() {
-    return failure(if workspace "current buffer is not file-backed" else "requested buffer is not file-backed")
+    return failure(if (method == "DocumentSymbols") "requested buffer is not file-backed" else "current buffer is not file-backed")
   }
   require b.language.server is :some s and not s.failed else { return failure(UNAVAILABLE) }
   let memory = lifetime/region.0
@@ -90,7 +121,14 @@ fn start(a: *app, w: *worker, id: size, arg: json, workspace: bool): json {
     generation = b.generation,
     revision   = b.data.revision,
     file       = b.file.path.copied-in(alloc),
-    query      = if workspace :some value/str(arg, "").copied-in(alloc) else :none
+    search     = if method is {
+      "WorkspaceSymbols" -> :workspace value/str(arg, "").copied-in(alloc),
+      "References" -> :references .{
+        position            = lsp/locate(b.data.text.&, a.view().cursor),
+        include-declaration = value/yes(arg, true)
+      },
+      _ -> :document
+    }
   }
   if s.ready and pending.issue(b, s) is :err reason {
     memory.release()
@@ -104,7 +142,7 @@ fn finish(a: *app, w: *worker, index: size, result: json) {
   let pending = w.symbols.[index]
   w.symbols.remove(index)
   defer pending.memory.release()
-  let method = if pending.query.is-some() "WorkspaceSymbols" else "DocumentSymbols"
+  let method = pending.search.method()
   let frame = .{ reply = method, request_id = pending.callback, value = result }
   let message = std/json/to-string(frame)
   if message.len() >= plugins/FRAME_LIMIT - 256 {
@@ -139,7 +177,7 @@ fn poll(a: *app, w: *worker) {
   while i < w.symbols.len {
     let pending = w.symbols.[i].&
     require pending.current(a) is :some b else {
-      finish(a, w, i, failure(STALE))
+      finish(a, w, i, failure(pending.search.stale()))
       continue
     }
     if std/time/elapsed-ms(pending.started) > 20000 {

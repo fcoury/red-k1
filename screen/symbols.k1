@@ -38,7 +38,8 @@ fn tree-ink(f: *frame, bg: role): string {
 }
 
 fn draw-symbol-row(
-  f: *frame, box: rect, y: size, item: picker/choice, widths: symbol-columns, style: string, colors: bool, fg: role, bg: role
+  f: *frame, box: rect, y: size, item: picker/choice, widths: symbol-columns,
+  style: string, colors: bool, fg: role, bg: role, query: string
 ) {
   let room = (box.width - 4).max(0)
   let x = box.x + 2
@@ -48,7 +49,8 @@ fn draw-symbol-row(
   let icon = if item.glyph.non-empty() item.glyph else screen/symbol-icon(item.category, style)
   let tone: role = if not colors fg else if item.category is {
     "Module" or "Namespace" or "Package" -> :syntax-namespace,
-    "Array" or "Object" or "Variable" or "Reference" -> :syntax-variable,
+    "Array" or "Object" or "Variable" -> :syntax-variable,
+    "Reference" -> :surface-accent,
     "Property" or "Field" -> :syntax-property,
     _ -> fg
   }
@@ -56,11 +58,20 @@ fn draw-symbol-row(
     let _ = f.label(x + used, y, 2, "$icon  ", tone, bg, false)
   }
   let start = box.x + 4
-  let _ = f.label(start + used, y, (widths.label - used).max(0), item.title, fg, bg, false)
+  let width = (widths.label - used).max(0)
+  let label-width = f.label(start + used, y, width, item.title, fg, bg, false)
   let next = start + widths.label + 2
+  let annotation-x = next
+  let note-width: size = 0
   if widths.annotation > 0 {
-    let _ = f.label(next, y, widths.annotation, item.annotation, :gutter, bg, false)
+    note-width = f.label(next, y, widths.annotation, item.annotation, :gutter, bg, false)
     next = next + widths.annotation + 2
+  }
+  if item.search-path.non-empty() and query.non-empty() and item.match-path(query) is :some hit {
+    let path = if hit.full item.search-path else item.title
+    let offset = (std/utf8/count-code-points(path) - std/utf8/count-code-points(item.title)).max(0)
+    mark-path(f, start + used, y, label-width, path, query, offset)
+    if hit.full { mark-path(f, annotation-x, y, note-width, path, query, 0) }
   }
   if item.column > 0 and widths.line > 0 {
     let line = "${item.row}"
@@ -69,5 +80,35 @@ fn draw-symbol-row(
     let _ = f.label(box.x + box.width - text.len(), y, text.len(), text, :hint, bg, false)
   } else if widths.detail > 0 {
     let _ = f.label(next, y, widths.detail, item.detail, :hint, bg, false)
+  }
+}
+
+// Match positions are Unicode scalars. Paint the whole grapheme when a
+// match touches any of its scalars, including both cells of a wide glyph.
+fn mark-path(f: *frame, x: size, y: size, width: size, path: string, query: string, offset: size) {
+  if width <= 0 or x < 0 or x >= f.cols or y < 0 or y >= f.rows return
+  let scalar = offset
+  let mask: u64 = 0
+  let block: size = -1
+  let sensitive = has-uppercase(query)
+  let base = f.named("list.highlightForeground") ? f.rgb(:text)
+  let bg = f.background(f.cells.[f.cols * y + x])
+  let ink = screen/channels(base).contrast(screen/channels(bg), 4.5).decimal()
+  for col in x.until((x + width).min(f.cols)) {
+    let cell = f.cells.[f.cols * y + col].&
+    if cell.tail continue
+    let hit = false
+    for _ in std/utf8/code-points(cell.text) {
+      if scalar / 64 != block {
+        block = scalar / 64
+        mask = skim/mark-block(path, query, sensitive, block * 64)
+      }
+      if mask & 1u64.shift-left(scalar % 64) != 0 { hit = true }
+      scalar = scalar + 1
+    }
+    if hit {
+      if f.foreground(cell.*) == ink { cell.bold = true }
+      f.tint(col, y, if cell.wide 2 else 1, ink)
+    }
   }
 }

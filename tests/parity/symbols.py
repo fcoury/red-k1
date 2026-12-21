@@ -60,7 +60,9 @@ PICKERS = {
 CASES.update(PICKERS)
 
 
-def protocol(root):
+def protocol(root, extra=()):
+    documents = {(root / "sample.rs").as_uri(): "<source>"}
+    documents.update({(root / name).as_uri(): name for name in extra})
     steps = []
     for data in records(root):
         method = data.get("method", "")
@@ -69,19 +71,22 @@ def protocol(root):
         params = data.get("params", {})
         if "textDocument" in params:
             document = params["textDocument"]
-            assert document["uri"] == (root / "sample.rs").as_uri()
-            document["uri"] = "<source>"
+            document["uri"] = documents[document["uri"]]
         steps.append((method, params))
     return steps
 
 
-def run(exe, reference, case):
-    provider = case.removesuffix("-picker")
-    options = [
+def server_options(provider):
+    return [
         "key_hints.enabled=false", "completion.auto_trigger=false", "lsp.enabled=true",
         f"lsp.servers.rust.command={json.dumps(sys.executable)}",
         f"lsp.servers.rust.args={json.dumps(['-B', str(SERVER), provider])}",
     ]
+
+
+def run(exe, reference, case):
+    provider = case.removesuffix("-picker")
+    options = server_options(provider)
     if case.startswith("helix"):
         options.append("editing_model=helix")
     if case == "top":

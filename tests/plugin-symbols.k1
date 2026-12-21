@@ -30,6 +30,64 @@
     assert(plugin-symbols/normalize("", "", :array [malformed], false) is :err _)
   }
 
+  fn(test-runtime) references-keep-the-request-origin-through-reordering-and-reject-old-versions() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("sample.rs", "a🌊bc\n", :none)
+    let s = lsp/server.0 | .{ started = 11 }
+    b.language.attach(s.&, "rust")
+    let w = plugins/new-worker("fixture", "references")
+    a.workers.append-in(a.registry.space(), w)
+    w.pending = 1
+    w.ready = true
+    let mark = mem/current-arena().mark()
+    a.moved(5)
+    assert(plugin-symbols/start(a, w, 8, :bool false, "References") is :null)
+    a.moved(0)
+    assert(plugin-symbols/start(a, w, 9, :null, "References") is :null)
+    w.symbols.[0].wire = 24
+    w.symbols.[1].wire = 25
+    mem/current-arena().pop-to-mark(mark)
+    assert(w.symbols.[0].search is :references r and r.position.character == 3 and not r.include-declaration)
+    assert(w.symbols.[1].search is :references r and r.position.character == 0 and r.include-declaration)
+    let point = lsp/position.{ line = 1, character = 2 }
+    let record = std/json/to-value(.{
+      uri = "file:///tmp/a%20b.rs", range = .{ start = point, end = point }
+    })
+    let data = std/json/to-value(.{ result = [record]: span[json] })
+    assert(plugin-symbols/reply(a, s.&, 25, data))
+    assert(plugin-symbols/reply(a, s.&, 24, data))
+    assert(not plugin-symbols/reply(a, s.&, 24, data))
+    assert(plugin-symbols/start(a, w, 10, :null, "References") is :null)
+    w.symbols.[0].wire = 26
+    a.begin(:user)
+    assert(a.edit(0, 0, "!"))
+    assert(a.commit())
+    assert(plugin-symbols/reply(a, s.&, 26, data))
+    mem/current-arena().pop-to-mark(mark)
+    assert(w.symbols.is-empty())
+    assert-equals(w.inbox.len, 3)
+    for i in 0.until(3) {
+      let msg = std/json/parse[json](w.inbox.[i].data).!
+      assert-equals(value/prop(msg, "reply"), "References")
+      let reply = value/field(msg, "value")
+      if i == 2 {
+        assert-equals(value/prop(reply, "error"), "references response is no longer current")
+      } else {
+        assert-equals(value/number(value/field(msg, "request_id"), 0), 9 - i)
+        assert-equals(value/number(value/nested(reply, "position", "character"), -1), i * 3)
+        let rows = value/elements(value/field(reply, "references"))
+        assert-equals(rows.len(), 1)
+        assert-equals(value/prop(rows.[0], "file"), "/tmp/a b.rs")
+      }
+    }
+    assert(plugin-symbols/locations("", :null).!.is-empty())
+    assert(plugin-symbols/locations("", :array [:object []]) is :err _)
+    assert(plugin-symbols/locations("", :str "bad") is :err _)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
   fn(test-runtime) symbol-replies-stay-with-the-worker-and-the-original-document-version() {
     let before = lifetime/census/live
     let a = editor/new()
@@ -44,12 +102,12 @@
     let high: size = 0
     for i in 0.until(40) {
       let mark = mem/current-arena().mark()
-      assert(plugin-symbols/start(a, w, 2, :null, false) is :null)
-      assert(plugin-symbols/start(a, w, 3, :str "query-$i", true) is :null)
+      assert(plugin-symbols/start(a, w, 2, :null, "DocumentSymbols") is :null)
+      assert(plugin-symbols/start(a, w, 3, :str "query-$i", "WorkspaceSymbols") is :null)
       w.symbols.[0].wire = 10
       w.symbols.[1].wire = 11
       mem/current-arena().pop-to-mark(mark)
-      assert-equals(w.symbols.[1].query.!, "query-$i")
+      assert(w.symbols.[1].search is :workspace query and query == "query-$i")
       if i % 2 == 0 {
         a.begin(:user)
         assert(a.edit(0, 0, " "))

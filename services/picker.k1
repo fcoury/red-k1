@@ -27,6 +27,7 @@ type choice = {
   category: string,
   annotation: string,
   guide: string,
+  search-path: string,
   utf16: bool,
   title: string,
   detail: string,
@@ -44,6 +45,7 @@ type state = {
   status: string,
   badges: string,
   busy: bool,
+  spinner: size,
   external-filter: bool,
   options: plugins/model,
   doc-id: size,
@@ -165,6 +167,7 @@ ns for state {
       category = c.category.copied-in(a),
       annotation = c.annotation.copied-in(a),
       guide = c.guide.copied-in(a),
+      search-path = c.search-path.copied-in(a),
       title   = c.title.copied-in(a),
       detail  = c.detail.copied-in(a),
       path    = c.path.copied-in(a)
@@ -175,11 +178,15 @@ ns for state {
     self.hits.clear()
     self.total = 0
     if self.kind is :outline { self.rank-headings(query); return }
+    let symbols = self.symbols()
     let words: span[string] = if self.kind is :diagnostics { query.split-by-ascii-space().as-span() } else []
     for i in 0.until(self.entries.len) {
       let c = self.entries.[i]
       let s: size = if self.kind is :grep or self.external-filter { 0 }
-        else if self.kind is :diagnostics {
+        else if symbols {
+          require c.match-path(query) is :some matched else { continue }
+          matched.score
+        } else if self.kind is :diagnostics {
           require diagnostic-score(c.payload, words) is :some n else { continue }
           n
         } else if self.kind is :themes {
@@ -327,10 +334,10 @@ ns for state {
   }
 
   fn poll(*self, query: string): bool {
-    if self.kind is :actions and self.busy {
+    if self.busy and (self.kind is :actions or self.symbols()) {
       let next = std/time/elapsed-ms(self.touched).i() / 120 % screen/SPINNER.len()
-      if next == self.actions.frame return false
-      self.actions.frame = next
+      if next == self.spinner return false
+      self.spinner = next
       return true
     }
     if self.pending and std/time/elapsed-ms(self.touched) >= 150 {

@@ -93,3 +93,19 @@ fn normalize(root: string, file: string, result: json, workspace: bool): result[
   for item in items { let _ = tree.collect(root, file, item, :none, 0, it-index, workspace).try }
   :ok tree.entries.as-span()
 }
+
+type location = { file: string, range: extent }
+
+// Preserve order and all occurrences. The plugin decides which of them
+// overlap the invoking line and whether to jump or open a picker.
+fn locations(root: string, data: json): result[span[location], string] {
+  if data is :null return :ok []
+  require data is :array rows else { return :err "references response was not an array" }
+  let entries: list[location] = []
+  for row in rows {
+    require value/field(row, "uri") is :str uri and
+            interval(value/field(row, "range")) is :some range else { return :err "invalid reference location" }
+    entries.append(.{ file = filename(root, uri), range })
+  }
+  :ok entries.as-span()
+}
