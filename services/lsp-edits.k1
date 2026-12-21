@@ -3,14 +3,57 @@ use std/json/json
 
 type patch = { start: size, stop: size, text: string }
 
-fn parse-edit(t: *doc/text, item: json): result[patch, string] {
+// The only change allowed while filtering a completion is replacing its
+// prefix. A secondary edit must be wholly before it or wholly after it.
+type prefix-change = { original: extent, current: extent }
+
+ns for prefix-change {
+  fn move-point(self, p: position): position {
+    if p.line != self.original.end.line return p
+    let delta = self.current.end.character - self.original.end.character
+    p | .{ character = p.character + delta }
+  }
+
+  fn adjust(self, range: extent, primary: bool): ?extent {
+    let old = self.original
+    let now = self.current
+    if old.start.line != old.end.line or now.end.line != old.start.line or
+       old.start.line != now.start.line or old.start.character != now.start.character return :none
+    if now.end.character == old.end.character return :some range
+    if primary and (not old.start.before(range.start)) and not range.end.before(old.end) {
+      return :some(range | .{ end = self.move-point(range.end) })
+    }
+    if not old.start.before(range.end) return :some range
+    if not range.start.before(old.end) {
+      return :some .{ start = self.move-point(range.start), end = self.move-point(range.end) }
+    }
+    :none
+  }
+}
+
+fn read-edit(
+  t: *doc/text, item: json, change: ?prefix-change, primary: bool
+): result[patch, string] {
   let r = item.get("range") ? value/field(item, "replace")
-  require offset(t, value/field(r, "start")) is :some start else { return :err "Invalid UTF-16 edit start" }
-  require offset(t, value/field(r, "end")) is :some stop else { return :err "Invalid UTF-16 edit end" }
-  if stop < start return :err "Reversed edit range"
+  require position/read(value/field(r, "start")) is :some from else { return :err "Invalid UTF-16 edit start" }
+  require position/read(value/field(r, "end")) is :some to else { return :err "Invalid UTF-16 edit end" }
+  if to.before(from) return :err "Reversed edit range"
+  let range: extent = .{ start = from, end = to }
+  if change is :some delta {
+    require delta.adjust(range, primary) is :some adjusted else {
+      return :err "Completion edit overlaps the changed prefix"
+    }
+    range = adjusted
+  }
+  require range.start.byte(t) is :some start else { return :err "Invalid UTF-16 edit start" }
+  require range.end.byte(t) is :some stop else { return :err "Invalid UTF-16 edit end" }
   require value/field(item, "newText") is :str text else { return :err "Missing replacement text" }
   if not std/utf8/is-valid(text.span-bytes()) return :err "Invalid UTF-8 replacement"
   :ok .{ start, stop, text }
+}
+
+fn parse-edit(t: *doc/text, item: json): result[patch, string] {
+  read-edit(t, item, :none, true)
 }
 
 // Validate the entire batch before opening an undo transaction. Back-to-front
@@ -39,12 +82,18 @@ fn validate(t: *doc/text, changes: *list[patch]): result[empty, string] {
 }
 
 fn edits(t: *doc/text, items: json, patches: *list[patch]): result[empty, string] {
+  read-edits(t, items, patches, :none)
+}
+
+fn read-edits(
+  t: *doc/text, items: json, patches: *list[patch], change: ?prefix-change
+): result[empty, string] {
   if items is :null return :ok
   require items is :array edits else { return :err "Malformed edits" }
   if edits.len() > 10000 return :err "Too many edits"
   for item in edits {
     if item.get("annotationId").is-some() return :err "Edit requires annotation review"
-    patches.append(parse-edit(t, item).try)
+    patches.append(read-edit(t, item, change, false).try)
   }
   :ok
 }
@@ -59,4 +108,22 @@ fn(test-runtime) reject-partial-surrogate-and-overlap() {
     .{ start = 1, stop = 6, text = "" }
   ]
   assert(validate(t.&, changes.&) is :err _)
+}
+
+fn(test-runtime) completion-rebases-only-the-edits-outside-the-typed-prefix() {
+  let old: extent = .{ start = .{ line = 0, character = 3 }, end = .{ line = 0, character = 5 } }
+  let now = old | .{ end = .{ line = 0, character = 6 } }
+  let change: prefix-change = .{ original = old, current = now }
+  assert-equals(change.adjust(old, true).!.end.character, 6)
+  assert(change.adjust(old, false) is :none)
+  let overlap: extent = .{ start = .{ line = 0, character = 4 }, end = old.end }
+  assert(change.adjust(overlap, true) is :none)
+  let following: extent = .{ start = old.end, end = .{ line = 1, character = 3 } }
+  let adjusted = change.adjust(following, false).!
+  assert-equals(adjusted.start.character, 6)
+  assert-equals(adjusted.end.character, 3)
+  let before: extent = .{ start = .0, end = old.start }
+  assert-equals(change.adjust(before, false).!.end.character, 3)
+  let moved = change | .{ current = .{ start = old.start, end = following.end } }
+  assert(moved.adjust(old, true) is :none)
 }

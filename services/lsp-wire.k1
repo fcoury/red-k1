@@ -21,13 +21,26 @@ fn locate(t: *doc/text, at: size): position {
   .{ line, character = unicode/utf16-length(t.slice(t.start(line), at.min(t.end(line)))) }
 }
 
-fn offset(t: *doc/text, p: json): ?size {
-  let row = value/number(value/field(p, "line"), -1)
-  let col = value/number(value/field(p, "character"), -1)
-  if row < 0 or row >= t.starts.len or col < 0 return :none
-  let byte = unicode/from-utf16(t.line(row), col).try
-  :some(t.start(row) + byte)
+ns for position {
+  fn read(data: json): ?position {
+    let line = value/number(value/field(data, "line"), -1)
+    let character = value/number(value/field(data, "character"), -1)
+    if line < 0 or character < 0 or character > disk/LIMIT return :none
+    :some .{ line, character }
+  }
+
+  fn byte(self, t: *doc/text): ?size {
+    if self.line >= t.starts.len return :none
+    let at = unicode/from-utf16(t.line(self.line), self.character).try
+    :some(t.start(self.line) + at)
+  }
+
+  fn before(self, other: position): bool {
+    self.line < other.line or (self.line == other.line and self.character < other.character)
+  }
 }
+
+fn offset(t: *doc/text, p: json): ?size { position/read(p).try.byte(t) }
 
 fn flat-position(s: string, at: size): position {
   let line: size = 0
