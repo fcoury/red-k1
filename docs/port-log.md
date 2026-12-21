@@ -8,6 +8,18 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Inspecting and staging local Git changes
+
+At `ca1efcf`, open the bundled dashboard with `Space G` or `:GitDashboard`. Press `Tab` to inspect the patch. In the file list, `s` stages a file. In the diff it stages a line. Use `u` to unstage the corresponding change. Set `k1_git_commands = true` to restore the earlier K1 picker and shortcuts.
+
+The [dashboard comparison](../tests/parity/git_dashboard.py) used 32 temporary local repositories. All 208 styled screens and 205 Git index comparisons matched Rust Red. All 208 checks of working files found the original bytes intact. Twelve sanitizer checks, 54 process tests and the Agent history comparison also passed. These trials covered local operations without remotes. Range selection and hosted workflows remained open.
+
+### Lua processes and directory watches
+
+At `e089c8d`, each plugin worker owns its child processes and directory watches. The [process tests](../tests/plugin_process_test.py) checked that an unconfigured plugin could not reuse another plugin’s grant, raw output preserved NUL bytes and UTF-8, and all 180 records arrived in order before exit.
+
+Debian x86-64 under QEMU passed 291 tests per runtime configuration, 389 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package passed all 63 replays again. A separate Windows build with other changes also passed read-only attribute and watch metadata checks under Wine.
+
 ### Status line colors and labels
 
 The first 125 [status line comparisons](../tests/parity/statusline.py) all differed from Rust Red. At `fa13e21`, all 147 matched, including characters, foregrounds, backgrounds and styling on blank cells. Hiding one section now keeps the other sections in their original color slots. The run also checked saving the layout to TOML, cancelling changes and all 42 diagnostic screens.
@@ -15,7 +27,7 @@ The first 125 [status line comparisons](../tests/parity/statusline.py) all diffe
 At `c4e911b`, translucent diagnostic badges blend against their own section’s background. The diagnostic status line then matched in **all 134 bundled themes**, up from 120. The expanded suite matched 198 lines including the earlier 147. It also covered read-only files, language-server and formatter names and nearby declarations.
 
 - **At `fa13e21`**, Apple Silicon passed 287 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed.
-- **At `c4e911b`**, 55 process tests and four [status line tests](../tests/statusline.k1) under the sanitizer passed. The Windows x64 build passed its Wine checks, including the read-only attribute.
+- **At `c4e911b`**, 55 process tests and four [status line tests](../tests/statusline.k1) under the sanitizer passed. The Windows x64 build passed its Wine checks, including the read-only attribute. Debian x86-64 under QEMU passed 289 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. The installed package passed all 63 again.
 
 ### Editing the layout and showing plugin status
 
