@@ -5,6 +5,13 @@ use screen/frame
 use screen/role
 use std/json/json
 
+// The palette takes keyboard focus while the mode segment still describes
+// the editor behind it.
+fn status-mode(a: *app): mode {
+  if a.mode is :picker and a.chooser.kind is :commands return :normal
+  a.mode
+}
+
 fn section(
   a: *app, w: *window, b: *item, name: string, style: string
 ): string {
@@ -17,7 +24,7 @@ fn section(
       if a.resize.active return " RESIZE "
       let model = if a.hx.enabled "HX " else ""
       let count = if b.selected.ranges.len > 1 " ×${b.selected.ranges.len}" else ""
-      return " $model${mode-name(a.mode)}$count "
+      return " $model${mode-name(status-mode(a))}$count "
     },
     "git_branch" -> b.indicators.branch,
     "git_changes" -> b.indicators.changes,
@@ -143,7 +150,7 @@ fn draw-status(a: *app, f: *frame) {
   let w = a.view()
   let b = a.active()
   let y = f.rows - 2
-  let tone = mode-color(a.mode)
+  let tone = mode-color(status-mode(a))
   let right = f.cols
   f.fill(0, y, f.cols, :panel)
   for field in segments-for(a, w, b, "right") {

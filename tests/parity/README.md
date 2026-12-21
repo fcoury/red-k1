@@ -101,11 +101,12 @@ Run `python3 tests/parity/learn.py .cache/reference/target/release/red` to compa
 python3 tools/palette.py .cache/reference --check
 ./tools/k1 test . -- palette-tests
 python3 tests/parity/discovery.py .cache/reference/target/release/red
+python3 tests/parity/command_views.py .cache/reference/target/release/red
 ```
 
 The export uses a temporary archive of the pinned Red commit. It appends a test-only module in that copy to call the private registry and filter. Build the reference with its lockfile first so Cargo can run the test offline. The normal K1 build only reads the generated metadata. The expected scores and shortcut rows belong to the tests.
 
-[Registry checks](../palette.k1) compare the ordered Vim palette with all bundled plugins, effective bindings, and 40 queries against all 145 rows. This covers 262 default shortcuts and 5,800 match or no-match decisions. The Helix-only command brings the built-in catalog to 110. [The session test](discovery.py) compares 17 visible search results, picker history and keyboard shortcut search. Catalog coverage does not prove every action's behavior.
+[Registry checks](../palette.k1) compare the ordered Vim palette with all bundled plugins, effective bindings, and 40 queries against all 145 rows. This covers 262 default shortcuts and 5,800 match or no-match decisions. The Helix-only command brings the built-in catalog to 110. [The session test](discovery.py) compares 17 visible search results, picker history and keyboard shortcut search. [Full grid comparisons](command_views.py) exercise both input positions, filtered and empty result sets, two pages of commands, four terminal sizes, search and keyboard help. Catalog coverage does not prove every action's behavior.
 
 Run `python3 tests/parity/inspection.py .cache/reference/target/release/red` to compare macro parsing and rejection, the resulting undo record, unified diff and safe default. [The editor tests](../inspection_test.py) also exercise branch and register restoration, file replacement, deletion, recreation, overwrite, truncation and cancellation.
 
