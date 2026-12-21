@@ -8,13 +8,23 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Agent navigation and inline comments
+
+At `b04f471`, setting `native_codex = false` under `[agent]` restricts Codex to editor tools. These can still read eligible files and unsaved text, open a split, change the selection and annotate source. Comments stay in memory for the current session. Adding or removing one leaves the source and its undo history unchanged.
+
+Use `Space ] c` and `Space [ c` to move between comments, `Space v` to inspect one and `] i` or `[ i` to cycle through overlaps. Redoing an edit above a comment now checks its final range before marking it stale.
+
+On Apple Silicon, the expanded [tool comparison](../tests/parity/agent_tools.py) matched 194 replies and 12 final screens in total. That includes 43 annotation replies. A [separate comparison](../tests/parity/annotations.py) matched 96 screens across navigation, dialogs, edits, undo and redo. The [ownership test](../tests/annotations.k1) ran 270 cycles. Restoring comments after restart and linking them from the transcript remain open.
+
+Apple Silicon passed 213 runtime tests per configuration, 333 process tests, 22 keyboard cases and 63 terminal replays. Benchmarks and AppKit input and frame capture checks also passed.
+
 ### Reading the workspace from an Agent conversation
 
 At `12960aa` and `1582f1c`, the first four read tools report editor state, list files, search the workspace and read file contents. Window IDs remain stable across split changes. [Local checks](../tests/agent_tools_test.py) cover unsaved selections, revision checks, line limits and excluded files.
 
 The [tool comparison](../tests/parity/agent_tools.py) matched Rust Red on all 110 replies and seven final screens on Apple Silicon. It included failed requests and checked that reading another file left the active view unchanged. The fixture exercised these four tools only.
 
-Apple Silicon passed 207 runtime tests per build mode, 330 process tests, 22 keyboard cases, 63 terminal replays and benchmarks. The Windows smoke test passed under Wine and the Intel Mac cross-build passed signature checks.
+At `1582f1c`, Apple Silicon and Debian x86-64 under QEMU each passed 207 runtime tests per build mode, 330 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package passed all 63 again. The Mac benchmarks passed. The Windows smoke test passed under Wine and the Intel Mac cross-build passed signature checks.
 
 ### Previewing and continuing an earlier session
 
@@ -37,7 +47,7 @@ At `3314db4`, closing and reopening the pane preserves the draft. `Alt-C` clears
 
 ### Agent conversations and workspace trust
 
-At `624b99c`, press `Space A` to draft a Codex question. **Enter submits the prompt and eligible editor context, which can include unsaved text.** Native Codex asks for trust in the current workspace first. It can change files outside Red’s undo history. Set `native_codex = false` under `[agent]` for read-only conversations.
+At `624b99c`, press `Space A` to draft a Codex question. **Enter submits the prompt and eligible editor context, which can include unsaved text.** Native Codex asks for trust in the current workspace first. It can change files outside Red’s undo history. See [what the editor tools can do](#agent-navigation-and-inline-comments) when native Codex is off.
 
 At `232de54`, trust applies to the canonical workspace path. Declining keeps the draft and sends no turn. `Ctrl-C` stops the current turn and holds queued follow-ups. Use `:AgentSendQueued` to resume them or `:AgentDiscardQueued` to drop them.
 
@@ -192,6 +202,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `bfb4d50` | 6,172 | 1,211 | 4,957 | 4 |
 | `5d8e5a1` | 6,172 | 1,165 | 5,003 | 4 |
 | `ad7ad8b` | 6,172 | 1,130 | 5,038 | 4 |
 | `f6923b1` | 6,172 | 1,111 | 5,057 | 4 |
