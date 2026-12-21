@@ -8,6 +8,12 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Rust highlighting and cursor placement
+
+At `7f36e0d`, Rust highlighting uses the pinned Tree-sitter query. For large files, a temporary parse can color the visible rows without supplying a partial tree to editing commands.
+
+All 75 [source screens](../tests/parity/syntax_views.py) matched Rust Red, including colors, font styles, bracket pairs and cursor cells. One case jumped to line 3,141 of a 6,000-line Rust file, renamed a function and undid the change. The repeat comparisons matched 90 search screens, 33 completion screens, eight saves, six completion requests and 42 diagnostic screens.
+
 ### Helix clipboard transfers and prompt history
 
 Use `Space y` to copy all selections, `Space Y` for the primary selection and `Space R` to replace them. At `97c516a`, [session checks](../tests/session_test.py) verified that a rejected, expired or disconnected clipboard request could not complete a cut later. A [lifetime test](../tests/helix-clipboard.k1) repeated 64 cycles of retaining and retiring copied fragments.
@@ -16,12 +22,16 @@ At `62822c9`, the prompt comparison matched 59 search and register screens plus 
 
 | [In-memory comparison](../tests/parity/helix_clipboard.py) | Matching screens | Ordered clipboard operations |
 | --- | ---: | ---: |
+| `6eb178a` across 38 cases | 315 | 135 |
 | `a481dc8` across 28 cases | 268 | 117 |
 | `97c516a` | 188 | 65 |
 
-At both revisions a private terminal matched 15 frames, four decoded OSC 52 clipboard writes and two saves. **No live desktop clipboard was used.** The terminal capture confirms the bytes sent. Delivery to the system clipboard depends on the terminal.
+At all three revisions a private terminal matched 15 frames, four decoded OSC 52 clipboard writes and two saves. **No live desktop clipboard was used.** The terminal capture confirms the bytes sent. Delivery to the system clipboard depends on the terminal.
 
-At `97c516a`, 71 process tests and 22 focused sanitizer checks passed. AppKit, GTK including the packaged build, and Windows under Wine passed rejected-cut checks before the final change to shared polling.
+At `6eb178a`, nested macros pause for clipboard replies. A denial stopped playback without changing the document or moving the cursor across 48 cycles. Physical `F12` stays unbound by default. To opt into copying between Helix registers, set `keys.normal.F12 = "FelixCopyBetweenRegisters"`. At `8c651f0`, `Ctrl-R` again performs redo with multiple Vim cursors.
+
+- **At `97c516a`**, 71 process tests and 22 focused sanitizer checks passed. Debian x86-64 under QEMU passed 262 tests per runtime configuration, 379 process tests, 22 keyboard cases and 63 replays, including the installed terminal. AppKit, GTK including the packaged build, and Windows under Wine passed rejected-cut checks before the final change to shared polling.
+- **At `8c651f0`**, Apple Silicon passed 264 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. AppKit and Wine smoke tests passed.
 
 ### Keeping Helix selections on the right words after a reload
 
