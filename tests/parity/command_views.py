@@ -21,6 +21,7 @@ FIND = " ?"
 FILTER = [FIND, "wrap", ESC, FIND, "u", "\x0e", "n", "d", "o", ESC]
 CASES = {
     "search": ([], STEPS),
+    "wrap-message": ([], ["/helper\r", "n", "n", "N", "n", ":noh\r"]),
     "prompt": ([], [":", "set", " wrap", "\x1b[D", ESC, "/", "xyz", ESC, "?xyz", ESC]),
     "prompt-light": (["theme=red-light.json"], [":set ", ESC, "/a", ESC]),
     "prompt-helix": (["editing_model=helix"], [":set ", ESC, "/a", ESC]),
