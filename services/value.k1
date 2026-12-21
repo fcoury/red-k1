@@ -52,3 +52,27 @@ fn replace(text: string, needle: string, replacement: string): string {
   out.write(remaining)
   out.build()
 }
+
+// A decoded JSON value borrows nested strings, arrays and object keys.
+// Copy each once into the caller's lifetime, preserving numeric variants.
+fn retained(data: json, destination: *arena): json {
+  if data is {
+    :str text -> :str text.copied-in(destination),
+    :array values -> {
+      let copy = destination.alloc-list[json](values.len())
+      for item in values { copy.append-in(destination, retained(item, destination)) }
+      :array copy.as-span()
+    },
+    :object members -> {
+      let copy = destination.alloc-list[{ key: string, value: json }](members.len())
+      for item in members {
+        copy.append-in(destination, .{
+          key = item.key.copied-in(destination),
+          value = retained(item.value, destination)
+        })
+      }
+      :object copy.as-span()
+    },
+    _ -> data
+  }
+}

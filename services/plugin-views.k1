@@ -42,14 +42,16 @@ ns for model {
   }
 
   fn set(*self, data: json): result[empty, string] {
-    let raw = std/json/to-string(data)
-    if raw.len() > FRAME_LIMIT return :err "View model exceeds 8 MiB"
+    self.replace(data, std/json/to-string(data).len())
+  }
+
+  fn replace(*self, data: json, bytes: size): result[empty, string] {
+    if bytes > FRAME_LIMIT return :err "View model exceeds 8 MiB"
     let memory = lifetime/create(4096)
-    let copy = mem/with-arena(memory, std/json/parse[json](raw.copied()))
-    require copy is :ok item else { lifetime/release(memory); return :err "Invalid view model" }
+    let item = value/retained(data, memory)
     self.clear()
     self.memory = :some memory
-    self.bytes = raw.len()
+    self.bytes = bytes
     self.data = item
     :ok
   }
@@ -107,7 +109,8 @@ ns for worker {
     for view in self.views {
       n = n + view.options.bytes + view.content.bytes + view.header.bytes + view.actions.bytes
     }
-    if n - target.bytes + std/json/to-string(data).len() > child/LIMIT return :err "Too many retained plugin rows"
-    target.set(data)
+    let bytes = std/json/to-string(data).len()
+    if n - target.bytes + bytes > child/LIMIT return :err "Too many retained plugin rows"
+    target.replace(data, bytes)
   }
 }

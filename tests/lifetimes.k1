@@ -762,3 +762,29 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) retained-json-keeps-nested-keys-and-numeric-variants() {
+    let before = lifetime/census/live
+    let owner = lifetime/region.0
+    let mark = mem/current-arena().mark()
+    let key = "row-".concat("東京")
+    let fields = value/with-field(:object [], key, :array [
+      :str "visible".copied(), :int 9, :uint 9, :float 1.25, :bool true, :null, :array [], :object []
+    ])
+    let saved = value/retained(fields, owner.space())
+    mem/current-arena().pop-to-mark(mark)
+    let items = value/elements(value/field(saved, "row-東京"))
+    assert-equals(items.len(), 8)
+    assert-equals(value/str(items.[0], ""), "visible")
+    assert(items.[1] is :int 9)
+    assert(items.[2] is :uint 9)
+    assert(items.[3] is :float _)
+    assert(items.[4] is :bool true)
+    assert(items.[5] is :null)
+    assert(items.[6] is :array empty and empty.len() == 0)
+    assert(items.[7] is :object empty and empty.len() == 0)
+    owner.release()
+    assert-equals(lifetime/census/live, before)
+  }
+}
