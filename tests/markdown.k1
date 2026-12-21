@@ -63,3 +63,53 @@
     assert(b.data.text.matches(text))
   }
 }
+
+#if k1/test ns tests-markdown {
+  fn(test-runtime) link-target-syntax-and-utf8-validation() {
+    let p = markdown/parse-target("docs/caf%C3%A9%20%23notes.md#hello%20world").!
+    assert-equals(p.path, "docs/café #notes.md")
+    assert-equals(p.heading, "hello world")
+    for input in ["src/main.rs:42:3", "src/main.rs#L42C3-L45C8", "src/main.rs:42:3-44:7"]: span[string] {
+      let target = markdown/parse-target(input).!
+      assert-equals(target.path, "src/main.rs")
+      assert-equals(target.line, 42)
+      assert-equals(target.column, 3)
+    }
+    assert-equals(markdown/parse-target("a%3A42+b.md").!.path, "a:42+b.md")
+    assert-equals(markdown/parse-target("#L42").!.line, 42)
+    for bad in ["file%", "file%GG", "file%FF", "file%00", "data:text/html,x", "file:///etc", "ftp://elsewhere"]: span[string] {
+      assert(markdown/parse-target(bad) is :err _)
+    }
+    assert(markdown/parse-target("https://example.test").!.external)
+    assert(markdown/parse-target("mailto:user@example.test").!.external)
+    let t = doc/text/new("🍃葉\nlast\n")
+    defer t.destroy()
+    assert-equals(markdown/offset(t.&, markdown/parse-target("#L1C4").!), 0)
+    assert-equals(markdown/offset(t.&, markdown/parse-target("#L1C6").!), 4)
+    assert-equals(markdown/offset(t.&, markdown/parse-target("#L99C1").!), 8)
+  }
+
+  fn(test-runtime) references-ignore-code-and-survive-scratch-reset() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let source = "é [**label**](nested(a).txt \"title\")\n[named][ID] [id][] [ID]\n<user@example.test>\n\n[id]: guide.md#start\n\n`[code](code.md)`\n\n```\n[skip](a.md)\n```\n\n\\[escaped](safe.md)\n\n[missing][undefined]\n"
+    let b = a.install("guide.md", source, :none)
+    let scratch = mem/current-arena().mark()
+    let data = b.markdown.&
+    data.sync(b)
+    data.collect-links(a.text())
+    mem/current-arena().pop-to-mark(scratch)
+    for word in ["label", "title", "nested"]: span[string] {
+      assert-equals(data.link-at(source.index-of-string(word).!).!, "nested(a).txt")
+    }
+    for word in ["named", "[id][]", "[ID]", "guide.md"]: span[string] {
+      assert-equals(data.link-at(source.index-of-string(word).!).!, "guide.md#start")
+    }
+    assert-equals(data.link-at(source.index-of-string("@").!).!, "mailto:user@example.test")
+    for word in ["code.md", "a.md", "safe.md"]: span[string] {
+      assert(data.link-at(source.index-of-string(word).!) is :err _)
+    }
+    assert(data.link-at(source.index-of-string("missing").!) is :err "Undefined Markdown reference: undefined")
+  }
+}

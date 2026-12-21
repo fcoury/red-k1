@@ -1,0 +1,212 @@
+// A link covers its full source range, including the delimiters. Concealment
+// uses the same range as navigation and leaves the label addressable.
+ns markdown
+use std/map
+
+type link = {
+  start: size,
+  end: size,
+  label-start: size,
+  label-end: size,
+  target: string,
+  missing: string,
+  definition: bool,
+  image: bool
+}
+
+fn reference-name(text: string): string {
+  let out = string-builder/new()
+  let gap = false
+  for value in std/utf8/code-points(text.trim-ascii-space()) {
+    let c = value.i()
+    if c == 32 or (c >= 9 and c <= 13) { gap = true; continue }
+    if gap out.write(" ")
+    gap = false
+    std/utf8/write-codepoint(out.&, editor/casing/lower(c).u())
+  }
+  out.build()
+}
+
+fn unescape(text: string): string {
+  if (not text.contains('\\')) and not text.contains('&') return text
+  let out = string-builder/new()
+  let i: size = 0
+  while i < text.len() {
+    let c = text.[i]
+    i = i + 1
+    if c == '\\' and i < text.len() {
+      out.write-char(text.[i])
+      i = i + 1
+    } else if c == '&' {
+      let part = text.drop(i).take((text.len() - i).min(12))
+      if part.index-of-string(";") is :some stop and decode-entity(part.take(stop)) is :some value {
+        out.write(value)
+        i = i + stop + 1
+      } else out.write-char(c)
+    } else out.write-char(c)
+  }
+  out.build()
+}
+
+fn destination(text: string): ?string {
+  let content = text.trim-ascii-space()
+  if content.starts-with("<") {
+    let end = content.index-of-string(">").try
+    return :some unescape(content.slice(1, end))
+  }
+  let at: size = 0
+  while at < content.len() {
+    let c = content.[at]
+    if c.is-ascii-space() break
+    if c == '\\' and at + 1 < content.len() { at = at + 1 }
+    at = at + 1
+  }
+  :some unescape(content.take(at))
+}
+
+fn paired(text: string, start: size, left: char, right: char): ?size {
+  let depth: size = 1
+  let i = start + 1
+  while i < text.len() {
+    let c = text.[i]
+    if c == '\\' { i = i + 2; continue }
+    if c == left { depth = depth + 1 }
+    if c == right {
+      depth = depth - 1
+      if depth == 0 return :some i
+    }
+    i = i + 1
+  }
+  :none
+}
+
+fn definition(text: string): ?{ label: string, target: string } {
+  let indent = text.take-while(fn c. c == ' ').len()
+  if indent > 3 or not text.drop(indent).starts-with("[") return :none
+  let end = paired(text, indent, '[', ']').try
+  if not text.drop(end + 1).starts-with(":") return :none
+  let name = reference-name(text.slice(indent + 1, end))
+  let target = destination(text.drop(end + 2)).try
+  if name.is-empty() or target.is-empty() return :none
+  :some .{ label = name, target }
+}
+
+fn autolink(value: string): ?string {
+  if value.is-empty() or value.contains(' ') or value.contains('\t') return :none
+  let scheme = value.split-once(":")
+  if scheme.after.is-some() and scheme.before.len() >= 2 return :some value
+  if value.contains('@') and value.contains('.') return :some "mailto:$value"
+  :none
+}
+
+fn line-links(
+  text: string, base: size, names: *map[string, string], out: *list[link]
+) {
+  if definition(text) is :some item {
+    out.append(.0 | .{ start = base, end = base + text.len(), definition = true, target = item.target })
+    return
+  }
+  let i: size = 0
+  while i < text.len() {
+    let c = text.[i]
+    if c == '\\' { i = i + 2; continue }
+    if c == '`' {
+      let delimiter = text.drop(i).take-while(fn ch. ch == '`')
+      i = i + delimiter.len()
+      if text.drop(i).index-of-string(delimiter) is :some end { i = i + end + delimiter.len() }
+      continue
+    }
+    if c == '<' {
+      require text.drop(i + 1).index-of-string(">") is :some stop else { i = i + 1; continue }
+      let end = i + stop + 1
+      if autolink(text.slice(i + 1, end)) is :some url {
+        out.append(.0 | .{
+          start       = base + i,
+          end         = base + end + 1,
+          label-start = base + i + 1,
+          label-end   = base + end,
+          target      = url
+        })
+      }
+      i = end + 1
+      continue
+    }
+    if c != '[' { i = i + 1; continue }
+    require paired(text, i, '[', ']') is :some label-end else { break }
+    let label = text.slice(i + 1, label-end)
+    let last = label-end + 1
+    let image = i > 0 and text.[i - 1] == '!'
+    let entry = link.0 | .{
+      start       = base + i - (if image 1 else 0),
+      label-start = base + i + 1,
+      label-end   = base + label-end,
+      image
+    }
+    if text.drop(last).starts-with("(") {
+      require paired(text, last, '(', ')') is :some end else { i = last + 1; continue }
+      require destination(text.slice(last + 1, end)) is :some path else { i = end + 1; continue }
+      entry.target = path
+      last = end + 1
+    } else {
+      let name = label
+      if text.drop(last).starts-with("[") and paired(text, last, '[', ']') is :some end {
+        if end > last + 1 { name = text.slice(last + 1, end) }
+        last = end + 1
+      }
+      if names.get(reference-name(name)) is :some path { entry.target = path }
+      else {
+        if name.trim-ascii-space().is-empty() { i = last; continue }
+        entry.missing = name
+      }
+    }
+    entry.end = base + last
+    out.append(entry)
+    i = last
+  }
+}
+
+ns for index {
+  fn in-code(*self, row: size): bool {
+    let lo: size = 0
+    let hi = self.literal.len()
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if self.literal.[mid].last < row { lo = mid + 1 } else { hi = mid }
+    }
+    lo < self.literal.len() and self.literal.[lo].first <= row
+  }
+
+  fn collect-links(*self, t: *doc/text) {
+    if self.linked return
+    self.linked = true
+    if t.len() > LIMIT return
+    let names = map/new[string, string]()
+    for row in 0.until(t.rows()) {
+      if self.in-code(row) continue
+      if definition(t.line(row)) is :some item and not names.contains(item.label) {
+        names.insert(item.label, item.target)
+      }
+    }
+    let found: list[link] = []
+    for row in 0.until(t.rows()) {
+      if self.in-code(row) continue
+      line-links(t.line(row), t.start(row), names.&, found.&)
+    }
+    let items: list[link] = list/new-in(self.memory.space(), found.len)
+    for entry in found {
+      let a = self.memory.space()
+      items.append-in(a, entry | .{ target = entry.target.copied-in(a), missing = entry.missing.copied-in(a) })
+    }
+    self.links = items.as-span()
+  }
+
+  fn link-at(*self, at: size): result[string, string] {
+    for entry in self.links {
+      if entry.start > at break
+      if at >= entry.end or entry.image continue
+      if entry.missing.non-empty() return :err "Undefined Markdown reference: ${entry.missing}"
+      return :ok entry.target
+    }
+    :err "No Markdown link under the cursor"
+  }
+}

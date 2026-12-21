@@ -1,0 +1,128 @@
+ns markdown
+
+type target = { path: string, external: bool, heading: string, line: size, column: size }
+type coordinates = { line: size, column: size }
+
+fn component(text: string): result[string, string] {
+  let result = string-builder/new()
+  let i: size = 0
+  while i < text.len() {
+    if text.[i] == '%' {
+      if i + 2 >= text.len() return :err "Invalid percent escape in Markdown link"
+      let high = screen/hex-digit(text.[i + 1].as-u8())
+      let low = screen/hex-digit(text.[i + 2].as-u8())
+      if high < 0 or low < 0 return :err "Invalid percent escape in Markdown link"
+      result.write-byte((16 * high + low).low[u8])
+      i = i + 3
+    } else {
+      result.write-char(text.[i])
+      i = i + 1
+    }
+  }
+  let decoded = result.build()
+  if not std/utf8/is-valid(decoded.span-bytes()) return :err "Markdown link is not valid UTF-8"
+  if decoded.contains-string("\0") return :err "Markdown link contains a null character"
+  :ok decoded
+}
+
+fn positive(text: string): ?size {
+  if text.is-empty() return :none
+  let n: size = 0
+  for c in text {
+    if c < '0' or c > '9' return :none
+    n = (n * 10 + c.as-u8().as-size() - 48).min(2147483647)
+  }
+  if n == 0 :none else :some n
+}
+
+fn coords(raw: string, github: bool): ?coordinates {
+  let text = raw
+  if github and text.starts-with("L") { text = text.drop(1) }
+  let pair = text.split-once(if github "C" else ":")
+  let line = positive(pair.before).try
+  let column = positive(pair.after ? "1").try
+  :some .{ line, column }
+}
+
+fn location(raw: string, github: bool): ?coordinates {
+  if github and not raw.starts-with("L") return :none
+  let dashed = raw.split-once(if raw.contains-string("–") "–" else "-")
+  let start = coords(dashed.before, github).try
+  if dashed.after is :some end {
+    let stop = coords(end, github).try
+    if stop.line < start.line return :none
+    if start.line == stop.line and stop.column < start.column and end.contains(if github 'C' else ':') return :none
+  }
+  :some start
+}
+
+fn colon-location(text: string): ?{ path: string, at: coordinates } {
+  let i = text.len()
+  let candidate: ?{ path: string, at: coordinates } = :none
+  let separators: size = 0
+  while i > 0 {
+    i = i - 1
+    if text.[i] != ':' continue
+    separators = separators + 1
+    if separators > 3 break
+    let path = text.take(i)
+    if path.is-empty() or path.ends-with(":") or positive(path).is-some() continue
+    if location(text.drop(i + 1), false) is :some at {
+      candidate = :some .{ path, at }
+    }
+  }
+  candidate
+}
+
+fn web-url(text: string): bool {
+  let lower = text.to-ascii-lower()
+  lower.starts-with("http://") or lower.starts-with("https://") or lower.starts-with("mailto:")
+}
+
+fn parse-target(text: string): result[target, string] {
+  if web-url(text) {
+    for c in text { if c.as-u8() < 32 or c.as-u8() == 127 return :err "Invalid URL" }
+    return :ok(target.0 | .{ path = text, external = true })
+  }
+  // Parse before decoding so %23, %3A and + remain valid filename bytes.
+  let parts = text.split-once("#")
+  let path = parts.before
+  let result = target.0
+  if parts.after is :some fragment {
+    let key = component(fragment).try
+    if key.is-empty() { result.line = 1; result.column = 1 }
+    else if location(key, true) is :some point { result.line = point.line; result.column = point.column }
+    else { result.heading = key }
+  } else if colon-location(path) is :some source {
+    path = source.path
+    result.line = source.at.line
+    result.column = source.at.column
+  }
+  let protocol = path.split-once(":")
+  let scheme = protocol.before
+  if protocol.after.is-some() and scheme.non-empty() and scheme.[0].is-ascii-letter() and
+     not (params.windows and scheme.len() == 1) {
+    let valid = true
+    for c in scheme {
+      if c.is-ascii-letter() or (c >= '0' and c <= '9') or c == '+' or c == '-' or c == '.' continue
+      valid = false
+      break
+    }
+    if valid return :err "Unsupported link scheme: $scheme"
+  }
+  result.path = component(path).try
+  :ok result
+}
+
+fn offset(t: *doc/text, point: target): size {
+  let row = (point.line - 1).max(0).min(t.rows() - 1)
+  let line = t.line(row)
+  let byte: size = 0
+  let wanted = (point.column - 1).max(0)
+  while byte < wanted and byte < line.len() {
+    let end = unicode/next(line, byte, 0, 1).end
+    if end > wanted break
+    byte = end
+  }
+  t.start(row) + byte
+}

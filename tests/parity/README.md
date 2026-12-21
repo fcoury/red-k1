@@ -34,6 +34,8 @@ Use `python3 tests/parity/windows.py .cache/reference/target/release/red` to com
 
 Run `python3 tests/parity/panels.py .cache/reference/target/release/red` to compare the saved NeoTree size on each axis, the source position after moves, resize mode, zoom and resetting preferences. [Additional tests](../panel_layout_test.py) cover restart, dragging, an external Lua panel and isolated workspace preferences.
 
+Use `python3 tests/parity/markdown.py .cache/reference/target/release/red` to compare live headings, tasks, code fences, undo and picker history. Run `python3 tests/parity/links.py .cache/reference/target/release/red` to compare reference links, duplicate anchors, percent-encoded filenames and a reused split containing unsaved edits. [Local tests](../markdown_test.py) also check failed links, changing focus and clearing a route.
+
 ## Compare command-line startup
 
 ```fish

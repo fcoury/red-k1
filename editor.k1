@@ -49,6 +49,8 @@ type rect = { x: size, y: size, width: size, height: size }
 
 type window = {
   jumps,
+  identity: size,
+  destination: size,
   wrap: ?bool,
   scroll-lines: ?size,
   scroll-height: size,
@@ -97,6 +99,7 @@ type app = {
   panes: list[pane],
   focus: size,
   last-focus: size,
+  next-window: size,
   zoomed: bool,
   resize: resizing,
   shell,
@@ -115,6 +118,7 @@ type app = {
   comparison: disk-review,
   practice-dir: string,
   clip: clipboard/state,
+  opener: child/process,
   detached: bool,
   unfocused: bool,
   plain-icons: bool,
@@ -229,6 +233,7 @@ fn destroy(a: *app) {
   a.snippet.close()
   a.copilot.close()
   a.clip.free()
+  a.opener.destroy()
   a.multi.memory.release()
   a.hx.destroy()
   a.assist.stop()
@@ -474,6 +479,7 @@ ns for app {
     if previous > 0 self.keep-visual()
     self.mode = :normal
     w.* = window.0 | .{
+      identity  = w.identity,
       jumps     = w.jumps,
       wrap      = w.wrap,
       buffer-id = b.data.id,

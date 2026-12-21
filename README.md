@@ -57,6 +57,8 @@ Use `red-k1 --help`, `red-k1 help plugin api` or `red-k1 husk help run` to disco
 | Adjust a divider | **Ctrl-W r**, then arrows or **h j k l**, **Esc** to finish, or drag the divider |
 | Find and replace | **/**, **?**, **n**, **N**, `:%s/pattern/replacement/gc` |
 | Edit history | **u**, **Ctrl-R**, **g-**, **g+** |
+| Markdown headings, task, fenced code | **Space o** or `:MarkdownOutline`, **gT**, `:yank-code-block` |
+| Follow a Markdown link | **gx** here or **Ctrl-W x** in a reusable split. **Ctrl-O** goes back. |
 | Select, copy, paste | **v**, **V**, **Ctrl-V**, **y**, **p**, `"ayy`, `"ap`, `"+y` |
 | Select more occurrences | **Ctrl-N**, then **c** to edit or **d** to delete |
 | Jump back or forward | **Ctrl-O**, **Tab** |

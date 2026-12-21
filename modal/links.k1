@@ -1,0 +1,164 @@
+// Resolve the whole link before changing the focus, split tree or history.
+// An invalid anchor in a new file must not leave an empty buffer behind.
+ns editor
+
+type prepared-link = {
+  path: string,
+  requested: string,
+  existing: ?*item,
+  image: disk/image,
+  offset: ?size
+}
+
+fn heading-position(b: *item, name: string): result[size, string] {
+  if b.data.text.len() > markdown/LIMIT return :err "Markdown link navigation supports documents up to 2 MiB"
+  b.markdown.sync(b)
+  for heading in b.markdown.headings {
+    if heading.slug == name return :ok b.data.text.start(heading.row)
+  }
+  :err "Markdown heading not found: #$name"
+}
+
+fn link-offset(
+  b: ?*item, initial: string, point: markdown/target
+): result[?size, string] {
+  let content = initial
+  if point.line == 0 and point.heading.is-empty() {
+    if point.path.is-empty() return :ok :some 0
+    return :ok :none
+  }
+  if b is :some live {
+    if point.heading.is-empty() return :ok :some markdown/offset(live.data.text.&, point)
+    if live.syntax.lang == "markdown" return :ok :some heading-position(live, point.heading).try
+    content = live.data.text.contents()
+  }
+  let check = item.0
+  check.data = doc/document/new(0, content)
+  defer check.data.destroy()
+  if point.heading.is-empty() return :ok :some markdown/offset(check.data.text.&, point)
+  check.syntax = syntax/state/create("markdown")
+  defer check.syntax.destroy()
+  defer check.markdown.clear()
+  :ok :some heading-position(check.&, point.heading).try
+}
+
+ns for app {
+  fn prepare-link(*self, point: markdown/target): result[prepared-link, string] {
+    let b = self.active()
+    let plan = prepared-link.0
+    let path = point.path
+    if path.is-empty() {
+      plan.existing = :some b
+    } else {
+      if (not path.starts-with("/")) and not path.starts-with("~/") {
+        if b.file.path.is-empty() return :err "Save this document to follow relative links"
+        path = "${std/files/dir-of(b.file.path)}/$path"
+      }
+      plan.requested = path
+      require disk/canonical(path) is :ok name else { return :err "Cannot open linked file: $path" }
+      plan.path = name
+      plan.existing = self.existing(name)
+      if plan.existing.is-none() {
+        let kind = disk/os/kind(name.to-c())
+        if kind < 0 return :err "Cannot open linked file: $name"
+        if kind != 0 return :err "Linked path is not a file: $name"
+        require disk/read(name, disk/LIMIT) is :ok file and std/utf8/is-valid(file.content.span-bytes()) else {
+          return :err "Cannot read linked file: $name"
+        }
+        plan.image = file
+      }
+    }
+    plan.offset = link-offset(plan.existing, plan.image.content, point).try
+    :ok plan
+  }
+
+  // Pane slots can move during a split or close. Assign transient identities
+  // lazily, copy them with the leaf and never restore a route from disk.
+  fn window-identity(*self): size {
+    let w = self.view()
+    if w.identity == 0 {
+      self.next-window = self.next-window + 1
+      w.identity = self.next-window
+    }
+    w.identity
+  }
+
+  fn find-window(*self, identity: size): ?size {
+    if identity == 0 return :none
+    for i in self.windows() {
+      if self.panes.[i].view.identity == identity return :some i
+    }
+    :none
+  }
+
+  fn follow-link(*self, split: bool) {
+    if self.try-link(split) is :err why self.warn(why)
+  }
+
+  fn try-link(*self, split: bool): result[empty, string] {
+    if not self.mode is :normal return :err "Follow link is available in Normal mode"
+    let b = self.active()
+    if b.syntax.lang != "markdown" return :err "Follow link is available in Markdown buffers"
+    if b.data.text.len() > markdown/LIMIT return :err "Markdown link navigation supports documents up to 2 MiB"
+    b.markdown.sync(b)
+    b.markdown.collect-links(b.data.text.&)
+    let text = b.markdown.link-at(self.view().cursor).try
+    let point = markdown/parse-target(text).try
+    if point.external return self.open-url(point.path)
+    let plan = self.prepare-link(point).try
+    let previous = self.find-window(self.view().destination)
+    let routed = split or previous.is-some()
+    let source = self.window-identity()
+    if previous is :some target {
+      self.select-window(target)
+    } else if split {
+      if not self.split(true) return :err "Cannot create a link destination split"
+      self.view().jumps = .0
+    }
+    let origin = self.location-here()
+    let to = if plan.existing is :some existing {
+      self.switch-to(existing)
+      existing
+    } else {
+      self.install(plan.path, plan.image.content, :some plan.image.info)
+    }
+    if plan.requested.non-empty() and not provider-path/original(self.root, plan.requested, self.config) {
+      to.excluded-alias = true
+    }
+    if plan.offset is :some offset self.moved(offset)
+    if previous.is-some() or not routed self.view().jumps.remember(origin)
+    if routed and self.find-window(source) is :some from {
+      self.panes.[from].view.destination = self.window-identity()
+      if value/str(value/field(self.config, "markdown_link_split_focus"), "source") == "source" {
+        self.select-window(from)
+      }
+    }
+    :ok
+  }
+}
+
+ns for app {
+  fn open-url(*self, url: string): result[empty, string] {
+    if self.vim.depth != 0 return :err "Open links directly"
+    if not markdown/web-url(url) return :err "Only HTTP, HTTPS and mailto links can be opened"
+    for c in url { if c.as-u8() < 32 or c.as-u8() == 127 return :err "Invalid URL" }
+    if self.opener.pid != 0 return :err "An external link is still opening"
+    let args: span[string] = #if params.windows { ["rundll32.exe", "url.dll,FileProtocolHandler", url] }
+                              else #if k1/platform-macos { ["open", "--", url] }
+                              else { ["xdg-open", url] }
+    self.opener = child/start(args).try
+    self.opener.close-after-write = true
+    :ok
+  }
+
+  fn poll-opener(*self): bool {
+    let p = self.opener.&
+    if p.pid == 0 return false
+    p.pump()
+    if (not p.failed) and not p.done() return false
+    let failed = p.failed or p.status != 0
+    p.destroy()
+    if failed self.warn("Unable to open link")
+    failed
+  }
+}
