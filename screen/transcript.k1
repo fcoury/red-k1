@@ -1,0 +1,99 @@
+// These rows borrow one version of the panel model. Rendering, keyboard
+// navigation and pointer hit testing all use the same projection.
+ns editor
+use screen/frame
+use screen/role
+use std/json/json
+
+type line-style = either(u8) { normal, activity, error, top, heading, prompt, bottom }
+type transcript-line = { style: line-style, content: string, label: string, action: string, turn: size }
+
+ns for transcript-line {
+  fn start(self): size { if (self.style is :prompt) 3 else 1 }
+
+  fn paint(self, f: *frame, x: size, y: size, width: size, selected: size, action: string) {
+    let current = self.turn != 0 and self.turn == selected
+    let bg: role = if current :prompt-active-bg else :prompt-bg
+    let edge: role = if current :prompt-active-edge else :prompt-edge
+    if self.style is {
+      :top or :bottom -> {
+        let top = self.style is :top
+        let corner = if top "╷" else "╵"
+        let cap = if top "▄" else "▀"
+        f.put(x, y, corner, 1, edge, :paper, false)
+        for col in (x + 1).until(x + width - 1) { f.put(col, y, cap, 1, bg, :paper, false) }
+        f.put(x + width - 1, y, corner, 1, edge, :paper, false)
+      },
+      :heading or :prompt -> {
+        let fg: role = if current :prompt-active-text else :prompt-text
+        f.put(x, y, "│", 1, edge, :paper, false)
+        f.fill-styled(x + 1, y, width - 2, fg, bg)
+        if self.style is :heading {
+          let _ = f.label(x + 2, y, width - 3, self.label, edge, bg, current)
+        } else {
+          let _ = f.label(x + 2, y, width - 3, self.content, fg, bg, false)
+        }
+        f.put(x + width - 1, y, "│", 1, edge, :paper, false)
+      },
+      _ -> {
+        let fg: role = if self.style is { :activity -> :surface-muted, :error -> :diagnostic-error, _ -> :surface-text }
+        let text = if self.label.non-empty() self.label else self.content
+        let highlight = action.non-empty() and self.action == action
+        let _ = f.label(x, y, width, text, if highlight :action-text else fg, if highlight :action-bg else :paper, false)
+      }
+    }
+  }
+}
+
+fn panel-lines(blocks: span[json], width: size, stream: bool): span[transcript-line] {
+  let output: list[transcript-line] = []
+  let prior-action = false
+  for block in blocks {
+    let text = sdk/text-of(block)
+    let kind = value/prop(block, "kind")
+    if stream and it-index == blocks.len() - 1 and kind == "agent" { text = text.concat("▌") }
+    if text.is-empty() continue
+    let action = kind == "action"
+    if output.non-empty() and not (action and prior-action) output.append(.0)
+    prior-action = action
+    if action {
+      // All rows of the same action share its ID. An ordinary message
+      // containing the same visible text never becomes an action.
+      let id = value/prop(block, "id")
+      for part in text.split("\n") {
+        output.append(.0 | .{ style = :activity, content = elide-right(part, width - 2), action = id })
+      }
+      continue
+    }
+    let prompt = width >= 8 and (kind == "user" or kind == "queued")
+    let turn = if kind == "user" it-index + 1 else 0
+    if kind == "error" output.append(.0 | .{ style = :error, label = "⚠ Error" })
+    if prompt {
+      output.append(.0 | .{ style = :top, turn })
+      let title = if (kind == "queued") "You · queued" else "You"
+      output.append(.0 | .{ style = :heading, turn, label = title })
+    }
+    let style: line-style = if prompt :prompt
+      else if kind == "activity" :activity else if kind == "error" :error else :normal
+    let room = width - (if prompt 6 else 2)
+    for row in composer/rows(text, room.max(1)) {
+      output.append(.0 | .{ style, turn, content = row.text.trim-ascii-space() })
+    }
+    if prompt output.append(.0 | .{ style = :bottom, turn })
+  }
+  output.as-span()
+}
+
+// The newest sent prompt stays highlighted while the user writes. A
+// scrollback cursor selects the prompt at or above its current row.
+fn selected-turn(layer: *plugins/view, lines: span[transcript-line]): size {
+  let count = lines.len()
+  if layer.region is :transcript and layer.transcript-initialized and layer.transcript-row is :some row and row < count {
+    count = row + 1
+  }
+  while count > 0 {
+    count = count - 1
+    if lines.[count].turn != 0 return lines.[count].turn
+  }
+  0
+}

@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from conversation import BINARY, messages, setup, terminal, wait
 from agent_native_test import replies, sequence
 from terminal_test import visible_columns
+from terminal_views import tmux_rows
 
 
 CASES = (
@@ -19,7 +20,6 @@ CASES = (
     "running", "failed", "cancelled", "light",
 )
 NO_PROMPT = {"bad", "restricted", "invalid_patch", "long_patch"}
-SGR = re.compile(r"\x1b\[([0-9;]*)m")
 SPINNER = re.compile(r"^ [⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]")
 
 
@@ -34,36 +34,13 @@ def dialog_styles(tmux):
     """Decode tmux's true-color runs and keep the complete dialog rectangle."""
     raw = tmux("capture-pane", "-p", "-e", "-t", "prompt:0")
     colors = []
-    state = {}
     inside = False
-    for line in raw.splitlines():
-        plain = SGR.sub("", line)
+    for plain, cells in tmux_rows(raw):
         if "┌" in plain and "Agent approval" in plain:
             start = plain.index("┌")
             inside = True
-        cells = []
-        previous = 0
-        for match in SGR.finditer(line):
-            cells.extend([tuple(sorted(state.items()))] * (match.start() - previous))
-            previous = match.end()
-            values = [int(p or 0) for p in match[1].split(";")]
-            while values:
-                code = values.pop(0)
-                if code == 0:
-                    state.clear()
-                elif code in (38, 48):
-                    assert values[:1] == [2]
-                    state[code] = tuple(values[1:4])
-                    del values[:4]
-                elif code in (39, 49):
-                    state.pop(code - 1, None)
-                elif code == 22:
-                    state.pop(1, None)
-                else:
-                    state[code] = True
         if not inside:
             continue
-        cells.extend([tuple(sorted(state.items()))] * (len(line) - previous))
         edge = plain[start]
         assert edge in "┌│└"
         end = plain.rindex({"┌": "┐", "│": "│", "└": "┘"}[edge], start + 1)
@@ -95,7 +72,7 @@ def trial(exe, reference, case):
         def frame(*need, done=False):
             if done:
                 lines, caret = wait(view, "Worked for", "Fixture answer 1.", "Ask a follow-up",
-                                    absent=("Agent approval", "agent working", "Thinking…"))
+                                    absent=("Agent approval", "agent working", "Thinking…", "Working…", "Writing…"))
             else:
                 lines, caret = wait(view, "Agent approval", "Allow once", *need)
             frames.append(([normalize(row) for row in lines], caret, [] if done else dialog_styles(tmux)))

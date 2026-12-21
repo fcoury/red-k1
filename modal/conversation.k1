@@ -18,7 +18,7 @@ ns for app {
     for w in self.workers {
       if w.failed continue
       for layer in w.views {
-        if layer.focused and layer.visible and layer.composer.area.is-some() {
+        if layer.focused and layer.visible and layer.composer.area.is-some() and self.visible-workspace().is-none() {
           let title = value/prop(layer.options.data, "title")
           let input = if layer.filter.active() layer.filter.input.& else layer.composer.&
           return :some .{ title, input, panel = :some layer }
@@ -101,30 +101,39 @@ ns for app {
           return
         }
       }
-      if key == ":" and (layer.navigating or draft.mode is :normal) { self.start-prompt(:command, ""); return }
+      if key == ":" and ((not layer.region is :prompt) or draft.mode is :normal) { self.start-prompt(:command, ""); return }
       if key == "<Tab>" or key == "<S-Tab>" {
-        if layer.navigating { layer.navigating = false } else focus-transcript(layer, true)
+        if layer.region is :prompt { focus-transcript(layer, true) } else { layer.region = :prompt }
         return
       }
-      if layer.navigating and key == "q" {
+      if (not layer.region is :prompt) and key == "q" {
         self.text-panel-action(w, layer, "close")
         return
       }
-      if layer.navigating {
+      if layer.region is :actions {
+        self.panel-action-key(w, layer, key)
+        return
+      }
+      if layer.region is :transcript {
         if key == "<Esc>" and layer.dock.box.width == self.cols {
           layer.focused = false
           self.layout()
         } else if key == "<Esc>" or key == "i" or key == "a" {
-          layer.navigating = false
+          layer.region = :prompt
           if key != "<Esc>" {
             if (draft.mode is :insert) draft.key("<Esc>")
             draft.key(key)
+          }
+        } else if key == "<Enter>" {
+          let lines = transcript-layout(layer).lines
+          if layer.transcript-row is :some row and row < lines.len() {
+            self.activate-row(w, layer, lines.[row])
           }
         } else transcript-motion(layer, key)
         return
       }
     }
-    if layer.disabled or layer.navigating return
+    if layer.disabled or not layer.region is :prompt return
     self.say("")
     if layer.composer.key(key, paste, (layer.dock.box.width - 4).max(1)) is {
       :cancel -> focus-transcript(layer, false),
@@ -148,6 +157,10 @@ ns for app {
 fn transcript-updated(layer: *view) {
   let bounds = transcript-layout(layer)
   layer.transcript-start = bounds.offset
+  let id = layer.selected-action
+  if id.non-empty() and bounds.lines.find-index(fn[id] row. row.action == id).is-none() {
+    layer.select-action("")
+  }
   if bounds.lines.is-empty() {
     layer.transcript-row = :none
     layer.transcript-initialized = false
@@ -155,7 +168,7 @@ fn transcript-updated(layer: *view) {
 }
 
 fn focus-transcript(layer: *view, initialize: bool) {
-  layer.navigating = true
+  layer.region = :transcript
   let bounds = transcript-layout(layer)
   if layer.transcript-initialized or not initialize {
     if layer.transcript-row is :some row and row < bounds.lines.len() and bounds.lines.[row].content.non-empty() return
@@ -169,7 +182,7 @@ fn focus-transcript(layer: *view, initialize: bool) {
     if row.content.is-empty() continue
     layer.transcript-row = :some (from + it-index)
     layer.transcript-initialized = initialize
-    layer.transcript-column = if row.user 3 else 1
+    layer.transcript-column = row.start()
     return
   }
 }
@@ -181,7 +194,7 @@ fn transcript-motion(layer: *view, key: string) {
   if lines.is-empty() return
   let row = (layer.transcript-row ? bounds.offset).min(lines.len() - 1)
   let text = lines.[row].content
-  let start = if lines.[row].user 3 else 1
+  let start = lines.[row].start()
   let col = (layer.transcript-column - start).max(0)
   let at = unicode/at-column(text, col, 1).min(unicode/previous(text, text.len()))
   let step: size = 0
@@ -214,8 +227,8 @@ fn transcript-motion(layer: *view, key: string) {
   layer.transcript-start = first
   if key == "G" {
     let value = lines.[row].content
-    layer.transcript-column = (if lines.[row].user 3 else 1) + unicode/column(value, unicode/previous(value, value.len()), 1)
-  } else if key == "g" { layer.transcript-column = if lines.[row].user 3 else 1 }
+    layer.transcript-column = lines.[row].start() + unicode/column(value, unicode/previous(value, value.len()), 1)
+  } else if key == "g" { layer.transcript-column = lines.[row].start() }
   else if step == 0 { layer.transcript-column = start + col }
 }
 
@@ -247,7 +260,7 @@ ns for app {
       else self.warn("Finish or cancel the prompt before closing")
       return
     }
-    if target.panel is :some panel and panel.navigating return
+    if target.panel is :some panel and not panel.region is :prompt return
     if cmd is {
       "undo" -> self.key("<C-z>"),
       "redo" -> self.key("<C-r>"),
@@ -277,6 +290,14 @@ fn panel-binding(layer: *view, key: string): ?string {
 }
 
 ns for app {
+  // Only the panel owner receives this ID. Serialize it before a plugin
+  // callback can replace the blocks and release their model arena.
+  fn activate-row(*self, w: *worker, layer: *view, row: transcript-line) {
+    if row.action.is-empty() or self.vim.depth != 0 or self.mapping.running return
+    let payload = .{ id = layer.id, action = "activate_block", text = row.action }
+    self.send-step(w, std/json/to-string(.{ event = "panel:event:${layer.id}", payload }), false)
+  }
+
   fn text-panel-action(*self, w: *worker, layer: *view, action: string) {
     if action.is-empty() return
     self.say("")
@@ -294,6 +315,36 @@ ns for app {
       layer.focused = false
       layer.visible = false
       self.layout()
+    }
+  }
+}
+
+ns for app {
+  // Clicking an action focuses the panel without placing a text cursor.
+  // Enter targets the retained ID, even if an update moved that row.
+  fn panel-action-key(*self, w: *worker, layer: *view, key: string) {
+    let bounds = transcript-layout(layer)
+    let limit = (bounds.lines.len() - bounds.visible).max(0)
+    if key is {
+      "i" or "a" -> {
+        layer.region = :prompt
+        let draft = layer.composer.area.!
+        if (not draft.mode is :insert) draft.start-insert(draft.view().cursor)
+      },
+      "<Esc>" -> { layer.focused = false; self.layout() },
+      "j" or "<Down>" -> { layer.top = (layer.top - 1).max(0) },
+      "k" or "<Up>" -> { layer.top = (layer.top + 1).min(limit) },
+      "g" or "<Home>" -> { layer.top = limit },
+      "G" or "<End>" -> { layer.top = 0 },
+      "<Enter>" -> {
+        for row in bounds.lines {
+          if row.action.non-empty() and row.action == layer.selected-action {
+            self.activate-row(w, layer, row)
+            return
+          }
+        }
+      },
+      _ -> {}
     }
   }
 }

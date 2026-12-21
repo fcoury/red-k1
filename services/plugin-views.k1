@@ -5,6 +5,8 @@ use std/json/json
 
 type model = { memory: ?*arena, data: json, bytes: size }
 type surface = either(u8) { panel, workspace, overlay, decorations, gutter, bar }
+type text-focus = either(u8) { prompt, transcript, actions }
+
 type view = {
   owner: lifetime/region,
   status-storage: lifetime/bytes,
@@ -20,7 +22,11 @@ type view = {
   hint-storage: lifetime/bytes,
   hint: string,
   disabled: bool,
-  navigating: bool,
+  region: text-focus,
+  action-storage: lifetime/bytes,
+  selected-action: string,
+  workspace-width: ?size,
+  dragging-workspace: bool,
   transcript-row: ?size,
   transcript-initialized: bool,
   transcript-start: size,
@@ -69,7 +75,13 @@ ns for view {
     self.filter.destroy()
     self.hint-storage.release()
     self.status-storage.release()
+    self.action-storage.release()
     self.owner.release()
+  }
+
+  fn select-action(*self, id: string) {
+    // A transient click can outlive the current Lua publication.
+    self.selected-action = self.action-storage.store(id)
   }
 
   fn rows(*self): span[json] {

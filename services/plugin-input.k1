@@ -3,62 +3,89 @@
 ns editor
 use std/json/json
 
+type view-target = { worker: *plugins/worker, layer: *plugins/view }
+
 ns for app {
-  fn view-input(*self, key: string, paste: bool): bool {
+  // The same workspace covers the panel for both painting and input.
+  // Closing it reveals the original panel focus and transcript cursor.
+  fn visible-workspace(*self): ?view-target {
+    if self.zoomed return :none
+    for worker in self.workers {
+      if worker.failed continue
+      for layer in worker.views {
+        if layer.visible and layer.kind is :workspace return :some .{ worker, layer }
+      }
+    }
+    :none
+  }
+
+  fn input-target(*self): ?view-target {
+    if self.visible-workspace() is :some top return :some top
     for worker in self.workers {
       if worker.failed or not worker.ready continue
       for layer in worker.views {
-        if (not layer.visible) or not layer.focused continue
-        let workspace = layer.kind is :workspace
-        if (not workspace) and not layer.kind is :panel continue
-        if layer.composer.area.is-some() {
-          self.compose-panel(worker, layer, key, paste)
-          return true
-        }
-        if paste return true
-        if (not workspace) and self.pending == "window" {
-          self.reset-keys()
-          if self.current-panel() is :some p { self.panel-key(p, key) }
-          return true
-        }
-        let modal = if workspace "workspace" else "panel"
-        let event = "$modal:event:${layer.id}"
-        let rows = layer.rows()
-        let old = layer.index
-        let action = if key is {
-          "j" or "<Down>" -> { layer.index = layer.index + 1; "selection" },
-          "k" or "<Up>" -> { layer.index = layer.index - 1; "selection" },
-          "<C-d>" or "<PageDown>" -> { layer.index = layer.index + self.rows / 2; "selection" },
-          "<C-u>" or "<PageUp>" -> { layer.index = layer.index - self.rows / 2; "selection" },
-          "g" or "<Home>" -> { layer.index = 0; "selection" },
-          "G" or "<End>" -> { layer.index = rows.len() - 1; "selection" },
-          "q" -> if workspace "q" else "close",
-          "<Esc>" -> if workspace "escape" else "close",
-          "<Tab>" -> "Tab", "<Enter>" -> "activate", " " -> "toggle",
-          "l" or "<Right>" -> "expand", "h" or "<Left>" -> "collapse",
-          "<C-w>" -> {
-            if workspace { layer.focused = false } else { self.pending = "window" }
-            return true
-          },
-          "<C-r>" -> "Ctrl-r", "<C-x>" -> "Ctrl-x",
-          ":" -> { self.start-prompt(:command, ""); return true },
-          _ -> key
-        }
-        layer.index = layer.index.max(0).min((rows.len() - 1).max(0))
-        if action == "selection" and layer.index == old return true
-        let row = value/arg(rows, layer.index)
-        if key == "q" or key == "<Esc>" {
-          self.unzoom()
-          layer.focused = false
-          layer.visible = false
-        }
-        if plugins/matches(worker.events, event) {
-          let payload = .{ action, row, index = layer.index, id = layer.id }
-          self.send-step(worker, std/json/to-string(.{ event, payload }), true)
-        }
-        return true
+        if layer.visible and layer.focused and layer.kind is :panel return :some .{ worker, layer }
       }
     }
-    false
+    :none
+  }
+
+  fn view-input(*self, key: string, paste: bool): bool {
+    require self.input-target() is :some target else { return false }
+    let worker = target.worker
+    let layer = target.layer
+    let workspace = layer.kind is :workspace
+    if layer.composer.area.is-some() {
+      self.compose-panel(worker, layer, key, paste)
+      return true
+    }
+    if paste return true
+    if (not workspace) and self.pending == "window" {
+      self.reset-keys()
+      if self.current-panel() is :some p { self.panel-key(p, key) }
+      return true
+    }
+    let rows = layer.rows()
+    let old = layer.index
+    let action = if key is {
+      "j" or "<Down>" -> { layer.index = layer.index + 1; "selection" },
+      "k" or "<Up>" -> { layer.index = layer.index - 1; "selection" },
+      "<C-d>" or "<PageDown>" -> { layer.index = layer.index + self.rows / 2; "selection" },
+      "<C-u>" or "<PageUp>" -> { layer.index = layer.index - self.rows / 2; "selection" },
+      "g" or "<Home>" -> { layer.index = 0; "selection" },
+      "G" or "<End>" -> { layer.index = rows.len() - 1; "selection" },
+      "q" -> if workspace "q" else "close",
+      "<Esc>" -> if workspace "escape" else "close",
+      "<Tab>" -> "Tab", "<Enter>" -> "activate", " " -> "toggle",
+      "l" or "<Right>" -> "expand", "h" or "<Left>" -> "collapse",
+      "<C-w>" -> {
+        if workspace { layer.focused = false } else { self.pending = "window" }
+        return true
+      },
+      "<C-r>" -> "Ctrl-r", "<C-x>" -> "Ctrl-x",
+      ":" -> { self.start-prompt(:command, ""); return true },
+      _ -> key
+    }
+    layer.index = layer.index.max(0).min((rows.len() - 1).max(0))
+    if action == "selection" and layer.index == old return true
+    if key == "q" or key == "<Esc>" {
+      self.unzoom()
+      layer.focused = false
+      layer.visible = false
+    }
+    self.view-action(target, action)
+    true
+  }
+
+  fn view-action(*self, target: view-target, action: string) {
+    let layer = target.layer
+    let workspace = layer.kind is :workspace
+    if workspace { layer.top = workspace-bounds(layer, self.cols, self.rows).first }
+    let surface = if workspace "workspace" else "panel"
+    let event = "$surface:event:${layer.id}"
+    if not plugins/matches(target.worker.events, event) return
+    let row = value/arg(layer.rows(), layer.index)
+    let payload = .{ action, row, index = layer.index, id = layer.id }
+    self.send-step(target.worker, std/json/to-string(.{ event, payload }), true)
   }
 }

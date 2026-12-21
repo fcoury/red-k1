@@ -84,6 +84,7 @@ ns for palette {
     let paper = rgb-code(value/prop(colors, "editor.background")) ? color(:paper, light)
     let bg = channels(paper)
     next.dialog-colors(colors, bg, light)
+    next.surface-colors(colors, bg, light)
     let raised: channel-color = .{
       r = (bg.r + 25).min(255),
       g = (bg.g + 25).min(255),
@@ -320,6 +321,9 @@ fn(test-runtime) dialog-colors-match-the-embedded-themes() {
   for name in ["red.json", "red-light.json"]: span[string] {
     let light = p.load(name, assets/bundled("themes/$name").!).!
     let roles: span[role] = [
+      :surface-text, :surface-muted, :surface-accent, :surface-secondary,
+      :action-bg, :action-text,
+      :prompt-bg, :prompt-edge, :prompt-text, :prompt-active-bg, :prompt-active-edge, :prompt-active-text,
       :dialog, :dialog-text, :dialog-edge, :dialog-key, :dialog-hint,
       :dialog-selection, :dialog-selected-text, :card, :card-text, :card-guide, :card-arrow
     ]
@@ -328,5 +332,55 @@ fn(test-runtime) dialog-colors-match-the-embedded-themes() {
       if actual != color(item, light) println("$name $item $actual")
       assert-equals(actual, color(item, light))
     }
+  }
+}
+
+// Surface tints use integer alpha blending. The contrast adjustment
+// happens after compositing, separately for the paper and each card.
+ns for channel-color {
+  fn over(self, base: channel-color, alpha: size): channel-color {
+    let rest = 255 - alpha
+    .{
+      r = (alpha * self.r + rest * base.r) / 255,
+      g = (alpha * self.g + rest * base.g) / 255,
+      b = (alpha * self.b + rest * base.b) / 255
+    }
+  }
+}
+
+fn card-background(colors: json, key: string, paper: channel-color, fallback: channel-color): channel-color {
+  let raw = value/prop(colors, key)
+  require rgb-code(raw) is :some rgb else { return fallback }
+  let value = channels(rgb)
+  if raw.len() == 7 return value
+  let hi = hex-digit(raw.[7].as-u8())
+  let lo = hex-digit(raw.[8].as-u8())
+  if hi < 0 or lo < 0 return fallback
+  value.over(paper, hi * 16 + lo)
+}
+
+ns for palette {
+  fn surface-colors(*self, colors: json, paper: channel-color, light: bool) {
+    let primary = swatch(colors, ["editor.foreground"], channels(color(:text, light))).contrast(paper, 4.5)
+    let secondary = swatch(colors, ["descriptionForeground"], primary)
+    let muted = swatch(colors, ["editorLineNumber.foreground"], secondary).contrast(paper, 3.0)
+    let accent = swatch(colors, ["textLink.foreground", "editorInfo.foreground", "focusBorder"], primary).contrast(paper, 4.5)
+    self.set-color(:surface-text, primary)
+    self.set-color(:surface-secondary, secondary.contrast(paper, 4.5))
+    self.set-color(:surface-muted, muted)
+    self.set-color(:surface-accent, accent)
+    let action = swatch(colors, ["list.activeSelectionBackground", "quickInputList.focusBackground", "editor.selectionBackground"], paper)
+    let link = action.contrast(paper, 3.0)
+    self.set-color(:action-bg, link)
+    self.set-color(:action-text, muted.contrast(link, 4.5))
+    let neutral = if light channel-color.0 else channel-color.{ r = 255, g = 255, b = 255 }
+    let bg = card-background(colors, "red.agentPromptBackground", paper, neutral.over(paper, if light 12 else 17))
+    let selected = card-background(colors, "red.agentPromptSelectedBackground", paper, accent.over(bg, if light 22 else 32))
+    self.set-color(:prompt-bg, bg)
+    self.set-color(:prompt-text, primary.contrast(bg, 4.5))
+    self.set-color(:prompt-edge, swatch(colors, ["red.agentPromptBorder"], muted).contrast(bg, 4.5))
+    self.set-color(:prompt-active-bg, selected)
+    self.set-color(:prompt-active-text, primary.contrast(selected, 4.5))
+    self.set-color(:prompt-active-edge, swatch(colors, ["red.agentPromptSelectedBorder"], accent).contrast(selected, 4.5))
   }
 }

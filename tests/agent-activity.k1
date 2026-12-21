@@ -1,0 +1,59 @@
+#if k1/test ns activity-tests {
+  use std/json/json
+
+  fn(test-runtime) action-identity-follows-a-replaced-model-but-never-plain-text() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("", "unchanged", :none)
+    let w = plugins/new-worker("builtin:agent", "agent")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    let layer = w.surface-for(:panel, "agent-conversation", 0).!
+    layer.composer.begin(a.allocate-buffer-id(), "kept draft", [])
+    layer.dock.box = .{ x = 0, y = 0, width = 43, height = 24 }
+    layer.focused = true
+    layer.region = :actions
+    let live: size = 0
+    for pass in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let id = "activity:$pass"
+      let action = std/json/to-value(.{ id, kind = "action", text = "summary\ndetails" })
+      let _ = layer.content.set(:array [action]).!
+      let initial = editor/transcript-layout(layer).lines
+      assert-equals(initial.len(), 2)
+      layer.select-action(initial.[1].action)
+      let _ = layer.content.set(:array [:str "other", action]).!
+      mem/current-arena().pop-to-mark(mark)
+      editor/transcript-updated(layer)
+      assert-equals(layer.selected-action, "activity:$pass")
+      let replacement = std/json/to-value(.{ id = layer.selected-action, kind = "agent", text = "summary\ndetails" })
+      let _ = layer.content.set(:array [replacement]).!
+      editor/transcript-updated(layer)
+      assert(layer.selected-action.is-empty())
+      assert(editor/transcript-layout(layer).lines.[0].action.is-empty())
+      let inspector = w.surface-for(:workspace, "activity", 0).!
+      assert(a.input-target().!.layer.as[ptr] == inspector.as[ptr])
+      w.discard(:workspace, inspector.id)
+      assert(a.input-target().!.layer.as[ptr] == layer.as[ptr])
+      if pass == 0 { live = lifetime/census/live }
+      assert-equals(lifetime/census/live, live)
+    }
+    assert-equals(layer.composer.area.!.text().contents(), "kept draft")
+    assert(a.text().matches("unchanged"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) queued-messages-never-claim-the-active-turn() {
+    let sent = std/json/to-value(.{ kind = "user", text = "sent" })
+    let queued = std/json/to-value(.{ kind = "queued", text = "held" })
+    let rows = editor/panel-lines([sent, :str "reply", sent, queued], 43, false)
+    let layer = plugins/view.0
+    assert-equals(editor/selected-turn(layer.&, rows), 3)
+    layer.region = :transcript
+    layer.transcript-row = :some 2
+    layer.transcript-initialized = true
+    assert-equals(editor/selected-turn(layer.&, rows), 1)
+  }
+}

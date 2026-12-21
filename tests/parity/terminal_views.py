@@ -60,3 +60,36 @@ def difference(old, new):
         if a != b:
             return f"menu styles differ, Red {a!r}, K1 {b!r}"
     return f"styled cell counts differ, Red {len(old[3])}, K1 {len(new[3])}"
+
+
+SGR = re.compile(r"\x1b\[([0-9;]*)m")
+
+
+def tmux_rows(raw):
+    """Decode tmux capture-pane -ep into text and attributes by code point."""
+    state = {}
+    for line in raw.splitlines():
+        cells = []
+        previous = 0
+        for match in SGR.finditer(line):
+            cells.extend([tuple(sorted(state.items()))] * (match.start() - previous))
+            previous = match.end()
+            values = [int(p or 0) for p in match[1].split(";")]
+            while values:
+                code = values.pop(0)
+                if code == 0:
+                    state.clear()
+                elif code in (38, 48):
+                    assert values[:1] == [2]
+                    state[code] = tuple(values[1:4])
+                    del values[:4]
+                elif code in (39, 49):
+                    state.pop(code - 1, None)
+                elif code == 22:
+                    state.pop(1, None)
+                elif code in (23, 24, 27):
+                    state.pop(code - 20, None)
+                else:
+                    state[code] = True
+        cells.extend([tuple(sorted(state.items()))] * (len(line) - previous))
+        yield SGR.sub("", line), cells

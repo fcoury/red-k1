@@ -70,50 +70,6 @@ fn draw-agent-dialog(a: *app, f: *frame) {
   }
 }
 
-type transcript-line = { text: string, user: bool, content: string }
-
-fn panel-lines(blocks: span[json], width: size, stream: bool): span[transcript-line] {
-  let output: list[transcript-line] = []
-  let last: size = -1
-  if stream {
-    if blocks.non-empty() and value/prop(blocks.[blocks.len() - 1], "kind") == "agent" { last = blocks.len() - 1 }
-  }
-  let prior-action = false
-  for block in blocks {
-    let text = sdk/text-of(block)
-    if it-index == last { text = text.concat("▌") }
-    if text.is-empty() continue
-    let kind = value/prop(block, "kind")
-    let action = kind == "action"
-    if output.non-empty() and not (action and prior-action) output.append(.0)
-    prior-action = action
-    if action {
-      // Consecutive actions form one compact list. Preserve its
-      // indentation and keep one hit target per transcript row.
-      for part in text.split("\n") {
-        let line = elide-right(part, width - 2)
-        output.append(.{ text = line, content = line, user = false })
-      }
-      continue
-    }
-    let user = width >= 8 and (kind == "user" or kind == "queued")
-    if kind == "error" output.append(.0 | .{ text = "⚠ Error" })
-    let room = width - (if user 6 else 2)
-    if user {
-      output.append(.0 | .{ text = "╷${repeated("▄", width - 4)}╷", user })
-      let title = if (kind == "queued") "You · queued" else "You"
-      output.append(.0 | .{ text = "│ $title${spaces((room + 1 - display-cells(title)).max(0))}│", user })
-    }
-    for row in composer/rows(text, room.max(1)) {
-      let line = row.text.trim-ascii-space()
-      let padding = if user spaces((room + 1 - display-cells(line)).max(0)) else ""
-      output.append(.{ text = if user "│ $line$padding│" else line, user, content = line })
-    }
-    if user output.append(.0 | .{ text = "╵${repeated("▀", width - 4)}╵", user })
-  }
-  output.as-span()
-}
-
 fn draw-text-panel(a: *app, f: *frame, layer: *view) {
   let box = layer.dock.box
   let x = box.x
@@ -123,8 +79,10 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
   if width < 4 or box.height < 6 return
   for row in y.until(end) { f.fill(x, row, width, :paper) }
   let controls = panel-controls(a, layer)
-  let _ = f.label(x + 1, y, controls.available, controls.title, :bright, :paper, true)
-  let _ = f.label(controls.actions.x, y, width - 2, controls.actions.text, :choice, :paper, false)
+  let _ = f.label(x + 1, y, controls.available, controls.title, :surface-secondary, :paper, false)
+  let primary = controls.base-width.min(controls.available)
+  let _ = f.label(x + 1, y, primary, controls.title, :surface-text, :paper, true)
+  let _ = f.label(controls.actions.x, y, width - 2, controls.actions.text, :surface-secondary, :paper, false)
   if layer.filter.active() { draw-panel-filter(f, layer); return }
   let input = layer.composer.&
   let draft = input.area.!
@@ -134,38 +92,42 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
   let layout = bounds.prompt
   let rows = bounds.rows
   let top = bounds.top
+  let editing = a.mode is :normal or a.visual()
+  let focused = layer.focused and layer.region is :prompt and editing
+  let rail: role = if focused :surface-accent else :surface-muted
   let rule = repeated("─", width)
-  let _ = f.label(x, y + 1, width, rule, :edge, :paper, false)
-  let _ = f.label(x, top, width, rule, :edge, :paper, false)
+  let _ = f.label(x, y + 1, width, rule, :surface-muted, :paper, false)
+  let _ = f.label(x, top, width, rule, rail, :paper, focused)
   let transcript = bounds.lines
   let visible = bounds.visible
   let offset = bounds.offset
+  let selected = selected-turn(layer, transcript)
   for row in transcript.drop(offset).take(visible) {
-    let _ = f.label(x + 1, y + 2 + it-index, width - 2, row.text, if row.user :choice else :text, :paper, false)
+    row.paint(f, x + 1, y + 2 + it-index, width - 2, selected, layer.selected-action)
   }
   if layer.status.non-empty() {
-    let status = layer.status
     if layer.busy {
       let frames: span[string] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
       let seconds = std/time/elapsed-ms(layer.busy-since).i() / 1000
       let pad = if seconds % 60 < 10 "0" else ""
       let duration = if seconds < 60 "${seconds}s" else "${seconds / 60}m$pad${seconds % 60}s"
-      status = "${frames.[layer.pulse % frames.len()]} $status · $duration"
+      let _ = f.label(x + 1, top - 1, 1, frames.[layer.pulse % frames.len()], :surface-accent, :paper, true)
+      let used = f.label(x + 3, top - 1, width - 4, layer.status, :surface-text, :paper, false)
+      let _ = f.label(x + 3 + used, top - 1, width - 4 - used, " · $duration", :surface-muted, :paper, false)
+    } else {
+      let _ = f.label(x + 1, top - 1, width - 2, layer.status, :surface-secondary, :paper, false)
     }
-    let _ = f.label(x + 1, top - 1, width - 2, status, :dim, :paper, false)
   }
-  let editing = a.mode is :normal or a.visual()
-  let focused = layer.focused and (not layer.navigating) and editing
   let scroll = (layout.row + 1 - rows).max(0)
   if draft.text().len() == 0 {
-    let _ = f.label(x + 1, top + 1, 2, "›", :cyan, :paper, true)
+    let _ = f.label(x + 1, top + 1, 2, "›", rail, :paper, focused)
     let hint = value/prop(label, "placeholder")
-    let _ = f.label(x + 3, top + 1, line-width, hint, :hint, :paper, false)
+    let _ = f.label(x + 3, top + 1, line-width, hint, :surface-muted, :paper, false)
   } else {
     for row in layout.lines.drop(scroll).take(rows) {
-      let active = layer.focused and (not layer.navigating) and scroll + it-index == layout.row
-      let _ = f.label(x + 1, top + 1 + it-index, 2, if active "›" else "│", :cyan, :paper, true)
-      let _ = f.label(x + 3, top + 1 + it-index, line-width, row.text, :choice, :paper, false)
+      let active = layer.focused and layer.region is :prompt and scroll + it-index == layout.row
+      let _ = f.label(x + 1, top + 1 + it-index, 2, if active "›" else "│", rail, :paper, focused)
+      let _ = f.label(x + 3, top + 1 + it-index, line-width, row.text, :surface-text, :paper, false)
     }
   }
   if focused {
@@ -175,10 +137,10 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
     f.cursor-y = top + 1 + layout.row - scroll
   } else if layer.focused and editing {
     f.hide = true
-    if layer.transcript-row is :some current and current >= offset and current < offset + visible and
+    if layer.region is :transcript and layer.transcript-row is :some current and current >= offset and current < offset + visible and
        current < transcript.len() {
       let row = transcript.[current]
-      let start = if row.user 3 else 1
+      let start = row.start()
       let at = unicode/at-column(row.content, (layer.transcript-column - start).max(0), 1)
       let end = unicode/previous(row.content, row.content.len())
       f.cursor-x = x + start + unicode/column(row.content, at.min(end), 1)
@@ -187,9 +149,13 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
       f.bar = false
     }
   }
-  let label-row = composer/panel-footer(layer, bounds, width - 2)
-  let _ = f.label(x + 1, end - 2, width - 2, label-row, :choice, :paper, false)
-  let _ = f.label(controls.footer.x, end - 1, width - 2, controls.footer.text, :dim, :paper, false)
+  composer/draw-panel-footer(f, layer, bounds)
+  let footer = controls.footer
+  let _ = f.label(footer.x, end - 1, width - 2, footer.text, :surface-secondary, :paper, false)
+  for button in footer.buttons {
+    if button.start >= 3 f.put(footer.x + button.start - 2, end - 1, "·", 1, :surface-muted, :paper, false)
+    let _ = f.label(footer.x + button.start, end - 1, width - 2 - button.start, button.key, :surface-accent, :paper, true)
+  }
 }
 
 type transcript-geometry = {
@@ -214,9 +180,9 @@ fn transcript-layout(layer: *view): transcript-geometry {
 
 // Button hit boxes use the same cell widths as the rendered labels. The
 // returned strings and spans live for this input event or frame only.
-type panel-button = { start: size, end: size, action: string }
+type panel-button = { start: size, end: size, action: string, key: string }
 type panel-strip = { text: string, x: size, buttons: span[panel-button] }
-type panel-chrome = { title: string, available: size, detail: panel-button, actions: panel-strip, footer: panel-strip }
+type panel-chrome = { title: string, base-width: size, available: size, detail: panel-button, actions: panel-strip, footer: panel-strip }
 
 fn panel-buttons(a: *app, layer: *view, header: bool): panel-strip {
   let labels: list[string] = []
@@ -238,7 +204,7 @@ fn panel-buttons(a: *app, layer: *view, header: bool): panel-strip {
     used = end
     let padding: size = if header 1 else 0
     if value/yes(value/field(entry, "enabled"), true) {
-      buttons.append(.{ start = start - padding, end = end + padding, action })
+      buttons.append(.{ start = start - padding, end = end + padding, action, key })
     }
     labels.append(label)
   }
@@ -273,10 +239,11 @@ fn panel-controls(a: *app, layer: *view): panel-chrome {
     title = "$base · $compact"
   }
   title = elide-right(title, available)
+  let base-width = display-cells(base)
   let detail: panel-button = .{
-    start = x + display-cells(base) + 3,
+    start = x + base-width + 3,
     end = x + display-cells(title).min(available),
-    action = value/prop(header, "action")
+    action = value/prop(header, "action"), key = value/prop(header, "shortcut")
   }
-  .{ title, available, detail, actions, footer }
+  .{ title, base-width, available, detail, actions, footer }
 }

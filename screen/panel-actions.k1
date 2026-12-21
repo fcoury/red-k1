@@ -32,8 +32,8 @@ fn hint(key: string, short: string, group: string, label: string, token: string)
 }
 
 fn panel-mode(layer: *view): string {
-  if not layer.focused return "NAV"
-  if layer.navigating return "SCROLLBACK NORMAL"
+  if (not layer.focused) or layer.region is :actions return "NAV"
+  if layer.region is :transcript return "SCROLLBACK NORMAL"
   let draft = layer.composer.area.!
   if draft.visual() return "VISUAL"
   if (draft.mode is :normal) "NORMAL" else "INSERT"
@@ -93,7 +93,11 @@ fn references(mode: string): span[reference] {
   result.as-span()
 }
 
-fn panel-footer(layer: *view, bounds: editor/transcript-geometry, width: size): string {
+fn draw-panel-footer(f: *screen/frame, layer: *view, bounds: editor/transcript-geometry) {
+  let area = layer.dock.box
+  let x = area.x + 1
+  let y = area.y + area.height - 2
+  let width = area.width - 2
   let mode = panel-mode(layer)
   let items: list[bar-item] = []
   for key in panel-hints(mode) {
@@ -102,11 +106,22 @@ fn panel-footer(layer: *view, bounds: editor/transcript-geometry, width: size): 
     let compact = if (key.key == "Enter") "↵ ${key.short}" else label
     items.append(.{ label, compact, priority })
   }
-  if (not layer.navigating) and bounds.lines.len() > bounds.visible {
+  if (not layer.region is :transcript) and bounds.lines.len() > bounds.visible {
     let label = if layer.top == 0 "↑ history" else if bounds.offset == 0 "↓ more" else "↑↓ more"
     items.append(editor/bar-action(label, 2))
   }
   for binding in references(mode) { items.append(editor/bar-action(binding.key, 3)) }
   let status = if layer.composer.status.non-empty() layer.composer.status else layer.hint
-  editor/status-bar(width.max(0), mode, mode, items.as-span(), status).text
+  let layout = editor/status-bar(width, mode, mode, items.as-span(), status)
+  let _ = f.label(x, y, width, layout.text, :surface-muted, :paper, false)
+  let offset = f.label(x, y, width, layout.caption, :surface-accent, :paper, true)
+  for label in layout.labels {
+    if not layout.shown.[it-index] continue
+    if offset > 0 { offset = offset + 3 }
+    let key = label.split-once(" ").before
+    let _ = f.label(x + offset, y, width - offset, key, :surface-secondary, :paper, true)
+    offset = offset + editor/display-cells(label)
+  }
+  let start = width - layout.suffix.len()
+  let _ = f.label(x + start, y, width - start, layout.suffix, :surface-secondary, :paper, true)
 }
