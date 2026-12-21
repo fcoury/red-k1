@@ -11,10 +11,13 @@ type segment = {
   clipped: bool,
   table: bool,
   continuation: bool,
-  projection: ?span[markdown/glyph]
+  projection: ?span[markdown/glyph],
+  card: ?*card-row
 }
 type layout = {
   gutter: size,
+  lane: size,
+  cards: span[activity],
   width: size,
   y: size,
   height: size,
@@ -143,6 +146,9 @@ fn measure(a: *app, id: size): layout {
   let height = area.height - (if header 1 else 0) - (if status 1 else 0) - bar
   let gutter = a.gutter(area.width, rows)
   let side: size = if explore explore/sidebar-width(area.width) else 0
+  let cards = inline-activity(a, b)
+  let lane = activity-lane(cards, area.width - gutter - side)
+  gutter = gutter + lane
   let width = (area.width - gutter - side).max(1)
   let lines: list[segment] = []
   let cursor: size = 0
@@ -169,6 +175,9 @@ fn measure(a: *app, id: size): layout {
     } else segments(a, w, b, i, width, lines.&)
     i = i + 1
   }
+  if cards.non-empty() and height > 1 {
+    lines = with-activity(lines.as-span(), cards, width, height, lane)
+  }
   for line in lines {
     if line.start <= w.cursor { cursor = it-index }
     if line.start <= view-start { top = it-index }
@@ -177,7 +186,9 @@ fn measure(a: *app, id: size): layout {
     cursor = found.line
     column = found.col
   }
-  let margin = a.options.scrolloff.min(((height - 1) / 2).max(0))
+  // Cards add display rows without moving the source cursor. Preserve the
+  // viewport while the source fits, even if it is now at the bottom edge.
+  let margin = if cards.non-empty() 0 else a.options.scrolloff.min(((height - 1) / 2).max(0))
   top = top.min(cursor - margin).max(cursor + 1 - height + margin).max(0)
   if not a.hx.enabled { top = top.min((lines.len - height).max(0)) }
   let first = lines.[top]
@@ -196,7 +207,7 @@ fn measure(a: *app, id: size): layout {
   } else { w.left = 0 }
   let offset = current.left(w.left)
   .{
-    gutter,
+    gutter, lane, cards,
     width,
     y             = area.y + (if header 1 else 0),
     height,

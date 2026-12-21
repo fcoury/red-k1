@@ -1,0 +1,73 @@
+// Unsent drafts live only in the running editor. Each draft owns its text
+// independently of both the provider and the replaceable history snapshot.
+ns inline-log
+use std/json/json
+use editor/app
+
+type draft = {
+  memory: lifetime/region,
+  id: string,
+  discussion: string,
+  scope: string,
+  at: anchor,
+  before: string,
+  path: string,
+  prompt: string
+}
+
+ns for draft {
+  fn new(r: *agent/request, path: string, text: string): *draft {
+    let memory = lifetime/region.0
+    let a = memory.space()
+    a.new(draft.{
+      memory,
+      id         = doc/transaction-id().copied-in(a),
+      discussion = r.discussion.copied-in(a),
+      scope      = r.scope.copied-in(a),
+      at         = .0 | .{ buffer = r.id, start = r.from, end = r.to },
+      before     = r.original.copied-in(a),
+      path       = path.copied-in(a),
+      prompt     = text.copied-in(a)
+    })
+  }
+
+  fn destroy(*self) {
+    let memory = self.memory
+    memory.release()
+  }
+
+  fn target(*self, a: *app): ?source {
+    if self.at.detached return :none
+    let b = a.lookup(self.at.buffer).try
+    let t = b.data.text.&
+    if (not t.is-boundary(self.at.start)) or not t.is-boundary(self.at.end) return :none
+    :some .{ buffer = b, start = self.at.start, end = self.at.end }
+  }
+
+  fn history-row(*self, a: *app, query: string, order: size): ?row {
+    let state = "detached"
+    let loc = std/json/to-value(.{ file = self.path, detached = true })
+    if self.target(a) is :some src {
+      loc = location(src.buffer, src.start, src.end)
+      let text = src.buffer.data.text.slice(src.start, src.end)
+      state = if text == self.before "source unchanged" else "source changed"
+    }
+    let path = value/prop(loc, "file")
+    let range = range-label(loc)
+    let detail = "$path:$range · ${first-line(self.before)}"
+    let score: size = 0
+    if query.non-empty() {
+      score = picker/score(editor/transformed("$detail ${self.prompt}", "gu"), query).try
+    }
+    // Adapt to the browser at the boundary. Neither snapshots nor exports
+    // include these transient rows.
+    let group = std/json/to-value(.{ id = self.id, cwd = a.root })
+    let turn = std/json/to-value(.{
+      prompt = self.prompt, before = self.before, location = loc, state = "draft"
+    })
+    :some .{
+      group, turn, path, detail, state, score, order, time = 0, rank = 2,
+      title = "[draft] ${first-line(self.prompt)}"
+    }
+  }
+}

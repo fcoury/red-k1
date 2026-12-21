@@ -4,7 +4,42 @@ use std/json/json
 ns for app {
   fn open-history(*self) {
     self.inline-browser.begin(self.active().file.path)
+    let w = self.view()
+    self.inline-browser.previous = :some .{
+      location = self.location-here(), window = self.window-identity(), revision = self.active().data.revision,
+      top = w.top, left = w.left, skip = w.skip, preferred = w.preferred
+    }
+    self.preview-history()
     self.say("")
+  }
+
+  fn preview-history(*self) {
+    let browser = self.inline-browser.&
+    let rows = browser.rows(self)
+    if rows.is-empty() return
+    let item = rows.[browser.index]
+    require inline-log/locate(self, item.turn) is :some source else { return }
+    self.switch-to(source.buffer)
+    self.moved(source.start)
+    let w = self.view()
+    let t = source.buffer.data.text.&
+    w.top = t.start((t.row(source.start) - 1).max(0))
+    w.skip = 0
+  }
+
+  fn close-history(*self) {
+    let previous = self.inline-browser.previous
+    self.inline-browser.close()
+    require previous is :some old and self.view().identity == old.window else { return }
+    require self.lookup(old.location.id) is :some b else { return }
+    self.switch-to(b)
+    if b.data.revision != old.revision return
+    let w = self.view()
+    w.cursor = old.location.byte
+    w.preferred = old.preferred
+    w.top = old.top
+    w.left = old.left
+    w.skip = old.skip
   }
 
   fn last-inline(*self) {
@@ -27,13 +62,14 @@ ns for app {
       else if inline-log/changed(item.turn) { browser.view = 4 }
       return
     }
-    browser.close()
+    self.close-history()
     self.say("inline result is no longer available · Space H opens history")
   }
 
   fn history-input(*self, s: stroke) {
     let browser = self.inline-browser.&
     let key = s.value
+    defer { if browser.open self.preview-history() }
     if browser.searching {
       if s.paste or literal(key) {
         let next = string-builder/new()
@@ -64,12 +100,19 @@ ns for app {
       browser.confirm = false
       let id = browser.forgetting
       if id.is-empty() return
+      for draft in self.drafts {
+        if draft.id == id {
+          self.drafts.remove(it-index)
+          draft.destroy()
+          return
+        }
+      }
       if self.assist.discussion == id { self.assist.stop() }
       if self.inline-history.change-group(self, id, true) is :err why self.warn(why)
       return
     }
     if key is {
-      "<Esc>" or "q" -> browser.close(),
+      "<Esc>" or "q" -> self.close-history(),
       "j" or "<Down>" -> { browser.index = (browser.index + 1) % n.max(1); browser.scroll = 0 },
       "k" or "<Up>" -> { browser.index = (browser.index + n - 1).max(0) % n.max(1); browser.scroll = 0 },
       "w" -> { browser.workspace = not browser.workspace; browser.index = 0; browser.scroll = 0 },
@@ -90,6 +133,11 @@ ns for app {
         if n == 0 return
         let item = items.[browser.index]
         let id = value/prop(item.group, "id")
+        if value/prop(item.turn, "state") == "draft" {
+          if key == "<Enter>" self.resume-draft(id)
+          else if key == "g" self.history-jump(item)
+          return
+        }
         if key is {
           "l" or "<Right>" -> browser.expand(id, true),
           "h" or "<Left>" -> browser.expand(id, false),
@@ -110,7 +158,7 @@ ns for app {
       self.say("Source is detached")
       return
     }
-    let old = self.location-here()
+    let old = if self.inline-browser.previous is :some point point.location else self.location-here()
     self.inline-browser.close()
     self.switch-to(target.buffer)
     self.view().jumps.remember(old)
@@ -120,6 +168,10 @@ ns for app {
   // Previously saved text is read-only. A live request still carries its
   // original target revision and must pass fresh-target on approval.
   fn open-turn(*self, item: inline-log/row) {
+    if value/prop(item.turn, "state") == "draft" {
+      self.resume-draft(value/prop(item.group, "id"))
+      return
+    }
     if self.assist.history-id == inline-log/request(item.turn) and not self.assist.stage is :idle {
       self.inline-browser.close()
       self.mode = :agent
@@ -171,6 +223,6 @@ ns for app {
     let rows = browser.rows(self)
     if index >= rows.len() return
     if index == browser.index self.open-turn(rows.[index])
-    else { browser.index = index; browser.scroll = 0 }
+    else { browser.index = index; browser.scroll = 0; self.preview-history() }
   }
 }

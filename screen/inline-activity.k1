@@ -1,0 +1,102 @@
+// Inline cards occupy screen rows. The document, undo tree and saved
+// coordinates still describe only the source text.
+ns editor
+use screen/frame
+
+type activity = { id: string, first: size, last: size, label: string }
+type card-row = { id: string, label: string, edge: string, guide: string, padding: size, width: size }
+
+fn inline-activity(a: *app, b: *item): span[activity] {
+  if a.drafts.is-empty() or a.inline-browser.open return []
+  let t = b.data.text.&
+  let result: list[activity] = []
+  for draft in a.drafts {
+    let mark = draft.at
+    if mark.buffer != b.data.id or mark.detached or mark.end > t.len() continue
+    let first = t.row(mark.start)
+    let last = t.row((mark.end - 1).max(mark.start))
+    let prompt = inline-log/first-line(draft.prompt)
+    let short = prompt.take(unicode/at-column(prompt, 64, 1))
+    result.append(.{ id = draft.id, first, last, label = "✎ Draft · $short · Space H" })
+  }
+  result.as-span()
+}
+
+fn activity-lane(cards: span[activity], space: size): size {
+  if cards.is-empty() 0 else if space >= 25 4 else if space >= 4 2 else 0
+}
+
+fn activity-card(lines: *list[segment], row: segment, card: activity, width: size, height: size, lane: size) {
+  let padding = ((width - 1) / 2).min(2)
+  let edge: size = if height >= 4 1 else 0
+  let room = width - 2 * padding
+  let text = prompt-rows(card.label, room)
+  let count = (height - 1 - 2 * edge).min(4).min(text.len())
+  let rows: list[string] = []
+  let longest: size = 0
+  for i in 0.until(count) {
+    let value = text.[i].text.trim-ascii-space()
+    if i == count - 1 and text.len() > count {
+      value = value.take(unicode/at-column(value, room - 1, 1)).concat("…")
+    }
+    longest = longest.max(display-cells(value))
+    rows.append(value)
+  }
+  for i in 0.until(count + 2 * edge) {
+    let top = i < edge
+    let bottom = i >= edge + count
+    let edge-mark = if top "▄" else if bottom "▀" else ""
+    let guide = if top "" else if i == edge { if lane >= 4 "╭───" else "╭─" } else "┆"
+    let content = card-row.{
+      id = card.id, guide, padding, width = (longest + 2 * padding).min(width), edge = edge-mark,
+      label = if top or bottom "" else rows.[i - edge]
+    }
+    lines.append(.0 | .{
+      row = row.row, start = row.start, end = row.start, card = :some mem/current-arena().new(content)
+    })
+  }
+}
+
+fn with-activity(lines: span[segment], cards: span[activity], width: size, height: size, lane: size): list[segment] {
+  let result: list[segment] = []
+  let previous: size = -1
+  for line in lines {
+    if line.row != previous and line.column == 0 and not line.continuation {
+      for card in cards {
+        if card.first == line.row activity-card(result.&, line, card, width, height, lane)
+      }
+    }
+    result.append(line)
+    previous = line.row
+  }
+  result
+}
+
+fn draw-card(f: *frame, left: size, y: size, l: layout, row: *card-row) {
+  let x = left + l.gutter
+  let _ = f.label(x - l.lane, y, l.lane, row.guide, :card-guide, :paper, false)
+  if row.edge.non-empty() {
+    for i in 0.until(row.width) { f.put(x + i, y, row.edge, 1, :card, :paper, false) }
+  } else {
+    f.fill-styled(x, y, row.width, :card-text, :card)
+    let _ = f.label(x + row.padding, y, row.width - row.padding, row.label, :card-text, :card, false)
+    for col in x.until((x + row.width).min(f.cols)) {
+      f.cells.[f.cols * y + col].italic = true
+    }
+  }
+}
+
+fn draw-connector(f: *frame, x: size, y: size, l: layout, part: segment) {
+  if l.lane == 0 return
+  for card in l.cards {
+    if part.row < card.first or part.row > card.last continue
+    let start = card.first == part.row and part.column == 0 and not part.continuation
+    let end = card.last == part.row
+    let text = if start {
+      if l.lane < 4 "›" else if end "╰─›" else "├─›"
+    } else if end { if l.lane < 4 "╰" else "╰──" } else "│"
+    let _ = f.label(x, y, l.lane, text, :card-guide, :paper, false)
+    if start f.put(x + (if l.lane < 4 0 else 2), y, "›", 1, :card-arrow, :paper, false)
+    break
+  }
+}

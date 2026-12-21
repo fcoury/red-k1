@@ -31,6 +31,26 @@ class InlineHistoryTest(unittest.TestCase):
         ed.sees("NORMAL")
         return ed
 
+    def test_inline_prompt_recalls_only_this_workspace_and_restores_unsent_input(self):
+        self.history["conversations"][0]["cwd"] = str(self.root / "other")
+        ed = self.start("-c", "disable_ai=false", "-c", 'agent.command="no-live-provider"')
+        ed.send(" iunsent draft")
+        ed.sees("> unsent draft")
+        for key, expected in [
+            ("\x10", "Give an example"),
+            ("\x10", "Explain this name"),
+            ("\x10", "Explain this name"),
+            ("\x0e", "Give an example"),
+            ("\x0e", "unsent draft"),
+        ]:
+            ed.send(key)
+            ed.sees("> " + expected)
+        ed.send("\x1b")
+        ed.sees("Unsent inline prompt")
+        ed.send("d")
+        ed.sees("NORMAL")
+        ed.quit()
+
     def test_pending_turn_is_cancelled_and_unknown_metadata_survives(self):
         turn = self.history["conversations"][1]["turns"][1]
         turn.update(state="pending", result=None, answer="", future={"key": "unchanged"})

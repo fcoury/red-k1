@@ -12,7 +12,13 @@ type row = {
   rank: size, time: size, score: size, order: size
 }
 
+type return-point = {
+  location: editor/place, window: size, revision: size,
+  top: size, left: size, skip: size, preferred: size
+}
+
 type browser = {
+  previous: ?return-point,
   open: bool, workspace: bool, searching: bool, confirm: bool,
   query: string, search: lifetime/bytes,
   forgetting: string, confirmation: lifetime/bytes,
@@ -34,6 +40,7 @@ fn proposed(turn: json): bool {
 }
 
 fn open-label(turn: json): string {
+  if value/prop(turn, "state") == "draft" return "edit draft"
   if value/elements(value/field(turn, "agent_outcomes")).non-empty() "review Agent changes"
   else if changed(turn) "review changes"
   else if proposed(turn) "review proposal"
@@ -140,12 +147,16 @@ ns for browser {
   fn rows(*self, a: *editor/app): span[row] {
     let matches: list[row] = []
     let query = editor/transformed(self.query, "gu")
+    for draft in a.drafts {
+      require draft.history-row(a, query, matches.len) is :some item else { continue }
+      if self.workspace or item.path == self.origin matches.append(item)
+    }
     for group in groups(a.inline-history.current(a)) {
       let entries = turns(group)
       if entries.is-empty() continue
       let newest = entries.[entries.len() - 1]
       let state = value/prop(newest, "state")
-      let rank: size = if state == "pending" 0 else if state == "ready" 1 else 2
+      let rank: size = if state == "pending" 0 else if state == "ready" 1 else 3
       let time = value/number(value/field(newest, "created_at_ms"), 0)
       let expanded = query.non-empty() or (self.expanded.get(value/prop(group, "id")) ? false)
       let first = matches.len

@@ -32,6 +32,18 @@ fn location(b: *editor/item, from: size, to: size): json {
   })
 }
 
+ns for anchor {
+  fn track(*self, buffer: size, delta: doc/delta): bool {
+    if self.buffer != buffer or delta.at > self.end return false
+    if delta.removed > 0 and delta.inserted == 0 and delta.at <= self.start and
+       delta.at + delta.removed >= self.end { self.detached = true }
+    self.start = doc/map-mark(self.start, delta, true)
+    self.end = doc/map-mark(self.end, delta, false).max(self.start)
+    self.moved = true
+    true
+  }
+}
+
 ns for store {
   fn attach(*self, a: *app, group: size, turn: size, slot: size, loc: json) {
     if not loc is :object _ return
@@ -70,14 +82,7 @@ ns for store {
 
   fn track(*self, buffer: size, delta: doc/delta) {
     for i in 0.until(self.anchors.len) {
-      let anchor = self.anchors.[i].&
-      if anchor.buffer != buffer or delta.at > anchor.end continue
-      if delta.removed > 0 and delta.inserted == 0 and delta.at <= anchor.start and
-         delta.at + delta.removed >= anchor.end { anchor.detached = true }
-      anchor.start = doc/map-mark(anchor.start, delta, true)
-      anchor.end = doc/map-mark(anchor.end, delta, false).max(anchor.start)
-      anchor.moved = true
-      self.moved = true
+      if self.anchors.[i].&.track(buffer, delta) { self.moved = true }
     }
   }
 

@@ -133,6 +133,8 @@ type app = {
   assist: agent/request,
   inline-history: inline-log/store,
   inline-browser: inline-log/browser,
+  inline-form: inline-form,
+  drafts: list[*inline-log/draft],
   git-job,
   tree: tree/state,
   workers: list[*plugins/worker],
@@ -237,6 +239,7 @@ fn destroy(a: *app) {
   if a.guide.practice is :some practice destroy(practice)
   if a.practice-dir.non-empty() a.discard-note()
   a.explore.clear()
+  for draft in a.drafts { draft.destroy() }
   a.inline-browser.close()
   a.inline-history.destroy()
   a.shortcuts.close()
@@ -361,6 +364,7 @@ ns for app {
   fn track(*self, id: size, d: doc/delta) {
     let b = self.lookup(id).!
     self.inline-history.track(id, d)
+    for draft in self.drafts { let _ = draft.at.track(id, d) }
     b.cursor = doc/map-anchor(b.cursor, d)
     if b.last-area is :some area {
       b.last-area = :some(area | .{

@@ -1,0 +1,147 @@
+ns editor
+
+// This dialog keeps the source window's mode and selection. Only the
+// prompt buffer takes input, including while the close choices are visible.
+type inline-form = { open: bool, choice: ?size, reveal: ?prompt-reveal, recall: bool }
+
+fn inline-lines(t: *doc/text, r: target): target {
+  let lines = line-target(t, t.row(r.from), t.row((r.to - 1).max(r.from)))
+  if t.slice(lines.from, r.from).trim-ascii-space().is-empty() and
+     t.slice(r.to, lines.to).trim-ascii-space().is-empty() lines
+  else r
+}
+
+fn inline-lines-label(t: *doc/text, r: target): string {
+  let first = t.row(r.from) + 1
+  let last = t.row((r.to - 1).max(r.from)) + 1
+  "$first–$last"
+}
+
+fn inline-selection-label(t: *doc/text, r: target): string {
+  if t.row(r.from) == t.row(r.to) "line ${t.row(r.from) + 1} selection"
+  else "lines ${inline-lines-label(t, r)} selection"
+}
+
+ns for app {
+  fn finish-inline-draft(*self, option: size) {
+    if option == 1 { self.inline-form.choice = :none; return }
+    if option == 2 {
+      if self.drafts.len >= 128 { self.warn("Inline drafts full. Reopen a draft with Space H"); return }
+      let draft = inline-log/draft/new(self.assist.&, self.active().file.path, self.prompt)
+      self.drafts.append-in(self.registry.space(), draft)
+    }
+    self.inline-form = .0
+    self.prompt = self.prompt-storage.store("")
+    self.prompt-at = 0
+    self.prompts.cycle.clear()
+    self.assist.destroy()
+  }
+
+  fn resume-draft(*self, id: string) {
+    for draft in self.drafts {
+      if draft.id != id continue
+      require draft.target(self) is :some src else {
+        self.warn("Source is detached. The unsent draft is still in history")
+        return
+      }
+      if src.buffer.data.text.slice(src.start, src.end) != draft.before {
+        self.warn("The draft target changed. Select the intended source before sending")
+        return
+      }
+      if self.assist.stage is :waiting or self.assist.stage is :proposal {
+        self.warn("Finish the current inline request first")
+        return
+      }
+      self.inline-browser.close()
+      self.switch-to(src.buffer)
+      self.moved(src.start)
+      let reveal = prompt-reveal-for-card(self, src.buffer)
+      self.prepare-agent-at(true, draft.prompt, :some between(src.start, src.end), draft.discussion)
+      if not self.inline-form.open return
+      self.inline-form.reveal = reveal
+      let r = self.assist.&
+      r.scope = draft.scope.copied-in(r.memory.space())
+      self.drafts.remove(it-index)
+      draft.destroy()
+      return
+    }
+  }
+
+  fn inline-prompt-key(*self, s: stroke) {
+    let form = self.inline-form.&
+    let key = s.value
+    if form.choice is :some current {
+      if s.paste return
+      if key is {
+        "d" -> self.finish-inline-draft(0),
+        "e" or "<Esc>" or "<C-c>" -> self.finish-inline-draft(1),
+        "s" -> self.finish-inline-draft(2),
+        "<Enter>" -> self.finish-inline-draft(current),
+        "<Left>" or "<Up>" or "<S-Tab>" -> { form.choice = :some((current + 2) % 3) },
+        "<Right>" or "<Down>" or "<Tab>" -> { form.choice = :some((current + 1) % 3) },
+        _ -> {}
+      }
+      return
+    }
+    let at = self.prompt-at
+    if s.paste {
+      let line = key.split-once("\n").before.split-once("\r").before
+      self.prompt-edit(at, at, line)
+      return
+    }
+    if key is {
+      "<Esc>" or "<C-c>" -> {
+        if self.prompt.trim-ascii-space().is-empty() self.finish-inline-draft(0)
+        else { form.choice = :some 0 }
+      },
+      "<Enter>" -> {
+        let ask = self.prompt.trim-ascii-space()
+        if ask.non-empty() self.submit-agent(ask)
+      },
+      "<C-p>" or "<C-n>" -> {
+        if not form.recall return
+        let cycle = self.prompts.cycle.&
+        if cycle.matches.is-empty() {
+          let choices = self.inline-history.prior-prompts(self.root)
+          if choices.is-empty() return
+          cycle.remember(self.prompt, self.prompt-at, choices, false)
+        }
+        self.recall-prompt(key == "<C-p>")
+      },
+      "<Up>" or "<Down>" -> {
+        let layout = inline-prompt-layout(self)
+        let i = layout.caret + (if key == "<Up>" -1 else 1)
+        if i >= 0 and i < layout.rows.len() {
+          let line = layout.rows.[i]
+          self.prompt-at = line.start + unicode/at-column(line.text, layout.column, 1)
+        }
+      },
+      "<Home>" or "<C-a>" -> { self.prompt-at = 0 },
+      "<End>" or "<C-e>" -> { self.prompt-at = self.prompt.len() },
+      "<BS>" -> { if at > 0 self.prompt-key(key) },
+      "<C-BS>" -> self.prompt-edit(previous-word(self.prompt, at), at, ""),
+      "<Delete>" -> { if at < self.prompt.len() self.prompt-key(key) },
+      "<Left>" or "<Right>" -> self.prompt-key(key),
+      _ -> { if literal(key) self.prompt-edit(at, at, key) }
+    }
+  }
+}
+
+ns for app {
+  fn inline-prompt-click(*self, m: terminal/mouse) {
+    if m.release or m.button != 0 return
+    let l = inline-prompt-layout(self)
+    let y = m.y - l.top
+    let x = m.x - l.box.x - 1
+    if self.inline-form.choice.is-some() {
+      if x >= 0 and x < l.box.width - 2 and y >= 0 and y < l.count {
+        self.finish-inline-draft(y + l.scroll)
+      }
+    } else if not contains(l.box, m.x, m.y) {
+      self.inline-prompt-key(.{ value = "<Esc>", paste = false })
+    } else if x >= 0 and x < l.box.width - 2 and y >= 0 and y < l.count {
+      let line = l.rows.[l.scroll + y]
+      self.prompt-at = line.start + unicode/at-column(line.text, (x - l.inset).max(0), 1)
+    }
+  }
+}

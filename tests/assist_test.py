@@ -23,7 +23,7 @@ class AssistTest(unittest.TestCase):
         self.provider.chmod(0o755)
         self.log = self.root / "provider.events"
 
-    def start(self, backend="codex", path="file.txt", options=()):
+    def start(self, backend="codex", path="file.txt", options=(), *, preview=True):
         option = "command" if backend == "codex" else "claude_command"
         e = Editor(
             self.root,
@@ -32,6 +32,7 @@ class AssistTest(unittest.TestCase):
                 f"agent.{option}={json.dumps(str(self.provider))}",
                 "-c",
                 f"agent.backend={backend}",
+                *(("-c", "inline_context_preview=true") if preview else ()),
                 *options,
                 path,
             ],
@@ -56,6 +57,82 @@ class AssistTest(unittest.TestCase):
         })
         self.assertEqual(tx["label"], "inline assist")
         self.assertEqual(edits[-1]["origin"], {"kind": "user"})
+
+    def test_unsent_draft_tracks_edits_and_stays_out_of_exports_and_snapshots(self):
+        e = self.start(preview=False)
+        e.send("j irewrite later")
+        e.sees("> rewrite later")
+        e.send("\x1b")
+        e.sees("Unsent inline prompt")
+        e.send("s")
+        e.sees("Draft · rewrite later")
+        e.send("ggOnew line")
+        e.send("\x1b")
+        e.sees("new line")
+        self.assertEqual(self.history(e, "unsent"), [])
+        e.send(":SessionSave drafts\r")
+        e.sees("Saved workspace")
+        saved = (self.root / "state/red-k1/workspace-drafts.json").read_text()
+        self.assertNotIn("rewrite later", saved)
+        e.sees("1:8")
+        e.send(" H")
+        e.sees("file.txt:3")
+        e.send("q")
+        e.sees("1:8")
+        e.send(" H\r")
+        e.sees("> rewrite later")
+        e.send("\x1b")
+        e.sees("Unsent inline prompt")
+        e.send("d")
+        e.sees("new line")
+        self.assertFalse(self.log.exists())
+        self.assertNotIn("Draft ·", e.screen)
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_text(), "new line\nfirst\nsecond\n")
+
+    def test_inline_enter_sends_once_after_trimming_and_only_with_a_prompt(self):
+        e = self.start(preview=False, options=("-c", "agent.auto_apply_inline_edits=false"))
+        e.send("jvll i")
+        e.sees("Inline assist · line 2 selection")
+        e.send("\r", frame=False)
+        e.send("   rephrase   \x13", frame=False)
+        e.sees("rephrase")
+        self.assertFalse(self.log.exists())
+        e.send("\r")
+        e.sees("PROPOSED")
+        self.assertEqual(self.file.read_bytes(), b"first\nsecond\n")
+        events = [json.loads(entry) for entry in self.log.read_text().splitlines()]
+        turns = [entry for entry in events if entry["method"] == "turn/start"]
+        self.assertEqual(len(turns), 1)
+        payload = json.loads(turns[0]["params"]["input"][0]["text"])
+        self.assertEqual(payload["source"], "sec")
+        self.assertEqual(payload["instruction"], "rephrase")
+        e.send("d")
+        e.sees("declined")
+        e.quit()
+        self.assertEqual(self.file.read_bytes(), b"first\nsecond\n")
+
+    def test_changed_source_does_not_retarget_a_saved_draft(self):
+        e = self.start(preview=False)
+        e.send(" itask")
+        e.sees("> task")
+        e.send("\x1b")
+        e.sees("Unsent inline prompt")
+        e.send("s")
+        e.sees("Draft · task")
+        e.send("liX")
+        e.send("\x1b")
+        e.sees("fXirst")
+        e.send(" H")
+        e.sees("Draft · source changed")
+        e.send("\r")
+        e.sees("draft target changed")
+        e.sees("[draft] task")
+        self.assertFalse(self.log.exists())
+        e.send("Dyq")
+        e.sees("fXirst")
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_text(), "fXirst\nsecond\n")
 
     def test_history_tracks_approval_undo_and_scalar_offsets(self):
         e = self.start()

@@ -21,28 +21,42 @@ ns for app {
     let cursor = self.view().cursor
     let row = t.row(cursor)
     let include = inline or self.visual()
+    let anchored = inline and not value/yes(value/field(self.config, "inline_context_preview"), false)
     if self.mode is :block {
-      self.warn("Choose a character or line selection first")
+      self.warn("inline assist does not support block selections yet; use a character or line selection")
       return
     }
     if include and agent/sensitive(b.file.path) {
       self.warn("Sensitive path excluded from assistance")
       return
     }
+    let scope = ""
     let range = between(cursor, cursor)
     if area is :some chosen { range = chosen }
     else if self.visual() { range = self.selection() }
     else if inline {
       b.syntax.sync(b.data.&)
-      range = if syntax/enclosing(b.syntax.&, cursor, "f") is :some node {
-        between(syntax/ts/start(node).as-size(), syntax/ts/end(node).as-size())
-      } else between(t.start(row), t.end(row))
+      range = between(t.start(row), if anchored t.after(row) else t.end(row))
+      if syntax/enclosing(b.syntax.&, cursor, "f") is :some node {
+        let source = between(syntax/ts/start(node).as-size(), syntax/ts/end(node).as-size())
+        if not anchored { range = source }
+        else if source.from <= cursor and cursor < source.to {
+          let whole = inline-lines(t, source)
+          if whole.to - whole.from <= inline-log/MAX-ANSWER {
+            range = whole
+            scope = "function · lines ".concat(inline-lines-label(t, range))
+          }
+        }
+      }
     }
     if range.from < 0 or range.to < range.from or (not t.is-boundary(range.from)) or not t.is-boundary(range.to) {
       self.warn("Choose a current target first")
       return
     }
-    if range.to - range.from > 131072 { self.warn("Select at most 128 KiB"); return }
+    if range.to - range.from > inline-log/MAX-EDIT { self.warn("Select at most 128 KiB"); return }
+    if anchored and scope.is-empty() {
+      scope = if self.visual() or area.is-some() inline-selection-label(t, range) else "line ${row + 1}"
+    }
     let backend = value/str(value/nested(self.config, "agent", "backend"), "codex")
     if backend != "codex" and backend != "claude" {
       self.warn("Unsupported agent backend")
@@ -57,6 +71,7 @@ ns for app {
       prior      = inline-log/discussion(self.inline-history.snapshot(), discussion).copied-in(a),
       stage      = :compose,
       inline,
+      scope    = scope.copied-in(a),
       window   = self.window-identity(),
       id       = b.data.id,
       revision = b.data.revision,
@@ -66,8 +81,15 @@ ns for app {
       original = t.slice(range.from, range.to).copied-in(a),
       path     = if include display-name(self.root, b.file.path).copied-in(a) else ""
     }
-    self.start-prompt(:agent, initial)
-    self.agent-panel()
+    if anchored {
+      // The source selection and mode remain visible beneath the prompt.
+      self.start-prompt(self.mode, initial)
+      let recall = self.inline-history.prior-prompts(self.root).non-empty()
+      self.inline-form = .0 | .{ open = true, recall }
+    } else {
+      self.start-prompt(:agent, initial)
+      self.agent-panel()
+    }
   }
 
   // A response can arrive after an edit or a buffer switch. Recheck at approval.
@@ -142,6 +164,22 @@ ns for app {
     self.say("Assistance stopped. No changes applied")
   }
 
+  fn submit-agent(*self, prompt: string) {
+    let r = self.assist.&
+    if self.vim.depth != 0 { self.warn("Send must be pressed directly"); return }
+    if prompt.trim-ascii-space().is-empty() { self.warn("Enter an instruction first"); return }
+    if not self.fresh-target() {
+      self.warn("The target changed. Reopen assistance")
+      return
+    }
+    if self.inline-history.begin-turn(self, prompt) is :err why { self.warn(why); return }
+    r.start(value/field(self.config, "agent"), self.root, prompt)
+    if r.stage is :failed { self.inline-history.received(self, false) }
+    self.inline-form = .0
+    self.mode = :agent
+    self.agent-panel()
+  }
+
   fn agent-key(*self, key: string) {
     let r = self.assist.&
     if key == "<C-c>" { self.stop-agent(); return }
@@ -155,21 +193,8 @@ ns for app {
       return
     }
     if (r.stage is :compose) {
-      if key == "<C-s>" {
-        if self.vim.depth != 0 { self.warn("Send must be pressed directly"); return }
-        if self.prompt.trim-ascii-space().is-empty() {
-          self.warn("Enter an instruction first")
-          return
-        }
-        if not self.fresh-target() {
-          self.warn("The target changed. Reopen assistance")
-          return
-        }
-        if self.inline-history.begin-turn(self, self.prompt) is :err why { self.warn(why); return }
-        r.start(value/field(self.config, "agent"), self.root, self.prompt)
-        if r.stage is :failed { self.inline-history.received(self, false) }
-        self.agent-panel()
-      } else if key == "<Enter>" self.prompt-edit(self.prompt-at, self.prompt-at, " ")
+      if key == "<C-s>" self.submit-agent(self.prompt)
+      else if key == "<Enter>" self.prompt-edit(self.prompt-at, self.prompt-at, " ")
       else if key != "<BS>" or self.prompt.non-empty() self.prompt-key(key)
     } else if r.stage is :proposal and (key == "a" or key == "s" or key == "d") {
       if self.vim.depth != 0 { self.warn("Choose an action directly"); return }

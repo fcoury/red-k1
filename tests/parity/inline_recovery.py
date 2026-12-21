@@ -63,7 +63,7 @@ def recorded(root):
     provider.chmod(0o755)
     (root / "sample.txt").write_text("red\n")
     editor = Editor(root, [
-        "-c", "disable_ai=false", "-c", "agent.backend=codex",
+        "-c", "disable_ai=false", "-c", "agent.backend=codex", "-c", "inline_context_preview=true",
         "-c", "clipboard.enabled=false", "-c", "lsp.enabled=false",
         "-c", f"agent.command={json.dumps(str(provider))}", "sample.txt",
     ])

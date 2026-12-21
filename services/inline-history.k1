@@ -185,3 +185,32 @@ ns for store {
     self.save(a, next)
   }
 }
+
+ns for store {
+  // The recall cycle accepts oldest first. Derive it from this workspace's
+  // history so forgetting an exchange also removes its prompt.
+  fn prior-prompts(*self, root: string): span[string] {
+    let recent: list[{ time: size, order: size, text: string }] = []
+    for group in groups(self.snapshot()) {
+      if value/prop(group, "cwd") != root continue
+      for turn in turns(group) {
+        let text = value/prop(turn, "prompt")
+        if text.trim-ascii-space().is-empty() continue
+        let time = value/number(value/field(turn, "created_at_ms"), 0)
+        recent.append(.{ time, order = recent.len, text })
+      }
+    }
+    recent.as-buffer().sort-with(fn (l, r) {
+      if l.time == r.time r.order.compare(l.order) else r.time.compare(l.time)
+    })
+    let unique: list[string] = []
+    for item in recent {
+      if unique.as-span().contains(item.text) continue
+      unique.append(item.text)
+      if unique.len == 50 break
+    }
+    let result: list[string] = []
+    while unique.pop() is :some line { result.append(line) }
+    result.as-span()
+  }
+}

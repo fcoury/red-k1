@@ -2,7 +2,7 @@
   fn(test-runtime) retained-requests-own-text-and-release-previous-revisions() {
     let before = lifetime/census/live
     let a = editor/new()
-    a.config = config/BUILTIN
+    a.config = config/BUILTIN.merge(std/json/to-value(.{ inline_context_preview = true }))
     let _ = a.install("sample.txt", "雪 red\n", :none)
     let history = a.inline-history.&
     a.prepare-agent(true, "")
@@ -35,7 +35,7 @@
   fn(test-runtime) inline-edit-keeps-request-after-provider-closes() {
     let a = editor/new()
     defer editor/destroy(a)
-    a.config = config/BUILTIN
+    a.config = config/BUILTIN.merge(std/json/to-value(.{ inline_context_preview = true }))
     let b = a.install("sample.txt", "red\n", :none)
     a.prepare-agent(true, "")
     let mark = mem/current-arena().mark()
@@ -63,7 +63,7 @@
   fn(test-runtime) a-reused-pane-slot-cannot-inherit-an-inline-edit() {
     let a = editor/new()
     defer editor/destroy(a)
-    a.config = config/BUILTIN
+    a.config = config/BUILTIN.merge(std/json/to-value(.{ inline_context_preview = true }))
     let b = a.install("sample.txt", "first\n", :none)
     assert(a.split(true))
     let slot = a.focus
@@ -78,10 +78,50 @@
     assert(a.find-window(a.assist.window).is-none())
   }
 
+  fn(test-runtime) parked-drafts-survive-scratch-rewind-and-release-after-each-use() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    a.cols = 96
+    a.rows = 26
+    let b = a.install("sample.txt", "first\nsecond\n", :none)
+    let held: size = 0
+    for i in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      a.prepare-agent(true, "prompt $i")
+      a.key("<Esc>")
+      a.key("s")
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(a.drafts.len, 1)
+      let draft = a.drafts.[0]
+      assert-equals(draft.prompt, "prompt $i")
+      assert-equals(draft.before, "first\n")
+      let snapshot = a.inline-history.current(a)
+      assert(inline-log/groups(snapshot).is-empty())
+      let frame = editor/paint(a)
+      let viewport = editor/measure(a, a.focus)
+      assert(frame.row-text(viewport.y + 1).contains-string("Draft · prompt $i"))
+      if i == 0 { held = lifetime/census/live }
+      else assert-equals(lifetime/census/live, held)
+      a.open-history()
+      a.key("<Enter>")
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(a.prompt, "prompt $i")
+      assert(a.drafts.is-empty() and a.inline-form.open)
+      a.key("<Esc>")
+      a.key("d")
+      assert(b.data.text.matches("first\nsecond\n"))
+      assert-equals(b.data.revision, 0)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
   fn(test-runtime) reject-oversized-inline-prompt-before-submission() {
     let a = editor/new()
     defer editor/destroy(a)
-    a.config = config/BUILTIN
+    a.config = config/BUILTIN.merge(std/json/to-value(.{ inline_context_preview = true }))
     let _ = a.install("sample.txt", "body", :none)
     a.prepare-agent(true, "")
     let text = string-builder/new()

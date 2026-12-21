@@ -1,0 +1,190 @@
+ns editor
+use screen/frame
+use screen/role
+
+// The same wrapped byte ranges drive painting, pointer placement and
+// vertical movement. They borrow the single-line draft for this event.
+type prompt-row = { start: size, text: string }
+type prompt-layout = {
+  box: rect, rows: span[prompt-row], inset: size, caret: size, column: size,
+  top: size, count: size, scroll: size
+}
+
+fn prompt-rows(text: string, width: size): span[prompt-row] {
+  let rows: list[prompt-row] = []
+  let start: size = 0
+  while start < text.len() {
+    let at = start
+    let boundary = start
+    let cells: size = 0
+    while at < text.len() {
+      let glyph = unicode/next(text, at, cells, 1)
+      let space = text.[at] == ' ' or text.[at] == '\t'
+      if at > start and cells + glyph.cells > width {
+        // A word can fill the entire line. Its following spaces belong
+        // to the wrap, except at the end where they are editable text.
+        if space {
+          let next = at
+          while next < text.len() and (text.[next] == ' ' or text.[next] == '\t') { next = next + 1 }
+          if next < text.len() { at = next; break }
+        }
+        if boundary > start { at = boundary }
+        break
+      }
+      cells = cells + glyph.cells
+      if space { boundary = glyph.end }
+      at = glyph.end
+    }
+    rows.append(.{ start, text = text.slice(start, at) })
+    start = at
+  }
+  if rows.is-empty() rows.append(.{ start = 0, text = "" })
+  rows.as-span()
+}
+
+// Leave the whole target visible when there is room. A selection taller
+// than the viewport still needs an editable row next to the cursor.
+fn fit-prompt(view: rect, width: size, desired: size, x: size, first: size, last: size): rect {
+  let max-x = (view.width - width - 2).max(0)
+  let left = if width + 2 >= view.width * 2 / 3 max-x.min(1) else x.max(0).min(max-x)
+  let below = (view.height - last - 3).max(0)
+  let above = (first - 2).max(0)
+  let up = below < desired and above > below
+  let height = desired.min(if up above else below)
+  let y = if up (first - height - 2).max(0) else last + 1
+  .{ x = view.x + left, y = view.y + y, width = width + 2, height = height + 2 }
+}
+
+// Red reveals the target while the saved card still occupies rows. A
+// viewport change discards that placement and measures the source again.
+type prompt-reveal = { width: size, height: size, shift: size }
+
+fn prompt-reveal-for-card(a: *app, b: *item): ?prompt-reveal {
+  let view = a.view().area
+  let l = measure(a, a.focus)
+  require l.lines.last() is :some last else { return :none }
+  let remaining = (b.data.text.rows() - 1 - last.row).max(0)
+  let margin = a.options.scrolloff.min((l.height - 1) / 2).min(remaining)
+  let shift = l.cursor-line + margin + 1 - l.height
+  if shift <= 0 return :none
+  :some .{ width = view.width, height = view.height, shift }
+}
+
+fn inline-prompt-layout(a: *app): prompt-layout {
+  let r = a.assist.&
+  let id = a.find-window(r.window) ? a.focus
+  let w = a.panes.[id].view.&
+  let l = measure(a, id)
+  let view = w.area | .{ y = l.y, height = l.height }
+  let width = (view.width - 2).max(0).min(72)
+  let inset: size = if width >= 3 2 else 0
+  let rows = prompt-rows(a.prompt, (width - inset).max(1))
+  let caret: size = 0
+  for line in rows { if line.start <= a.prompt-at { caret = it-index } }
+  let column = unicode/column(rows.[caret].text, a.prompt-at - rows.[caret].start, 1)
+  let choice = a.inline-form.choice
+  let desired = if choice.is-some() 5 else rows.len().min(6) + 1
+  let first = l.cursor-line
+  let last = first
+  let x = l.gutter + l.cursor-column
+  if a.lookup(r.id) is :some b and b.data.revision == r.revision and w.buffer-id == r.id {
+    let t = b.data.text.&
+    let left = t.row(r.from)
+    let right = t.row((r.to - 1).max(r.from))
+    let found = false
+    for part in l.lines {
+      if part.card.is-some() or part.row < left or part.row > right continue
+      if not found {
+        found = true
+        first = it-index
+        let col = unicode/column(t.line(left), r.from - t.start(left), b.indentation.tabs())
+        x = l.gutter + (col - part.left(w.left)).max(0)
+      }
+      last = it-index
+    }
+  }
+  if a.inline-form.reveal is :some reveal and reveal.width == w.area.width and reveal.height == w.area.height {
+    let shift = reveal.shift.min(first)
+    first = first - shift
+    last = last - shift
+  }
+  let box = fit-prompt(view, width, desired, x, first, last)
+  if box.height < 4 {
+    box = fit-prompt(view, width, desired, x, l.cursor-line, l.cursor-line)
+  }
+  let body = box.height - 2
+  let top = box.y + 1
+  let count = (body - 1).max(1)
+  let selected = caret
+  if choice is :some index {
+    selected = index
+    if body >= 4 { top = top + 1 }
+    count = body.min(3)
+  }
+  .{ box, rows, inset, caret, column, top, count, scroll = (selected + 1 - count).max(0) }
+}
+
+fn inline-actions(form: inline-form): list[dialog-action] {
+  if form.choice.is-some() return [
+    .{ key = "Enter", label = "choose", token = "<Enter>", priority = 0 },
+    .{ key = "d", label = "delete", token = "d", priority = 1 },
+    .{ key = "e", label = "edit", token = "e", priority = 1 },
+    .{ key = "s", label = "save draft", token = "s", priority = 1 },
+    .{ key = "Esc", label = "edit", token = "<Esc>", priority = 1 }
+  ]
+  let items: list[dialog-action] = [
+    .{ key = "Enter", label = "ask", token = "<Enter>", priority = 0 },
+    .{ key = "Esc", label = "close", token = "<Esc>", priority = 0 },
+    .{ key = "↑↓", label = "move through prompt", token = "", priority = 1 }
+  ]
+  if form.recall {
+    items.append(.{ key = "Ctrl-p", label = "previous prompt", token = "<C-p>", priority = 1 })
+    items.append(.{ key = "Ctrl-n", label = "next prompt", token = "<C-n>", priority = 1 })
+  }
+  items.append(.{ key = "Ctrl-c", label = "close", token = "<C-c>", priority = 1 })
+  items
+}
+
+fn draw-inline-prompt(a: *app, f: *frame) {
+  let l = inline-prompt-layout(a)
+  let box = l.box
+  let width = box.width - 2
+  let height = box.height - 2
+  f.hide = true
+  if width < 1 or height < 1 return
+  let x = box.x + 1
+  let choice = a.inline-form.choice
+  let title = if choice.is-some() "Unsent inline prompt" else "Inline assist · ${a.assist.scope}"
+  let heading = " $title "
+  rounded-box(f, box, :dialog-text, :dialog, :dialog-edge)
+  let left = ((width - display-cells(heading)) / 2).max(0)
+  let _ = f.label(x + left, box.y, width - left, heading, :dialog-text, :dialog, true)
+  if choice is :some selected {
+    if height >= 4 {
+      let _ = f.label(x, box.y + 1, width, "What should happen to this draft?", :dialog-text, :dialog, false)
+    }
+    let labels: span[string] = ["Delete", "Edit", "Save draft"]
+    for i in 0.until(l.count) {
+      let index = l.scroll + i
+      let marker = if selected == index "›" else " "
+      let bg: role = if selected == index :dialog-selection else :dialog
+      let fg: role = if selected == index :dialog-selected-text else :dialog-text
+      f.fill-styled(x, l.top + i, width, fg, bg)
+      let _ = f.label(x, l.top + i, width, "$marker ${labels.[index]}", fg, bg, false)
+    }
+  } else {
+    for line in l.rows.drop(l.scroll) {
+      if it-index >= l.count break
+      let y = l.top + it-index
+      if l.inset > 0 f.put(x, y, if it-index + l.scroll == 0 ">" else "│", 1, :dialog-text, :dialog, false)
+      let _ = f.label(x + l.inset, y, width - l.inset, line.text, :dialog-text, :dialog, false)
+    }
+    f.hide = false
+    f.bar = true
+    f.cursor-x = x + (l.inset + l.column).min(width - 1)
+    f.cursor-y = l.top + l.caret - l.scroll
+  }
+  if height >= (if choice.is-some() 5 else 2) {
+    draw-dialog-bar(f, x, box.y + height, width, inline-actions(a.inline-form).as-span())
+  }
+}
