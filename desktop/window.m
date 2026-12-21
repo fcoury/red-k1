@@ -70,7 +70,7 @@ static NSColor *color(uint32_t rgb) {
 @property(strong) NSMutableArray<RKTextRow *> *reading;
 @property NSRange readingSelection;
 @property BOOL textChanged;
-@property(strong) NSFont *regular, *bold;
+@property(strong) NSFont *regular, *bold, *icons;
 @property(strong) NSColor *paper, *accent;
 @property(copy) NSAttributedString *marked;
 @property NSRange markSelection;
@@ -82,6 +82,20 @@ static NSColor *color(uint32_t rgb) {
 
 static Canvas *canvas;
 
+// AppKit does not search its usual fallback fonts for private-use text.
+// Prefer a single-cell face and verify both icon planes before advertising it.
+static NSFont *iconFont(CGFloat size) {
+    NSFontManager *manager = NSFontManager.sharedFontManager;
+    NSArray *preferred = @[@"JetBrainsMono Nerd Font Mono", @"Symbols Nerd Font Mono", @"JetBrainsMono Nerd Font"];
+    for (NSString *name in [preferred arrayByAddingObjectsFromArray:manager.availableFontFamilies]) {
+        if (![name localizedCaseInsensitiveContainsString:@"Nerd Font"]) continue;
+        NSFont *font = [manager fontWithFamily:name traits:0 weight:5 size:size];
+        NSCharacterSet *coverage = font.coveredCharacterSet;
+        if ([coverage characterIsMember:0xe68b] && [coverage longCharacterIsMember:0xf0214]) return font;
+    }
+    return nil;
+}
+
 @implementation Canvas
 - (BOOL)isFlipped { return YES; }
 - (BOOL)isOpaque { return YES; }
@@ -90,6 +104,7 @@ static Canvas *canvas;
     _fontSize = fmax(9, fmin(44, size));
     _regular = [NSFont monospacedSystemFontOfSize:_fontSize weight:NSFontWeightRegular];
     _bold = [NSFont monospacedSystemFontOfSize:_fontSize weight:NSFontWeightSemibold];
+    _icons = iconFont(_fontSize);
     _pitch = [@"M" sizeWithAttributes:@{NSFontAttributeName: _regular}].width;
     _line = ceil(_regular.ascender - _regular.descender + _regular.leading) + 3;
     push(8, nil);
@@ -412,12 +427,7 @@ int rk_gui_event(RKInput *input, int timeout) {
 }
 
 int rk_gui_icons(void) {
-    @autoreleasepool {
-        for (NSString *family in NSFontManager.sharedFontManager.availableFontFamilies) {
-            if ([family localizedCaseInsensitiveContainsString:@"Nerd Font"]) return 1;
-        }
-        return 0;
-    }
+    return canvas.icons != nil;
 }
 
 void rk_gui_size(int64_t *cols, int64_t *rows) {
@@ -448,12 +458,20 @@ void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
         run.background = color(bg);
         run.foreground = color(fg);
         run.separator = rk_powerline(data, n);
-        if (!run.separator) run.string = [[NSAttributedString alloc] initWithString:string(data, n)
-          attributes:@{ NSForegroundColorAttributeName:color(fg),
-             NSFontAttributeName:(face & RK_BOLD) ? canvas.bold : canvas.regular,
-             NSObliquenessAttributeName:(face & RK_ITALIC) ? @0.18 : @0,
-             NSUnderlineStyleAttributeName:(face & RK_UNDERLINE) ? @(NSUnderlineStyleSingle) : @0,
-             NSLigatureAttributeName:@0 }];
+        if (!run.separator) {
+            NSString *text = string(data, n);
+            NSFont *font = (face & RK_BOLD) ? canvas.bold : canvas.regular;
+            // The bridge sends each non-ASCII grapheme at its own grid offset.
+            // High surrogates DB80–DBFF cover private-use planes 15 and 16.
+            unichar first = text.length ? [text characterAtIndex:0] : 0;
+            if (canvas.icons && ((first >= 0xe000 && first <= 0xf8ff) ||
+                                 (first >= 0xdb80 && first <= 0xdbff))) font = canvas.icons;
+            run.string = [[NSAttributedString alloc] initWithString:text attributes:@{
+                NSForegroundColorAttributeName:color(fg), NSFontAttributeName:font,
+                NSObliquenessAttributeName:(face & RK_ITALIC) ? @0.18 : @0,
+                NSUnderlineStyleAttributeName:(face & RK_UNDERLINE) ? @(NSUnderlineStyleSingle) : @0,
+                NSLigatureAttributeName:@0 }];
+        }
         [canvas.rows[y] addObject:run];
         [canvas setNeedsDisplayInRect:[canvas cell:x row:y count:width]];
     }
