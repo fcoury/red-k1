@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Lua help, draft checks and command access
+
+The Agent can look up Lua APIs and check an unsaved draft without activating the plugin. The [local fixtures](../tests/agent_plugins_test.py) compared 21 help replies at `ed03fc3`, then 14 draft-check replies and two final screens at `84c1361`. The comparisons accounted for executable names in guides and temporary worker directories in reports. They kept source names, line numbers, revisions and Lua tracebacks intact. Checking the unsaved revision left the file on disk unchanged. On Apple Silicon, 18 sanitized checks and 35 process tests passed.
+
+At `8d6fc06`, a plugin must declare `agent = true` and a result type for a read-only command. To grant access, list its exact name in `plugin_commands` under `[agent]`. Each call uses the last successfully loaded source and a filtered editor snapshot. Changing the source on disk after loading left the active commands unchanged.
+
+The Apple Silicon [tool comparison](../tests/parity/agent_tools.py) included 17 command replies among 273 total. It checked arguments, typed results, denied UI effects and nested symbols at three UTF-16 positions.
+
 ### Agent edits and unsaved work
 
 At `9a67adc`, **both native Codex and editor-only mode can edit and save files.** Setting `native_codex = false` restricts Codex to editor tools, which now include `write_file` and `apply_edits`.
@@ -24,7 +32,7 @@ The choice applies to this file and conversation until a save or rename. Back in
 
 On Apple Silicon, the [write comparison](../tests/parity/agent_writes.py) matched 58 screens, 103 replies and 15 sets of file bytes and permissions against Rust Red. It normalized temporary paths, spinner frames and elapsed time. The separate editor tool suite matched 221 replies and 14 final screens. Both used local fixtures.
 
-Apple Silicon passed 224 runtime tests per configuration, 342 process tests, 22 keyboard cases, 63 terminal replays and AppKit input checks. The Windows smoke test passed under Wine.
+Apple Silicon and Debian x86-64 under QEMU each passed 224 runtime tests per configuration, 342 process tests, 22 keyboard cases and 63 terminal replays at `9a67adc`. The installed Linux package repeated all 63 successfully. AppKit input checks and the Windows smoke test under Wine also passed.
 
 ### Workspace scans, directories and checked saves
 
@@ -230,6 +238,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `d7fb0f0` | 6,172 | 1,245 | 4,923 | 4 |
 | `0549c23` | 6,172 | 1,240 | 4,928 | 4 |
 | `bfb4d50` | 6,172 | 1,211 | 4,957 | 4 |
 | `5d8e5a1` | 6,172 | 1,165 | 5,003 | 4 |
