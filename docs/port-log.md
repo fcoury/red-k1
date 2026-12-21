@@ -8,13 +8,23 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Key hints and Helix selections
+
+At `4a41a2c`, pausing after the first key of a shortcut shows choices from the active bindings. All 100 [key hint screens](../tests/parity/key_hints.py) matched Rust Red, including 54 styled popups. The tests exercised inherited and custom bindings, pointer movement, cancellation and disabled hints. The [reload test](../tests/key-hints.k1) repeated 48 cycles.
+
+All 101 [Helix screens](../tests/parity/helix_views.py) matched, including source colors, prompts and cursor positions. The separate [Felix suite](../tests/felix.k1) passed 240 model cases, and all 1,263 per-key states matched. Independent Helix selections in each window and full platform checks remained open at this revision.
+
 ### Reverting one edit from history
 
 At `4d8c1d3`, the editor keeps [previews](../services/edit-preview.k1) for up to 256 recent Agent transactions. Open `:AgentHistory`, select an edit with `j` or `k` and press `Tab` to inspect the diff. Press `r` to revert that edit in memory. The buffer stays unsaved. Use `u` there to undo the revert.
 
 At `bdcd7d6`, all 81 shared [history screens](../tests/parity/agent_history.py) and 33 tool replies matched on Apple Silicon. **Two additional checks verified a deliberate difference.** Switching to an empty list of Agent edits and back left Rust showing an older diff. Both editors selected and reverted the newer edit. K1 showed the newer edit’s diff. The tests verified undo and unchanged bytes on disk.
 
-Apple Silicon passed 245 tests per runtime configuration, 374 process tests, 22 keyboard cases and 63 terminal replays. AppKit and Wine smoke tests passed.
+At `bdcd7d6`, Apple Silicon and Debian x86-64 under QEMU each passed 245 tests per runtime configuration, 374 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package passed all 63 again. AppKit and Wine smoke tests passed.
+
+At `7668b52`, press `?` or `F1` to search history actions. The [menu checks](../tests/workspace-rows.k1) guard against running an old choice after the underlying list changes. Adding keyboard and pointer cases brought the comparison to 122 matching screens and 57 replies, with the two corrected previews checked separately. Six focused sanitizer checks and 19 process tests passed.
+
+Debian x86-64 under QEMU passed 247 tests per runtime configuration, 374 process tests, 22 keyboard cases and 63 terminal replays at `7668b52`. The installed package passed all 63 replays again.
 
 ### Following edits and reviewing changed files
 
