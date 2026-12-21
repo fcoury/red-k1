@@ -1,0 +1,112 @@
+// Accessibility describes the visible grid, including prompts and split
+// panes. Reading the underlying document would omit their rows entirely.
+ns desktop
+use screen/frame
+
+type text-run = { text: string, offsets: buffer[u32] }
+type grid-range = { left: size, first: size, right: size, last: size }
+
+fn accessible-row(f: *frame, y: size): text-run {
+  let text = string-builder/with-capacity(f.cols)
+  let offsets = buffer/allocate[u32](f.cols + 1)
+  let line = y * f.cols
+  let end = f.cols
+  while end > 0 {
+    let c = f.cells.[line + end - 1]
+    if (not c.tail) and c.text.non-empty() {
+      let glyph = unicode/decode(c.text, 0)
+      if glyph.end != c.text.len() or not unicode/whitespace(glyph.value) break
+    }
+    end = end - 1
+  }
+  let units: size = 0
+  for x in 0.until(f.cols) {
+    let c = f.cells.[line + x]
+    // A wide glyph's second column has the same start as its first.
+    if c.tail and x > 0 { offsets.[x] = offsets.[x - 1]; continue }
+    offsets.[x] = units.low[u32]
+    if x >= end continue
+    let part = if c.text.len() > 255 "�" else c.text
+    text.write(part)
+    units = units + (if part.len() == 1 1 else unicode/utf16-length(part))
+  }
+  offsets.[f.cols] = units.low[u32]
+  .{ text = text.build(), offsets }
+}
+
+fn dialog-focused(a: *editor/app): bool {
+  if a.mode is :agent or a.mode is :picker or a.mode is :help or a.mode is :confirm return true
+  if a.shortcuts.open or a.browser.open or a.status.open or a.inline-browser.open or a.inline-form.open return true
+  if a.comparison.open or a.copilot.login.open() or a.copilot.preview or not a.guide.page is :none return true
+  for w in a.workers { if w.dialog.non-empty() and not w.failed return true }
+  false
+}
+
+fn focus-label(a: *editor/app): string {
+  if dialog-focused(a) return "Dialog"
+  if a.mode is :command or a.mode is :search or a.mode is :select-query return "Command line"
+  if a.current-panel() is :some panel return panel.id
+  let path = a.active().file.path
+  let name = if path.is-empty() "[No Name]" else path
+  let mode = if a.mode is {
+    :insert -> "Insert", :visual -> "Visual", :block -> "VisualBlock", :lines -> "VisualLine", _ -> "Normal"
+  }
+  "$name — $mode mode"
+}
+
+// Selection is an inclusive set of painted cells. The native end point
+// is exclusive, even when the last glyph occupies two columns.
+fn accessible-range(a: *editor/app, f: *frame): grid-range {
+  if f.hide return .{ left = 0, right = 0, first = -1, last = -1 }
+  let result: grid-range = .{
+    left = f.cursor-x, first = f.cursor-y, right = f.cursor-x, last = f.cursor-y
+  }
+  if (not a.visual()) or dialog-focused(a) or a.current-panel().is-some() return result
+  let view = a.view().area
+  let found = false
+  for y in view.y.max(0).until((view.y + view.height).min(f.rows)) {
+    for x in view.x.max(0).until((view.x + view.width).min(f.cols)) {
+      let cell = f.cells.[y * f.cols + x]
+      if not cell.bg is :selection continue
+      if not found { found = true; result.left = x; result.first = y }
+      result.right = x + 1
+      result.last = y
+    }
+  }
+  result
+}
+
+fn(test-runtime) accessible-row-keeps-graphemes-and-trims-trailing-cells() {
+  let f = frame/new(12, 2, false)
+  let _ = f.label(0, 0, 12, "é 東👩‍💻 　", :text, :paper, false)
+  let line = accessible-row(f.&, 0)
+  assert-equals(line.text, "é 東👩‍💻")
+  let expected: span[u32] = [0, 2, 3, 3, 4, 4, 9, 9, 9, 9, 9, 9, 9]
+  for offset in expected { assert-equals(line.offsets.[it-index], offset) }
+  let pathological = "a".concat(editor/repeated("́", 300))
+  f.put(0, 1, pathological, 1, :text, :paper, false)
+  let replaced = accessible-row(f.&, 1)
+  assert-equals(replaced.text, "�")
+  assert-equals(replaced.offsets.[1], 1)
+}
+
+fn(test-runtime) accessible-selection-follows-focus-and-visual-extent() {
+  let a = editor/new()
+  defer editor/destroy(a)
+  let _ = a.install("example", "é東京", :none)
+  a.key("v")
+  a.key("l")
+  let grid = editor/paint(a)
+  let selection = accessible-range(a, grid.&)
+  let line = accessible-row(grid.&, selection.first)
+  assert-equals(focus-label(a), "example — Visual mode")
+  assert-equals(selection.right - selection.left, 3)
+  assert-equals(line.offsets.[selection.right] - line.offsets.[selection.left], 3)
+  a.key("<Esc>")
+  a.key(":")
+  assert-equals(focus-label(a), "Command line")
+  a.key("<Esc>")
+  a.key(" ")
+  a.key("i")
+  assert-equals(focus-label(a), "Dialog")
+}

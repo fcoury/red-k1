@@ -36,6 +36,12 @@ void rk_gui_frame(int64_t rows, uint32_t background, uint32_t accent, int light,
 void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
                 int face, const void *data, size_t n);
 void rk_gui_cursor(int64_t x, int64_t y, int bar, int visible);
+#ifdef __APPLE__
+// The text and column boundaries borrow a single K1 frame.
+void rk_gui_access_row(int64_t y, const void *data, size_t n, const uint32_t *offsets, size_t count);
+void rk_gui_access_focus(const char *label, int64_t x, int64_t y, int64_t end_x, int64_t end_y);
+int rk_gui_test_access(void);
+#endif
 void rk_gui_copy(const void *data, size_t n);
 void rk_gui_paste(int64_t request);
 const char *rk_gui_destination(const char *suggested);

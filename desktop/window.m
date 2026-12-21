@@ -44,8 +44,32 @@ static NSColor *color(uint32_t rgb) {
                                 blue:(rgb & 255) / 255. alpha:1];
 }
 
+// AppKit indexes strings in UTF-16. K1 supplies the stops for the same
+// graphemes it painted, including wide cells and combined emoji.
+@interface RKTextRow : NSObject
+@property(copy) NSString *text;
+@property(copy) NSData *offsets;
+@property NSUInteger start;
+@end
+
+@implementation RKTextRow
+- (NSUInteger)offset:(NSUInteger)column {
+    const uint32_t *units = self.offsets.bytes;
+    NSUInteger count = self.offsets.length / sizeof(*units);
+    return column < count ? units[column] : self.text.length;
+}
+- (NSUInteger)column:(NSUInteger)offset {
+    NSUInteger x = 0;
+    while ([self offset:x] < offset && [self offset:x] < self.text.length) ++x;
+    return x;
+}
+@end
+
 @interface Canvas : NSView <NSTextInputClient>
 @property(strong) NSMutableArray<NSMutableArray<RKRun *> *> *rows;
+@property(strong) NSMutableArray<RKTextRow *> *reading;
+@property NSRange readingSelection;
+@property BOOL textChanged;
 @property(strong) NSFont *regular, *bold;
 @property(strong) NSColor *paper, *accent;
 @property(copy) NSAttributedString *marked;
@@ -113,6 +137,78 @@ static Canvas *canvas;
         NSRectFill(NSMakeRect(caret.origin.x, caret.origin.y, _marked.size.width, _line));
         [_marked drawAtPoint:caret.origin];
     }
+}
+
+- (NSInteger)accessibilityNumberOfCharacters {
+    RKTextRow *last = _reading.lastObject;
+    return last.start + last.text.length;
+}
+- (id)accessibilityValue {
+    NSMutableString *value = [NSMutableString stringWithCapacity:self.accessibilityNumberOfCharacters];
+    for (RKTextRow *row in _reading) {
+        if (row.start) [value appendString:@"\n"];
+        [value appendString:row.text ?: @""];
+    }
+    return value;
+}
+- (NSRange)accessibilityVisibleCharacterRange {
+    return NSMakeRange(0, self.accessibilityNumberOfCharacters);
+}
+- (NSRange)accessibilitySelectedTextRange { return _readingSelection; }
+- (NSArray *)accessibilitySelectedTextRanges {
+    return _readingSelection.location == NSNotFound ? @[] : @[[NSValue valueWithRange:_readingSelection]];
+}
+- (NSString *)accessibilityStringForRange:(NSRange)range {
+    NSUInteger length = self.accessibilityNumberOfCharacters;
+    if (range.location > length || range.length > length - range.location) return nil;
+    return [self.accessibilityValue substringWithRange:range];
+}
+- (NSString *)accessibilitySelectedText {
+    return [self accessibilityStringForRange:_readingSelection];
+}
+- (NSInteger)accessibilityLineForIndex:(NSInteger)index {
+    if (index < 0 || index > self.accessibilityNumberOfCharacters) return NSNotFound;
+    for (NSUInteger i = _reading.count; i > 0; --i) {
+        if (_reading[i - 1].start <= (NSUInteger)index) return i - 1;
+    }
+    return NSNotFound;
+}
+- (NSRange)accessibilityRangeForLine:(NSInteger)line {
+    if (line < 0 || (NSUInteger)line >= _reading.count) return NSMakeRange(NSNotFound, 0);
+    RKTextRow *row = _reading[line];
+    return NSMakeRange(row.start, row.text.length + ((NSUInteger)line + 1 < _reading.count));
+}
+- (NSRange)accessibilityRangeForIndex:(NSInteger)index {
+    NSInteger line = [self accessibilityLineForIndex:index];
+    if (line == NSNotFound) return NSMakeRange(NSNotFound, 0);
+    RKTextRow *row = _reading[line];
+    NSUInteger position = index - row.start;
+    if (position == row.text.length) return NSMakeRange(index, (NSUInteger)line + 1 < _reading.count);
+    NSRange local = [row.text rangeOfComposedCharacterSequenceAtIndex:position];
+    return NSMakeRange(row.start + local.location, local.length);
+}
+- (NSRange)accessibilityRangeForPosition:(NSPoint)point {
+    NSPoint p = [self convertPoint:[self.window convertPointFromScreen:point] fromView:nil];
+    if (!NSPointInRect(p, self.bounds) || p.x < inset || p.y < inset) return NSMakeRange(NSNotFound, 0);
+    NSUInteger y = floor((p.y - inset) / _line);
+    if (y >= _reading.count) return NSMakeRange(NSNotFound, 0);
+    RKTextRow *row = _reading[y];
+    return [self accessibilityRangeForIndex:row.start + [row offset:floor((p.x - inset) / _pitch)]];
+}
+- (NSRect)accessibilityFrameForRange:(NSRange)range {
+    NSUInteger length = self.accessibilityNumberOfCharacters;
+    if (range.location > length || range.length > length - range.location) return NSZeroRect;
+    NSInteger first = [self accessibilityLineForIndex:range.location];
+    NSInteger last = [self accessibilityLineForIndex:NSMaxRange(range)];
+    if (first == NSNotFound || last == NSNotFound) return NSZeroRect;
+    RKTextRow *row = _reading[first];
+    NSInteger x = [row column:range.location - row.start];
+    NSInteger end = [row column:NSMaxRange(range) - row.start];
+    NSRect rect = [self cell:x row:first count:MAX(1, end - x)];
+    if (last > first) {
+        rect = NSMakeRect(inset, rect.origin.y, NSWidth(self.bounds) - 2 * inset, _line * (last - first + 1));
+    }
+    return [self.window convertRectToScreen:[self convertRect:rect toView:nil]];
 }
 
 - (void)keyDown:(NSEvent *)event {
@@ -273,6 +369,10 @@ int rk_gui_start(int hidden, int font) {
         window.releasedWhenClosed = NO;
         canvas = [[Canvas alloc] initWithFrame:area];
         canvas.rows = [NSMutableArray array];
+        canvas.reading = [NSMutableArray array];
+        canvas.readingSelection = NSMakeRange(NSNotFound, 0);
+        canvas.accessibilityElement = YES;
+        canvas.accessibilityRole = NSAccessibilityTextAreaRole;
         canvas.paper = color(0x101014);
         canvas.accent = color(0xE5484D);
         [canvas resizeFont:font];
@@ -330,6 +430,9 @@ void rk_gui_frame(int64_t rows, uint32_t background, uint32_t accent, int light,
         window.title = [NSString stringWithUTF8String:title] ?: @"Red K1";
         while ((NSInteger)canvas.rows.count < rows) [canvas.rows addObject:[NSMutableArray array]];
         while ((NSInteger)canvas.rows.count > rows) [canvas.rows removeLastObject];
+        if ((NSInteger)canvas.reading.count != rows) canvas.textChanged = YES;
+        while ((NSInteger)canvas.reading.count < rows) [canvas.reading addObject:[RKTextRow new]];
+        while ((NSInteger)canvas.reading.count > rows) [canvas.reading removeLastObject];
     }
 }
 
@@ -359,6 +462,65 @@ void rk_gui_cursor(int64_t x, int64_t y, int bar, int visible) {
         [canvas setNeedsDisplayInRect:canvas.caret];
         [canvas.inputContext invalidateCharacterCoordinates];
         [window displayIfNeeded];
+    }
+}
+
+void rk_gui_access_row(int64_t y, const void *data, size_t n, const uint32_t *offsets, size_t count) {
+    @autoreleasepool {
+        RKTextRow *row = canvas.reading[y];
+        NSString *text = string(data, n);
+        if (![row.text isEqualToString:text]) {
+            row.text = text;
+            canvas.textChanged = YES;
+        }
+        row.offsets = [NSData dataWithBytes:offsets length:count * sizeof(*offsets)];
+    }
+}
+
+void rk_gui_access_focus(const char *label, int64_t x, int64_t y, int64_t end_x, int64_t end_y) {
+    @autoreleasepool {
+        if (canvas.textChanged) {
+            NSUInteger start = 0;
+            for (RKTextRow *row in canvas.reading) {
+                row.start = start;
+                start += row.text.length + 1;
+            }
+        }
+        NSRange selected = NSMakeRange(NSNotFound, 0);
+        if (y >= 0 && end_y >= y && (NSUInteger)end_y < canvas.reading.count) {
+            RKTextRow *first = canvas.reading[y], *last = canvas.reading[end_y];
+            NSUInteger from = first.start + [first offset:x];
+            NSUInteger to = last.start + [last offset:end_x];
+            if (to >= from) selected = NSMakeRange(from, to - from);
+        }
+        BOOL moved = !NSEqualRanges(selected, canvas.readingSelection);
+        canvas.readingSelection = selected;
+        NSString *focus = [NSString stringWithUTF8String:label];
+        if (![canvas.accessibilityLabel isEqualToString:focus]) canvas.accessibilityLabel = focus;
+        if (!smoke && canvas.textChanged) NSAccessibilityPostNotification(canvas, NSAccessibilityValueChangedNotification);
+        if (!smoke && moved) NSAccessibilityPostNotification(canvas, NSAccessibilitySelectedTextChangedNotification);
+        canvas.textChanged = NO;
+    }
+}
+
+int rk_gui_test_access(void) {
+    @autoreleasepool {
+        if (!canvas.isAccessibilityElement || ![canvas.accessibilityRole isEqual:NSAccessibilityTextAreaRole]) return 0;
+        if (NSAccessibilityUnignoredAncestor(canvas) != canvas) return 0;
+        NSString *value = canvas.accessibilityValue;
+        if (value.length != (NSUInteger)canvas.accessibilityNumberOfCharacters ||
+            ![value containsString:@"é東京"]) return 0;
+        NSRange selection = canvas.accessibilitySelectedTextRange;
+        if ([canvas.accessibilityLabel isEqual:@"Command line"]) return selection.length == 0;
+        if (![canvas.accessibilityLabel isEqual:@"sample.txt — Visual mode"]) return 0;
+        if (![canvas.accessibilitySelectedText isEqual:@"é東"]) return 0;
+        NSInteger line = [canvas accessibilityLineForIndex:selection.location];
+        NSRange extent = [canvas accessibilityRangeForLine:line];
+        if (![[canvas accessibilityStringForRange:extent] containsString:@"é東京"]) return 0;
+        NSRect rect = [canvas accessibilityFrameForRange:selection];
+        NSRange hit = [canvas accessibilityRangeForPosition:NSMakePoint(NSMaxX(rect) - 1, NSMidY(rect))];
+        return !NSIsEmptyRect(rect) && [[canvas accessibilityStringForRange:hit] isEqual:@"東"] &&
+            [canvas accessibilityStringForRange:NSMakeRange(NSNotFound, 4)] == nil;
     }
 }
 

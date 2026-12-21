@@ -35,6 +35,13 @@
     fn(extern("rk_gui_capture")) capture(dest: *u8): i32
     fn(extern("rk_gui_test_key")) test-key(text: *u8)
     fn(extern("rk_gui_test_commit")) test-commit(text: ?*u8): i32
+    #if k1/platform-macos fn(extern("rk_gui_access_row")) access-row(
+      y: size, data: ptr, n: size, offsets: *u32, count: size
+    )
+    #if k1/platform-macos fn(extern("rk_gui_access_focus")) access-focus(
+      label: *u8, x: size, y: size, end-x: size, end-y: size
+    )
+    #if k1/platform-macos fn(extern("rk_gui_test_access")) test-access(): i32
   }
 
   fn color(f: *screen/frame, role: screen/role): u32 {
@@ -43,6 +50,10 @@
   }
 
   fn draw-row(f: *screen/frame, y: size) {
+    #if k1/platform-macos {
+      let line = accessible-row(f, y)
+      os/access-row(y, line.text.data-ptr(), line.text.len(), line.offsets.[0].&, line.offsets.len)
+    }
     let x: size = 0
     while x < f.cols {
       let start = x
@@ -91,6 +102,10 @@
       if cache.changed(y, fresh) draw-row(f.&, y)
     }
     os/cursor(f.cursor-x, f.cursor-y, if f.bar 1 else 0, if f.hide 0 else 1)
+    #if k1/platform-macos {
+      let range = accessible-range(a, f.&)
+      os/access-focus(focus-label(a).to-c(), range.left, range.first, range.right, range.last)
+    }
   }
 
   fn save(a: *editor/app, b: *editor/item, save-as: bool): bool {
@@ -256,6 +271,21 @@
     true
   }
 
+  #if k1/platform-macos fn check-accessibility(cache: *screen/cache): bool {
+    let probe = editor/new()
+    defer editor/destroy(probe)
+    probe.config = config/BUILTIN
+    let _ = probe.install("sample.txt", "é東京\nsecond\n", :none)
+    probe.key("v")
+    probe.key("l")
+    draw(probe, cache)
+    if os/test-access() == 0 return false
+    probe.key("<Esc>")
+    probe.key(":")
+    draw(probe, cache)
+    os/test-access() != 0
+  }
+
   fn smoke(a: *editor/app, path: string, cache: *screen/cache): i32 {
     let e = input.0
     let initial = a.text().contents().copied()
@@ -276,6 +306,10 @@
     a.key("u")
     if not a.text().matches(initial) return 1
     if not check-composition() return 1
+    #if k1/platform-macos {
+      if not check-accessibility(cache) { eprintln("Native accessibility check failed"); return 1 }
+      println("AppKit text, visual selection, screen bounds and command focus passed")
+    }
     a.toggle-tree()
     a.key("<Esc>")
     a.key("j")
