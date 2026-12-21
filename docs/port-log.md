@@ -8,6 +8,12 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Cursor positions in queued Lua callbacks
+
+At `c70e391`, a Lua callback sees the cursor position for its own movement even when several keys arrive together. In `é🌊wave`, the accent is a separate code point. Just before the `w`, the editor counts two graphemes, the language server counts four UTF-16 units and the buffer counts seven UTF-8 bytes.
+
+On Apple Silicon, the [plugin comparison](../tests/parity/plugin_events.py) matched 12 movement histories and 24 styled screens. It checked three snapshots during each callback, then queried the live cursor, viewport and windows. Seven sanitizer checks and 57 process tests passed. The editor rerun matched 251 screens and checked two startup frames and five cursor corrections separately. Both directions of the version 5 session protocol passed.
+
 ### Navigating symbols from the window bar and pickers
 
 At `aedd6c1`, a [local symbol server](../tests/symbol_lsp_fixture.py) held and reversed replies after an edit. Both editors matched on 98 styled breadcrumb screens and 64 ordered protocol messages after initialization. A jump beyond an emoji used the server’s UTF-16 position. Replacement and undo produced two identical saves across editors.
@@ -15,6 +21,8 @@ At `aedd6c1`, a [local symbol server](../tests/symbol_lsp_fixture.py) held and r
 The focused run passed 20 process tests and five sanitizer checks, including 40 [stale server and revision cycles](../tests/plugin-symbols.k1). An earlier build passed 29 Rust reference tests and 56 service and plugin tests before the final refactor.
 
 At `5507844`, use `Space s` in Helix for document symbols or `Space S` for workspace symbols. The [picker comparison](../tests/parity/symbols.py) matched 133 additional screens and 78 messages across filters, nested guides, split previews and jumps. It accounted for temporary paths and connection-specific request IDs. Another 53 process tests and four sanitizer checks passed.
+
+A frozen Apple Silicon export at `5507844` passed 304 tests per runtime configuration, 389 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed.
 
 ### Breadcrumbs, indent guides and split windows
 
@@ -526,6 +534,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `a90ce0f` | 6,172 | 1,626 | 4,542 | 4 |
 | `1e8e467` | 6,172 | 1,556 | 4,612 | 4 |
 | `af10d69` | 6,172 | 1,535 | 4,633 | 4 |
 | `da1f9fd` | 6,172 | 1,502 | 4,666 | 4 |
