@@ -261,6 +261,42 @@
 }
 
 #if k1/test ns test-lifetimes {
+  fn(test-runtime) diagnostic-index-follows-the-current-publication() {
+    let before = lifetime/census/live
+    let a = lsp/attachment.0
+    let _ = a.messages.space()
+    let idle = a.messages.reserved()
+    let reserved: size = 0
+    // Use equal-length messages so a capacity change cannot be caused by
+    // the extra digit at publication ten.
+    for pass in 10.until(30) {
+      a.clear-diagnostics()
+      assert(a.by-line.is-empty())
+      assert-equals(a.messages.reserved(), idle)
+      let mark = mem/current-arena().mark()
+      for row in 0.until(96) {
+        for severity in [3, 2, 1, 2]: span[size] {
+          a.add-diagnostic(.{
+            line    = row,
+            column  = it-index,
+            severity,
+            message = "publication $pass · $row · $severity"
+          })
+        }
+      }
+      mem/current-arena().pop-to-mark(mark)
+      let last = a.by-line.get(95).!
+      assert-equals(last.count, 4)
+      assert-equals(a.errors, 96)
+      assert-equals(a.warnings, 192)
+      assert-equals(a.diagnostics.[last.primary].message, "publication $pass · 95 · 1")
+      if pass == 10 { reserved = a.messages.reserved() }
+      assert-equals(a.messages.reserved(), reserved)
+    }
+    a.close()
+    assert-equals(lifetime/census/live, before)
+  }
+
   fn(test-runtime) server-restart-detaches-mirrors-and-diagnostics() {
     let before = lifetime/census/live
     let a = editor/new()
