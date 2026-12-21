@@ -54,7 +54,7 @@ Use `red-k1 --help`, `red-k1 help plugin api` or `red-k1 husk help run` to disco
 |---|---|
 | Files, buffers, project search | **Ctrl-P**, **Space b**, **Space g** |
 | Directory buffer in Vim | `:edit .`, **Enter** to open, **-** for the parent, **R** to refresh |
-| Select text in Vim | Double-click a word, triple-click a line, or **Alt**-drag a block |
+| Select text in Vim | Double-click a word, triple-click a line, or **Alt**-drag a block. Drag beyond the window to scroll. |
 | Project tree | **Ctrl-E** in Vim or `:NeoTree`, **j k h l**, **Enter**, **Esc** to return, **q** to hide |
 | Split and focus | **Ctrl-W v**, **Ctrl-W s**, **Ctrl-W w**, **Ctrl-W h j k l** |
 | Move a pane to an edge | **Ctrl-W H J K L** |

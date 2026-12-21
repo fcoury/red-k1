@@ -150,6 +150,12 @@ fn measure(a: *app, id: size): layout {
 }
 
 fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
+  measure-view(a, id, w, bars, fixed = false)
+}
+
+// During a drag the viewport moves before the endpoint. Measuring for
+// hit testing must not scroll the old cursor back into view.
+fn measure-view(a: *app, id: size, w: *window, bars: bool, fixed: bool): layout {
   let b = a.lookup(w.buffer-id).!
   let t = b.data.text.&
   let row = t.row(w.cursor)
@@ -157,12 +163,7 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
   let line = t.line(row)
   let byte = w.cursor - t.start(row)
   let tabs = b.indentation.tabs()
-  // A Visual drag can include the newline. The terminal paints its
-  // caret on the last grapheme and highlights the extra cell separately.
-  let caret = if (not a.hx.enabled) and a.mode is :visual and byte == line.len() and byte > 0 {
-    unicode/previous(line, byte)
-  } else byte
-  let column = unicode/source-column(line, caret, tabs, a.hx.enabled)
+  let column = unicode/source-column(line, byte, tabs, a.hx.enabled)
   // A vertical motion can land inside a tab or a two-cell glyph. The
   // document cursor stays on its first byte while the caret keeps its goal.
   if (not a.hx.enabled) and w.preferred > column and byte < line.len() {
@@ -183,7 +184,7 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
   let lane = activity-lane(cards, area.width - gutter - side)
   gutter = gutter + lane
   let width = (area.width - gutter - side).max(1)
-  let independent = a.hx.enabled and w.wheel-scrolled
+  let independent = fixed or (a.hx.enabled and w.wheel-scrolled)
   let origin = if independent t.row(w.top) else row
   // A Helix jump can advance by a full page before Red centers the target.
   let start = (origin - height).max(0)
@@ -210,10 +211,9 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
   // viewport while the source fits, even if it is now at the bottom edge.
   // If the margins overlap, a resize only fits the cursor back onto
   // the screen. Applying both margins again would displace it twice.
-  if w.fit-height and height <= a.options.scrolloff * 2 {
+  if w.reflow is :resized and height <= a.options.scrolloff * 2 {
     w.keep-page(height)
   } else if w.scroll-height != height { w.page-locked = false }
-  w.fit-height = false
   let margin = if id != a.focus or cards.non-empty() or w.page-locked or ((not a.hx.enabled) and rows <= height) {
     0
   } else a.options.scrolloff.min(((height - 1) / 2).max(0))
@@ -224,8 +224,15 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
   } else if not independent {
     let requested = top
     top = top.min(cursor - margin).max(cursor + 1 - height + margin).max(0)
-    if not a.hx.enabled { top = top.min((lines.len - height).max(requested)) }
+    if not a.hx.enabled {
+      let space = if (w.wrap ? a.options.wrap) or cards.non-empty() requested else 0
+      top = top.min((lines.len - height).max(space))
+    }
   }
+  // Keep deliberate scrolling on a short document. Only move to the
+  // first row if an edit removed the viewport's anchor and all rows fit.
+  if w.reflow is :origin-removed and start == 0 and lines.len <= height { top = 0 }
+  w.reflow = :steady
   // A collapsed pane can still supply an SDK snapshot. With no rows
   // to show, retain the caret's line as the visible origin.
   if height <= 0 { top = cursor }
@@ -242,8 +249,13 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
   }
   let visible = (not independent) or
                 (cursor >= top and cursor < top + height and current.row == row and current.start <= w.cursor)
-  if visible {
+  if visible and not fixed {
     if current.clipped a.reveal-column(w, width, column) else { w.left = 0 }
+  }
+  // The newline participates in hit testing and horizontal scrolling,
+  // while the block caret still paints on the last visible grapheme.
+  if (not a.hx.enabled) and a.mode is :visual and byte == line.len() and byte > 0 {
+    column = unicode/source-column(line, unicode/previous(line, byte), tabs, false)
   }
   let offset = current.left(w.left)
   .{

@@ -89,3 +89,65 @@
     assert-equals(lifetime/census/live, baseline)
   }
 }
+
+#if k1/test ns test-text-mouse {
+  fn(test-runtime) edge-scrolling-keeps-the-press-and-stops-when-capture-ends() {
+    let baseline = lifetime/census/live
+    for helix in [false, true]: span[bool] {
+      for stop in ["up", "focus", "resize", "disconnect"]: span[string] {
+        let mark = mem/current-arena().mark()
+        defer mem/current-arena().pop-to-mark(mark)
+        let a = editor/new()
+        defer editor/destroy(a)
+        a.config = config/BUILTIN
+        a.options.wrap = false
+        a.options.scrolloff = 0
+        a.hx.enabled = helix
+        let b = a.install("", test-scroll/source(120), :none)
+        a.surface-size(40, 10)
+        let _ = editor/paint(a)
+        let press = terminal/mouse.{ button = 0, x = 8, y = 1, release = false }
+        let beyond = terminal/mouse.{ button = 32, x = 11, y = 9, release = false }
+        a.event(:mouse press)
+        let start = a.view().cursor
+        a.event(:mouse beyond)
+        let owner = a.window-identity()
+        let live = lifetime/census/live
+        assert(a.drag.!.scrolling)
+        assert(a.view().top > 0)
+        // Advance the timer without relying on host scheduling or a sleep.
+        for 0.until(32) {
+          let scratch = mem/current-arena().mark()
+          defer mem/current-arena().pop-to-mark(scratch)
+          let last = a.view().cursor
+          let top = a.view().top
+          a.drag = :some(a.drag.! | .{ scrolled = 0 })
+          assert(a.service-drag())
+          assert-equals(a.window-identity(), owner)
+          assert-equals(a.view().anchor, start)
+          assert(a.view().cursor > last and a.view().top > top)
+          let _ = editor/paint(a)
+          assert-equals(lifetime/census/live, live)
+        }
+        let end = a.view().cursor
+        let top = a.view().top
+        if stop is {
+          "up" -> a.event(:mouse (beyond | .{ button = 0, release = true })),
+          "focus" -> a.event(:focus false),
+          "resize" -> a.surface-size(44, 10),
+          _ -> {
+            let session = session/owner.0 | .{ editor = a }
+            session.disconnect()
+          }
+        }
+        assert(a.drag.is-none())
+        assert(not a.service-drag())
+        assert-equals(a.view().cursor, end)
+        assert-equals(a.view().top, top)
+        assert-equals(a.view().anchor, start)
+        assert(not b.data.dirty)
+      }
+    }
+    assert-equals(lifetime/census/live, baseline)
+  }
+}

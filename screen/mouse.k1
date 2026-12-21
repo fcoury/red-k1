@@ -9,6 +9,11 @@ ns for app {
     defer { if m.release { self.drag = :none } }
     if m.button & (64 | 2) == 66 return
     if m.button & (64 | 32 | 3) == 0 and not m.release { self.drag = :none }
+    let continuing = (m.release or m.button & 32 != 0) and m.button & 3 == 0
+    if continuing and self.drag is :some drag {
+      if drag.x != m.x or drag.y != m.y self.extend-drag(drag, m.x, m.y, m.release)
+      return
+    }
     if self.vim.waiting.ticket != 0 and (m.button & 35 != 35 or m.release) self.vim.waiting.clear()
     if self.chat.asking() return
     if self.resize.active { self.resize = .0; return }
@@ -71,15 +76,7 @@ ns for app {
     let up = m.button & 1 == 0
     let steps: size = if up -3 else 3
     if (not scroll) and m.button & 3 != 0 return
-    if drag {
-      require self.drag is :some down else { return }
-      let w = self.view()
-      if w.identity != down.window or w.buffer-id != down.document or self.active().data.revision != down.revision {
-        self.drag = :none
-        return
-      }
-      if down.x == m.x and down.y == m.y and ((not down.started) or (m.release and not self.hx.enabled)) return
-    }
+    if drag return
     if self.mode is :picker {
       let p = self.chooser.&
       // Red's keyboard pickers leave pointer events to the dialog.
@@ -108,7 +105,7 @@ ns for app {
       return
     }
     if self.mode is :command or self.mode is :search or self.mode is :confirm return
-    if (not drag) and (not scroll) and self.divider-under(m.x, m.y) is :some target {
+    if (not scroll) and self.divider-under(m.x, m.y) is :some target {
       self.drag = :none
       self.resize.drag = :some target
       return
@@ -129,14 +126,13 @@ ns for app {
       if self.zoomed and id != self.focus continue
       let window = self.panes.[id].view.&
       if not contains(window.area, m.x, m.y) continue
-      if drag and self.focus != id return
       self.tree.focus = false
       self.splash = false
-      if (self.mode is :insert) and (id != self.focus or (drag and not self.hx.enabled)) {
+      if (self.mode is :insert) and id != self.focus {
         if self.hx.enabled self.hx-commit() else self.finish-insert()
       }
       if id == self.focus and (not scroll) and self.explore-click(m) return
-      if (not scroll) and not drag {
+      if not scroll {
         for worker in self.workers {
           for layer in worker.views { if layer.kind is :panel { layer.focused = false } }
         }
@@ -151,7 +147,7 @@ ns for app {
       let layout = measure(self, id)
       let row = m.y - layout.y
       if row < 0 {
-        if layout.header and not drag self.click-bar(id, m.x - window.area.x)
+        if layout.header self.click-bar(id, m.x - window.area.x)
         return
       }
       if layout.lines.is-empty() or row >= layout.height return
@@ -160,7 +156,7 @@ ns for app {
       let on-row = row < layout.lines.len()
       let part = layout.lines.[row.min(layout.lines.len() - 1)]
       if part.card is :some card {
-        if (not drag) and (self.mode is :normal) {
+        if self.mode is :normal {
           if self.notes.find(card.id) is :some entry {
             self.focus-comment(entry)
             self.comment-at-cursor(false)
@@ -168,20 +164,15 @@ ns for app {
         }
         return
       }
-      // A clipped line scrolls horizontally. A wrapped segment already knows
-      // the column in the source line where its first visible cell starts.
-      let col = part.source-column(m.x - window.area.x - layout.gutter, window.left)
-      let t = self.text()
-      let at = screen-byte(t, part, col, self.indent-options().tabs(), self.hx.enabled)
+      let at = self.pointer-byte(layout, part, m.x)
       let _ = self.window-identity()
       if self.hx.enabled {
-        self.hx-pointer(at, m.button & (4 | 8 | 16) == 8 and not drag, drag)
+        self.hx-pointer(at, m.button & (4 | 8 | 16) == 8, false)
         self.drag = :some(text-drag.0 | .{
           window = window.identity, document = window.buffer-id, revision = self.active().data.revision,
-          at = window.cursor, x = m.x, y = m.y, started = drag
+          at = window.cursor, x = m.x, y = m.y
         })
-      } else if drag self.drag-text(self.drag.! | .{ x = m.x, y = m.y }, at)
-      else self.press-text(m, at, on-row)
+      } else self.press-text(m, at, on-row)
       return
     }
   }

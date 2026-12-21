@@ -19,7 +19,8 @@ ns for pointer-selection {
 type text-unit = either(u8) { character, word, line, block }
 type text-drag = {
   window: size, document: size, revision: size, x: size, y: size,
-  at: size, end: size, unit: text-unit, started: bool, from-insert: bool
+  at: size, end: size, unit: text-unit, started: bool, from-insert: bool,
+  scrolling: bool, scrolled: u64
 }
 
 fn pointer-class(line: string, byte: size): size {
@@ -52,6 +53,18 @@ fn pointer-word(t: *doc/text, at: size): doc/directed {
 }
 
 ns for app {
+  // Press, drag and release all map the same displayed cell. Helix
+  // shows a synthetic row after a final newline. Its zero column targets
+  // the beginning of the last navigable line in the mouse protocol.
+  fn pointer-byte(*self, view: layout, part: segment, x: size): size {
+    let t = self.text()
+    if part.row >= t.rows() return t.start(t.rows() - 1)
+    let w = self.view()
+    let offset = (x - w.area.x - view.gutter).max(0).min(view.width - 1)
+    let column = part.source-column(offset, w.left)
+    screen-byte(t, part, column, self.indent-options().tabs(), self.hx.enabled)
+  }
+
   fn end-gesture(*self) {
     self.drag = :none
     self.last-click = .0
