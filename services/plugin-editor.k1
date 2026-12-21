@@ -26,7 +26,40 @@ ns for app {
     }
   }
 
+  // Rust assigns configured Lua generations in name order. Reserve
+  // those positions independently of when each lazy worker activates.
+  fn plan-lua-order(*self) {
+    require value/field(self.config, "plugins") is :object entries else { return }
+    let names: list[string] = []
+    for item in entries {
+      if value/str(item.value, "").ends-with(".lua") names.append(item.key)
+    }
+    names.sort()
+    let alloc = self.registry.space()
+    for name in names {
+      require self.plugin-path(name) is :some source else { continue }
+      let path = source
+      if not path.starts-with("builtin:") {
+        require disk/canonical(path) is :ok absolute else { continue }
+        path = absolute
+      }
+      self.initial-lua.append-in(alloc, path.copied-in(alloc))
+    }
+    self.lua-generation = self.initial-lua.len
+  }
+
+  fn lua-number(*self, path: string): size {
+    for item in self.initial-lua {
+      if item != path continue
+      self.initial-lua.[it-index] = ""
+      return it-index + 1
+    }
+    self.lua-generation = self.lua-generation + 1
+    self.lua-generation
+  }
+
   fn start-plugins(*self) {
+    self.plan-lua-order()
     // This bundled plugin has no command to launch it. Defer its worker
     // until a successful search, respecting overrides and disabled plugins.
     if self.plugin-path("cool_search") is :some path {

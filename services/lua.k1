@@ -54,10 +54,20 @@ fn start(p: ptr, name: string, unchecked: bool): result[json, string] {
   let pkg = husk/plugin(p, path, unchecked).try
   // Test declarations are evaluated by the offline author tools only.
   pkg.tests.clear()
-  let report = prepare(p, pkg.encode()).try
+  let source = pkg.encode()
+  let report = prepare(p, source).try
   let _ = pkg.validate(p, report).try
   let _ = load-driver(p).try
   let _ = call(p, "reset_runtime", "reuse").try
+  // Only declarations offered to the Agent need an immutable source
+  // snapshot. It stays on the private local handshake, never the wire
+  // to the provider. A new invocation gets a new VM.
+  for command in value/elements(value/field(report, "commands")) {
+    if not value/yes(value/field(command, "agent"), false) continue
+    let snapshot = value/with-field(report, "agent_source", :str source)
+    if std/json/to-string(snapshot).len() <= plugins/FRAME_LIMIT - 1024 { report = snapshot }
+    break
+  }
   :ok value/with-field(report, "protocol_version", :int 1)
 }
 

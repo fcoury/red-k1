@@ -255,6 +255,9 @@ def replies(root):
 
 
 class AgentFixture(unittest.TestCase):
+    def configure(self):
+        pass
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="red-agent-tools-")
         self.addCleanup(tmp.cleanup)
@@ -263,6 +266,7 @@ class AgentFixture(unittest.TestCase):
         self.original = b"first\nsecond\nthird\n"
         self.file.write_bytes(self.original)
         workspace(self.root)
+        self.configure()
         helper = self.root / "codex"
         shutil.copyfile(Path(__file__).with_name("conversation_fixture.py"), helper)
         helper.chmod(0o700)
@@ -288,7 +292,7 @@ class AgentFixture(unittest.TestCase):
             self.assertEqual(msg["id"], f"request-1-{i}")
             result = msg["result"]
             payload = result["contentItems"][0]["text"]
-            self.assertEqual(result["success"], payload.get("ok", True))
+            self.assertEqual(result["success"], payload.get("ok", True) if isinstance(payload, dict) else True)
         return [m["result"]["contentItems"][0]["text"] for m in data]
 
 

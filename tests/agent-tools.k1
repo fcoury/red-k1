@@ -45,6 +45,7 @@
 #if k1/test ns agent-tool-tests {
   fn(test-runtime) stale-or-cancelled-scan-closes-the-live-child() {
     let before = lifetime/census/live
+    let a = editor/new()
     let chat = conversation/session.0
     chat.stage = :working
     chat.thread = "active"
@@ -63,7 +64,7 @@
       })
       mem/current-arena().pop-to-mark(mark)
       assert(disk/os/alive(pid) != 0)
-      let _ = chat.poll-jobs().!
+      let _ = chat.poll-jobs(a).!
       if i % 2 == 0 {
         assert-equals(chat.tool-jobs.len, 1)
         chat.cancel-jobs()
@@ -74,6 +75,7 @@
       assert-equals(lifetime/census/live, retained)
     }
     chat.destroy()
+    editor/destroy(a)
     assert-equals(lifetime/census/live, before)
   }
 
@@ -186,5 +188,66 @@
       assert(disk/write-beneath(root, workspace, name, file, "one", "two") is :err _)
       assert-equals(disk/read("$moved/demo", 512).!.content, "one")
     }
+  }
+}
+
+#if k1/test ns agent-tool-tests {
+  use std/json/json
+
+  fn(test-runtime) late-command-replies-require-the-same-live-instance-and-grant() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let config = std/json/to-value(.{ agent = .{ plugin_commands = ["sample/Count"]: span[string] } })
+    a.config = config
+    let old = plugins/new-worker("sample.lua", "sample")
+    old.ready = true
+    old.generation = 4
+    a.workers.append-in(a.registry.space(), old)
+    let job = agent-tools/job.0 | .{ name = "plugin_command", origin = .0 | .{ instance = old.instance } }
+    assert(job.child.incoming.append(std/json/to-string(.{
+      command = "Count", owner = "sample", result = 3, generation = 4
+    })))
+    assert(job.output(a, false).is-ok())
+    a.config = :object []
+    assert(job.output(a, false) is :err _)
+    a.config = config
+    let replacement = plugins/new-worker("sample.lua", "sample")
+    replacement.ready = true
+    replacement.generation = 5
+    old.failed = true
+    a.workers.append-in(a.registry.space(), replacement)
+    assert(job.output(a, false) is :err _)
+    replacement.generation = 4
+    // A recycled numeric ID alone cannot authorize another process.
+    assert(job.output(a, false) is :err _)
+    job.child.incoming.destroy()
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) symbol-chains-use-exclusive-ends-and-stop-at-parent-cycles() {
+    let outer = .{ start = .{ line = 0, character = 0 }, end = .{ line = 9, character = 0 } }
+    let inner = .{ start = .{ line = 2, character = 2 }, end = .{ line = 2, character = 7 } }
+    let symbols = json:array [
+      std/json/to-value(.{ file = "file.lua", id = "outer", parent_id = "inner", range = outer }),
+      std/json/to-value(.{ file = "file.lua", id = "inner", parent_id = "outer", range = inner, depth = 1 })
+    ]
+    let cursor = std/json/to-value(.{ line = 2, character = 2 })
+    let chain = value/elements(sdk/symbol-chain(symbols, cursor, :str "file.lua"))
+    assert-equals(chain.len(), 2)
+    assert-equals(value/prop(chain.[0], "id"), "outer")
+    assert-equals(value/prop(chain.[1], "id"), "inner")
+    assert(value/elements(sdk/symbol-chain(symbols, cursor, :str "other.lua")).is-empty())
+    let end = std/json/to-value(.{ line = 2, character = 7 })
+    let boundary = value/elements(sdk/symbol-chain(symbols, end, :str "file.lua"))
+    assert-equals(boundary.len(), 1)
+    assert-equals(value/prop(boundary.[0], "id"), "outer")
+    let flat = json:array [
+      std/json/to-value(.{ file = "file.lua", id = "inner", range = inner }),
+      std/json/to-value(.{ file = "file.lua", id = "outer", range = outer })
+    ]
+    let match = value/elements(sdk/symbol-chain(flat, cursor, :str "file.lua"))
+    assert-equals(match.len(), 1)
+    assert-equals(value/prop(match.[0], "id"), "inner")
   }
 }

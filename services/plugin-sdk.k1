@@ -298,19 +298,35 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
     "UpdateOverlayBusy" -> {
       if w.lookup(:overlay, text, 0) is :some layer { layer.busy = value/yes(second, false) }
     },
-    "trim" -> { return :ok :str text.trim-ascii-space() },
-    "lower" -> { return :ok :str editor/transformed(text, "gu") },
-    "is_whitespace" -> { return :ok :bool text.trim-ascii-space().is-empty() },
-    "utf8_byte_to_char_index" -> {
-      let offset = unicode/floor(text, value/number(second, 0).min(text.len()).max(0))
-      return :ok :int std/utf8/count-code-points(text.take(offset))
-    },
-    "is_light_color" -> { return :ok :bool light(first) },
-    "blend_color" -> { return :ok blend(first, second, third) },
     "Refresh" or "log" -> {},
-    _ -> { return :err "$method requires a live service. For a request, list it in the fixture's defer array and supply a reply step" }
+    _ -> {
+      if pure-helper(method, args) is :some answer return :ok answer
+      return :err "$method requires a live service. For a request, list it in the fixture's defer array and supply a reply step"
+    }
   }
   :ok :null
+}
+
+// These helpers depend only on their arguments. An Agent worker can
+// share them without receiving a handle to a live editor or plugin.
+fn pure-helper(method: string, args: span[json]): ?json {
+  let first = value/arg(args, 0)
+  let second = value/arg(args, 1)
+  let third = value/arg(args, 2)
+  let text = value/str(first, "")
+  if method is {
+    "document_symbol_chain" -> :some symbol-chain(first, second, third),
+    "trim" -> :some :str text.trim-ascii-space(),
+    "lower" -> :some :str editor/transformed(text, "gu"),
+    "is_whitespace" -> :some :bool text.trim-ascii-space().is-empty(),
+    "utf8_byte_to_char_index" -> {
+      let offset = unicode/floor(text, value/number(second, 0).min(text.len()).max(0))
+      :some :int std/utf8/count-code-points(text.take(offset))
+    },
+    "is_light_color" -> :some :bool light(first),
+    "blend_color" -> :some blend(first, second, third),
+    _ -> :none
+  }
 }
 
 fn finish-input(w: *worker, cancel: bool, text: string): string {

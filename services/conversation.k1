@@ -433,7 +433,7 @@ ns for session {
       changed = true
     }
     if self.requests.expire(a) { changed = true }
-    if self.poll-jobs() is :err why { self.fail(a, why); return true }
+    if self.poll-jobs(a) is :err why { self.fail(a, why); return true }
     if not (self.stage is :ready or self.stage is :trust or self.stage is :idle) {
       if self.question.is-some() or std/time/elapsed-ms(self.started) <= 180000 return changed
       self.fail(a, "Agent request timed out")
@@ -509,7 +509,7 @@ ns for session {
     self.tool-jobs.clear()
   }
 
-  fn poll-jobs(*self): result[empty, string] {
+  fn poll-jobs(*self, a: *app): result[empty, string] {
     let index = self.tool-jobs.len
     while index > 0 {
       index = index - 1
@@ -519,7 +519,7 @@ ns for session {
         job.child.pump()
         let timeout = std/time/elapsed-ms(job.started) > 30000
         if not (job.child.failed or job.child.done() or timeout) continue
-        let _ = agent-tools/respond(self, job.id, job.name, job.arguments(), job.output(timeout)).try
+        let _ = agent-tools/respond(self, job.id, job.name, job.arguments(), job.output(a, timeout)).try
       }
       job.close()
       self.tool-jobs.remove(index)

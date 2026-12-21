@@ -1,5 +1,6 @@
 """Agent-facing Lua tools in a private Red process."""
 
+import json
 from pathlib import Path
 
 from agent_tools_test import AgentFixture, request
@@ -42,6 +43,57 @@ def drafts():
 
 def overlay():
     return [request("plugin_check", path="loose.lua"), request("get_editor_state")]
+
+
+def command_plugin(root, cfg):
+    cfg.mkdir(exist_ok=True, parents=True)
+    plugin = root / "sample.lua"
+    plugin.write_text((TEMPLATES / "agent.lua").read_text() + """
+red.command { name = "Change", agent = true, result = "string",
+    run = function(ctx) ctx.ui.message("must not run"); return "bad" end }
+red.command { name = "Plain", run = function() end }
+red.command {
+    name = "Lineage", agent = true, result = "string", args = { column = "integer" },
+    run = function(ctx, args)
+        local function position(column) return { line = 1, character = column } end
+        local function symbol(id, parent, depth, first, last)
+            return {
+                file = "file.lua", id = id, depth = depth, parent_id = parent,
+                range = { start = position(first), ["end"] = position(last) },
+            }
+        end
+        local symbols = red.array()
+        symbols[1] = symbol("outer", nil, 0, 0, 10)
+        symbols[2] = symbol("inner", "outer", 1, 2, 7)
+        local ids = {}
+        for i, item in ipairs(ctx.lsp.symbol_chain(symbols, position(args.column), "file.lua")) do
+            ids[i] = item.id
+        end
+        return table.concat(ids, "/")
+    end,
+}
+red.command { name = "NotGranted", agent = true, result = "string", run = function() return "hidden" end }
+""")
+    config = cfg / "config.toml"
+    if not config.exists():
+        config.write_text('[agent]\n')
+    with config.open("a") as out:
+        out.write('plugin_commands = ["sample/CountBuffers","sample/Change","sample/Plain","absent/Read","sample/Lineage"]\n')
+        out.write(f'\n[plugins]\nsample = {json.dumps(str(plugin))}\n')
+
+
+def commands():
+    def call(command, owner="sample", **fields):
+        return request("plugin_command", owner=owner, command=command, **fields)
+    return [
+        request("plugin_command"), call("CountBuffers"), call("CountBuffers", args={"dirty": True}),
+        call("CountBuffers", args={"dirty": "true"}), call("CountBuffers", args={"typo": True}),
+        call("Change"), call("Plain"), call("Read", "absent"), call("NotGranted"),
+        call("CountBuffers", args=[]), request("plugin_command", command="CountBuffers"),
+        request("plugin_command", args={}), call("Lineage"),
+        call("Lineage", args={"column": 2}), call("Lineage", args={"column": 7}),
+        call("Lineage", args={"column": 10}), request("get_editor_state"),
+    ]
 
 
 def help_requests():
@@ -108,3 +160,36 @@ class AgentPluginTest(AgentFixture):
         self.assertEqual(failed["revisions"]["loose.lua"], state["revision"])
         self.assertTrue(state["dirty"])
         self.assertEqual((self.root / "loose.lua").read_bytes(), before)
+
+
+class GrantedCommandTest(AgentFixture):
+    def configure(self):
+        command_plugin(self.root, self.root / "config/red-k1")
+
+    def test_agent_uses_loaded_source_and_refuses_ungranted_effects(self):
+        self.editor.sees("Loaded sample")
+        (self.root / "sample.lua").write_text('error("must not re-read")')
+        rows = self.ask(commands())
+        self.assertEqual([r["command"] for r in rows[0]], ["CountBuffers", "Change", "Lineage"])
+        self.assertEqual(rows[1]["generation"], rows[0][0]["generation"])
+        self.assertEqual(rows[1]["result"], 1)
+        self.assertEqual(rows[2]["result"], 0)
+        self.assertEqual(rows[3]["error"]["code"], "invalid_argument")
+        self.assertIn("unknown argument", rows[4]["error"]["message"])
+        self.assertIn("cannot call Print", rows[5]["error"]["message"])
+        self.assertIn("no agent declaration", rows[6]["error"]["message"])
+        self.assertIn("not active", rows[7]["error"]["message"])
+        self.assertIn("no user grant", rows[8]["error"]["message"])
+        self.assertEqual(rows[12]["error"]["message"], "Lineage requires column (integer)")
+        self.assertEqual([row["result"] for row in rows[13:16]], ["outer/inner", "outer", ""])
+        self.assertNotIn("must not run", self.editor.screen)
+        self.assertEqual(self.file.read_bytes(), self.original)
+
+    def test_filtered_snapshot_hides_sensitive_and_ignored_buffers(self):
+        self.editor.sees("Loaded sample")
+        for name in ("hidden.txt", "notes.pem", "demo.txt"):
+            self.editor.send(f":edit {name}\r")
+            self.editor.sees(name)
+        rows = self.ask(commands()[:3])
+        self.assertEqual(rows[1]["result"], 1)
+        self.assertEqual(rows[2]["result"], 0)

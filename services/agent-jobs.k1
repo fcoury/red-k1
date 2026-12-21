@@ -36,7 +36,7 @@ ns for job {
     if self.origin.path.is-empty() :null else std/json/to-value(.{ path = self.origin.path })
   }
 
-  fn output(*self, timed-out: bool): result[json, failure] {
+  fn output(*self, a: *editor/app, timed-out: bool): result[json, failure] {
     let plugin = self.origin.directory.non-empty()
     if timed-out return :err .{
       code = "timeout", message = if plugin "plugin worker timed out" else "Workspace scan timed out"
@@ -53,6 +53,15 @@ ns for job {
       if message.contains-string("requires ") return :err invalid(message)
       if message.contains-string("exceeds ") return :err limit(message)
       return :err failed(message)
+    }
+    if self.origin.instance.non-empty() {
+      let owner = value/prop(result, "owner")
+      let command = value/prop(result, "command")
+      require active-lua(a, owner) is :some w and w.instance == self.origin.instance and
+              w.generation == value/number(value/field(result, "generation"), -1) else {
+        return :err failed("plugin changed during agent invocation")
+      }
+      if not granted(a, owner, command) return :err failed("plugin command has no user grant")
     }
     :ok result
   }

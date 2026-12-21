@@ -10,7 +10,7 @@ from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from conversation import BINARY, messages, setup, terminal, wait
-from agent_plugins_test import drafts, help_requests, install_drafts, overlay
+from agent_plugins_test import command_plugin, commands, drafts, help_requests, install_drafts, overlay
 from agent_tools_test import (
     boundaries, directories, filtered, guards, navigation, notes, overlapping, pages, reads, replies, request, workspace,
 )
@@ -18,7 +18,7 @@ from agent_tools_test import (
 
 SEQUENCES = dict(navigation=navigation, boundaries=boundaries, notes=notes,
                  overlapping=overlapping, guards=guards, plugin_help=help_requests,
-                 plugin_check=drafts, plugin_overlay=overlay)
+                 plugin_check=drafts, plugin_overlay=overlay, plugin_commands=commands)
 
 
 def with_local_ids(data):
@@ -28,6 +28,8 @@ def with_local_ids(data):
     turns = set()
     for packet in data:
         payload = packet["result"]["contentItems"][0]["text"]
+        if not isinstance(payload, dict):
+            continue
         field = payload.get("annotations")
         if isinstance(field, list):
             for item in field:
@@ -72,9 +74,20 @@ def prepare(root, helper, cfg):
     workspace(root)
 
 
+def with_commands(root, helper, cfg):
+    prepare(root, helper, cfg)
+    command_plugin(root, cfg)
+
+
 def trial(exe, reference, case):
-    with terminal(exe, reference, setup=prepare) as (root, view, send, _):
+    setup_case = with_commands if case == "plugin_commands" else prepare
+    with terminal(exe, reference, setup=setup_case) as (root, view, send, _):
         calls = reads()
+        if case == "plugin_commands":
+            # Change the file after loading. Only a successful reload can
+            # replace the source used to invoke an already-declared command.
+            time.sleep(0.35)
+            (root / "sample.lua").write_text('error("must not re-read")')
         if case in ("plugin_check", "plugin_overlay"):
             install_drafts(root)
             before = (root / "loose.lua").read_bytes()
@@ -119,6 +132,8 @@ def trial(exe, reference, case):
                      absent=("agent working", "Thinking…", "Writing…", "Working…"), timeout=30)
         data = replies(root)
         assert len(data) == len(calls)
+        if case == "plugin_commands":
+            assert "must not run" not in "\n".join(frame[0])
         if case == "directories":
             assert data[0]["result"] == data[-1]["result"]
             assert all((root / p).is_dir() for p in ("one/two/three", "one/four", "one/five"))

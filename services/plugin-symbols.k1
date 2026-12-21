@@ -1,0 +1,51 @@
+// Retain the original records for the breadcrumb and its navigation
+// targets. Only matching ranges need an ancestry index.
+ns sdk
+use std/json/json
+use std/map
+use lsp/position
+
+type candidate = { index: size, depth: size, start: position, end: position }
+
+ns for candidate {
+  fn preferred(self, other: candidate): bool {
+    if self.depth != other.depth return self.depth > other.depth
+    if other.start.before(self.start) return true
+    if self.start.before(other.start) return false
+    // A later declaration wins a complete tie.
+    not other.end.before(self.end)
+  }
+}
+
+fn symbol-chain(symbols: json, cursor: json, file: json): json {
+  require position/read(cursor) is :some at and file is :str name else { return :array [] }
+  let entries = value/elements(symbols)
+  let by-id = map/new[string, size]()
+  let best: ?candidate = :none
+  for symbol in entries {
+    if value/prop(symbol, "file") != name continue
+    let range = value/field(symbol, "range")
+    require position/read(value/field(range, "start")) is :some start and
+            position/read(value/field(range, "end")) is :some end else { continue }
+    if at.before(start) or not at.before(end) continue
+    let depth = value/number(value/field(symbol, "depth"), 0)
+    let entry: candidate = .{ index = it-index, depth, start, end }
+    by-id.insert(value/prop(symbol, "id"), it-index)
+    if best is :some prior and not entry.preferred(prior) continue
+    best = :some entry
+  }
+  require best is :some leaf else { return :array [] }
+  let ancestry: list[json] = []
+  let visited = buffer/filled(entries.len(), false)
+  let index = leaf.index
+  while not visited.[index] {
+    visited.[index] = true
+    let entry = entries.[index]
+    ancestry.append(entry)
+    require value/field(entry, "parent_id") is :str id and by-id.get(id) is :some parent else { break }
+    index = parent
+  }
+  let ordered: list[json] = []
+  while ancestry.pop() is :some entry { ordered.append(entry) }
+  :array ordered.as-span()
+}

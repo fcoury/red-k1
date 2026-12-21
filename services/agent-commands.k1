@@ -1,0 +1,156 @@
+// A grant names one plugin and one opt-in command. A fresh VM gets
+// its loaded sources and filtered metadata, never the live editor.
+ns agent-tools
+use std/json/json
+use editor/app
+use plugins/worker
+
+fn grants(a: *app): span[json] { value/elements(value/nested(a.config, "agent", "plugin_commands")) }
+
+fn granted(a: *app, owner: string, command: string): bool {
+  let expected = "$owner/$command"
+  for entry in grants(a) { if value/str(entry, "") == expected return true }
+  false
+}
+
+fn active-lua(a: *app, owner: string): ?*worker {
+  for w in a.workers {
+    if w.name == owner and w.ready and (not w.failed) and not w.rpc return :some w
+  }
+  :none
+}
+
+fn declaration(commands: json, command: string): ?json {
+  for spec in value/elements(commands) {
+    if value/prop(spec, "name") == command and value/yes(value/field(spec, "agent"), false) return :some spec
+  }
+  :none
+}
+
+fn command-list(a: *app): result[json, failure] {
+  let listed: list[json] = []
+  for entry in grants(a).take(64) {
+    let grant = value/str(entry, "").split-once("/")
+    let owner = grant.before
+    require grant.after is :some command and active-lua(a, owner) is :some w else { continue }
+    require declaration(w.specifications, command) is :some spec and w.agent-source.non-empty() else { continue }
+    listed.append(std/json/to-value(.{
+      owner, command, args = value/field(spec, "args"), result = value/field(spec, "result"),
+      description = value/field(spec, "description"), effect = "read_only", generation = w.generation
+    }))
+  }
+  if std/json/to-string(listed.as-span()).len() > 65536 return :err failed("command descriptions exceed limit")
+  :ok :array listed.as-span()
+}
+
+fn matches-type(kind: string, data: json): bool {
+  let required = if kind.ends-with("?") kind.drop-right(1) else kind
+  if required is {
+    "integer" -> data is :int _ or (data is :uint n and n.i() >= 0),
+    "number" -> data is :int _ or data is :uint _ or data is :float _,
+    "string" -> data is :str _,
+    "object" -> data is :object _,
+    "array" -> data is :array _,
+    "boolean" -> data is :bool _,
+    _ -> false
+  }
+}
+
+fn validate-arguments(command: string, schema: json, args: json): result[empty, failure] {
+  require args is :object fields else { return :err failed("expected a bounded argument object") }
+  let keys: list[string] = []
+  if schema is :object declared {
+    for item in declared { keys.append(item.key) }
+  }
+  keys.sort()
+  for key in keys {
+    let ty = value/prop(schema, key)
+    require args.get(key) is :some field else {
+      if ty.ends-with("?") continue
+      return :err invalid("$command requires $key ($ty)")
+    }
+    if not matches-type(ty, field) return :err invalid("$command.$key requires $ty")
+  }
+  for field in fields {
+    if not keys.as-span().contains(field.key) {
+      return :err failed("unknown argument ${field.key} for $command; accepted arguments: ${string/join(keys.as-span(), ", ")}")
+    }
+  }
+  :ok
+}
+
+fn command-info(a: *app): json {
+  let info = sdk/editor-info(a, 0)
+  let buffers: list[json] = []
+  for item in value/elements(value/field(info, "buffers")) {
+    if buffers.len >= 500 break
+    if value/field(item, "path") is :str path {
+      if a.buffers.[it-index].excluded-alias or check-file(a.root, path, allow-sensitive(a)) is :err _ continue
+    }
+    buffers.append(item)
+  }
+  value/with-field(info, "buffers", :array buffers.as-span())
+}
+
+fn plugin-command(a: *app, connection: *conversation/session, id: json, args: json): result[?json, failure] {
+  let _ = keys("plugin_command", args, ["owner", "command", "args"]).try
+  let user = value/field(args, "owner")
+  let name = value/field(args, "command")
+  let given = value/field(args, "args")
+  if user is :null and name is :null and given is :null return :ok :some command-list(a).try
+  require user is :str owner and name is :str command else {
+    return :err failed("supply both owner and command, or omit all fields to list commands")
+  }
+  let input: json = if (given is :null) :object [] else given
+  if not (input is :object _ and std/json/to-string(input).len() <= 65536) return :err failed("expected a bounded argument object")
+  if not granted(a, owner, command) return :err failed("plugin command has no user grant")
+  require active-lua(a, owner) is :some w else { return :err failed("plugin is not active") }
+  require declaration(w.specifications, command) is :some spec else { return :err failed("command has no agent declaration") }
+  if w.agent-source.is-empty() return :err limit("plugin source exceeds worker limit")
+  let _ = validate-arguments(command, value/field(spec, "args"), input).try
+  if connection.tool-jobs.len >= 4 return :err limit("Too many concurrent tool calls")
+  let data = std/json/to-string(.{
+    source = w.agent-source, generation = w.generation, owner, command, args = input, info = command-info(a)
+  })
+  let _ = start-author(connection, id, "plugin_command", "", w.instance, data).try
+  :ok :none
+}
+
+// This worker has no app pointer. Even an allowed command can request
+// only pure helpers or the snapshot captured at dispatch.
+fn invoke-lua(input: string): result[json, string] {
+  require std/json/parse[json](input) is :ok job else { return :err "Invalid command job" }
+  let command = value/prop(job, "command")
+  let source = value/prop(job, "source")
+  let p = lua/vm/create()
+  if p == ptr/null return :err "Cannot create Lua VM"
+  defer lua/vm/close(p)
+  let report = lua/prepare(p, source).try
+  require declaration(value/field(report, "commands"), command) is :some spec else { return :err "no agent declaration" }
+  let _ = lua/load-driver(p).try
+  let _ = lua/call(p, "reset_runtime", "reuse").try
+  let message = std/json/to-string(.{ command, args = value/field(job, "args") })
+  for 0.until(4097) {
+    let frame = lua/invoke(p, "step_runtime", message).try
+    let method = value/prop(frame, "method")
+    if method.is-empty() {
+      if not value/yes(value/field(frame, "finished"), false) return :err "plugin command did not finish"
+      let result = value/field(frame, "result")
+      let expected = value/prop(spec, "result")
+      if not ((result is :null and expected.ends-with("?")) or matches-type(expected, result)) {
+        return :err "$command must return $expected"
+      }
+      if std/json/to-string(result).len() > 65536 return :err "agent result exceeds 64 KiB"
+      return :ok std/json/to-value(.{
+        owner = value/field(job, "owner"), command, generation = value/field(job, "generation"), result
+      })
+    }
+    let reason = "read-only agent command cannot call $method"
+    if value/prop(frame, "kind") != "helper" return :err reason
+    let args = value/elements(value/field(frame, "args"))
+    let reply = if method == "editor_info" value/field(job, "info")
+                else sdk/pure-helper(method, args) ? { return :err reason }
+    message = std/json/to-string(.{ value = reply })
+  }
+  :err "Too many plugin host calls"
+}
