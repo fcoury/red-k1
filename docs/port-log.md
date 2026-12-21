@@ -6,11 +6,15 @@
 
 ## 21 December 2026
 
+**Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. Their earlier changes remain in the project history without a claim of full parity.
+
 ### Managing language packs from the editor
 
 At `beb3b8f`, open `:plugins` to search the catalog or choose **Add custom source** for a local pack. With the catalog unavailable, [both editors](../tests/parity/language_packs.py) installed, disabled, re-enabled and removed the same local pack. The source manifest stayed unchanged.
 
 Native grammar approval covers the exact bytes shown for review. All 24 package and catalog tests passed. The [manager tests](../tests/package_test.py) include rejecting a changed release or grammar and preserving a command typed during a slow download.
+
+On Apple Silicon, each runtime configuration passed 164 tests. All 270 process tests, 63 terminal replays and 22 keyboard cases passed. The Windows x64 GNU build passed its smoke test under Wine.
 
 ### Ex commands and saved files
 
