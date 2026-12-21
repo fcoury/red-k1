@@ -120,6 +120,12 @@ class PackageTest(unittest.TestCase):
             "https://github.com/example/demo/test-catalog.json"
         )
 
+    def dismiss_manager(self, ed):
+        # A catalog update can paint another picker frame before the terminal
+        # decodes Escape. Wait for the editor before sending the next command.
+        ed.send("\x1b")
+        ed.wait(lambda: "Language packs" not in ed.screen and "NORMAL" in ed.lines.get(ed.rows - 1, ""))
+
     def manager(self):
         (self.root / "active.demo").write_text("{}\n")
         ed = Editor(self.root, ["-c", "lsp.enabled=false", "active.demo"], self.env)
@@ -139,8 +145,7 @@ class PackageTest(unittest.TestCase):
         ed.sees("Language definitions reloaded.")
         record = self.dir / "language-test/.red-install.json"
         self.assertEqual(json.loads(record.read_text())["source"]["kind"], "catalog")
-        ed.send("\x1b")
-        ed.wait(lambda: "Language packs" not in ed.screen)
+        self.dismiss_manager(ed)
         self.assertIn("demo", ed.lines[25])
         ed.quit()
 
@@ -157,7 +162,7 @@ class PackageTest(unittest.TestCase):
         ed.send("\r")
         ed.sees("Catalog entry changed")
         self.assertFalse((self.dir / "language-test").exists())
-        ed.send("\x1b")
+        self.dismiss_manager(ed)
         ed.quit()
 
     def test_manager_confirmation_only_covers_the_displayed_grammar(self):
@@ -186,7 +191,7 @@ class PackageTest(unittest.TestCase):
         ed.send("y")
         ed.sees("Native grammar changed")
         self.assertFalse(trust.exists())
-        ed.send("\x1b")
+        self.dismiss_manager(ed)
         ed.quit()
 
     def test_finished_install_does_not_replace_a_new_command(self):
@@ -228,7 +233,7 @@ class PackageTest(unittest.TestCase):
         ed.send("language-test\r")
         ed.sees("Unavailable for")
         self.assertFalse((self.dir / "language-test").exists())
-        ed.send("\x1b")
+        self.dismiss_manager(ed)
         ed.quit()
 
     def test_manager_cancel_never_installs_or_prompts_again(self):
@@ -239,8 +244,7 @@ class PackageTest(unittest.TestCase):
         ed.sees("Install language pack")
         ed.send("cancel\r")
         ed.sees("Language packs")
-        ed.send("\x1b")
-        ed.wait(lambda: "Language packs" not in ed.screen)
+        self.dismiss_manager(ed)
         ed.send("iTyped")
         ed.sees("Typed{}")
         self.assertFalse((self.dir / "language-test").exists())
@@ -257,7 +261,7 @@ class PackageTest(unittest.TestCase):
         ed = self.manager()
         ed.sees("1 pack")
         ed.sees("Curated · v1.2.3 → v1.12.0")
-        ed.send("\x1b")
+        self.dismiss_manager(ed)
         ed.quit()
         self.cli("remove", "language-test")
         self.manifest.write_text(
@@ -270,7 +274,7 @@ class PackageTest(unittest.TestCase):
         ed.sees("Custom · v0.1.0 · Enabled")
         ed.sees("Custom v0.1.0 installed")
         self.assertNotIn("→ v1.12.0", ed.screen)
-        ed.send("\x1b")
+        self.dismiss_manager(ed)
         ed.quit()
 
     def test_catalog_update_fails_closed_on_bad_archives(self):
