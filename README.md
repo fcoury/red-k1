@@ -111,6 +111,10 @@ Panel placement is saved independently for each workspace. Use `:panel-layout-re
 
 Use `:diffdisk` to compare unsaved text with the current file. **Enter** keeps both versions by default. **Tab** selects Overwrite. K1 checks the file again before writing. Use `:registers` to inspect recorded macros and `:undotree` to inspect changes. For example, `:register a iHi<Esc>` stores a macro you can play with **@a**.
 
+## Reading Markdown
+
+Use `:markdown-conceal`, `:markdown-extended-marks`, `:markdown-tables`, `:markdown-frontmatter`, `:markdown-mermaid` and `:markdown-math` to switch individual features in the current pane. Math starts off. Moving into a rendered block with a line-number command reveals the underlying text. The display does not create edits or undo records.
+
 ## Themes and overrides
 
 Press **Space t** or run `:ThemeBrowser` to preview a theme. **Enter** saves the choice and **Esc** restores the original palette. **Ctrl-T** opens light and dark preferences. Enable automatic switching there to follow your terminal. Use **Tab** to switch between preferences and **Ctrl-R** to include all themes.

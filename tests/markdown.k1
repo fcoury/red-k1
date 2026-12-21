@@ -153,3 +153,46 @@
     assert-equals(entries.len(), 2)
   }
 }
+
+#if k1/test ns tests-markdown {
+  fn(test-runtime) mermaid-shapes-flow-and-bounded-fallback() {
+    let source = "~~~mermaid\nflowchart LR\n A[Start] --> B[Read] --> C[Done]\n~~~"
+    let horizontal = mermaid/display(source, 80, false)
+    assert-equals(horizontal.len(), 3)
+    assert-equals(horizontal.[1], "│ Start │───►│ Read │────►│ Done │")
+    let vertical = mermaid/display(source, 15, false)
+    assert-equals(vertical.len(), 15)
+    for text in vertical { assert(unicode/column(text, text.len(), 1) <= 15) }
+    let branches = "graph TD\nA-->B\nA-->C\nB-->D\nC-->D"
+    let fork = mermaid/simple(branches, 60, false).!
+    assert-equals(fork.[4], "   ┌──┘ └─┐")
+    assert-equals(fork.[10], "   └──┐ ┌─┘")
+    let cycle = "~~~mermaid\nflowchart TD\nA-->B\nB-->A\n~~~"
+    let fallback = mermaid/display(cycle, 72, false)
+    assert-equals(fallback.[0], "~~~mermaid")
+    assert-equals(fallback.[2], "A-->B")
+    assert(fallback.[5].contains-string("could not render"))
+    let pie = mermaid/simple("pie\n title Pets\n \"Dogs\" : 40\n \"Cats\" : 60", 40, true).!
+    assert-equals(pie.[0], "Pets")
+    assert(pie.[1].contains-string("40.0%"))
+    assert(pie.[1].starts-with("########## "))
+    let sequence = mermaid/simple("sequenceDiagram\nAlice->>Bob: Hello", 60, true).!
+    assert-equals(sequence.[1], "| Alice |            | Bob |")
+    assert(sequence.[4].contains-string("Hello"))
+  }
+
+  fn(test-runtime) frontmatter-folds-scalars-and-switches-to-vertical-pairs() {
+    let raw = "---\ntitle: 'Release'\npeople:\n  - Ada\n  - Felipe\nsummary: >\n  First\n  line\nrank: 4\ncolor: 'bold'\n...\n"
+    let t = doc/text/new(raw)
+    defer t.destroy()
+    let data = frontmatter/parse(t.&).!
+    assert-equals(data.fields.[0].value, "Release")
+    assert-equals(data.fields.[1].value, "Ada, Felipe")
+    assert-equals(data.fields.[2].value, "First line")
+    assert-equals(frontmatter/display(data, 36, false).len(), 11)
+    for text in frontmatter/display(data, 18, true) { assert(text.len() <= 18) }
+    let invalid = doc/text/new("---\nmissing colon\n---\n")
+    defer invalid.destroy()
+    assert(frontmatter/parse(invalid.&) is :none)
+  }
+}

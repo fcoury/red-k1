@@ -1,0 +1,269 @@
+// Bounded, in-process Mermaid rendering for the Markdown view. The parser
+// accepts text and labels only, never file references or executable nodes.
+ns mermaid
+use editor/spaces
+use frontmatter/columns
+
+let MAX_BYTES: size = 8192
+let MAX_LINES: size = 128
+let MAX_DIAGRAMS: size = 64
+
+type shape = either(u8) { box, round, decision, start, finish }
+type vertex = { key: string, label: string, shape }
+type edge = { from: size, to: size, label: string }
+type graph = { vertices: list[vertex], edges: list[edge], horizontal: bool, reverse: bool, states: bool }
+
+fn repeat(c: string, n: size): string {
+  if n <= 0 return ""
+  editor/repeated(c, n)
+}
+
+fn clip(text: string, width: size): string {
+  text.take(unicode/at-column(text, width, 1))
+}
+
+fn frame(v: vertex, ascii: bool): span[string] {
+  if v.shape is :start { return [if ascii "o" else "●"] }
+  if v.shape is :finish { return [if ascii "O" else "◉"] }
+  let rounded = v.shape is :round
+  let a = if ascii "+" else if rounded "╭" else "┌"
+  let b = if ascii "+" else if rounded "╮" else "┐"
+  let c = if ascii "+" else if rounded "╰" else "└"
+  let d = if ascii "+" else if rounded "╯" else "┘"
+  let dash = if ascii "-" else "─"
+  let rule = repeat(dash, columns(v.label) + 2)
+  let bar = if ascii "|" else "│"
+  let middle = if (v.shape is :decision) "< ${v.label} >" else "$bar ${v.label} $bar"
+  ["$a$rule$b", middle, "$c$rule$d"]
+}
+
+fn node(raw: string, states: bool, tail: bool): ?vertex {
+  let text = raw.trim-ascii-space()
+  if text == "[*]" and states {
+    return :some .{
+      key = if tail "@end" else "@start",
+      label = "",
+      shape = if tail :finish else :start
+    }
+  }
+  if text.is-empty() return :none
+  let key = text.take-while(fn c. c.is-ascii-letter() or (c >= '0' and c <= '9') or c == '_' or c == '-')
+  if key.is-empty() return :none
+  let result: vertex = .{ key, label = key, shape = if states :round else :box }
+  let rest = text.drop(key.len()).trim-ascii-space()
+  if rest.is-empty() return :some result
+  let label = if rest.starts-with("[") and rest.ends-with("]") {
+    rest.slice(1, rest.len() - 1)
+  } else if rest.starts-with("(") and rest.ends-with(")") {
+    result.shape = :round
+    let depth: size = if rest.starts-with("((") and rest.ends-with("))") 2 else 1
+    rest.slice(depth, rest.len() - depth)
+  } else if rest.starts-with("{") and rest.ends-with("}") {
+    result.shape = :decision
+    rest.slice(1, rest.len() - 1)
+  } else { return :none }
+  result.label = frontmatter/unquote(label.trim-ascii-space())
+  :some result
+}
+
+ns for graph {
+  fn identify(*self, v: vertex): ?size {
+    for item in self.vertices {
+      if item.key == v.key {
+        if v.label != v.key { self.vertices.[it-index] = v }
+        return :some it-index
+      }
+    }
+    if self.vertices.len >= 128 return :none
+    self.vertices.append(v)
+    :some(self.vertices.len - 1)
+  }
+
+  fn statement(*self, raw: string): ?empty {
+    let text = raw.trim-ascii-space()
+    if text.is-empty() or text.starts-with("%%") return :some
+    if text.starts-with("class ") { text = text.drop(6).trim-ascii-space() }
+    let pieces = text.split("-->").to-list()
+    let prior: size = -1
+    for part in pieces {
+      let token = part.trim-ascii-space()
+      let label = ""
+      if token.starts-with("|") {
+        let pair = token.drop(1).split-once("|")
+        label = pair.before
+        token = pair.after.try.trim-ascii-space()
+      }
+      if self.states and token.contains(':') {
+        let pair = token.split-once(":")
+        label = pair.after.!.trim-ascii-space()
+        token = pair.before.trim-ascii-space()
+      }
+      let v = node(token, self.states, prior >= 0).try
+      let id = self.identify(v).try
+      if prior >= 0 {
+        self.edges.append(.{ from = prior, to = id, label })
+      }
+      prior = id
+    }
+    :some
+  }
+
+  fn parse(body: string): ?graph {
+    let lines = body.split("\n").to-list()
+    let head = lines.[0].split-by-ascii-space().to-list()
+    if head.len == 0 return :none
+    let kind = head.[0]
+    let states = kind == "stateDiagram" or kind == "stateDiagram-v2"
+    if (not states) and kind != "graph" and kind != "flowchart" and kind != "classDiagram" return :none
+    let direction = if head.len > 1 head.[1] else "TD"
+    let model = graph.0 | .{
+      states,
+      horizontal = direction == "LR" or direction == "RL",
+      reverse = direction == "RL" or direction == "BT"
+    }
+    for row in lines.as-span().drop(1) {
+      let _ = model.statement(row).try
+    }
+    if model.vertices.len == 0 return :none
+    :some model
+  }
+
+  fn linear(*self): ?span[size] {
+    if self.vertices.len != self.edges.len + 1 return :none
+    let next = buffer/filled[size](self.vertices.len, -1)
+    let incoming = buffer/filled(self.vertices.len, false)
+    for e in self.edges {
+      if next.[e.from] != -1 or incoming.[e.to] return :none
+      next.[e.from] = e.to
+      incoming.[e.to] = true
+    }
+    let i = incoming.as-span().find-index(fn used. not used).try
+    let ids: list[size] = []
+    while i >= 0 {
+      ids.append(i)
+      i = next.[i]
+    }
+    if ids.len == self.vertices.len :some ids.as-span() else :none
+  }
+
+  fn edge-name(*self, a: size, b: size): string {
+    for e in self.edges { if e.from == a and e.to == b return e.label }
+    ""
+  }
+}
+
+fn place(models: *graph, ids: span[size], pos: size): size {
+  if models.reverse ids.[ids.len() - pos - 1] else ids.[pos]
+}
+
+fn vertex-width(v: vertex): size {
+  if v.shape is :start or v.shape is :finish { 1 } else { columns(v.label) + 4 }
+}
+
+fn across(model: *graph, ids: span[size], widest: size, ascii: bool): span[string] {
+  let lines: array[string-builder, 3] = .0
+  for i in 0.until(3) { lines.[i] = string-builder/new() }
+  let dash = if ascii "-" else "─"
+  let arrow = if model.reverse { if ascii "<" else "◄" } else { if ascii ">" else "►" }
+  let previous: size = 0
+  for pos in 0.until(ids.len()) {
+    let id = place(model, ids, pos)
+    let v = model.vertices.[id]
+    let box = frame(v, ascii)
+    if pos > 0 {
+      let label = if model.reverse model.edge-name(id, previous) else model.edge-name(previous, id)
+      let left = vertex-width(model.vertices.[previous])
+      let right = vertex-width(v)
+      let gap = 4 + (widest - left + widest % 2) / 2 + (widest - right + 1 - widest % 2) / 2
+      if label.non-empty() { gap = gap.max(columns(label) + 14) }
+      let lead = if label.is-empty() 0 else 4
+      let trail = gap - 1 - lead - columns(label)
+      lines.[0].write(spaces(gap))
+      lines.[1].write(if model.reverse arrow else "")
+      lines.[1].write(repeat(dash, lead))
+      lines.[1].write(label)
+      lines.[1].write(repeat(dash, trail))
+      lines.[1].write(if model.reverse "" else arrow)
+      lines.[2].write(spaces(gap))
+    }
+    for r in 0.until(3) { lines.[r].write(if box.len() == 3 box.[r] else if r == 1 box.[0] else " ") }
+    previous = id
+  }
+  [lines.[0].build(), lines.[1].build(), lines.[2].build()]
+}
+
+fn down(model: *graph, ids: span[size], widest: size, ascii: bool): span[string] {
+  let center = widest / 2
+  let line = spaces(center).concat(if ascii "|" else "│")
+  let arrow = spaces(center).concat(if model.reverse { if ascii "^" else "▲" } else { if ascii "v" else "▼" })
+  let result: list[string] = []
+  let previous: size = 0
+  for pos in 0.until(ids.len()) {
+    let id = place(model, ids, pos)
+    let v = model.vertices.[id]
+    let offset = spaces(center - vertex-width(v) / 2)
+    if pos > 0 {
+      let label = if model.reverse model.edge-name(id, previous) else model.edge-name(previous, id)
+      result.append(if model.reverse arrow else line)
+      if label.non-empty() {
+        result.append(spaces((center - columns(label) / 2).max(0)).concat(label))
+        result.append(line)
+        result.append(line)
+      }
+      result.append(line)
+      result.append(if model.reverse line else arrow)
+    }
+    if v.shape is :finish { result.append("") }
+    for text in frame(v, ascii) { result.append(offset.concat(text)) }
+    if v.shape is :start { result.append("") }
+    previous = id
+  }
+  result.as-span()
+}
+
+fn simple(body: string, width: size, ascii: bool): ?span[string] {
+  let text = body.trim-ascii-space()
+  if text.starts-with("pie") return pie(text, width, ascii)
+  if text.starts-with("sequenceDiagram") return sequence(text, ascii)
+  let model = graph/parse(value/replace(text, ";", "\n")).try
+  let widest: size = 0
+  for v in model.vertices { widest = widest.max(vertex-width(v)) }
+  if model.linear() is :some ids {
+    if model.horizontal {
+      let rows = across(model.&, ids, widest, ascii)
+      if columns(rows.[0]) <= width return :some rows
+    }
+    return :some down(model.&, ids, widest, ascii)
+  }
+  if text.starts-with("classDiagram") and model.edges.len == 0 {
+    let cards: list[string] = []
+    for v in model.vertices {
+      if it-index > 0 cards.append("")
+      cards.append-span(frame(v, ascii))
+    }
+    return :some cards.as-span()
+  }
+  branching(model.&, ascii)
+}
+
+fn display(source: string, width: size, ascii: bool): span[string] {
+  let lines = source.split("\n").to-list()
+  if lines.len < 2 return []
+  let last = lines.[lines.len - 1].trim-ascii-space()
+  let closed = last.starts-with("~~~") or last.starts-with("```")
+  let body = string/join(lines.as-span().slice(1, lines.len - (if closed 1 else 0)), "\n")
+  let rows: list[string] = []
+  if simple(body, width, ascii) is :some rendered {
+    let cropped = false
+    for text in rendered {
+      if columns(text) > width { cropped = true }
+      rows.append(clip(text, width))
+    }
+    if cropped rows.append(clip(if ascii "-> wider than window" else "→ wider than window", width))
+  } else {
+    for text in lines { rows.append(clip(text, width)) }
+    let error = if body.trim-ascii-space().is-empty() "empty diagram" else "unknown diagram type"
+    rows.append(clip("mermaid: could not render: $error", width))
+  }
+  rows.as-span()
+}

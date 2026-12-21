@@ -100,9 +100,27 @@ fn section(
   if icon.is-empty() " $value " else " $icon $value "
 }
 
+type status-field = { text: string, tail: bool }
+
+fn clipped-status(field: status-field, limit: size): string {
+  if limit < 1 return ""
+  let text = field.text
+  let width = unicode/column(text, text.len(), 1)
+  if width <= limit return text
+  if not field.tail return text.take(unicode/at-column(text, limit, 1))
+  let at: size = 0
+  let skipped: size = 0
+  while at < text.len() and width - skipped >= limit {
+    let g = unicode/next(text, at, skipped, 1)
+    skipped = skipped + g.cells
+    at = g.end
+  }
+  "…${text.drop(at)}"
+}
+
 fn segments-for(
   a: *app, w: *window, b: *item, key: string
-): list[string] {
+): list[status-field] {
   let status = value/field(a.config, "statusline")
   let style = value/str(value/nested(status, "icons", "style"), "nerd_font")
   if a.plain-icons and style == "nerd_font" { style = "unicode" }
@@ -111,10 +129,11 @@ fn segments-for(
     fields = if (key == "left") a.status.left.settings() else a.status.right.settings()
   }
   if not fields is :array _ { fields = value/nested(config/BUILTIN, "statusline", key) }
-  let result: list[string] = []
+  let result: list[status-field] = []
   for item in value/elements(fields).take(25) {
-    let label = section(a, w, b, value/str(item, ""), style)
-    if label.non-empty() result.append(label)
+    let key = value/str(item, "")
+    let label = section(a, w, b, key, style)
+    if label.non-empty() result.append(.{ text = label, tail = key == "filename" or key == "relative_path" })
   }
   result
 }
@@ -127,7 +146,8 @@ fn draw-status(a: *app, f: *frame) {
   let tone = mode-color(a.mode)
   let right = f.cols
   f.fill(0, y, f.cols, :panel)
-  for text in segments-for(a, w, b, "right") {
+  for field in segments-for(a, w, b, "right") {
+    let text = field.text
     let width = unicode/column(text, text.len(), 1)
     if right < width + 12 break
     right = right - width - 1
@@ -136,13 +156,14 @@ fn draw-status(a: *app, f: *frame) {
     let _ = f.label(right + 1, y, width, text, if it-index == 0 :ink else :text, bg, it-index == 0)
   }
   let x: size = 0
-  for text in segments-for(a, w, b, "left") {
+  for field in segments-for(a, w, b, "left") {
     if x >= right break
     let bg: role = if it-index == 0 tone else :panel
     if it-index > 0 {
       f.put(x, y, "", 1, if it-index == 1 tone else :edge, bg, false)
       x = x + 1
     }
+    let text = clipped-status(field, right - x)
     x = x + f.label(x, y, right - x, text, if it-index == 0 :ink else :text, bg, it-index == 0)
   }
   for worker in a.workers {

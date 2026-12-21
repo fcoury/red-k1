@@ -230,3 +230,37 @@ class MarkdownTest(unittest.TestCase):
         e.sees('title: "K1 note"')
         e.quit(":q\r")
         self.assertEqual(self.path.read_text(), raw)
+
+    def test_diagram_reflows_and_direct_navigation_reveals_original_fence(self):
+        raw = (
+            "above\n\n~~~mermaid\nflowchart LR\n"
+            "A[AlphaStart] --> B[BetaMiddle] --> C[GammaEnd]\n~~~\n\nbelow\n"
+        )
+        self.path.write_text(raw)
+        e = self.start()
+        e.sees("AlphaStart")
+        self.assertNotIn("flowchart LR", e.screen)
+        e.send("jj")
+        e.sees("7:1")
+        e.resize(28, 25)
+        e.sees("▼")
+        e.sees("GammaEnd")
+        e.send(":4\r")
+        e.sees("flowchart LR")
+        e.send(":markdown-mermaid\rG")
+        e.sees("~~~mermaid")
+        e.send(":markdown-mermaid\r")
+        e.sees("GammaEnd")
+        e.quit(":q\r")
+        self.assertEqual(self.path.read_text(), raw)
+
+    def test_mermaid_literal_and_failure_keep_source(self):
+        self.path.write_text(
+            "start\n\n~~~~text\n~~~mermaid\nA --> B\n~~~\n~~~~\n\n"
+            "~~~mermaid\ninvalid input\n~~~\n"
+        )
+        e = self.start()
+        e.sees("A --> B")
+        e.sees("invalid input")
+        e.sees("mermaid: could not render")
+        e.quit()

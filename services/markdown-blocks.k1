@@ -44,10 +44,25 @@ ns for index {
       row = header.last + 1
     }
     let index: size = 0
+    let diagrams: size = 0
     while row < t.rows() {
       while index < self.literal.len() and self.literal.[index].last < row { index = index + 1 }
       if index < self.literal.len() and self.literal.[index].first <= row {
         let literal = self.literal.[index]
+        if diagrams < mermaid/MAX_DIAGRAMS and literal.first == row and literal.last > row and
+           literal.last - row < mermaid/MAX_LINES and t.end(literal.last) - t.start(row) <= mermaid/MAX_BYTES {
+          let opening = t.line(row).trim-ascii-space()
+          let markers = opening.take-while(fn c. c == '`' or c == '~')
+          let kind = opening.drop(markers.len()).trim-ascii-space().take-while(fn c. not c.is-ascii-space())
+          if markers.len() >= 3 and kind == "mermaid" {
+            let source = t.slice(t.start(row), t.end(literal.last))
+            self.sections.append-in(self.memory.space(), .{
+              source = literal,
+              body   = :diagram value/replace(source, "\r\n", "\n").copied-in(self.memory.space())
+            })
+            diagrams = diagrams + 1
+          }
+        }
         row = literal.last + 1
         continue
       }

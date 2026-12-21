@@ -1,0 +1,131 @@
+ns mermaid
+use editor/spaces
+use frontmatter/columns
+
+// Pie charts use text bars in a terminal, following Red's adaptation of
+// leaf (licenses/leaf-MIT.txt). Keep the label and percentage aligned.
+fn pie(text: string, width: size, ascii: bool): ?span[string] {
+  let title = ""
+  let entries: list[{ label: string, amount: f64 }] = []
+  let longest: size = 0
+  let total: f64 = 0.0
+  for raw in text.split("\n") {
+    let line = raw.trim-ascii-space()
+    if line.starts-with("pie") { line = line.drop(3).trim-ascii-space() }
+    if line.starts-with("title") {
+      title = frontmatter/unquote(line.drop(5).trim-ascii-space())
+      continue
+    }
+    let pair = line.split-once(":")
+    require pair.after is :some data and f64/from-string(data.trim-ascii-space()) is :ok value else { continue }
+    if value < 0.0 or value != value or value >= f64/inf return :none
+    let label = frontmatter/unquote(pair.before.trim-ascii-space())
+    entries.append(.{ label, amount = value })
+    total = total + value
+    longest = longest.max(columns(label))
+  }
+  if total <= 0.0 or total >= f64/inf return :none
+  let bars = (width - longest - 8).max(1).min(24)
+  let fill = if ascii "#" else "█"
+  let lines: list[string] = []
+  if title.non-empty() lines.append(title)
+  for row in entries {
+    let portion = row.amount / total
+    let count = (portion * bars.to-f64() + 0.5).trunc[size].min(bars)
+    let num = (portion * 1000.0 + 0.5).trunc[size]
+    let percent = "${num / 10}.${num % 10}"
+    let gap = spaces((5 - percent.len()).max(0) + longest - columns(row.label))
+    lines.append("${repeat(fill, count)}${spaces(bars - count)} ${row.label}$gap $percent%")
+  }
+  :some lines.as-span()
+}
+
+type message = { source: size, target: size, text: string, dotted: bool }
+
+fn participant(names: *list[string], name: string): ?size {
+  if name.is-empty() return :none
+  if names.as-span().find-index(fn[name] n. n == name) is :some i return :some i
+  if names.len == 24 return :none
+  names.append(name)
+  :some(names.len - 1)
+}
+
+fn sequence(text: string, ascii: bool): ?span[string] {
+  let names: list[string] = []
+  let events: list[message] = []
+  let distance: size = 20
+  for raw in text.split("\n") {
+    if it-index == 0 continue
+    let line = raw.trim-ascii-space()
+    if line.is-empty() or line.starts-with("%%") continue
+    if line.starts-with("participant ") {
+      let _ = participant(names.&, line.drop(12).trim-ascii-space()).try
+      continue
+    }
+    let parts = line.split-once(":")
+    let label = parts.after.try.trim-ascii-space()
+    let direction = parts.before
+    let dotted = direction.contains-string("--")
+    let arrow = if direction.contains-string(">>") { if dotted "-->>" else "->>" }
+                else { if dotted "-->" else "->" }
+    let pair = direction.split-once(arrow)
+    let sender = pair.before.trim-ascii-space()
+    let receiver = pair.after.try.trim-ascii-space()
+    let source = participant(names.&, sender).try
+    let target = participant(names.&, receiver).try
+    if source == target return :none
+    events.append(.{ source, target, text = label, dotted })
+    distance = distance.max(columns(label) + 5)
+  }
+  if events.len == 0 return :none
+  for name in names { distance = distance.max(columns(name) + 7) }
+  let top: array[string-builder, 3] = .0
+  for i in 0.until(3) { top.[i] = string-builder/new() }
+  let first = (columns(names.[0]) + 4) / 2
+  let last: size = 0
+  let bar = if ascii "|" else "│"
+  let dash = if ascii "-" else "─"
+  for name in names {
+    let width = columns(name) + 4
+    let start = first + distance * it-index - width / 2
+    let left = spaces((start - last).max(0))
+    let box = frame(.{ key = name, label = name, shape = :box }, ascii)
+    for i in 0.until(3) { top.[i].write(left) }
+    top.[0].write(box.[0])
+    top.[1].write(box.[1])
+    let border = string-builder/new()
+    border.write(if ascii "+" else "└")
+    border.write(repeat(dash, width / 2 - 1))
+    border.write(if ascii "+" else "┬")
+    border.write(repeat(dash, width - width / 2 - 2))
+    border.write(if ascii "+" else "┘")
+    top.[2].write(border.build())
+    last = start + width
+  }
+  let rows: list[string] = [top.[0].build(), top.[1].build(), top.[2].build()]
+  let plain = spaces(first).concat(repeat(bar.concat(spaces(distance - 1)), names.len - 1)).concat(bar)
+  rows.append(plain)
+  for e in events {
+    let from = e.source.min(e.target)
+    let to = e.source.max(e.target)
+    let backwards = e.target < e.source
+    let line = if e.dotted { if ascii "." else "┄" } else dash
+    let out = string-builder/new()
+    out.write(spaces(first))
+    for i in 0.until(names.len) {
+      if i > from and i < to continue
+      out.write(bar)
+      if i == from {
+        let n = distance * (to - from) - 1
+        if backwards out.write("<")
+        out.write(line)
+        out.write(e.text)
+        out.write(repeat(line, n - columns(e.text) - 2))
+        if not backwards out.write(">")
+      } else if i < names.len - 1 out.write(spaces(distance - 1))
+    }
+    rows.append(out.build())
+    rows.append(plain)
+  }
+  :some rows.as-span()
+}

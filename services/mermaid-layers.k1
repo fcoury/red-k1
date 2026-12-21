@@ -1,0 +1,137 @@
+// Rank a branching graph before drawing it. Cycles and edges skipping
+// a level need a different router and stay available as source.
+ns mermaid
+use editor/spaces
+use frontmatter/columns
+
+type level = { ids: list[size], width: size }
+type placement = { x: size, width: size, row: size, incoming: size, outgoing: size }
+
+fn at-center(box: placement): size { box.x + box.width / 2 }
+
+fn endpoint(box: placement, other: placement, count: size, labelled: bool): size {
+  let direction: size = if at-center(other) < at-center(box) { -1 } else 1
+  if count > 1 {
+    if direction < 0 return box.x + 1
+    return box.x + box.width - 2
+  }
+  if labelled or box.width % 2 == 0 or at-center(box) == at-center(other) return at-center(box)
+  at-center(box) + direction
+}
+
+fn connect(
+  rows: *list[string], model: *graph, positions: buffer[placement],
+  row: size, size: size, labelled: bool, ascii: bool
+) {
+  let labels = false
+  for e in model.edges {
+    if positions.[e.from].row == row and e.label.non-empty() { labels = true; break }
+  }
+  let height: size = if labels 9 else if labelled 5 else 3
+  let turn: size = if labels 0 else height / 2
+  let vertical = if ascii "|" else "│"
+  let arrow = if ascii "v" else "▼"
+  let cross = if ascii "-" else "─"
+  let surface = buffer/filled(size * height, " ")
+  for e in model.edges {
+    let parent = positions.[e.from]
+    if parent.row != row continue
+    let child = positions.[e.to]
+    let x = endpoint(parent, child, parent.outgoing, labels)
+    let y = endpoint(child, parent, child.incoming, labels)
+    for step in 0.until(height) {
+      let at = step * size
+      if step == height - 1 { surface.[at + y] = arrow }
+      else if step == turn and x != y {
+        let lo = x.min(y)
+        let hi = x.max(y)
+        for col in (lo + 1).until(hi) { surface.[at + col] = cross }
+        surface.[at + lo] = if ascii "+" else if x < y "└" else "┌"
+        surface.[at + hi] = if ascii "+" else if x < y "┐" else "┘"
+      } else if step == 2 and e.label.non-empty() {
+        let width = columns(e.label)
+        let from = (y - width / 2).max(0)
+        let end = (from + width).min(size)
+        surface.[at + from] = clip(e.label, end - from)
+        for col in (from + 1).until(end) { surface.[at + col] = "" }
+      } else { surface.[at + (if step < turn x else y)] = vertical }
+    }
+  }
+  for i in 0.until(height) {
+    let values = surface.as-span().slice(i * size, (i + 1) * size)
+    let stop = values.len()
+    while stop > 0 and values.[stop - 1] == " " { stop = stop - 1 }
+    rows.append(string/join(values.take(stop), ""))
+  }
+}
+
+fn branching(model: *graph, ascii: bool): ?span[string] {
+  if model.reverse or model.states or model.edges.len == 0 return :none
+  let count = model.vertices.len
+  let positions = buffer/filled(count, placement.0)
+  let labelled = false
+  let spacing: size = 4
+  for e in model.edges {
+    positions.[e.from].outgoing = positions.[e.from].outgoing + 1
+    positions.[e.to].incoming = positions.[e.to].incoming + 1
+    if e.label.non-empty() {
+      labelled = true
+      spacing = spacing.max(columns(e.label) + 4)
+    }
+  }
+  let depth: size = 0
+  for pass in 0.until(count) {
+    let changed = false
+    for e in model.edges {
+      let next = positions.[e.from].row + 1
+      if next > positions.[e.to].row {
+        positions.[e.to].row = next
+        depth = depth.max(next)
+        changed = true
+      }
+    }
+    if not changed break
+    if pass + 1 == count return :none
+  }
+  for e in model.edges {
+    if positions.[e.to].row != positions.[e.from].row + 1 return :none
+  }
+  let ranks = buffer/filled(depth + 1, level.0)
+  let width: size = 0
+  for v in model.vertices {
+    let here = positions.[it-index].&
+    let rank = ranks.[here.row].&
+    if rank.ids.len > 0 { rank.width = rank.width + spacing }
+    here.x = rank.width
+    here.width = vertex-width(v)
+    rank.width = rank.width + here.width
+    width = width.max(rank.width)
+    rank.ids.append(it-index)
+  }
+  let rows: list[string] = []
+  let canvas = width
+  for rank in ranks.as-span() {
+    let offset = if rank.width == width 0 else (width + 1) / 2 - rank.width / 2
+    canvas = canvas.max(offset + rank.width)
+    for i in rank.ids { positions.[i].x = positions.[i].x + offset }
+  }
+  if canvas * (depth + 1) > 65536 return :none
+  for rank in ranks.as-span() {
+    let index = it-index
+    let lines: array[string-builder, 3] = .0
+    for i in 0.until(3) { lines.[i] = string-builder/new() }
+    let col: size = 0
+    for i in rank.ids {
+      let box = positions.[i]
+      let gap = spaces(box.x - col)
+      for text in frame(model.vertices.[i], ascii) {
+        lines.[it-index].write(gap)
+        lines.[it-index].write(text)
+      }
+      col = box.x + box.width
+    }
+    for i in 0.until(3) { rows.append(lines.[i].build()) }
+    if index < depth connect(rows.&, model, positions, index, canvas, labelled, ascii)
+  }
+  :some rows.as-span()
+}
