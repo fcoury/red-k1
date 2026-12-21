@@ -41,6 +41,33 @@
     assert-equals(lifetime/census/live, baseline)
   }
 
+  fn(test-runtime) returning-to-the-same-caret-cannot-accept-an-old-candidate() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    a.hx.enabled = true
+    let b = a.install("sample.txt", "👋foo foo\n", :none)
+    a.layout()
+    test-editor/keys(a, ["%", "s", "f", "o", "o", "<Enter>", "i"])
+    let menu = a.completion.&
+    let at = a.view().cursor
+    menu.begin(a, at)
+    menu.add-word("other")
+    menu.rank("", :none)
+    a.key("<Tab>")
+    assert(menu.preview.pages.non-empty())
+    assert-equals(a.hx-set().ranges.len, 2)
+    a.hx-pointer(at, false, false)
+    assert-equals(a.hx-set().ranges.len, 1)
+    assert-equals(a.view().cursor, at)
+    assert(menu.origin.current(a))
+    assert(not menu.current(a))
+    a.key("<Enter>")
+    assert(menu.preview.pages.is-empty())
+    assert(b.data.text.matches("👋foo foo\n"))
+    assert-equals(b.data.nodes.len, 1)
+  }
+
   fn(test-runtime) conflicting-secondary-edit-preserves-filter-and-undo() {
     let a = editor/new()
     defer editor/destroy(a)

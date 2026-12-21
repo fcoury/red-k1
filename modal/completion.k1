@@ -21,14 +21,14 @@ ns for app {
       if server.pending.id == 0 or server.pending.action is :completion {
         menu.original = .{ start = lsp/locate(t, start), end = lsp/locate(t, caret) }
         menu.server = server.started
-        if menu.helix self.hx-filter-start()
+        if menu.selection.is-some() self.hx-filter-start()
         self.ask-server(:completion, trigger)
         menu.request = server.pending.id
         return
       }
     }
     if menu.items.is-empty() menu.close()
-    else if menu.helix self.hx-filter-start()
+    else if menu.selection.is-some() self.hx-filter-start()
   }
 
   fn poll-completion(*self): bool {
@@ -84,8 +84,14 @@ ns for app {
   fn completion-key(*self, key: string): bool {
     let menu = self.completion.&
     if menu.origin.document == 0 return false
-    if not menu.current(self) { menu.close(); return false }
-    if menu.helix return self.hx-completion-key(key)
+    if not menu.current(self) {
+      // Consume a key directed at a visible stale preview. It must
+      // neither confirm that edit nor type into the new selection.
+      let stale = menu.preview.pages.non-empty()
+      menu.close()
+      return stale
+    }
+    if menu.selection.is-some() return self.hx-completion-key(key)
     if menu.items.non-empty() {
       if key is {
         "<Up>" or "<C-p>" -> { menu.move(-1); return true },

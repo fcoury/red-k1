@@ -21,7 +21,7 @@ type change = { main: lsp/patch, extra: list[lsp/patch], snippet: ?snippet/expan
 
 type state = {
   memory: lifetime/region,
-  helix: bool,
+  selection: ?editor/hx-owner,
   checkpoint: size,
   prefix: size,
   preview: projection,
@@ -47,6 +47,7 @@ ns for state {
 
   fn current(*self, a: *editor/app): bool {
     if not (a.mode is :insert and self.origin.current(a)) return false
+    if self.selection is :some owner and not owner.current(a) return false
     if self.server == 0 return true
     require a.active().language.server is :some running else { return false }
     running.started == self.server and not running.failed
@@ -56,15 +57,15 @@ ns for state {
 
   // A filter with no hits can still be shortened with Backspace.
   fn filtering(*self, a: *editor/app): bool {
-    (self.hits.non-empty() or (self.helix and self.items.non-empty())) and self.current(a)
+    (self.hits.non-empty() or (self.selection.is-some() and self.items.non-empty())) and self.current(a)
   }
 
   fn begin(*self, a: *editor/app, start: size) {
     self.close()
-    self.helix = a.hx.enabled
+    if a.hx.enabled { self.selection = :some a.hx-owner() }
     self.origin = lsp/anchor/capture(a)
     self.start = start
-    if self.helix {
+    if self.selection.is-some() {
       self.checkpoint = a.hx.last.events.len
       self.prefix = std/utf8/count-code-points(a.text().slice(start, self.origin.caret))
     }
@@ -131,7 +132,7 @@ ns for state {
 
   fn move(*self, delta: size) {
     if self.hits.is-empty() return
-    if self.helix {
+    if self.selection.is-some() {
       // Helix starts with no candidate selected. A backward motion
       // starts at the last candidate and subsequent motions wrap.
       let first = if self.index < 0 and delta < 0 0 else self.index
@@ -145,7 +146,7 @@ ns for state {
     self.hits.clear()
     self.first = 0
     self.preview.clear()
-    self.index = if self.helix -1 else 0
+    self.index = if self.selection.is-some() -1 else 0
     self.manual = false
     let lower = editor/transformed(query, "gu")
     for candidate in self.items {
@@ -177,7 +178,7 @@ ns for state {
         self.manual = true
         return
       }
-      if (not self.helix) and candidate.preferred and not preferred { self.index = it-index; preferred = true }
+      if self.selection.is-none() and candidate.preferred and not preferred { self.index = it-index; preferred = true }
     }
   }
 }
