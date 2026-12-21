@@ -5,6 +5,93 @@
     text.build()
   }
 
+  fn(test-runtime) helix-wheel-preserves-the-selection-even-when-the-caret-leaves-the-frame() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.hx.enabled = true
+    let text = source(80)
+    let t = a.install("rows.txt", text, :none).data.text.&
+    a.surface-size(80, 12)
+    a.options.wrap = true
+    a.options.scrolloff = 3
+    let _ = editor/paint(a)
+    test-editor/keys(a, ["6", "j"])
+    let target = t.start(6)
+    let wheel = terminal/mouse.{ button = 65, x = 12, y = 4, release = false }
+    a.event(:mouse wheel)
+    a.event(:mouse wheel)
+    let shown = editor/paint(a)
+    assert-equals(shown.cursor-y, 0)
+    assert-equals(a.view().cursor, target)
+    assert-equals(a.view().top, target)
+    screen/terminal-cursor(a, shown.&)
+    assert(shown.cells.[5].bg is :caret)
+    let live = lifetime/census/live
+    for 0.until(30) {
+      let mark = mem/current-arena().mark()
+      a.event(:mouse wheel)
+      let hidden = editor/paint(a)
+      assert(hidden.hide)
+      screen/terminal-cursor(a, hidden.&)
+      assert-equals(hidden.cursor-y, 0)
+      assert-equals(a.hx-set().active().lo(), target)
+      assert-equals(a.view().cursor, target)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(lifetime/census/live, live)
+    }
+    assert-equals(a.view().top, t.len())
+    test-editor/keys(a, ["r", "Z"])
+    let _ = editor/paint(a)
+    assert-equals(t.line(6), "Zine 6")
+    assert-equals(t.line(9), "line 9")
+    assert-equals(a.view().top, t.start(2))
+    a.key("u")
+    assert(t.matches(text))
+    assert-equals(a.view().cursor, target)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) helix-first-scroll-does-not-create-a-selection() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let b = a.install("rows.txt", source(80), :none)
+    a.surface-size(80, 12)
+    a.options.scrolloff = 3
+    let _ = editor/paint(a)
+    for 0.until(2) { a.event(:mouse .{ button = 65, x = 12, y = 4, release = false }) }
+    assert(b.hx-views.is-empty())
+    assert-equals(a.view().cursor, b.data.text.start(9))
+    test-editor/keys(a, ["r", "Z"])
+    assert-equals(b.data.text.line(9), "Zine 9")
+    assert-equals(b.data.text.line(0), "line 0")
+    a.key("u")
+    assert-equals(b.data.text.line(9), "line 9")
+  }
+
+  fn(test-runtime) helix-wheel-hit-tests-the-visible-rows-before-revealing-the-new-target() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let t = a.install("rows.txt", source(80), :none).data.text.&
+    a.surface-size(80, 12)
+    a.options.wrap = false
+    a.options.scrolloff = 3
+    let _ = editor/paint(a)
+    test-editor/keys(a, ["6", "j"])
+    let wheel = terminal/mouse.{ button = 65, x = 5, y = 3, release = false }
+    for 0.until(3) { a.event(:mouse wheel) }
+    a.event(:mouse (wheel | .{ button = 0 }))
+    a.event(:mouse (wheel | .{ button = 0, release = true }))
+    assert-equals(a.view().cursor, t.start(12))
+    assert-equals(a.hx-set().active().lo(), t.start(12))
+    test-editor/keys(a, ["r", "Z"])
+    assert-equals(t.line(12), "Zine 12")
+    assert-equals(t.line(6), "line 6")
+    assert(not a.view().wheel-scrolled)
+  }
+
   fn(test-runtime) line-scrolling-clamps-the-caret-and-preserves-the-half-page-count() {
     let a = editor/new()
     defer editor/destroy(a)

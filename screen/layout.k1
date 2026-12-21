@@ -151,7 +151,7 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
   let b = a.lookup(w.buffer-id).!
   let t = b.data.text.&
   let row = t.row(w.cursor)
-  let rows = t.rows().max(row + 1)
+  let rows = if a.hx.enabled t.starts.len else t.rows().max(row + 1)
   let line = t.line(row)
   let byte = w.cursor - t.start(row)
   let tabs = b.indentation.tabs()
@@ -174,7 +174,12 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
   let lane = activity-lane(cards, area.width - gutter - side)
   gutter = gutter + lane
   let width = (area.width - gutter - side).max(1)
-  let lines = content-lines(a, w, b, width, id == a.focus, (row - height).max(0), (row + height + 1).min(rows))
+  let independent = a.hx.enabled and w.wheel-scrolled
+  let origin = if independent t.row(w.top) else row
+  // A Helix jump can advance by a full page before Red centers the target.
+  let start = (origin - height).max(0)
+  if a.hx.enabled and (not independent) and t.row(w.top) < start { start = (start - height).max(0) }
+  let lines = content-lines(a, w, b, width, id == a.focus, start, (origin + height + 1).min(rows))
   let cursor: size = 0
   let top: size = 0
   // Store the line start separately so edits above the viewport can remap it.
@@ -200,9 +205,13 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
   } else a.options.scrolloff.min(((height - 1) / 2).max(0))
   // A jump can deliberately center a line near EOF. Keep that origin
   // while bounding ordinary downward scrolling by the last full page.
-  let requested = top
-  top = top.min(cursor - margin).max(cursor + 1 - height + margin).max(0)
-  if not a.hx.enabled { top = top.min((lines.len - height).max(requested)) }
+  if a.hx.enabled and (not independent) and id == a.focus and height > 0 and cards.is-empty() {
+    top = hx-top(lines.as-span(), cursor, top, height, margin, rows - 1, w.wrap ? a.options.wrap)
+  } else if not independent {
+    let requested = top
+    top = top.min(cursor - margin).max(cursor + 1 - height + margin).max(0)
+    if not a.hx.enabled { top = top.min((lines.len - height).max(requested)) }
+  }
   // A collapsed pane can still supply an SDK snapshot. With no rows
   // to show, retain the caret's line as the visible origin.
   if height <= 0 { top = cursor }
@@ -217,9 +226,11 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
       column = cell.column
     }
   }
-  if current.clipped {
-    a.reveal-column(w, width, column)
-  } else { w.left = 0 }
+  let visible = (not independent) or
+                (cursor >= top and cursor < top + height and current.row == row and current.start <= w.cursor)
+  if visible {
+    if current.clipped a.reveal-column(w, width, column) else { w.left = 0 }
+  }
   let offset = current.left(w.left)
   .{
     gutter, lane, cards,
@@ -231,7 +242,8 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
     lines         = lines.as-span().slice(top, (top + height).min(lines.len)),
     brackets      = :none,
     source        = .0,
-    cursor-line   = cursor - top,
+    // An offscreen selection has no paintable caret row.
+    cursor-line   = if visible cursor - top else height,
     cursor-column = (column - offset).max(0).min(width - 1)
   }
 }

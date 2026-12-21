@@ -89,24 +89,33 @@ ns for app {
     self.layout()
     let view = measure(self, self.focus)
     if view.height <= 0 or view.lines.is-empty() return
-    self.shift-lines(view, down, distance.min(self.text().rows()))
-    self.view().keep-page(view.height)
+    self.shift-lines(view, down, distance.min(self.text().starts.len))
+    if not self.hx.enabled { self.view().keep-page(view.height) }
   }
 
   fn shift-lines(*self, view: layout, down: bool, distance: size) {
     let w = self.view()
     let t = self.text()
     let top = t.row(w.top)
-    let line = t.row(w.cursor)
     let wrapped = (w.wrap ? self.options.wrap) or view.cards.non-empty()
-    let last = if wrapped t.rows() - 1 else (t.rows() - view.height).max(0)
+    let rows = if self.hx.enabled t.starts.len else t.rows()
+    let last = if wrapped rows - 1 else (rows - view.height).max(0)
     let next = if down (top + distance).min(last).max(top) else (top - distance).max(0)
     if top == next return
-    let margin = self.options.scrolloff.min(view.height - 1)
-    let row = if down line.max(next + margin) else line.min(next + view.height - 1 - margin)
-    if row != line { self.moved(self.at-row(row)) }
     w.top = t.start(next)
     w.skip = 0
+    // Until Felix creates a selection, the visible cursor is the edit
+    // target. Once a selection exists, scrolling leaves it in place.
+    if self.hx.enabled and self.active().hx-ranges(w.identity).non-empty() {
+      w.wheel-scrolled = true
+      return
+    }
+    let line = t.row(w.cursor)
+    let margin = self.options.scrolloff.min(view.height - 1)
+    let row = if down line.max(next + margin) else line.min(next + view.height - 1 - margin)
+    if row != line {
+      self.place-caret(if self.hx.enabled and row >= t.rows() t.len() else self.at-row(row))
+    }
     if wrapped self.clamp-to-view(view)
   }
 
@@ -145,14 +154,15 @@ ns for app {
     let t = b.data.text.&
     let w = self.view()
     let first = t.row(w.top)
-    let rows = content-lines(self, w, b, view.width, true, first, (first + view.height + 1).min(t.rows()))
+    let count = if self.hx.enabled t.starts.len else t.rows()
+    let rows = content-lines(self, w, b, view.width, true, first, (first + view.height + 1).min(count))
     if rows.is-empty() return
     let start: size = 0
     for part in rows { if part.start <= w.top + w.skip { start = it-index } }
     let last = (start + view.height - 1).min(rows.len - 1)
     let margin = self.options.scrolloff.min((view.height - 1) / 2)
     let low = start + margin.min(rows.[start].row)
-    let high = last.min(start + view.height - 1 - margin.min(t.rows() - 1 - rows.[last].row))
+    let high = last.min(start + view.height - 1 - margin.min(count - 1 - rows.[last].row))
     if low > high { low = start; high = last }
     let line = t.row(w.cursor)
     let tabs = b.indentation.tabs()
@@ -170,11 +180,11 @@ ns for app {
     }
     let target = rows.[index]
     let pos = screen-byte(t, target, col, tabs, self.hx.enabled)
-    if target.end > target.start and pos >= target.end and not self.mode is :insert {
+    if target.end > target.start and pos >= target.end and (not self.mode is :insert) and not self.hx.enabled {
       pos = prev-byte(t, target.end)
     }
     pos = pos.max(target.start).min(target.end)
-    if w.cursor != pos self.moved(pos)
+    if w.cursor != pos self.place-caret(pos)
   }
 }
 

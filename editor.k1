@@ -63,6 +63,7 @@ type window = {
   scroll-lines: ?size,
   scroll-height: size,
   page-locked: bool,
+  wheel-scrolled: bool,
   buffer-id: size,
   cursor: size,
   anchor: size,
@@ -377,12 +378,17 @@ ns for app {
     w.cursor = t.start(row) + byte
   }
 
-  fn moved(*self, at: size) {
+  fn place-caret(*self, at: size) {
+    self.view().wheel-scrolled = false
     self.view().cursor = at
     self.clamp(self.mode is :insert or self.hx.enabled)
     self.view().preferred = -1
+    if self.hx.enabled { self.hx.input-version = self.hx.input-version + 1 }
+  }
+
+  fn moved(*self, at: size) {
+    self.place-caret(at)
     if self.hx.enabled {
-      self.hx.input-version = self.hx.input-version + 1
       self.hx-set().set([point(self.text(), self.view().cursor)], 0)
     }
   }

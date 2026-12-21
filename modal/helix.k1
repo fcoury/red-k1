@@ -124,6 +124,7 @@ ns for app {
   }
 
   fn hx-cursor(*self) {
+    self.view().wheel-scrolled = false
     let s = self.hx-set().active()
     self.view().cursor = caret(self.text(), s)
     self.view().anchor = s.lo()
@@ -144,7 +145,10 @@ ns for app {
     let previous = if b.hx-continue d.nodes.[d.current].id.copied() else ""
     b.hx-continue = false
     if d.commit-after(self.view().cursor, previous) {
-      if self.hx.enabled { self.active().hx-modified = true }
+      if self.hx.enabled {
+        d.nodes.[d.current].after-location.vtop = d.text.row(self.view().top)
+        self.active().hx-modified = true
+      }
       self.keep-change()
     }
   }
@@ -157,8 +161,11 @@ ns for app {
       self.say(if redo "! already at newest change" else "! already at oldest change")
       return
     }
-    let snapshot = if redo d.nodes.[index].selections-after else d.nodes.[index].selections-before
+    let node = d.nodes.[index].&
+    let snapshot = if redo node.selections-after else node.selections-before
+    let top = if redo node.after-location.vtop else node.before-location.vtop
     self.undo(redo)
+    if self.hx.enabled { self.hx-scroll(d.text.start(top.max(0).min(d.text.starts.len - 1))) }
     let s = self.hx-set()
     if snapshot.ranges.len > 0 s.set(snapshot.ranges.as-span(), snapshot.primary)
     // External transactions have no selection snapshots. Their deltas
