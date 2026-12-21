@@ -61,3 +61,26 @@ times unchanged, then three times changing the `--version` string in
 `main.k1` before each run. Check each built binary prints the edit.
 Both repeat columns report medians. In a separate fresh export at 8998cbe,
 `./tools/k1 setup .` alone took 6.75 s.
+
+### Original Rust Red terminal baseline
+
+| Revision | Command | First run | Unchanged | After edit |
+|---|---|---:|---:|---:|
+| 705bf1bd | `cargo check` | 36.56 s | 0.30 s | 4.30 s |
+| 705bf1bd | `cargo build` | 74.53 s | 0.62 s | 7.61 s |
+| 705bf1bd | `cargo build --release` | 135.83 s | 0.37 s | 64.31 s |
+
+Same Mac and three-run medians, Cargo and rustc 1.99.1. Append
+`--frozen -p red --bin red` to each command. Start each row with a separate
+empty target directory, cached crate sources and an empty `RUSTC_WRAPPER`.
+The first run builds dependencies. The one-line version edit changes the
+[Clap attribute](https://github.com/codersauce/red/blob/705bf1bd/src/cli.rs#L16)
+in Rust's library. K1 changes its entry point. Feature coverage also differs,
+so these times measure terminal development workflows.
+
+Rechecking all 21 first-party packages for the Rust terminal took **16.64 s**
+median over five runs. After priming `cargo check` with `CARGO_INCREMENTAL=0`,
+touch `src/**/*.rs` and `crates/*/src/**/*.rs` in a private copy before each
+check. Keep incremental compilation off. Cargo's `--message-format=json`
+confirmed that all 22 first-party artifacts rebuilt and all 531 external
+artifacts stayed fresh. This excludes Revide and tests.
