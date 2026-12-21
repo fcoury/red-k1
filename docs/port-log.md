@@ -8,9 +8,19 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Typing into Find in Files
+
+At `44ec59e`, use `Space g` in Vim or `:ProjectSearch` in either mode. In Helix, `Space g` opens changed files. A query sent together with the search shortcut now goes into the picker and leaves the document untouched.
+
+The first [picker comparison](../tests/parity/project_search.py) matched two of 14 screens, both after dismissal. The expanded run matched all 286 styled screens and nine exact saves, including undo. It covered pointer controls, preview paging, badges, export and opening a split. The [keyboard help comparison](../tests/parity/shortcut_help.py) matched 116 screens for the active context and the read-only **All** catalog.
+
+The broad run passed 87 of 90 groups. After adjusting the symbol queue, all 48 focused groups passed. Alongside the picker and help cases, these checks covered 235 symbol screens, 147 messages and two saves, 171 reference screens and 75 messages, and the content API cases below. The 25 sanitizer checks and 107 process tests ran before the queue adjustment. Input typed immediately after `Ctrl-T` while a symbol response is pending still needs separate verification.
+
+At `f54d102`, a configuration fallback warning remains visible until you open `:config-diagnostics`.
+
 ### Find in Files backend
 
-At `928293e`, a worker searches file contents and sends the first match before the full result. Both messages carry the same request ID. The earlier [workspace path index](#searching-workspace-paths-from-lua) ranks filenames. These checks covered the content scanner and Lua API. The interactive search interface remained open.
+At `928293e`, a worker searches file contents and sends the first match before the full result. Both messages carry the same request ID. The earlier [workspace path index](#searching-workspace-paths-from-lua) ranks filenames. These checks covered the content scanner and Lua API. The [picker comparison](#typing-into-find-in-files) followed separately.
 
 On Apple Silicon, the [scanner comparison](../tests/parity/workspace_content.py) matched **150 of 162 cases** against Rust Red’s search engine. All 12 differences involved symlinks outside the workspace. K1 kept the search inside the project.
 
@@ -23,6 +33,14 @@ On Apple Silicon, the [scanner comparison](../tests/parity/workspace_content.py)
 The worker caps results at 500 matching lines, 256 spans per line and 2 MiB of serialized items. At `05254e0`, delivery to Lua also accounts for free memory while retaining the original count. In the dense fixture, both editors delivered 161 rows with previews and 240 without after the test driver released unused objects.
 
 The [live Lua comparison](../tests/parity/content_requests.py) matched 24 styled screens, 28 replies and 25 first-match events. Eleven focused sanitizer checks and 44 plugin, workspace and session process tests passed.
+
+| Revision and platform | Runtime tests per configuration | Process tests | Keyboard | Terminal replays |
+| --- | ---: | --- | ---: | ---: |
+| `928293e` Apple Silicon | 371 | 407 passed, 2 skipped in 133.800 s | 22 | 63 |
+| `928293e` Debian x86-64 under QEMU | 370 | 408 passed, 1 skipped in 273.152 s | 22 | 63 |
+| `9750c1f` Debian x86-64 under QEMU | 365 | 408 passed, 1 skipped in 258.859 s | 22 | 63 |
+
+Both Linux runs verified the package checksum, passed the installed self-check and repeated all 63 replays after installation. The frozen Mac build passed strict signature checks. Its benchmark took 1,971 ms for 100,000 movement and redraw events while a QEMU guest was running.
 
 ### Filtering files for content searches
 
