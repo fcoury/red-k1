@@ -62,11 +62,12 @@ ns for file {
 
 type layer = {
   parent: ?*layer, prefix: size, remaining: size, repository: bool, in-repository: bool,
-  local: file, git: file, exclude: file
+  custom: file, local: file, git: file, exclude: file
 }
 
 ns for layer {
   fn destroy(*self) {
+    self.custom.destroy()
     self.local.destroy()
     self.git.destroy()
     self.exclude.destroy()
@@ -93,15 +94,17 @@ ns for layer {
   fn ignored(*self, path: string, directory: bool): bool { self.decision(path, directory) ? false }
 
   fn decision(*self, path: string, directory: bool): ?bool {
-    // The nearest .ignore outranks every .gitignore. Git rules stop at
-    // the nested repository boundary, then info/exclude fills any gaps.
+    // For content searches, .rgignore outranks .ignore at every
+    // depth. Git rules stop at the closest checkout boundary.
     let current: ?*layer = :some self
+    let local: ?bool = :none
     let git: ?bool = :none
     let exclude: ?bool = :none
     let search-git = self.in-repository
     while current is :some folder {
       let name = path.drop(folder.prefix)
-      if folder.local.match(name, directory) is :some hide return :some hide
+      if folder.custom.match(name, directory) is :some hide return :some hide
+      if local.is-none() { local = folder.local.match(name, directory) }
       if search-git {
         if git.is-none() { git = folder.git.match(name, directory) }
         if exclude.is-none() { exclude = folder.exclude.match(name, directory) }
@@ -109,7 +112,7 @@ ns for layer {
       }
       current = folder.parent
     }
-    if git.is-some() git else exclude
+    if local.is-some() local else if git.is-some() git else exclude
   }
 }
 

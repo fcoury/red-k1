@@ -2,15 +2,11 @@
 // relative paths survive the walk. Each directory owns its ignore matchers
 // and a scratch mark so siblings don't accumulate native or K1 storage.
 ns tree-paths
-use std/files
 use directory/entry
 use directory/join
 
 let MAX_PATHS: size = 100000
 type index = { memory: lifetime/region, root: string, entries: list[entry], truncated: bool }
-type folder = {
-  parent: ?*folder, mark: arena-mark, absolute: string, relative: string, handle: files/dir-handle
-}
 
 fn display(path: string): string {
   let text = unicode/lossy(path)
@@ -43,52 +39,17 @@ ns for index {
     self.destroy()
   }
 
-  fn walk(*self, dir: string): bool {
-    let scratch = mem/current-arena()
-    let start = scratch.mark()
-    defer scratch.pop-to-mark(start)
-    let rules = ignore/parents.0
-    defer rules.destroy()
-    require files/dir-open(dir) is :ok handle else { return false }
-    rules.load(dir)
-    let current: ?*folder = :some scratch.new(folder.0 | .{ absolute = dir, handle })
-    defer {
-      while current is :some open {
-        files/dir-close(open.handle)
-        current = open.parent
-      }
-    }
+  fn add(*self, entry: discovery/item): bool {
+    if self.entries.len == MAX_PATHS { self.truncated = true; return false }
     let alloc = self.memory.space()
-    while current is :some parent {
-      let mark = scratch.mark()
-      require files/dir-next(parent.handle) is :some raw else {
-        files/dir-close(parent.handle)
-        current = parent.parent
-        if current.is-some() { rules.leave(); scratch.pop-to-mark(parent.mark) }
-        continue
-      }
-      if raw == "." or raw == ".." or raw == ".git" or raw == ".bare" continue
-      let descend = false
-      defer { if not descend scratch.pop-to-mark(mark) }
-      let absolute = join(parent.absolute, raw)
-      let kind = disk/os/kind(absolute.to-c())
-      if kind < 0 return false
-      require directory/kind(absolute, kind, false) is :some category else { continue }
-      if rules.hidden(absolute, kind == 1) continue
-      if self.entries.len == MAX_PATHS { self.truncated = true; return true }
-      let relative = join(parent.relative, raw)
-      let path = display(relative).copied-in(alloc)
-      let name = if raw.contains('\\') unicode/lossy(raw).copied-in(alloc) else disk/basename(path)
-      self.entries.append-in(alloc, .{ path, name, kind = category })
-      // Classify aliases by their target, but follow only real directories.
-      if kind == 1 {
-        require files/dir-open(absolute) is :ok child else { return false }
-        descend = true
-        rules.enter(absolute)
-        current = :some scratch.new(folder.{ parent = current, mark, absolute, relative, handle = child })
-      }
-    }
+    let path = display(entry.relative).copied-in(alloc)
+    let name = if entry.name.contains('\\') unicode/lossy(entry.name).copied-in(alloc) else disk/basename(path)
+    self.entries.append-in(alloc, .{ path, name, kind = entry.kind })
     true
+  }
+
+  fn walk(*self, dir: string): bool {
+    discovery/walk(dir, :paths, fn[self] entry. self.add(entry))
   }
 
   fn load(*self, root: string): bool {

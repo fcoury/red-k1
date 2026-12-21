@@ -1,0 +1,87 @@
+// Visit each visible entry once. A visitor receives borrowed names and
+// may stop the walk without leaving directory handles or regexes open.
+ns discovery
+use std/files
+use directory/join
+
+type filters = { hidden: bool, ignored: bool, follow: bool }
+type purpose = either { paths, content(filters) }
+type item = { name: string, relative: string, absolute: string, kind: string }
+type folder = {
+  parent: ?*folder, mark: arena-mark, absolute: string, relative: string, handle: files/dir-handle
+}
+
+fn ancestor(parent: *folder, target: string): bool {
+  let current: ?*folder = :some parent
+  while current is :some dir {
+    if dir.absolute == target return true
+    current = dir.parent
+  }
+  false
+}
+
+fn walk(root: string, purpose, visit: some fn item -> bool): bool {
+  let filter = if purpose is :content options options else filters.0 | .{ hidden = true }
+  let scratch = mem/current-arena()
+  let start = scratch.mark()
+  defer scratch.pop-to-mark(start)
+  let rules = ignore/parents.0 | .{ content = purpose is :content _ }
+  defer rules.destroy()
+  require files/dir-open(root) is :ok handle else { return false }
+  if not filter.ignored rules.load(root)
+  let current: ?*folder = :some scratch.new(folder.0 | .{ absolute = root, handle })
+  defer {
+    while current is :some open {
+      files/dir-close(open.handle)
+      current = open.parent
+    }
+  }
+  while current is :some parent {
+    let mark = scratch.mark()
+    require files/dir-next(parent.handle) is :some name else {
+      files/dir-close(parent.handle)
+      current = parent.parent
+      if current.is-some() {
+        if not filter.ignored rules.leave()
+        scratch.pop-to-mark(parent.mark)
+      }
+      continue
+    }
+    let descend = false
+    defer { if not descend scratch.pop-to-mark(mark) }
+    if name == "." or name == ".." or name == ".git" or name == ".bare" continue
+    if (not filter.hidden) and name.starts-with(".") continue
+    let path = join(parent.absolute, name)
+    let kind = disk/os/kind(path.to-c())
+    if kind < 0 {
+      if purpose is :paths return false
+      continue
+    }
+    // The path picker lists aliases without traversing them. Content
+    // search follows links only on request, keeping their display paths.
+    if kind == 2 and purpose is :content _ {
+      if not filter.follow continue
+      require disk/resolve(path) is :ok target else { continue }
+      if root != "/" and not file-op/inside(target, root) continue
+      path = target
+      kind = disk/os/kind(path.to-c())
+      if kind == 1 and ancestor(parent, path) continue
+    }
+    require directory/kind(path, kind, false) is :some category else { continue }
+    let relative = join(parent.relative, name)
+    let logical = if filter.follow join(root, relative) else path
+    if (not filter.ignored) and rules.hidden(unicode/lossy(logical), kind == 1) continue
+    if not visit(.{ name, relative, absolute = path, kind = category }) return true
+    if kind == 1 {
+      if files/dir-open(path) is {
+        :ok child -> {
+          descend = true
+          if not filter.ignored rules.enter(logical)
+          current = :some scratch.new(folder.{ parent = current, mark, absolute = path, relative, handle = child })
+        },
+        :err _ -> if purpose is :paths return false
+      }
+    }
+  }
+  true
+}

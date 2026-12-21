@@ -94,3 +94,45 @@
     assert-equals(lifetime/census/live, baseline)
   }
 }
+
+#if k1/test ns test-path-search {
+  fn(test-runtime) content-ignore-precedes-tree-rules-and-leaves-the-tree-unchanged() {
+    let root = disk/temporary-directory("red-filter").!
+    defer { let _ = std/files/remove-dir(root) }
+    let _ = std/files/make-dir("$root/sub").!
+    defer { let _ = std/files/remove-dir("$root/sub") }
+    let _ = std/files/write-entire-file("$root/.rgignore", "!kept.txt\nhidden.txt\n").!
+    defer { let _ = std/files/remove("$root/.rgignore") }
+    let _ = std/files/write-entire-file("$root/sub/.ignore", "kept.txt\n!hidden.txt\n").!
+    defer { let _ = std/files/remove("$root/sub/.ignore") }
+    let _ = std/files/write-entire-file("$root/sub/kept.txt", "first").!
+    defer { let _ = std/files/remove("$root/sub/kept.txt") }
+    let _ = std/files/write-entire-file("$root/sub/hidden.txt", "second").!
+    defer { let _ = std/files/remove("$root/sub/hidden.txt") }
+
+    let tree = tree-paths/index.0
+    defer tree.destroy()
+    assert(tree.load(root))
+    assert(tree.contains-file("sub/hidden.txt"))
+    assert(not tree.contains-file("sub/kept.txt"))
+    let before = lifetime/census/live
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let names: list[string] = []
+      let items = names.&
+      let collect = lifetime/region.0
+      defer collect.release()
+      let alloc = collect.space()
+      let all = i % 2 == 0
+      assert(discovery/walk(root, :content .0, fn[items, alloc, all] entry. {
+        if entry.kind == "directory" return true
+        items.append-in(alloc, entry.relative.copied-in(alloc))
+        all
+      }))
+      assert-equals(names.len, 1)
+      assert-equals(names.[0], "sub/kept.txt")
+    }
+    assert-equals(lifetime/census/live, before)
+  }
+}
