@@ -38,22 +38,10 @@ fn isolated(op: string, input: string, job: string): result[json, string] {
   :ok report
 }
 
-fn read-job(limit: size): result[string, string] {
-  let buf: array[u8, 8192] = .0
-  let input: list[u8] = []
-  loop {
-    let n = std/fd/read(.{ raw = 0 }, buf.data-ptr(), 8192).raw
-    if n == 0 break
-    if n < 0 or input.len + n > limit return :err "Invalid worker input"
-    input.append-span(string/wrap-raw(buf.data-ptr(), n).span-bytes())
-  }
-  :ok string/wrap-bytes(input.as-span())
-}
-
 fn execute(op: string, path: string): result[json, string] {
-  if op == "plugin_check" return agent-tools/check-draft(read-job(INPUT_LIMIT).try)
-  if op == "plugin_command" return agent-tools/invoke-lua(read-job(INPUT_LIMIT).try)
-  require std/json/parse[json](read-job(LIMIT).try) is :ok job else { return :err "Invalid worker job" }
+  if op == "plugin_check" return agent-tools/check-draft(child/read-job(INPUT_LIMIT).try)
+  if op == "plugin_command" return agent-tools/invoke-lua(child/read-job(INPUT_LIMIT).try)
+  require std/json/parse[json](child/read-job(LIMIT).try) is :ok job else { return :err "Invalid worker job" }
   let pkg = lua/package-at(path).try
   evaluate(op, pkg.&, job)
 }

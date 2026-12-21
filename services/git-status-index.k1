@@ -1,0 +1,53 @@
+// NeoTree needs both the ordered Git records and a lookup for each
+// visible ancestor. JSON keys use forward slashes on every platform.
+ns git-status
+use std/json/json
+use std/map
+
+fn priority(status: string): size {
+  if status is {
+    "conflict" -> 0,
+    "untracked" -> 1,
+    "modified" -> 2,
+    "added" -> 3,
+    "deleted" -> 4,
+    "renamed" -> 5,
+    "ignored" -> 6,
+    _ -> 7
+  }
+}
+
+fn include(index: *map[string, string], root: string, absolute: string, status: string) {
+  let path = if absolute.ends-with("/") absolute.drop-right(1) else absolute
+  let prefix = if root == "/" 1 else root.len() + 1
+  while path.len() > prefix {
+    if index.get(path) is :some previous and priority(previous) <= priority(status) {
+      // A stronger status already propagated. An ignored child, however,
+      // tells us nothing about the directory containing it.
+      if previous != "ignored" or status == "ignored" return
+    } else index.insert(path, status)
+    if status == "ignored" return
+    path = std/files/dir-of(path)
+  }
+}
+
+fn empty-listing(root: string, error: ?string): string {
+  let name: ?string = if root.non-empty() :some root else :none
+  std/json/to-string(.{ root = name, statuses = json:array [], status_index = json:object [], error })
+}
+
+fn listing(directory: string, output: string): string {
+  let root = value/replace(directory, "\\", "/")
+  let index = map/new[string, string]()
+  let rows: list[{ path: string, absolute_path: string, status: string }] = []
+  for change in parse(output) {
+    let path = value/replace(change.path, "\\", "/")
+    let absolute = if root.ends-with("/") "$root$path" else "$root/$path"
+    let status = change.label()
+    rows.append(.{ path, absolute_path = absolute, status })
+    include(index.&, root, absolute, status)
+  }
+  let items: list[{ key: string, value: json }] = []
+  for entry in index { items.append(.{ key = entry.key, value = :str entry.value }) }
+  std/json/to-string(.{ root, statuses = rows.as-span(), status_index = json:object items.as-span(), error = json:null })
+}

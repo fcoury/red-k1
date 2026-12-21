@@ -163,10 +163,9 @@ local function answer(reply)
         return
     end
     if reply.cancel then
-        for _, list in pairs(deferred) do
-            for i, pending in ipairs(list) do
-                if pending.id == reply.cancel then table.remove(list, i); break end
-            end
+        local list = deferred[reply.target] or {}
+        for i, pending in ipairs(list) do
+            if pending.id == reply.cancel then table.remove(list, i); break end
         end
     end
     if task.dialog then

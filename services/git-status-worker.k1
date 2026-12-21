@@ -1,0 +1,98 @@
+// Keep directory walks and Git output indexing away from the editor loop.
+// The editor owns the Git process separately so it can stop both children
+// immediately when the calling plugin cancels or unloads.
+ns git-status
+use std/files
+use std/hash
+
+type probe = { root: string, fingerprint: string }
+
+fn checkout(path: string): ?string {
+  let dir = files/dir-of(path)
+  if disk/resolve(path) is :ok target and disk/os/kind(target.to-c()) == 1 {
+    dir = target
+  }
+  require disk/resolve(dir) is :ok absolute else { return :none }
+  editor/git-root(absolute)
+}
+
+fn git-directory(base: string, path: string): ?string {
+  if path.is-empty() or path.contains-string("\0") return :none
+  let name = if path.starts-with("/") path else "$base/$path"
+  if disk/resolve(name) is :ok resolved :some resolved else :none
+}
+
+// Include both worktree-local files and the shared store behind a .git
+// pointer. A detached HEAD needs no further reference lookup.
+fn git-metadata(root: string): ?span[string] {
+  let dir = "$root/.git"
+  if disk/os/kind(dir.to-c()) == 0 {
+    require disk/read(dir, 8192) is :ok file and file.content.starts-with("gitdir:") else { return :none }
+    dir = git-directory(root, file.content.drop(7).trim-ascii-space()).try
+  }
+  let shared = dir
+  if disk/read("$dir/commondir", 8192) is :ok file {
+    shared = git-directory(dir, file.content.trim-ascii-space()).try
+  }
+  let paths: list[string] = [
+    "$dir/index", "$dir/HEAD", "$shared/config", "$shared/packed-refs", "$shared/info/exclude"
+  ]
+  require disk/read("$dir/HEAD", 8192) is :ok head else { return :none }
+  if head.content.starts-with("ref: ") {
+    let name = head.content.drop(5).trim-ascii-space()
+    if not disk/valid-relative(name) return :none
+    paths.append("$shared/$name")
+  }
+  :some paths.as-span()
+}
+
+// A cache miss is always safe. Include ignored files in the snapshot and
+// skip caching if we cannot account for every path within Red's budget.
+fn fingerprint(root: string): ?string {
+  let pending: list[string] = [root]
+  let paths: list[string] = []
+  while pending.non-empty() {
+    let dir = pending.[pending.len - 1]
+    pending.len = pending.len - 1
+    require files/dir-open(dir) is :ok handle else { return :none }
+    defer files/dir-close(handle)
+    while files/dir-next(handle) is :some name {
+      if name == "." or name == ".." or name == ".git" continue
+      if paths.len >= 512 return :none
+      let path = "$dir/$name"
+      paths.append(path)
+      if disk/os/kind(path.to-c()) == 1 pending.append(path)
+    }
+  }
+  paths.sort()
+  paths.append-span(git-metadata(root).try)
+  let key = string-builder/new()
+  for path in paths {
+    let stamp = disk/stamp.0
+    let rc = disk/os/stat(path.to-c(), stamp.&)
+    key.write(path)
+    key.write("\0")
+    if rc == 0 key.write(std/json/to-string(stamp))
+    else if rc == -2 key.write("missing")
+    else {
+      let mark = disk/inspect(path)
+      if mark.kind < 0 return :none
+      key.write(std/json/to-string(mark))
+    }
+  }
+  :some "${key.peek().hash()}"
+}
+
+fn worker(path: string): i32 {
+  let root = checkout(path) ? ""
+  let key = if root.is-empty() "" else fingerprint(root) ? ""
+  let header = std/json/to-string(probe.{ root, fingerprint = key })
+  if not std/fd/write-all(.{ raw = 1 }, header.concat("\n").span-bytes()).is-ok() return 1
+  if root.is-empty() return 0
+  require child/read-job(child/LIMIT) is :ok output else { return 1 }
+  // A change during Git status must not seed the cache with a stale result.
+  let stable = key.non-empty() and key == (fingerprint(root) ? "")
+  println(if stable "cache" else "once")
+  println(listing(root, output))
+  0
+}

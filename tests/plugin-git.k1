@@ -1,0 +1,76 @@
+#if k1/test ns test-plugin-git {
+  use std/json/json
+
+  fn(test-runtime) ignored-children-do-not-color-a-whole-folder() {
+    let bytes = "!! kept/cache\0!! nested/ignored/\0 M nested/ignored/file\0 M src/a\0?? src/b/\0UU src/deep/z\0"
+    let data = std/json/parse[json](git-status/listing("/work", bytes)).!
+    let index = value/field(data, "status_index")
+    assert-equals(value/prop(index, "/work/kept/cache"), "ignored")
+    assert(index.get("/work/kept").is-none())
+    assert-equals(value/prop(index, "/work/nested/ignored"), "modified")
+    assert-equals(value/prop(index, "/work/nested"), "modified")
+    assert-equals(value/prop(index, "/work/src/b"), "untracked")
+    assert-equals(value/prop(index, "/work/src"), "conflict")
+    assert-equals(value/prop(index, "/work/src/deep"), "conflict")
+    assert(index.get("/work").is-none())
+    assert-equals(value/elements(value/field(data, "statuses")).len(), 6)
+  }
+
+  fn(test-runtime) root-and-windows-paths-keep-their-directory-boundary() {
+    let data = std/json/parse[json](git-status/listing("/", "?? foo/bar\0")).!
+    assert-equals(value/prop(value/field(data, "status_index"), "/foo"), "untracked")
+    let drive = std/json/parse[json](git-status/listing("C:\\project", "R  src/new\0src/old\0")).!
+    let index = value/field(drive, "status_index")
+    assert-equals(value/prop(index, "C:/project/src"), "renamed")
+    assert(index.get("C:/project/src/old").is-none())
+    assert(index.get("C:/project").is-none())
+  }
+
+  fn(test-runtime) git-listings-retain-only-sixteen-roots() {
+    let before = lifetime/census/live
+    let cache = git-status/cache.0
+    for i in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      cache.remember(.{ root = "repo-$i", fingerprint = "mark-$i" }, "status-$i")
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(cache.lookup(.{ root = "repo-$i", fingerprint = "mark-$i" }).!, "status-$i")
+      assert(cache.lookup(.{ root = "repo-$i", fingerprint = "other" }).is-none())
+      assert(lifetime/census/live <= before + 16)
+    }
+    assert(cache.lookup(.{ root = "repo-0", fingerprint = "mark-0" }).is-none())
+    cache.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn pending(w: *plugins/worker, id: size): { git: i32, helper: i32 } {
+    let req = git-status/request.0 | .{ id, git = child/start(["cat"]).!, helper = child/start(["cat"]).! }
+    req.key = git-status/probe.{ root = "project", fingerprint = "state" }.retained(req.memory.space())
+    w.git-requests.append-in(w.memory.space(), req)
+    .{ git = req.git.pid, helper = req.helper.pid }
+  }
+
+  fn(test-runtime) cancelled-status-and-plugin-unload-reap-both-children() {
+    let before = lifetime/census/live
+    let a = plugins/worker.0
+    let b = plugins/worker.0
+    let old = pending(a.&, 1)
+    let next = pending(a.&, 2)
+    let other = pending(b.&, 1)
+    git-status/cancel(a.&, 1)
+    git-status/cancel(a.&, 1)
+    assert-equals(a.git-requests.len, 1)
+    assert-equals(a.git-requests.[0].id, 2)
+    assert-equals(disk/os/alive(old.git), 0)
+    assert-equals(disk/os/alive(old.helper), 0)
+    assert-equals(disk/os/alive(next.git), 1)
+    assert-equals(disk/os/alive(other.helper), 1)
+    a.destroy()
+    assert-equals(disk/os/alive(next.git), 0)
+    assert-equals(disk/os/alive(next.helper), 0)
+    assert-equals(disk/os/alive(other.git), 1)
+    b.destroy()
+    assert-equals(disk/os/alive(other.git), 0)
+    assert-equals(disk/os/alive(other.helper), 0)
+    assert-equals(lifetime/census/live, before)
+  }
+}

@@ -53,12 +53,26 @@ type process = {
   incoming: queue,
   error-storage: lifetime/region,
   errors: list[u8],
+  last-io: u64,
   ended: bool,
   status: i32,
   failed: bool,
   error-limit: size,
   allow-closed-input: bool,
   close-after-write: bool
+}
+
+// A one-shot worker reads until its owner closes the input pipe.
+fn read-job(limit: size): result[string, string] {
+  let buf: array[u8, 8192] = .0
+  let input: list[u8] = []
+  loop {
+    let n = std/fd/read(.{ raw = 0 }, buf.data-ptr(), 8192).raw
+    if n == 0 break
+    if n < 0 or input.len + n > limit return :err "Invalid worker input"
+    input.append-span(string/wrap-raw(buf.data-ptr(), n).span-bytes())
+  }
+  :ok string/wrap-bytes(input.as-span())
 }
 
 fn environment(overrides: std/json/json, transform: some fn string -> string): result[?span[string], string] {
@@ -129,17 +143,22 @@ ns for process {
 
   fn done(*self): bool { self.ended and self.fds.[1] == -1 and self.fds.[2] == -1 }
 
+  fn active-pipe(*self): bool {
+    self.last-io != 0 and std/time/elapsed-ms(self.last-io) < 1
+  }
+
   fn pump(*self) { self.pump-split(:none) }
 
   // A plugin consumes stderr as events. Other clients keep a bounded
   // message for the command's final result.
   fn pump-split(*self, stderr: ?*queue) {
     if self.pid <= 0 return
+    let moved = false
     let out = self.outgoing.view()
     if self.fds.[0] >= 0 {
       if out.non-empty() {
         let n = os/write(self.fds.[0], out.data-ptr(), out.len().min(65536).low[i32])
-        if n > 0 self.outgoing.consume(n.as-size())
+        if n > 0 { self.outgoing.consume(n.as-size()); moved = true }
         else if n == -2 {
           if not self.allow-closed-input { self.failed = true }
           self.close-fd(0)
@@ -153,6 +172,7 @@ ns for process {
         let n = os/read(self.fds.[i], buf.data-ptr(), 8192)
         if n == -1 break
         if n <= 0 { self.close-fd(i); break }
+        moved = true
         let chunk = string/wrap-raw(buf.data-ptr(), n.as-size())
         if i == 1 {
           if not self.incoming.append(chunk) { self.failed = true; break }
@@ -169,6 +189,7 @@ ns for process {
         }
       }
     }
+    if moved { self.last-io = std/time/read-cpu-counter() }
     if not self.ended {
       self.status = os/wait(self.pid, 0)
       self.ended = self.status >= 0

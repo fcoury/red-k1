@@ -223,6 +223,13 @@ ns for app {
         w.staged-warning = method == "PrintWarning"
         return :ok :null
       },
+      "GetGitStatus" -> { return git-status/start(self, w, id, value/str(first, ".")) },
+      "CancelGitStatus" -> {
+        let request = value/number(first, -1)
+        if request < 0 return :err "CancelGitStatus requires a request id"
+        git-status/cancel(w, request)
+        return :ok :null
+      },
       "SearchWorkspaceContent" -> {
         let _ = w.search.start(self.root, id, first).try
         return :ok :null
@@ -359,11 +366,12 @@ ns for app {
         })
       }
     }
-    let deferred = agent-query or method == "DocumentSymbols" or method == "WorkspaceSymbols" or method == "References"
+    let deferred = agent-query or method == "GetGitStatus" or method == "DocumentSymbols" or method == "WorkspaceSymbols" or method == "References"
     if deferred and reply is :ok :null { message = "{\"wait\":true}" }
     if method == "SearchWorkspaceContent" and w.search.request == id { message = "{\"wait\":true}" }
-    if method == "CancelWorkspaceSearch" {
-      message = std/json/to-string(.{ cancel = value/number(value/arg(args, 0), -1) })
+    if method == "CancelWorkspaceSearch" or method == "CancelGitStatus" {
+      let target = if (method == "CancelGitStatus") "GetGitStatus" else "SearchWorkspaceContent"
+      message = std/json/to-string(.{ cancel = value/number(value/arg(args, 0), -1), target })
     }
     w.resume-step(message)
   }

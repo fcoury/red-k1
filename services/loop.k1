@@ -68,15 +68,18 @@ ns for app {
   }
 
   fn wait-ms(*self): i32 {
-    // Lua yields for each host call. Keep short chains interactive without
-    // spinning on external commands or idle workers.
+    // A small pipe can fill between two bounded reads. Check user input
+    // between chunks and resume the normal idle wait when progress stops.
+    if self.chooser.job.active-pipe() return 0
     for w in self.workers {
-      // With a small pipe a writer may wake just after our read. Let
-      // input run between bounded reads without sleeping a full idle tick.
+      if w.child.active-pipe() and (w.child.incoming.view().non-empty() or w.child.outgoing.view().non-empty()) return 0
+      if w.search.process.active-pipe() return 0
+      for i in 0.until(w.git-requests.len) {
+        let job = w.git-requests.[i].&
+        if job.helper.active-pipe() or job.git.active-pipe() return 0
+      }
       if w.inbox.len < plugin-process/MAX_EVENTS {
-        for job in w.processes {
-          if job.last-io != 0 and time/elapsed-ms(job.last-io) < 1 return 0
-        }
+        for i in 0.until(w.processes.len) { if w.processes.[i].child.active-pipe() return 0 }
       }
     }
     for w in self.workers {

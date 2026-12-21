@@ -1,0 +1,139 @@
+// The editor shares successful listings. Only the originating Lua worker
+// owns a request, its subprocesses and its callback ID.
+ns git-status
+use std/json/json
+use std/time
+use plugins/worker
+use editor/app
+
+type cached = { memory: lifetime/region, key: probe, observed: u64, listing: string }
+type cache = { entries: array[cached, 16] }
+
+ns for probe {
+  fn retained(self, alloc: *arena): probe {
+    .{ root = self.root.copied-in(alloc), fingerprint = self.fingerprint.copied-in(alloc) }
+  }
+}
+
+ns for cache {
+  fn destroy(*self) {
+    for i in 0.until(self.entries.len()) { self.entries.[i].memory.release() }
+    self.* = .0
+  }
+
+  fn lookup(*self, key: probe): ?string {
+    if key.fingerprint.is-empty() return :none
+    for entry in self.entries {
+      if entry.key.root == key.root and entry.key.fingerprint == key.fingerprint and
+         time/elapsed-ms(entry.observed) <= 250 return :some entry.listing
+    }
+    :none
+  }
+
+  fn remember(*self, key: probe, data: string) {
+    let oldest: size = 0
+    for entry in self.entries {
+      if entry.key.root == key.root or entry.observed == 0 { oldest = it-index; break }
+      if entry.observed < self.entries.[oldest].observed { oldest = it-index }
+    }
+    let slot = self.entries.[oldest].&
+    slot.memory.reset()
+    let alloc = slot.memory.space()
+    slot.key = key.retained(alloc)
+    slot.listing = data.copied-in(alloc)
+    slot.observed = time/read-cpu-counter()
+  }
+}
+
+type phase = either(u8) { discover, read, index }
+type request = {
+  id: size,
+  memory: lifetime/region,
+  key: probe,
+  phase,
+  helper: child/process,
+  git: child/process,
+  started: u64
+}
+
+fn start(a: *app, w: *worker, id: size, path: string): result[json, string] {
+  if w.git-requests.len >= 16 return :err "Too many pending Git status requests"
+  let args: span[string] = [std/sys/exe-path(), "--git-status-worker", path]
+  let helper = child/spawn(args, a.root, :some plugins/environment()).try
+  w.git-requests.append-in(w.memory.space(), .0 | .{ id, helper, started = time/read-cpu-counter() })
+  :ok :null
+}
+
+fn cancel(w: *worker, id: size) {
+  for job in w.git-requests {
+    if job.id != id continue
+    w.git-requests.[it-index].&.destroy()
+    w.git-requests.remove(it-index)
+    return
+  }
+}
+
+fn failure(reason: string): string { empty-listing("", :some reason) }
+
+ns for request {
+  fn destroy(*self) {
+    self.git.destroy()
+    self.helper.destroy()
+    self.memory.release()
+    self.* = .0
+  }
+
+  // The helper reports a canonical checkout and a bounded filesystem
+  // fingerprint first. Only a cache miss needs another Git child.
+  fn poll(*self, cache: *cache): ?string {
+    if time/elapsed-ms(self.started) > 30000 return :some failure("Git status timed out")
+    let helper = self.helper.&
+    helper.pump()
+    if helper.failed or (helper.done() and helper.status != 0) return :some failure("Git status worker failed")
+    if self.phase is :discover {
+      require helper.incoming.take-line("\n") is :some header else {
+        if helper.done() return :some failure("Missing Git status header")
+        return :none
+      }
+      require std/json/parse[probe](header) is :ok key else { return :some failure("Invalid Git status header") }
+      if key.root.is-empty() return :some empty-listing("", :none)
+      if cache.lookup(key) is :some hit return :some hit
+      self.key = key.retained(self.memory.space())
+      self.git = if scan(key.root, true) is {
+        :err reason -> return :some failure(reason),
+        :ok proc -> proc
+      }
+      self.phase = :read
+    }
+    if self.phase is :read {
+      let git = self.git.&
+      git.pump()
+      if git.failed return :some failure("Cannot read Git status")
+      if not git.done() return :none
+      if git.status != 0 return :some empty-listing(self.key.root, :some git.stderr())
+      if not helper.send(git.incoming.view()) return :some failure("Git status output too large")
+      helper.close-after-write = true
+      git.destroy()
+      self.phase = :index
+      return :none
+    }
+    if not helper.done() return :none
+    require helper.incoming.take-line("\n") is :some mode else { return :some failure("Missing Git status reply") }
+    let payload = helper.incoming.view().trim-ascii-space()
+    if payload.is-empty() or payload.len() > plugins/FRAME_LIMIT - 1024 return :some failure("Git status reply too large")
+    if mode == "cache" { cache.remember(self.key, payload) }
+    :some payload
+  }
+}
+
+fn poll(a: *app, w: *worker) {
+  let i: size = 0
+  while i < w.git-requests.len {
+    let job = w.git-requests.[i].&
+    require job.poll(a.git-listings.&) is :some result else { i = i + 1; continue }
+    // send-step copies any queued payload before the job's pipes close.
+    a.send-step(w, "{\"reply\":\"GetGitStatus\",\"request_id\":${job.id},\"value\":$result}", false)
+    job.destroy()
+    w.git-requests.remove(i)
+  }
+}

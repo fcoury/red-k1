@@ -6,6 +6,7 @@ type stamp = { device: u64, inode: u64, bytes: size, mt: i64, mn: i64, ct: i64, 
 #static types/assert-layout[stamp](64, 8, [0, 8, 16, 24, 32, 40, 48, 56])
 
 ns(lib("rk")) os {
+  fn(extern("rk_watch_stat")) watch-stat(path: *u8, info: ptr): i32
   fn(extern("rk_fstat")) stat-fd(fd: i32, out: *stamp): i32
   fn(extern("rk_lstat")) stat(path: *u8, out: *stamp): i32
   fn(extern("rk_resolve")) resolve(path: *u8, out: ptr, capacity: size): i32
@@ -20,6 +21,15 @@ ns(lib("rk")) os {
   fn(extern("rk_checkpoint")) checkpoint(path: *u8, data: ptr, len: size): i32
   fn(extern("rk_pid")) pid(): i32
   fn(extern("rk_alive")) alive(pid: i32): i32
+}
+
+// Watches and status snapshots also inspect directories and symlinks.
+type mark = { kind: i32, length: i64, seconds: i64, nanos: i64 }
+
+fn inspect(path: string): mark {
+  let info: array[i64, 3] = .0
+  let kind = os/watch-stat(path.to-c(), info.data-ptr())
+  .{ kind, length = info.[0], seconds = info.[1], nanos = info.[2] }
 }
 
 type backing = { path: string, present: bool, info: stamp }
