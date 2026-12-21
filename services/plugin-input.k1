@@ -39,6 +39,20 @@ ns for app {
       self.compose-panel(worker, layer, key, paste)
       return true
     }
+    if workspace {
+      // A slash starts a workspace query. Its letters (including r for
+      // Revert) and pasted text must never reach the plugin as actions.
+      if layer.workspace.filtering {
+        layer.workspace.filter-key(key, paste)
+        layer.filter-rows()
+        if not layer.workspace.filtering self.view-action(target, "filter_changed")
+        return true
+      }
+      if (not paste) and key == "/" {
+        layer.workspace.filtering = true
+        return true
+      }
+    }
     if paste return true
     if (not workspace) and self.pending == "window" {
       self.reset-keys()
@@ -47,13 +61,22 @@ ns for app {
     }
     let rows = layer.rows()
     let old = layer.index
+    let delta: size = if key is {
+      "j" or "<Down>" -> 1,
+      "k" or "<Up>" -> -1,
+      "<C-d>" or "<PageDown>" -> self.rows / 2,
+      "<C-u>" or "<PageUp>" -> 0 - self.rows / 2,
+      "g" or "<Home>" -> 0 - rows.len(),
+      "G" or "<End>" -> rows.len(),
+      _ -> 0
+    }
+    if delta != 0 {
+      if workspace layer.workspace-move(delta)
+      else { layer.index = (old + delta).max(0).min((rows.len() - 1).max(0)) }
+      if layer.index != old self.view-action(target, "selection")
+      return true
+    }
     let action = if key is {
-      "j" or "<Down>" -> { layer.index = layer.index + 1; "selection" },
-      "k" or "<Up>" -> { layer.index = layer.index - 1; "selection" },
-      "<C-d>" or "<PageDown>" -> { layer.index = layer.index + self.rows / 2; "selection" },
-      "<C-u>" or "<PageUp>" -> { layer.index = layer.index - self.rows / 2; "selection" },
-      "g" or "<Home>" -> { layer.index = 0; "selection" },
-      "G" or "<End>" -> { layer.index = rows.len() - 1; "selection" },
       "q" -> if workspace "q" else "close",
       "<Esc>" -> if workspace "escape" else "close",
       "<Tab>" -> "Tab", "<Enter>" -> "activate", " " -> "toggle",
@@ -66,8 +89,6 @@ ns for app {
       ":" -> { self.start-prompt(:command, ""); return true },
       _ -> key
     }
-    layer.index = layer.index.max(0).min((rows.len() - 1).max(0))
-    if action == "selection" and layer.index == old return true
     if key == "q" or key == "<Esc>" {
       self.unzoom()
       layer.focused = false
@@ -84,7 +105,8 @@ ns for app {
     let surface = if workspace "workspace" else "panel"
     let event = "$surface:event:${layer.id}"
     if not plugins/matches(target.worker.events, event) return
-    let row = value/arg(layer.rows(), layer.index)
+    let hidden = workspace and layer.workspace.position(layer.index).is-none()
+    let row = if hidden json:null else value/arg(layer.rows(), layer.index)
     let payload = .{ action, row, index = layer.index, id = layer.id }
     self.send-step(target.worker, std/json/to-string(.{ event, payload }), true)
   }

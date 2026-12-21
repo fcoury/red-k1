@@ -1,0 +1,75 @@
+#if k1/test ns workspace-row-tests {
+  use std/json/json
+
+  fn(test-runtime) model-replacement-preserves-visible-selection-by-id-then-path() {
+    let before = lifetime/census/live
+    let v = plugins/view.0 | .{ kind = :workspace }
+    let initial: size = 0
+    for pass in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let a = std/json/to-value(.{ id = "a", path = "src/a", selectable = true })
+      let b = std/json/to-value(.{ id = "b-$pass", path = "src/Été", selectable = true })
+      let header = std/json/to-value(.{ id = "section:items", selectable = false })
+      let _ = v.content.set(:array [header, a, b]).!
+      v.workspace-updated(.0)
+      assert-equals(v.index, 1)
+      v.workspace-move(1)
+      assert-equals(v.index, 2)
+      let selected = v.selected-key()
+      let _ = v.content.set(:array [b, header, a]).!
+      v.workspace-updated(selected)
+      assert-equals(v.index, 0)
+      let key = v.selected-key()
+      let renamed = value/with-field(b, "id", :str "new-id")
+      let _ = v.content.set(:array [a, header, renamed]).!
+      v.workspace-updated(key)
+      assert-equals(v.index, 2)
+      v.workspace.filtering = true
+      v.workspace.filter-key("ÉTÉ\nignored", true)
+      v.filter-rows()
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(v.workspace.query, "ÉTÉ")
+      assert-equals(v.workspace.visible.len(), 2)
+      assert-equals(v.workspace.visible.[0], 1)
+      assert-equals(v.workspace.visible.[1], 2)
+      v.workspace.filter-key("<BS>", false)
+      assert-equals(v.workspace.query, "ÉT")
+      v.workspace.filter-key("<Esc>", false)
+      v.filter-rows()
+      assert(v.workspace.query.is-empty())
+      assert-equals(v.workspace.visible.len(), 3)
+      v.workspace-move(-1)
+      assert-equals(v.index, 0)
+      if pass == 0 { initial = lifetime/census/live }
+      assert-equals(lifetime/census/live, initial)
+    }
+    v.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) filter-owns-edit-keys-even-without-a-visible-selection() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let _ = a.install("one", "unchanged", :none)
+    let w = plugins/new-worker("builtin:agent", "agent")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    let layer = w.surface-for(:workspace, "agent-history", 0).!
+    let row = std/json/to-value(.{ id = "tx", selectable = true, path = "name" })
+    let _ = layer.content.set(:array [row]).!
+    layer.workspace-updated(.0)
+    for key in ["/", "r", "q", ":", "a"]: span[string] { a.key(key) }
+    assert(layer.visible)
+    assert(layer.workspace.filtering)
+    assert-equals(layer.workspace.query, "rq:a")
+    assert(layer.workspace.visible.is-empty())
+    a.key("<Enter>")
+    assert(not layer.workspace.filtering)
+    assert(layer.workspace.position(layer.index).is-none())
+    a.key("/")
+    a.key("<Esc>")
+    assert(layer.workspace.position(layer.index).is-some())
+    assert(a.text().matches("unchanged"))
+  }
+}

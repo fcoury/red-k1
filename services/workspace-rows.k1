@@ -1,0 +1,120 @@
+// A workspace selection refers to a row in the current plugin model.
+// The visible list is an index, so filtering never copies row payloads.
+ns plugins
+use std/json/json
+
+type workspace = {
+  width: ?size, dragging: bool, filtering: bool,
+  filter-memory: lifetime/bytes, query: string,
+  table: lifetime/region, visible: span[size]
+}
+
+type selection-key = { id: string, path: string }
+
+fn selectable(row: json): bool { value/yes(value/field(row, "selectable"), false) }
+
+fn matches-row(row: json, query: string): bool {
+  if query.is-empty() return true
+  if editor/transformed(value/prop(row, "path"), "gu").contains-string(query) return true
+  if selectable(row) return false
+  for part in value/elements(value/field(row, "segments")) {
+    if editor/transformed(sdk/text-of(part), "gu").contains-string(query) return true
+  }
+  false
+}
+
+ns for workspace {
+  fn clear(*self) {
+    self.filter-memory.release()
+    self.table.release()
+    self.* = .0
+  }
+
+  fn rebuild(*self, rows: span[json]) {
+    self.table.reset()
+    let alloc = self.table.space()
+    let index = alloc.alloc-list[size](rows.len())
+    let query = editor/transformed(self.query, "gu")
+    let header: ?size = :none
+    for row in rows {
+      if value/prop(row, "id").starts-with("section:") {
+        if query.is-empty() index.append-in(alloc, it-index)
+        else { header = :some it-index }
+      } else if matches-row(row, query) {
+        if header is :some at {
+          index.append-in(alloc, at)
+          header = :none
+        }
+        index.append-in(alloc, it-index)
+      }
+    }
+    self.visible = index.as-span()
+  }
+
+  fn position(self, index: size): ?size {
+    self.visible.find-index(fn[index] entry. entry == index)
+  }
+
+  fn filter-key(*self, key: string, paste: bool) {
+    if paste {
+      let line = key.split-once("\n").before.drop-right-while(fn c. c == '\r')
+      self.query = self.filter-memory.store(self.query.concat(line))
+    } else if key == "<Esc>" {
+      self.filtering = false
+      self.query = self.filter-memory.store("")
+    } else if key == "<Enter>" {
+      self.filtering = false
+    } else if key == "<BS>" and self.query.non-empty() {
+      let end = self.query.len() - 1
+      while end > 0 and self.query.[end].as-u8() & 0xC0 == 0x80 { end = end - 1 }
+      self.query = self.filter-memory.store(self.query.take(end))
+    } else if editor/literal(key) {
+      self.query = self.filter-memory.store(self.query.concat(key))
+    }
+  }
+}
+
+ns for view {
+  // The previous model may be released as soon as the next frame arrives.
+  fn selected-key(*self): selection-key {
+    let row = value/arg(self.rows(), self.index)
+    .{ id = value/prop(row, "id").copied(), path = value/prop(row, "path").copied() }
+  }
+
+  fn workspace-updated(*self, prior: selection-key) {
+    let rows = self.rows()
+    let id = rows.find-index(fn[prior] row. value/prop(row, "id") == prior.id)
+    let selected = if prior.id.non-empty() id else :none
+    if selected.is-none() and prior.path.non-empty() {
+      selected = rows.find-index(fn[prior] row. value/prop(row, "path") == prior.path)
+    }
+    self.index = selected ? (rows.find-index(fn row. selectable(row)) ? 0)
+    self.filter-rows()
+  }
+
+  fn filter-rows(*self) {
+    let rows = self.rows()
+    self.workspace.rebuild(rows)
+    let visible = self.workspace.visible
+    if self.workspace.position(self.index).is-none() {
+      self.index = if visible.non-empty() visible.[0] else 0
+      for pos in visible {
+        if selectable(rows.[pos]) { self.index = pos; break }
+      }
+    }
+    self.top = self.top.min((visible.len() - 1).max(0))
+  }
+
+  fn workspace-move(*self, delta: size) {
+    let rows = self.rows()
+    let visible = self.workspace.visible
+    let pos = self.workspace.position(self.index) ? 0
+    while visible.non-empty() {
+      let next = (pos + delta).max(0).min(visible.len() - 1)
+      if next == pos break
+      pos = next
+      let index = visible.[pos]
+      if selectable(rows.[index]) { self.index = index; return }
+    }
+  }
+}

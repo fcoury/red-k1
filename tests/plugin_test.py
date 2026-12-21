@@ -265,6 +265,36 @@ red.command {
         self.assertNotIn(b"Stopped late", e.raw)
         e.quit()
 
+    def test_history_query_and_paste_never_trigger_row_shortcuts(self):
+        ed = self.e
+        ed.send("iart ")
+        ed.send("\x1b")
+        ed.sees("NORMAL")
+        ed.send(":AgentHistory\r")
+        ed.sees("1 edit in 1 file")
+        ed.send("/story", frame=False)
+        ed.sees("Changes /story")
+        ed.sees("No matching files")
+        ed.sees("FILTER")
+        # Even after accepting the filter, r has no visible row to target.
+        ed.send("\rr", frame=False)
+        ed.sees("FILES")
+        ed.send("/\x1b[200~:rqa\nq\x1b[201~", frame=False)
+        ed.sees("Changes /story:rqa")
+        ed.send("\x7f", frame=False)
+        ed.wait(lambda: "Changes /story:rq" in ed.screen and "Changes /story:rqa" not in ed.screen)
+        ed.send("\x1b")
+        ed.sees("FILES")
+        ed.sees("1 edit in 1 file")
+        ed.send("q", frame=False)
+        ed.sees("art a👨‍👩‍👧‍👦b")
+        self.assertNotIn(b"Reverted edit", ed.raw)
+        self.assertEqual(self.file.read_text(), "a👨‍👩‍👧‍👦b\n")
+        ed.send("u")
+        ed.wait(lambda: "art a" not in ed.screen)
+        self.assertNotIn("[+]", ed.screen)
+        ed.quit()
+
     def test_workspace_history_selective_revert_via_bundled_agent(self):
         e = self.e
         e.send("ifirst ")

@@ -242,31 +242,32 @@ ns for app {
 ns for app {
   fn workspace-mouse(*self, m: terminal/mouse, target: view-target) {
     let layer = target.layer
-    if m.release { layer.dragging-workspace = false; return }
+    if m.release { layer.workspace.dragging = false; return }
     let layout = workspace-bounds(layer, self.cols, self.rows)
     let scroll = m.button & 64 != 0
     let drag = m.button & 32 != 0
-    if drag and layer.dragging-workspace {
-      layer.workspace-width = :some m.x.max(20).min((self.cols - 21).max(20))
+    if drag and layer.workspace.dragging {
+      layer.workspace.width = :some m.x.max(20).min((self.cols - 21).max(20))
       return
     }
     if (not scroll) and m.button & 3 != 0 return
     let inside = contains(layout.list, m.x, m.y)
     if layout.detail is :some detail and detail.x > 0 and
        m.x == layout.list.width and m.y >= 2 and m.y < self.rows - 2 and (not scroll) and not drag {
-      layer.dragging-workspace = true
+      layer.workspace.dragging = true
       return
     }
     let rows = layer.rows()
     if scroll {
       let step: size = if m.button & 1 == 0 -3 else 3
-      layer.index = (layer.index + step).max(0).min((rows.len() - 1).max(0))
+      layer.workspace-move(step)
       self.view-action(target, if step < 0 "mouse_up" else "mouse_down")
     } else if inside and not drag {
       let offset = m.y - layout.list.y - 1
       let pos = layout.first + offset
-      if offset >= 0 and pos < rows.len() and value/yes(value/field(rows.[pos], "selectable"), true) {
-        layer.index = pos
+      if offset >= 0 and pos < layer.workspace.visible.len() {
+        let index = layer.workspace.visible.[pos]
+        if plugins/selectable(rows.[index]) { layer.index = index }
       }
       self.view-action(target, "mouse_click")
     }
