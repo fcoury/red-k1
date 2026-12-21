@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Navigating symbols from the window bar and pickers
+
+At `aedd6c1`, a [local symbol server](../tests/symbol_lsp_fixture.py) held and reversed replies after an edit. Both editors matched on 98 styled breadcrumb screens and 64 ordered protocol messages after initialization. A jump beyond an emoji used the server’s UTF-16 position. Replacement and undo produced two identical saves across editors.
+
+The focused run passed 20 process tests and five sanitizer checks, including 40 [stale server and revision cycles](../tests/plugin-symbols.k1). An earlier build passed 29 Rust reference tests and 56 service and plugin tests before the final refactor.
+
+At `5507844`, use `Space s` in Helix for document symbols or `Space S` for workspace symbols. The [picker comparison](../tests/parity/symbols.py) matched 133 additional screens and 78 messages across filters, nested guides, split previews and jumps. It accounted for temporary paths and connection-specific request IDs. Another 53 process tests and four sanitizer checks passed.
+
 ### Breadcrumbs, indent guides and split windows
 
 At `01948f5`, the [editor comparison](../tests/parity/editor_views.py) ran with the bundled Lua breadcrumb and indent guide plugins. Both editors matched on 251 full styled screens and three saves. A replacement after shifting indentation and two successive undos produced identical bytes.
@@ -23,6 +31,10 @@ The focused checks also passed 1,263 per-key states, 117 Vim completion screens,
 The [version 5 session checks](../tests/parity/wire.py) passed in both directions. The Rust client Alt-clicked the first source row with and without a breadcrumb bar. After reconnecting, edits reached both carets and left disk bytes unchanged. AppKit input and accessibility checks passed.
 
 **Follow-up at `a6bece0`.** A full run caught a startup message change and a split check that ran before both bars appeared. Restricting quiet startup to Lua sources and waiting for both bars fixed those cases across six reruns. A frozen Apple Silicon build passed 300 tests per runtime configuration, 389 process tests, 22 keyboard cases and 63 terminal replays, plus the desktop build and benchmarks.
+
+**Replay timing.** The Debian run at `9a85b20` stopped at 62 of 63 replays on `tabs-smart`. In all 18 traced attempts, the driver sent input before the first frame finished. At `728b7c7`, the [driver](../tests/replay.py) waits for the startup and input frames to finish. The same guest binary then passed 36 traced replays and the full 63-case terminal suite. This retest covered the build only.
+
+A frozen Apple Silicon export at `728b7c7` passed 302 tests per runtime configuration, 389 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed.
 
 ### Inspecting and staging local Git changes
 
