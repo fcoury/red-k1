@@ -8,6 +8,20 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Opening the bundled NeoTree sidebar
+
+At `00f2044`, Vim’s `Ctrl-E` and `:NeoTree` open the bundled Lua tree. Press `Enter` to open a path, `Esc` to return to the editor or `q` to hide the tree. Set `k1_file_tree = true` to use the original K1 sidebar with `Ctrl-E` and `:tree`.
+
+**Input during startup.** In Vim, `x` deletes a character. In NeoTree, it marks a path. The [startup test](../tests/workspace_test.py) sent `Ctrl-E` and `x` together, returned to the editor and saved. All eight repeats preserved the original file bytes.
+
+All 39 comparison groups passed. The 76 [NeoTree cases](../tests/parity/neotree.py) matched 498 styled screens and checked the Git index and both source files. Seven [custom Lua tree cases](../tests/parity/tree_panel.py) matched 36 screens and 29 complete events. The run also covered 16 panel checks, 75 JSON cases, 25 directory cases with 26 replies, 115 syntax screens and 18 pinned Rust tree tests.
+
+**Limits at this revision.** The bundled help picker failed on `?` in both editors. K1 isolated the failure to the plugin. Tree search and file operations still needed separate checks.
+
+**Apple Silicon.** A frozen build passed 335 runtime tests per configuration, 22 keyboard cases and 63 terminal replays. Of 399 process tests, 398 passed and the Linux-only invalid filename case was skipped. The AppKit smoke test covered input, undo, accessibility and frame capture. Its tree check used the native toggle. The Lua tree comparisons ran in the terminal.
+
+The CLI benchmark completed 100,000 movement and redraw events in 2,685 ms with 68,784 scratch bytes and 3,641 retained frame bytes. In one 64-key terminal run per viewport on a 10 MiB file, the 95th percentile was 0.164 ms at 80×24 and 0.247 ms at 160×50. These times exclude physical display latency.
+
 ### Rust colors during typing and paste
 
 At `61b2ce2`, K1 reuses colors for some edits inside a Rust token. Structural commands still request an up-to-date parse. A [regression check](../tests/project.k1) inserted `界` into a function name, verified the parser returned `de界mo`, then undid the edit and verified `demo`.
