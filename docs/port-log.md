@@ -8,6 +8,10 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Sharing a language server across subdirectories
+
+At `f8acebc`, a file in an unmarked subdirectory reuses the workspace language server when no project marker matches. External formatters still fall back to the file’s parent directory. The [regression test](../tests/language_test.py) previously started two servers. It now records one initialization and two document opens. Ten sanitizer checks and 27 language and formatter process tests passed.
+
 ### Where Helix edits after wheel scrolling
 
 At `970cb6e`, wheel scrolling preserves an existing Helix selection. The cursor and status line identify the text that the next key will edit. When the target scrolls offscreen, K1 hides the cursor.
@@ -15,6 +19,10 @@ At `970cb6e`, wheel scrolling preserves an existing Helix selection. The cursor 
 In the [Rust #536 reproduction](https://github.com/codersauce/red/issues/536), `6j` selected line 7. After two wheel notches, Rust Red displayed a second cursor on line 10. Both editors edited line 7. In a fresh file with no selection, the same wheel input moved the edit target to line 10 in both editors.
 
 The [29 development cases](../tests/parity/helix_wheel.py) matched 193 screens and checked 57 intentional display corrections separately. All 60 saves matched byte for byte, including undo and redo. Twelve sanitizer checks and 37 Python tests passed.
+
+A fresh Apple Silicon build at `970cb6e` repeated the same 193 matches, 57 corrections and 60 saves. It passed 311 tests per runtime configuration, 389 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed.
+
+**Gutter width.** At `9f615f2`, eight lines with a final newline and nine lines without one reserve the same width for line numbers. The [gutter test](../tests/scroll.k1) checks when adding a digit widens the gutter and how undo restores it. Two extra cases matched 16 Vim and 16 Helix screens, with four separate Helix cursor corrections and four matching saves. The focused run passed 21 sanitizer checks including Felix and 49 process tests.
 
 ### Vim scrolling in split windows
 
