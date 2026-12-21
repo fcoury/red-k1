@@ -16,6 +16,10 @@ STEPS = [
 ]
 
 
+NARROW = "before\n\n| Item | Count |\n| --- | ---: |\n| apple | 12 |\n| oranges | 3 |\n\nName | Target | Note\n:---- | :--: | ----:\n**界** | [docs](#end) | This sentence needs wrapping on narrow screens.\nextra | not much more | hi\nempty |\n\n# End\n"
+NARROW_STEPS = ["q",(44,24),"8j","gk","gj","l","i","\u001b",":nowrap\r","gg0",":wrap\r","8j0",":markdown-conceal\r"]
+
+
 def run(exe, reference, tables):
     with first_launch(exe, reference, name="guide.md", content=DOC) as (ed, cfg):
         results = []
@@ -33,6 +37,21 @@ def run(exe, reference, tables):
         return results
 
 
+def narrow(exe, reference):
+    with first_launch(exe, reference, name="grid.md", content=NARROW) as (ed, _):
+        states = []
+        for step in NARROW_STEPS:
+            if isinstance(step, tuple):
+                ed.resize(*step)
+            else:
+                ed.send(step, frame=False)
+            until = time.monotonic() + .17
+            while time.monotonic() < until:
+                ed.pump()
+            states.append((ed.screen, ed.cursor))
+        return states
+
+
 def compare(red, tables):
     old = run(red, True, tables)
     new = run(BINARY, False, tables)
@@ -47,6 +66,20 @@ def compare(red, tables):
                 print(f"Line {n}, Red {left!r}, K1 {right!r}")
                 break
     print(f"{len(old)-failures}/{len(old)} Markdown display states matched.")
+    if tables:
+        a = narrow(red, True)
+        b = narrow(BINARY, False)
+        gaps = 0
+        for i, (old, new) in enumerate(zip(a, b, strict=True)):
+            if old != new:
+                print(f"Table step {i} {NARROW_STEPS[i]!r}: cursor {old[1]} vs {new[1]}")
+                for x, y in zip(old[0].splitlines(), new[0].splitlines()):
+                    if x != y:
+                        print(f"Red {x!r}, K1 {y!r}")
+                        break
+                gaps += 1
+        print(f"{len(a)-gaps}/{len(a)} table screens and cursor positions matched.")
+        failures += gaps
     if failures:
         raise SystemExit(1)
 

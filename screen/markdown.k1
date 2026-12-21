@@ -49,6 +49,7 @@ ns for app {
       data.sync(b)
     }
     if data.in-code(row) return :none
+    if data.table-at(row).is-some() and (w.markup.tables ? value/yes(value/field(self.config, "markdown_tables"), true)) return :none
     let t = b.data.text.&
     let hide = w.markup.conceal ? value/yes(value/field(self.config, "markdown_conceal"), true)
     if not hide return :none
@@ -79,6 +80,7 @@ fn project-line(t: *doc/text, row: size, line: markdown/line, width: size, resul
 
 fn screen-byte(t: *doc/text, part: segment, col: size, tabs: unicode/stops, helix: bool): size {
   if part.projection is :some cells {
+    if part.table return table-byte(cells, col, part.start)
     for cell in cells { if col < cell.column + cell.width return cell.at }
     if cells.non-empty() return cells.[cells.len() - 1].at
     return part.start
@@ -88,7 +90,7 @@ fn screen-byte(t: *doc/text, part: segment, col: size, tabs: unicode/stops, heli
 
 fn draw-markup(
   a: *app, f: *frame, t: *doc/text, part: segment, cells: span[markdown/glyph],
-  left: size, y: size, width: size, paper: role, focus: bool
+  left: size, y: size, width: size, paper: role, focus: bool, scroll: size
 ) {
   let regex = a.search.regex.&
   let searching = a.mode is :search and a.prompt.non-empty()
@@ -96,7 +98,7 @@ fn draw-markup(
   let text = t.slice(part.start, part.end)
   let hit: ?pattern/hit = if focus and visible and regex.code != ptr/null regex.find(text, 0) else :none
   for cell in cells {
-    let col = cell.column - part.column
+    let col = cell.column - (if part.clipped scroll else part.column)
     if col < 0 or col + cell.width > width continue
     let fg: role = if cell.style is {
       :link -> :blue, :strong -> :bright, :emphasis -> :violet, :code -> :green,
@@ -112,4 +114,83 @@ fn draw-markup(
     if cell.text.non-empty() f.put(left + col, y, cell.text, cell.width, fg, bg, bold)
     else f.fill(left + col, y, cell.width, bg)
   }
+  if part.table and cells.non-empty() {
+    let last = cells.[cells.len() - 1]
+    let skip = if part.clipped scroll else 0
+    let ascii = value/yes(value/field(a.config, "window_borders_ascii"), false)
+    if last.column + last.width > width + skip {
+      f.put(left + width - 1, y, if ascii ">" else "›", 1, :dim, paper, false)
+    }
+    if skip > 0 f.put(left, y, if ascii "<" else "‹", 1, :dim, paper, false)
+  }
+}
+
+ns for app {
+  fn table-segments(
+    *self, b: *item, w: *window, row: size, active: bool, width: size, lines: *list[segment]
+  ): bool {
+    if b.syntax.lang != "markdown" or b.data.text.len() > markdown/LIMIT return false
+    if not (w.markup.tables ? value/yes(value/field(self.config, "markdown_tables"), true)) return false
+    let data = b.markdown.&
+    if (not data.loaded) or data.revision != b.data.revision {
+      if b.syntax.tree == ptr/null or b.syntax.revision != b.data.revision return false
+      data.sync(b)
+    }
+    require data.table-at(row) is :some grid else { return false }
+    let t = b.data.text.&
+    if active {
+      let here = t.row(w.cursor)
+      let other = if self.visual() t.row(w.anchor) else here
+      if b.selected.ranges.len > 1 or self.multi.id == b.data.id return false
+      if here.min(other) <= grid.rows.last and here.max(other) >= grid.rows.first and
+         (self.visual() or self.mode is :insert or self.mode is :search or self.op.non-empty() or self.pending.non-empty()) {
+        return false
+      }
+    }
+    let ascii = value/yes(value/field(self.config, "window_borders_ascii"), false)
+    let result = markdown/project-table(
+      data, grid, t, row, b.indentation.tabs(), width, w.wrap ? self.options.wrap, ascii
+    )
+    for line in result {
+      lines.append(.0 | .{
+        row,
+        start        = t.start(row),
+        end          = t.end(row),
+        table        = true,
+        clipped      = not (w.wrap ? self.options.wrap),
+        continuation = it-index > 0,
+        projection   = :some line.glyphs.as-span()
+      })
+    }
+    result.non-empty()
+  }
+}
+
+// A wrapped cell can continue below text from a later source column.
+// Choose the nearest mapped glyph across all pieces of this logical row.
+fn table-caret(lines: span[segment], row: size, at: size): ?{ line: size, col: size } {
+  let nearest: size = 2147483647
+  let pos: ?{ line: size, col: size } = :none
+  for part in lines {
+    if part.row != row or not part.table continue
+    let index = it-index
+    for g in part.projection.! {
+      if g.at < 0 continue
+      let gap = (g.at - at).abs()
+      if gap < nearest { nearest = gap; pos = :some .{ line = index, col = g.column } }
+    }
+  }
+  pos
+}
+
+fn table-byte(cells: span[markdown/glyph], col: size, fallback: size): size {
+  let nearest: size = 2147483647
+  let result = fallback
+  for cell in cells {
+    if cell.at < 0 continue
+    let delta = if col >= cell.column and col < cell.column + cell.width 0 else (cell.column - col).abs()
+    let rank = 2 * delta + (if (cell.style is :edge) 1 else 0)
+    if rank < nearest { nearest = rank; result = cell.at }
+  }
+  result
 }

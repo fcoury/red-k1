@@ -8,6 +8,8 @@ type segment = {
   end: size,
   column: size,
   clipped: bool,
+  table: bool,
+  continuation: bool,
   projection: ?span[markdown/glyph]
 }
 type layout = {
@@ -103,6 +105,7 @@ fn measure(a: *app, id: size): layout {
   // Store the line start separately so edits above the viewport can remap it.
   let view-start = w.top + w.skip
   for i in (row - height).max(0).until((row + height + 1).min(rows)) {
+    if a.table-segments(b, w, i, id == a.focus, width, lines.&) continue
     if a.display-line(b, w, i, id == a.focus, width) is :some projected {
       project-line(t, i, projected, width, lines.&)
     } else segments(t, i, width, b.indentation.tabs(), w.wrap ? a.options.wrap, a.hx.enabled, lines.&)
@@ -111,6 +114,10 @@ fn measure(a: *app, id: size): layout {
     if line.start <= w.cursor { cursor = it-index }
     if line.start <= view-start { top = it-index }
   }
+  if lines.[cursor].table and table-caret(lines.as-span(), row, w.cursor) is :some found {
+    cursor = found.line
+    column = found.col
+  }
   let margin = a.options.scrolloff.min(((height - 1) / 2).max(0))
   top = top.min(cursor - margin).max(cursor + 1 - height + margin).max(0)
   if not a.hx.enabled { top = top.min((lines.len - height).max(0)) }
@@ -118,7 +125,7 @@ fn measure(a: *app, id: size): layout {
   w.top = t.start(first.row)
   w.skip = first.start - w.top
   let current = lines.[cursor]
-  if current.projection is :some cells {
+  if (not current.table) and current.projection is :some cells {
     column = current.column
     for cell in cells {
       if cell.at > w.cursor break

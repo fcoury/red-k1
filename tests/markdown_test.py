@@ -175,3 +175,32 @@ class MarkdownTest(unittest.TestCase):
         e.sees("go there now")
         e.quit()
         self.assertEqual(self.path.read_text(), raw)
+
+    def test_table_source_reveal_escape_and_raw_byte_preservation(self):
+        raw = b"| A | B |\r\n| --- | --- |\r\n| one |\r\n\r\nend\r\n"
+        self.path.write_bytes(raw)
+        e = self.start("-c", "window_borders_ascii=true")
+        e.sees("+-----+-----+")
+        e.sees("| one |     |")
+        e.send("i")
+        e.sees("| --- | --- |")
+        e.send("\x1b")
+        e.sees("+-----+-----+")
+        e.send(":markdown-tables\r")
+        e.sees("| --- | --- |")
+        e.quit(":q\r")
+        self.assertEqual(self.path.read_bytes(), raw)
+
+    def test_table_mouse_maps_link_label_to_source_and_navigation(self):
+        self.path.write_text("Name | Link\n--- | ---\n界 | [Take me](#here)\n\n# Here\n")
+        e = self.start()
+        e.sees("│ 界   │ Take me │")
+        row = next(y for y, text in e.lines.items() if "Take me" in text)
+        # One wide CJK character before the label adds an extra cell.
+        col = e.lines[row].index("Take me") + 2
+        e.send(f"\x1b[<0;{col};{row}M\x1b[<0;{col};{row}m")
+        e.send("gx")
+        e.sees("5:1")
+        e.send("\x0f")
+        e.wait(lambda: e.cursor == (col, row))
+        e.quit()

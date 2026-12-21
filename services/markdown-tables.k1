@@ -1,0 +1,215 @@
+// Keep column preferences with the document. Fitting them to the current
+// pane and projecting a visible row only needs frame-local storage.
+ns markdown
+
+type alignment = either(u8) { left, center, right }
+type cell-range = { first: size, end: size }
+type table = { rows: block, widths: buffer[size], align: buffer[alignment], ready: bool }
+type piece = { glyphs: span[glyph], width: size }
+
+fn split-cells(text: string): span[cell-range] {
+  let cells: list[cell-range] = []
+  let first: size = 0
+  let escaped = false
+  for c in text {
+    if c == '|' and not escaped {
+      if first > 0 or text.take(it-index).trim-ascii-space().non-empty() {
+        cells.append(.{ first, end = it-index })
+      }
+      first = it-index + 1
+    }
+    escaped = c == '\\' and not escaped
+  }
+  if first == 0 or text.drop(first).trim-ascii-space().non-empty() {
+    cells.append(.{ first, end = text.len() })
+  }
+  cells.as-span()
+}
+
+fn content(
+  data: *index, text: string, first: size, tabs: unicode/stops
+): line {
+  let result = line.0
+  if text.is-empty() return result
+  let leading = text.take-while(fn c. c.is-ascii-space()).len()
+  let trimmed = text.trim-ascii-space()
+  let styles = buffer/filled(trimmed.len(), ink:plain)
+  link-ink(data, first + leading, styles)
+  delimiters(trimmed, true, styles)
+  for i in 1.until(trimmed.len()) {
+    if trimmed.[i] == '|' and trimmed.[i - 1] == '\\' { styles.[i - 1] = :hidden }
+  }
+  result.source(first + leading, trimmed, styles.as-span(), tabs)
+  result
+}
+
+ns for index {
+  fn table-at(*self, row: size): ?*table {
+    let lo: size = 0
+    let hi = self.tables.len
+    while lo < hi {
+      let mid = (lo + hi) / 2
+      if self.tables.[mid].rows.last < row { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < self.tables.len and self.tables.[lo].rows.first <= row :some self.tables.[lo].& else :none
+  }
+
+  fn measure-table(*self, grid: *table, t: *doc/text, tabs: unicode/stops) {
+    if grid.ready return
+    grid.ready = true
+    let delimiter = t.line(grid.rows.first + 1)
+    let rules = split-cells(delimiter)
+    if rules.is-empty() or rules.len() > 256 return
+    let memory = self.memory.space()
+    grid.widths = memory.alloc-buffer[size](rules.len())
+    grid.align = memory.alloc-buffer[alignment](rules.len())
+    for rule in rules {
+      let tag = delimiter.slice(rule.first, rule.end).trim-ascii-space()
+      grid.widths.[it-index] = 3
+      grid.align.[it-index] = if tag.ends-with(":") {
+        if tag.starts-with(":") :center else :right
+      } else :left
+    }
+    for i in grid.rows.first.until(grid.rows.last + 1) {
+      if i == grid.rows.first + 1 continue
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let text = t.line(i)
+      if text.len() > 16384 { grid.widths = .0; return }
+      for part in split-cells(text).take(grid.widths.len) {
+        let cell = content(self, text.slice(part.first, part.end), t.start(i) + part.first, tabs)
+        grid.widths.[it-index] = grid.widths.[it-index].max(cell.width)
+      }
+    }
+  }
+}
+
+// Water filling preserves short columns and shares the remaining budget
+// between long columns. The leftmost columns receive the rounding remainder.
+fn fit(preferred: buffer[size], width: size, wrap: bool): buffer[size] {
+  if not wrap return preferred
+  let budget = width - preferred.len * 3 - 1
+  let low: size = 3
+  let high: size = 3
+  let total: size = 0
+  for n in preferred.as-span() { high = high.max(n); total = total + n }
+  if total <= budget return preferred
+  while low < high {
+    let mid = low + (high - low + 1) / 2
+    let needed: size = 0
+    for n in preferred.as-span() { needed = needed + n.min(mid) }
+    if needed <= budget { low = mid } else { high = mid - 1 }
+  }
+  let result = buffer/allocate[size](preferred.len)
+  let spare = budget
+  for n in preferred.as-span() {
+    result.[it-index] = n.min(low)
+    spare = spare - n.min(low)
+  }
+  for n in preferred.as-span() {
+    if spare <= 0 break
+    if n > low { result.[it-index] = low + 1; spare = spare - 1 }
+  }
+  result
+}
+
+fn pieces(cell: line, width: size): span[piece] {
+  let parts: list[piece] = []
+  let glyphs = cell.glyphs.as-span()
+  let start: size = 0
+  while start < glyphs.len() {
+    let end = start
+    let space = start
+    let used: size = 0
+    while end < glyphs.len() {
+      let g = glyphs.[end]
+      if g.text == " " { space = end }
+      if used + g.width > width and end != start break
+      used = used + g.width
+      end = end + 1
+    }
+    if end < glyphs.len() and space > start {
+      end = space
+      used = glyphs.[end].column - glyphs.[start].column
+    }
+    parts.append(.{ glyphs = glyphs.slice(start, end), width = used })
+    start = end
+    while start < glyphs.len() and glyphs.[start].text == " " { start = start + 1 }
+  }
+  parts.as-span()
+}
+
+fn pad(out: *line, count: size, at: size) {
+  for 0.until(count) { out.add(at, " ", 1, :edge) }
+}
+
+fn delimiter-line(text: string, first: size, widths: buffer[size], ascii: bool): line {
+  let row = line.0
+  let cells = split-cells(text)
+  let dash = if ascii "-" else "─"
+  row.add(if text.starts-with("|") first else -1, if ascii "+" else "├", 1, :edge)
+  for width in widths.as-span() {
+    let i = it-index
+    let part = if i < cells.len() cells.[i] else cell-range.0
+    for col in 0.until(width + 2) {
+      let pos = if col < part.end - part.first first + part.first + col else -1
+      row.add(pos, dash, 1, :edge)
+    }
+    let bar = if ascii "+" else if i == widths.len - 1 "┤" else "┼"
+    row.add(if part.end < text.len() first + part.end else -1, bar, 1, :edge)
+  }
+  row
+}
+
+fn project-table(
+  data: *index, grid: *table, t: *doc/text, row: size,
+  tabs: unicode/stops, width: size, wrap: bool, ascii: bool
+): span[line] {
+  data.collect-links(t)
+  data.measure-table(grid, t, tabs)
+  if grid.widths.len == 0 return []
+  let widths = fit(grid.widths, width, wrap)
+  let text = t.line(row)
+  let first = t.start(row)
+  if row == grid.rows.first + 1 { return [delimiter-line(text, first, widths, ascii)] }
+  let ranges = split-cells(text)
+  let columns: list[span[piece]] = []
+  let height: size = 1
+  for w in widths.as-span() {
+    let part = if it-index < ranges.len() ranges.[it-index] else cell-range.0
+    let cell = content(data, text.slice(part.first, part.end), first + part.first, tabs)
+    let lines = pieces(cell, w)
+    height = height.max(lines.len())
+    columns.append(lines)
+  }
+  // Sparse but extremely tall tables can amplify a short source row into
+  // millions of padding cells. Leave those rows in their editable form.
+  let projected: size = 1
+  for n in widths.as-span() { projected = projected + n + 3 }
+  if height * projected > 131072 return []
+  let rows: list[line] = []
+  let bar = if ascii "|" else "│"
+  for n in 0.until(height) {
+    let result = line.0
+    result.add(if n == 0 and text.starts-with("|") first else -1, bar, 1, :edge)
+    for w in widths.as-span() {
+      let i = it-index
+      let parts = columns.[i]
+      let fragment = if n < parts.len() parts.[n] else piece.0
+      let part = if i < ranges.len() ranges.[i] else cell-range.0
+      let spare = (w - fragment.width).max(0)
+      let shift = if grid.align.[i] is { :right -> spare, :center -> spare / 2, :left -> 0 }
+      let source = text.slice(part.first, part.end)
+      let left = if n == 0 and source.starts-with(" ") first + part.first else -1
+      let right = if n == parts.len() - 1 and source.ends-with(" ") first + part.end - 1 else -1
+      pad(result.&, shift, -1)
+      pad(result.&, 1, left)
+      for g in fragment.glyphs { result.add(g.at, g.text, g.width, g.style) }
+      pad(result.&, 1, right)
+      pad(result.&, spare - shift, -1)
+      result.add(if n == 0 and part.end < text.len() first + part.end else -1, bar, 1, :edge)
+    }
+    rows.append(result)
+  }
+  rows.as-span()
+}

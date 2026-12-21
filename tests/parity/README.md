@@ -36,6 +36,8 @@ Run `python3 tests/parity/panels.py .cache/reference/target/release/red` to comp
 
 Use `python3 tests/parity/markdown.py .cache/reference/target/release/red` to compare live headings, tasks, code fences, undo and picker history. Run `python3 tests/parity/links.py .cache/reference/target/release/red` to compare reference links, duplicate anchors, percent-encoded filenames and a reused split containing unsaved edits. [Local tests](../markdown_test.py) also check failed links, changing focus and clearing a route.
 
+Run `python3 tests/parity/markup.py .cache/reference/target/release/red --tables` for 22 Markdown states and 13 full table screens. It compares the visible text, caret and feedback for inline markup, source reveal, alignment, Unicode, wrapping and clipping.
+
 ## Compare command-line startup
 
 ```fish
