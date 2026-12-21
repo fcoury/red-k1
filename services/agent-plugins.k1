@@ -1,0 +1,30 @@
+// The Agent has the same bundled documentation as the plugin CLI.
+// A help query never starts a worker or installs a guide.
+ns agent-tools
+use std/json/json
+
+fn plugin-help(args: json): result[json, failure] {
+  let tool = "plugin_help"
+  let _ = keys(tool, args, ["query"]).try
+  require args.get("query") is :some raw else { return :err missing(tool, "query") }
+  require raw is :str query else { return :err invalid("invalid plugin_help arguments: expected a string") }
+  if query.len() > 128 return :err failed("query too long")
+  if query.starts-with("skill ") {
+    let guide = if author/skill(["show", query.drop(6)]) is :ok data data else json:null
+    return :ok std/json/to-value(.{ guide })
+  }
+  if query.starts-with("example ") {
+    if author/template(query.drop(8)) is {
+      :ok recipe -> return :ok std/json/to-value(.{ source = recipe.code, test = recipe.test }),
+      :err error -> return :ok std/json/to-value(.{ error })
+    }
+  }
+  if query.starts-with("events ") return :ok catalog/events(query.drop(7))
+  if catalog/EVENTS.get(query).is-some() return :ok catalog/describe(query, false).!
+  if catalog/find(query) is :some symbol {
+    let example = json:null
+    if author/template(value/prop(symbol, "recipe")) is :ok recipe { example = :str recipe.code }
+    return :ok std/json/to-value(.{ symbol, signature = catalog/signature(symbol), example })
+  }
+  :ok std/json/to-value(.{ matches = catalog/search(query) })
+}

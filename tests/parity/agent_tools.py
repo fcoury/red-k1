@@ -9,13 +9,14 @@ from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from conversation import BINARY, messages, setup, terminal, wait
+from agent_plugins_test import help_requests
 from agent_tools_test import (
     boundaries, directories, filtered, guards, navigation, notes, overlapping, pages, reads, replies, request, workspace,
 )
 
 
 SEQUENCES = dict(navigation=navigation, boundaries=boundaries, notes=notes,
-                 overlapping=overlapping, guards=guards)
+                 overlapping=overlapping, guards=guards, plugin_help=help_requests)
 
 
 def with_local_ids(data):
@@ -106,6 +107,12 @@ def trial(exe, reference, case):
         assert (root / "dir/notes.txt").read_bytes() == "hello\r\nsecond 東京\r\ntail".encode()
         if case != "unsaved":
             assert (root / "demo.txt").read_bytes() == b"first\nsecond\nthird\n"
+        if case == "plugin_help" and not reference:
+            for packet in data:
+                payload = packet["result"]["contentItems"][0]["text"]
+                # The bundled guides must invoke the tested executable.
+                if payload.get("guide"):
+                    payload["guide"] = payload["guide"].replace("red-k1 plugin ", "red plugin ")
         normalized = json.loads(with_local_ids(data).replace(str(root), "$PROJECT"))
     return normalized, frame, tools
 
