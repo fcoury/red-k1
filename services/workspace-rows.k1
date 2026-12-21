@@ -13,7 +13,8 @@ type workspace = {
   line: size, top: size, left: size, anchor: ?size, pending: workspace-prefix,
   filter-memory: lifetime/bytes, query: string,
   table: lifetime/region, visible: span[size],
-  detail-table: lifetime/region, detail-order: span[size], highlights: span[line-highlights]
+  detail-table: lifetime/region, detail-order: span[size], highlights: span[line-highlights],
+  parser: syntax/state, indices: buffer[size]
 }
 
 type selection-key = {
@@ -46,6 +47,7 @@ ns for workspace {
     self.filter-memory.release()
     self.table.release()
     self.detail-table.release()
+    self.parser.destroy()
     self.collapsed.release()
     self.* = .0
   }
@@ -80,19 +82,26 @@ ns for workspace {
     let lines = value/elements(value/field(document, "lines"))
     self.detail-table.reset()
     self.highlights = []
+    self.indices = .0
     self.detail-order = []
     if lines.is-empty() return
     let alloc = self.detail-table.space()
-    self.highlights = diff-highlights(alloc, value/prop(document, "path"), lines)
-    let order = alloc.alloc-list[size](lines.len())
+    self.highlights = diff-highlights(self.parser.&, alloc, value/prop(document, "path"), lines)
+    self.indices = alloc.alloc-buffer[size](lines.len())
+    self.show-lines(lines)
+  }
+
+  fn show-lines(*self, lines: span[json]) {
+    let count: size = 0
     let hunks = lines.find-index(fn line. value/prop(line, "kind") == "hunk").is-some()
     for line in lines {
       if hunks and (not self.metadata) and value/prop(line, "kind") == "meta" and
          value/prop(line, "text") != "\\ No newline at end of file" continue
-      order.append-in(alloc, it-index)
+      self.indices.[count] = it-index
+      count = count + 1
     }
-    self.detail-order = order.as-span()
-    self.top = self.top.min((order.len - 1).max(0))
+    self.detail-order = self.indices.as-span().take(count)
+    self.top = self.top.min((count - 1).max(0))
   }
 
   fn line-position(*self): size {
