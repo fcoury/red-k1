@@ -1,0 +1,68 @@
+// Directory buffers and the plugin API use the spelling the user opened.
+// Resolve links only to classify entries and to find ancestor ignore files.
+ns directory
+use std/files
+
+type entry = { name: string, path: string, kind: string }
+type ordered = { entry, key: string, index: size }
+type view = { path: string, entries: span[entry], truncated: bool, error: ?string }
+
+fn join(dir: string, name: string): string {
+  if dir.is-empty() or dir.ends-with("/") "$dir$name" else "$dir/$name"
+}
+
+fn kind(path: string): ?string {
+  let k = disk/os/kind(path.to-c())
+  if k == 2 {
+    // Keep broken links visible, skip devices and FIFOs, and never walk
+    // through a linked directory until the user expands its alias.
+    require disk/resolve(path) is :ok target else { return :some "file" }
+    k = disk/os/kind(target.to-c())
+  }
+  if k is { 0 -> :some "file", 1 -> :some "directory", _ -> :none }
+}
+
+fn scan(path: string, filtered: bool): view {
+  let result = view.0 | .{ path }
+  let absolute = if disk/resolve(path) is {
+    :ok dir -> dir,
+    :err code -> return result | .{ error = :some disk/os-error(code) }
+  }
+  if disk/os/kind(absolute.to-c()) != 1 return result | .{ error = :some "path is not a directory" }
+  let folder = if files/dir-open(absolute) is {
+    :ok handle -> handle,
+    :err code -> return result | .{ error = :some disk/os-error(code.negated()) }
+  }
+  defer files/dir-close(folder)
+  let rules = ignore/parents.0
+  defer rules.destroy()
+  if filtered rules.load(absolute)
+  let items: list[ordered] = []
+  while files/dir-next(folder) is :some raw {
+    if raw == "." or raw == ".." continue
+    if filtered and (raw == ".git" or raw == ".bare") continue
+    let file = join(absolute, raw)
+    require kind(file) is :some category else { continue }
+    let name = unicode/lossy(raw).copied()
+    if filtered and rules.hidden(if name == raw file else join(absolute, name), category == "directory") continue
+    if items.len >= 50000 { result.truncated = true; break }
+    let entry = entry.{ name, path = join(path, name), kind = category }
+    items.append(.{ entry, key = casing/lowercase(name), index = items.len })
+  }
+  items.sort-with(fn (a, b) {
+    if a.entry.kind != b.entry.kind a.entry.kind.compare(b.entry.kind)
+    else if a.key == b.key a.index.compare(b.index)
+    else a.key.compare(b.key)
+  })
+  let rows = list/new[entry](items.len)
+  for item in items { rows.append(item.entry) }
+  result.entries = rows.as-span()
+  result
+}
+
+fn listing(path: string): string { std/json/to-string(scan(path, true)) }
+
+fn worker(path: string): i32 {
+  println(listing(path))
+  0
+}

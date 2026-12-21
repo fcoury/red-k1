@@ -1,0 +1,71 @@
+// A directory request can start deep inside a checkout. Load ancestors
+// once, then match each child against its nearest rules first.
+ns ignore
+
+fn excludes-file(config: string, home: string): ?string {
+  require disk/read(config, 256 * 1024) is :ok data else { return :none }
+  for raw in data.content.split("\n") {
+    let pair = raw.split-once("=")
+    if not pair.before.trim-ascii-space().equals-ignore-ascii-case("excludesfile") continue
+    require pair.after is :some rest else { continue }
+    let path = rest.trim-ascii-space()
+    if path.starts-with("\"") { path = path.drop(1) }
+    if path.ends-with("\"") { path = path.drop-right(1) }
+    path = path.trim-ascii-space()
+    if path.is-empty() or path.contains-string("\0") or not std/utf8/is-valid(path.span-bytes()) continue
+    if path.starts-with("~/") return :some "$home/${path.drop(2)}"
+    return :some path
+  }
+  :none
+}
+
+fn global-file(): ?string {
+  let home = std/sys/env("HOME") ? ""
+  if home.non-empty() and excludes-file("$home/.gitconfig", home) is :some path return :some path
+  let config = std/sys/env("XDG_CONFIG_HOME") ? ""
+  if config.is-empty() {
+    if home.is-empty() return :none
+    config = "$home/.config"
+  }
+  :some(excludes-file("$config/git/config", home) ? "$config/git/ignore")
+}
+
+type parents = { leaf: ?*layer, global: file }
+
+ns for parents {
+  fn load(*self, absolute: string) {
+    let chain: list[string] = []
+    let current = absolute
+    while current.starts-with("/") {
+      chain.append(current)
+      if current == "/" break
+      current = std/files/dir-of(current)
+    }
+    chain.reverse()
+    for dir in chain {
+      // The parent links must remain stable even when the chain grows.
+      let folder = mem/current-arena().new(layer.0)
+      let _ = folder.load(dir, "", self.leaf)
+      folder.prefix = if (dir == "/") 1 else dir.len() + 1
+      self.leaf = :some folder
+    }
+    if self.leaf is :some folder and folder.in-repository and global-file() is :some path and
+       disk/read(path, 256 * 1024) is :ok data and std/utf8/is-valid(data.content.span-bytes()) {
+      let _ = self.global.compile(data.content, folder.remaining.&)
+    }
+  }
+
+  fn hidden(*self, path: string, directory: bool): bool {
+    require self.leaf is :some folder else { return false }
+    if folder.decision(path, directory) is :some exclude return exclude
+    self.global.match(path, directory) ? false
+  }
+
+  fn destroy(*self) {
+    while self.leaf is :some folder {
+      self.leaf = folder.parent
+      folder.destroy()
+    }
+    self.global.destroy()
+  }
+}

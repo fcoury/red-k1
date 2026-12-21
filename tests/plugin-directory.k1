@@ -1,0 +1,42 @@
+#if k1/test ns test-plugin-directory {
+  fn(test-runtime) unloaded-plugin-releases-active-and-queued-reads() {
+    let baseline = lifetime/census/live
+    let w = plugins/worker.0
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let _ = directory/enqueue(w.&, "project-$i", i, "folder-$i").!
+      mem/current-arena().pop-to-mark(mark)
+    }
+    for i in 0.until(directory/PARALLEL) {
+      w.directories.[i].proc = child/start(["cat"]).!
+    }
+    let pid = w.directories.[0].proc.pid
+    assert-equals(w.directories.[0].root, "project-0")
+    assert-equals(w.directories.[31].path, "folder-31")
+    w.destroy()
+    assert-equals(disk/os/alive(pid), 0)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) plain-and-filtered-listings-share-order-but-apply-different-rules() {
+    let root = disk/temporary-directory("red-listing").!
+    defer { let _ = std/files/remove-dir(root) }
+    let _ = std/files/make-dir("$root/Zoo").!
+    defer { let _ = std/files/remove-dir("$root/Zoo") }
+    let _ = std/files/write-entire-file("$root/.ignore", "*.tmp\n").!
+    defer { let _ = std/files/remove("$root/.ignore") }
+    let _ = std/files/write-entire-file("$root/A.tmp", "scratch").!
+    defer { let _ = std/files/remove("$root/A.tmp") }
+    let _ = std/files/write-entire-file("$root/b", "keep").!
+    defer { let _ = std/files/remove("$root/b") }
+    let raw = directory/scan(root, false)
+    assert-equals(raw.entries.len(), 4)
+    assert-equals(raw.entries.[0].kind, "directory")
+    assert-equals(raw.entries.[2].name, "A.tmp")
+    let shown = directory/scan(root, true)
+    assert-equals(shown.entries.len(), 3)
+    assert-equals(shown.entries.[0].name, "Zoo")
+    assert-equals(shown.entries.[2].path, "$root/b")
+    assert(shown.error.is-none() and not shown.truncated)
+  }
+}

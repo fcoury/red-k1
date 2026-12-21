@@ -10,43 +10,6 @@ fn byte-to-char(text: string, offset: size): size {
   std/utf8/count-code-points(text.take(end))
 }
 
-// Final sigma looks past case-ignorable marks on either side. Use the
-// same Unicode property tables as searches and release them with this call.
-fn adjacent-cased(properties: *pattern/matcher, text: string, edge: size, forward: bool): bool {
-  let at = edge
-  while (if forward at < text.len() else at > 0) {
-    let next = if forward unicode/decode(text, at).end else unicode/scalar-start(text, at)
-    let ch = text.slice(at.min(next), at.max(next))
-    if properties.find(ch, 0).is-none() return false
-    if properties.group(ch, 1).is-none() return true
-    at = next
-  }
-  false
-}
-
-fn lowercase(text: string): string {
-  if (not text.contains-string("Σ")) and not text.contains-string("İ") return editor/transformed(text, "gu")
-  let properties = pattern/matcher.0
-  defer properties.destroy()
-  let out = string-builder/with-capacity(text.len())
-  let at: size = 0
-  while at < text.len() {
-    let ch = unicode/decode(text, at)
-    if ch.value == 0x130 {
-      out.write("i̇")
-    } else if ch.value == 0x3A3 {
-      if properties.code == ptr/null {
-        properties = pattern/compile("(\\p{Case_Ignorable})|\\p{Cased}", false).!
-      }
-      let final = adjacent-cased(properties.&, text, at, false) and
-                  not adjacent-cased(properties.&, text, ch.end, true)
-      out.write(if final "ς" else "σ")
-    } else std/utf8/write-codepoint(out.&, editor/casing/lower(ch.value).u())
-    at = ch.end
-  }
-  out.build()
-}
-
 fn(test-runtime) text-helpers-distinguish-scalars-from-graphemes() {
   let text = "a🌊́β"
   let indices: span[size] = [0, 1, 2, 2, 2, 2, 3, 3, 4, 4]
@@ -55,5 +18,5 @@ fn(test-runtime) text-helpers-distinguish-scalars-from-graphemes() {
   assert-equals(byte-to-char(text, 500), 4)
   assert-equals(unicode/trim-text("　 one two　"), "one two")
   assert(unicode/trim-text("\t 　\r\n").is-empty())
-  assert-equals(lowercase("İΣ ΑΣ́Α ΆΣ́ ΣΣ"), "i̇ς ασ́α άς́ σς")
+  assert-equals(casing/lowercase("İΣ ΑΣ́Α ΆΣ́ ΣΣ"), "i̇ς ασ́α άς́ σς")
 }

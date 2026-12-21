@@ -1,0 +1,70 @@
+// A restored tree can request many sibling folders at once. Capture the
+// workspace now, then run a bounded number of independent reads per plugin.
+ns directory
+use plugins/worker
+use std/json/json
+
+let PARALLEL: size = 4
+
+type request = {
+  memory: lifetime/region,
+  id: size,
+  root: string,
+  path: string,
+  proc: child/process,
+  started: u64
+}
+
+fn enqueue(w: *worker, root: string, id: size, path: string): result[json, string] {
+  if path.contains-string("\0") return :err "Invalid directory path"
+  let job = request.0 | .{ id }
+  let alloc = job.memory.space()
+  job.root = root.copied-in(alloc)
+  job.path = path.copied-in(alloc)
+  w.directories.append-in(w.memory.space(), job)
+  :ok :null
+}
+
+ns for request {
+  fn destroy(*self) {
+    self.proc.destroy()
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn failure(*self, reason: string): string {
+    std/json/to-string(view.0 | .{ path = self.path, error = :some reason })
+  }
+
+  fn poll(*self): ?string {
+    if self.proc.pid == 0 {
+      let args: span[string] = [std/sys/exe-path(), "--directory-worker", self.path]
+      self.proc = if child/spawn(args, self.root, :some plugins/environment()) is {
+        :err reason -> return :some self.failure(reason),
+        :ok proc -> proc
+      }
+      self.proc.close-after-write = true
+      self.started = std/time/read-cpu-counter()
+    }
+    self.proc.pump()
+    let data = self.proc.incoming.view()
+    if self.proc.failed or data.len() > plugins/FRAME_LIMIT - 1024 return :some self.failure("Directory listing too large")
+    if std/time/elapsed-ms(self.started) > 30000 return :some self.failure("Directory listing timed out")
+    if not self.proc.done() return :none
+    if self.proc.status != 0 or data.is-empty() return :some self.failure("Cannot read directory")
+    :some data.trim-ascii-space()
+  }
+}
+
+fn poll(a: *editor/app, w: *worker) {
+  let i: size = 0
+  let count = w.directories.len.min(PARALLEL)
+  for 0.until(count) {
+    let job = w.directories.[i].&
+    require job.poll() is :some result else { i = i + 1; continue }
+    let event = "{\"reply\":\"ListDirectory\",\"request_id\":${job.id},\"value\":$result}"
+    if not a.enqueue-step(w, event, :event, 0, :none) return
+    job.destroy()
+    w.directories.remove(i)
+  }
+}

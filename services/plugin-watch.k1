@@ -7,6 +7,8 @@ use plugins/worker
 use std/time
 use disk/inspect
 use disk/mark
+use directory/listing
+use directory/join
 
 type watch = {
   memory: lifetime/region,
@@ -19,38 +21,8 @@ type watch = {
   snapshot: string
 }
 
-fn join(dir: string, name: string): string {
-  if dir.ends-with("/") "$dir$name" else "$dir/$name"
-}
-
-type file = { name: string, path: string, kind: string }
 type entry = { path: string, directory: bool, length: i64, modified: json }
 let MAX_ENTRIES: size = 50000
-
-fn listing(dir: string): string {
-  let entries: list[file] = []
-  let error: ?string = :none
-  let truncated = false
-  if files/dir-open(dir) is {
-    :err reason -> { error = :some std/sys/error-string(reason) },
-    :ok folder -> {
-      defer files/dir-close(folder)
-      while files/dir-next(folder) is :some name {
-        if name == "." or name == ".." or not std/utf8/is-valid(name.span-bytes()) continue
-        if entries.len >= MAX_ENTRIES { truncated = true; break }
-        let path = join(dir, name)
-        let kind = disk/os/kind(path.to-c())
-        let directory = kind == 1
-        if kind == 2 and disk/resolve(path) is :ok real { directory = disk/os/kind(real.to-c()) == 1 }
-        entries.append(.{ name = disk/basename(path), path, kind = if directory "directory" else "file" })
-      }
-    }
-  }
-  entries.as-buffer().sort-with(fn (a, b) {
-    if a.kind == b.kind a.name.to-ascii-lower().compare(b.name.to-ascii-lower()) else a.kind.compare(b.kind)
-  })
-  std/json/to-string(.{ path = dir, entries = entries.as-span(), truncated, error })
-}
 
 fn tree(root: string): string {
   let pending: list[string] = [""]
@@ -77,12 +49,22 @@ fn tree(root: string): string {
   std/json/to-string(.{ path = root, entries = entries.as-span(), recursive = true })
 }
 
+// Observe the directory behind an alias, but keep the alias in the
+// listing sent to Lua. A recursive walk still visits a link only once.
+fn signature(path: string): mark {
+  let info = inspect(path)
+  if info.kind == 2 and disk/resolve(path) is :ok target return inspect(target)
+  info
+}
+
 ns for watch {
   fn scan(*self): string {
     if self.recursive return tree(self.path)
     // On Windows the directory time alone can miss entry changes.
     #if params.windows return listing(self.path)
-    else std/json/to-string([inspect(self.path), inspect(join(self.path, ".gitignore")), inspect(join(self.path, ".ignore"))]: span[mark])
+    else std/json/to-string([
+      signature(self.path), signature(join(self.path, ".gitignore")), signature(join(self.path, ".ignore"))
+    ]: span[mark])
   }
 
   fn destroy(*self) {
