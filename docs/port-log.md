@@ -2,7 +2,7 @@
 
 **Red K1 0.1 is a preview.** The terminal and desktop apps share one K1 editor. The goal is to match what people see, type and save in [Rust Red at `705bf1bd`](https://github.com/codersauce/red/tree/705bf1bd203f49d99aeedd9468bad19a1ffa54bd). Each result below covers the named scenarios and revision.
 
-[Port plan](port-plan.md) · [Current limits](compatibility.md) · [Comparison inventory](#what-the-comparison-inventory-counts) · [Build times](#checking-and-rebuilding-after-an-edit) · [How to run the comparisons](../tests/parity/README.md)
+[Port plan](port-plan.md) · [Current limits](compatibility.md) · [Comparison inventory](#what-the-comparison-inventory-counts) · [Typing latency](#typing-in-a-10-mib-text-file) · [Build times](#checking-and-rebuilding-after-an-edit) · [How to run the comparisons](../tests/parity/README.md)
 
 ## 21 December 2026
 
@@ -17,6 +17,21 @@ The [NeoTree comparison](../tests/parity/neotree.py) matched 775 styled screens 
 The first run captured loading rows. Waiting for the selected file and Git badges fixed the settled views, but two aliases never opened the tree. After correcting the wait, the six cases in the affected groups matched all 37 screens. The totals above include those reruns. The two startup tests still sent keys immediately. Each preserved file bytes across eight repeats.
 
 The run also passed 16 panel checks, 21 focused sanitizer checks, 75 process tests and 38 pinned Rust prompt and panel tests. Desktop input routing was tested in K1 only. File operations still needed separate comparisons.
+
+The frozen Apple Silicon build at `a0c1b7b` passed 343 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. Of 400 process tests, 399 passed and one was skipped. The desktop build and benchmarks passed.
+
+### Typing in a 10 MiB text file
+
+The [typing test](../tools/latency.py) ran on an idle Mac with background services disabled, no guests and no other tests running. For each build and terminal size, seven alternating runs typed 64 characters each and checked the exact saved bytes. The values below are the medians of the per-run 50th and 95th percentiles, in milliseconds.
+
+| Build | 80×24 p50 | 80×24 p95 | 160×50 p50 | 160×50 p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Rust Red `705bf1bd` | 0.567 | 0.715 | 0.567 | 0.818 |
+| K1 `00f2044` | 0.122 | 0.175 | 0.166 | 0.331 |
+| K1 `2871ec8` | 0.120 | 0.165 | 0.140 | 0.223 |
+| K1 `a0c1b7b` | 0.095 | 0.158 | 0.168 | 0.282 |
+
+The timer stopped when the glyph reached the terminal stream. These results exclude startup and physical display time. The earlier timing variation under load did not recur in this sample.
 
 ### Undoing text in a new prompt
 
@@ -45,6 +60,8 @@ A 100,000-event redraw run took 4,814 ms with 68,784 scratch bytes and 3,641 ret
 At `00f2044`, Vim’s `Ctrl-E` and `:NeoTree` open the bundled Lua tree. Press `Enter` to open a path, `Esc` to return to the editor or `q` to hide the tree. Set `k1_file_tree = true` to use the original K1 sidebar with `Ctrl-E` and `:tree`.
 
 **Input during startup.** In Vim, `x` deletes a character. In NeoTree, it marks a path. The [startup test](../tests/workspace_test.py) sent `Ctrl-E` and `x` together, returned to the editor and saved. All eight repeats preserved the original file bytes.
+
+**Debian at `00f2044`.** The first process run passed 398 of 399 tests. The startup test saw a root warning where it expected the save notice. The cause was still under investigation.
 
 All 39 comparison groups passed. The 76 [NeoTree cases](../tests/parity/neotree.py) matched 498 styled screens and checked the Git index and both source files. Seven [custom Lua tree cases](../tests/parity/tree_panel.py) matched 36 screens and 29 complete events. The run also covered 16 panel checks, 75 JSON cases, 25 directory cases with 26 replies, 115 syntax screens and 18 pinned Rust tree tests.
 
