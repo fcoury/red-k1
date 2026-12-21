@@ -256,8 +256,13 @@ red.command {
         e.sees("1 matches")
         e.send("\r")
         e.sees("NORMAL")
-        e.sees("2:4")
+        # The picker reports a UTF-8 byte offset. The status line counts
+        # graphemes and the physical cursor also includes the four-cell gutter.
+        e.sees("2:3")
+        self.assertEqual(e.cursor[0], 8)
+        self.assertIn("雪 found_here", e.lines[e.cursor[1]])
         e.send("i!")
+        e.sees("2:4")
         e.sees("雪 !found_here")
         e.send("\x1b")
         e.sees("NORMAL")
