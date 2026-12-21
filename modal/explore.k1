@@ -18,6 +18,10 @@ ns for app {
     let toggle = arg.is-empty() or arg == "toggle"
     if arg == "off" or arg == "close" or (toggle and view.enabled) {
       view.enabled = false
+      if view.parsing.queued != 0 {
+        view.parsing.stop()
+        view.active.clear()
+      }
       view.forget()
       view.click-time = 0
       self.say("Code explore off.")
@@ -88,11 +92,8 @@ ns for app {
     // The sidebar puts the current function first. Other functions and
     // files contribute references but not declarations.
     let indexes = data.matching(word.name)
-    for i in indexes {
-      let item = data.names.[i]
-      if scope is :some f and not f.contains(item.at) continue
-      result.append(explore/local(b, item))
-      if scope.is-none() and result.len >= 80 break
+    for i in data.scoped(word.name, scope) {
+      result.append(explore/local(b, data.names.[i]))
     }
     if result.len >= explore/MAX-REFS return result.as-span()
     if scope is :some f {

@@ -1,0 +1,111 @@
+// Tree-sitter resumes after a timeout if the next call uses the same
+// input. Own a parser and an immutable snapshot per active large revision.
+// Stop it on edits, buffer switches, refresh, closing Explore and shutdown.
+ns explore
+use std/time
+use syntax/ts
+use syntax/node
+
+type branch = { parent: node, index: size, count: size }
+type parse-task = {
+  queued: u64,
+  temporary: lifetime/region,
+  parser: syntax/state,
+  input: string,
+  path: list[branch],
+  output: outline,
+  names: list[occurrence],
+  file: indexed-file
+}
+
+ns for parse-task {
+  fn stop(*self) {
+    self.parser.destroy()
+    self.temporary.release()
+    self.output.clear()
+    self.file.reset()
+    self.* = .0
+  }
+
+  fn descend(*self, n: node) {
+    let count = ts/count(n).as-size()
+    if count > 0 self.path.append-in(self.temporary.space(), .{ parent = n, index = 0, count })
+  }
+
+  fn visit(*self, t: *doc/text) {
+    let top = self.path.[self.path.len - 1].&
+    if top.index == top.count { self.path.len = self.path.len - 1; return }
+    let n = ts/child(top.parent, top.index.low[u32])
+    top.index = top.index + 1
+    if not is-ident(syntax/kind(n)) { self.descend(n); return }
+    let bytes = syntax/end(n) - syntax/start(n)
+    if bytes <= 0 or bytes > 256 return
+    let word = describe(t, n)
+    self.file.add(t, word)
+    self.output.add(self.names.&, word)
+  }
+}
+
+ns for state {
+  fn parse-step(*self, b: *editor/item): bool {
+    let job = self.parsing.&
+    if job.queued == 0 return false
+    if (not self.enabled) or not self.active.current(b) {
+      job.stop()
+      self.active.clear()
+      return true
+    }
+    // Coalesce a burst of edits before taking the first snapshot.
+    if time/elapsed-ms(job.queued) < 40 return false
+    if time/elapsed-ms(job.queued) > 30000 {
+      job.stop()
+      self.active.note = "Explore parse timed out"
+      return true
+    }
+    if job.parser.parser == ptr/null {
+      job.parser = syntax/state/create(b.syntax.lang)
+      if job.parser.parser == ptr/null {
+        job.stop()
+        self.active.note = "no parser for this buffer"
+        return true
+      }
+      ts/timeout(job.parser.parser, 2000)
+      if b.syntax.tree != ptr/null and b.syntax.revision == b.data.revision {
+        job.parser.tree = ts/copy-tree(b.syntax.tree)
+        job.descend(ts/root(job.parser.tree))
+      } else { job.input = b.data.text.contents().copied-in(job.temporary.space()) }
+      job.output.init(b)
+    }
+    if job.parser.tree == ptr/null {
+      job.parser.tree = ts/parse(job.parser.parser, ptr/null, job.input.data-ptr(), job.input.len().low[u32])
+      if job.parser.tree == ptr/null return false
+      job.descend(ts/root(job.parser.tree))
+    }
+    let start = time/read-cpu-counter()
+    while job.path.len > 0 {
+      for 0.until(128) {
+        if job.path.len == 0 break
+        job.visit(b.data.text.&)
+      }
+      if time/elapsed-ms(start) >= 2 return false
+    }
+    if b.syntax.tree == ptr/null and b.syntax.language == job.parser.language {
+      b.syntax.tree = job.parser.tree
+      b.syntax.revision = b.data.revision
+      b.syntax.tracked = b.data.revision
+      job.parser.tree = ptr/null
+    }
+    job.output.names = job.names.as-span()
+    self.active.clear()
+    self.active = job.output
+    job.output = .0
+    if b.file.path.non-empty() {
+      job.file.buffer = b.data.id
+      job.file.revision = b.data.revision
+      job.file.generation = b.generation
+      self.project.file(b.file.path).replace(job.file.&)
+    }
+    job.stop()
+    true
+  }
+}

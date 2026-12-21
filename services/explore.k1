@@ -6,6 +6,7 @@ use syntax/ts
 use std/map
 
 let LIMIT: size = 1500000
+let INLINE: size = 48 * 1024
 type role = either(u8) { name, definition, call, type-name, field }
 type occurrence = {
   name: string, at: size, end: size, row: size, role,
@@ -15,6 +16,7 @@ type occurrence = {
 // The name index is rebuilt with the revision. Each bucket keeps the
 // original byte order so navigation and the sidebar agree after edits.
 type matches = { items: list[size], definition: ?size, references: size }
+type function-scope = { index: size, parent: size }
 type outline = {
   memory: lifetime/region,
   buffer: size,
@@ -22,9 +24,15 @@ type outline = {
   generation: size,
   language: string,
   names: span[occurrence],
-  definitions: span[size],
+  functions: list[function-scope],
   index: map[string, matches],
   note: string
+}
+
+fn deferred(b: *editor/item): bool {
+  let bytes = b.data.text.len()
+  bytes > INLINE and bytes <= LIMIT and b.syntax.lang != "markdown" and
+    b.syntax.language != ptr/null and b.syntax.language == syntax/grammar(b.syntax.lang)
 }
 
 fn sidebar-width(width: size): size { if width >= 110 36 else if width >= 78 28 else 0 }
@@ -157,14 +165,22 @@ ns for outline {
     self.* = .0
   }
 
-  fn sync(*self, b: *editor/item) {
-    if self.buffer == b.data.id and self.revision == b.data.revision and self.generation == b.generation and
-       self.language == b.syntax.lang return
+  fn current(*self, b: *editor/item): bool {
+    self.buffer == b.data.id and self.revision == b.data.revision and self.generation == b.generation and
+      self.language == b.syntax.lang
+  }
+
+  fn init(*self, b: *editor/item) {
     self.clear()
     self.buffer = b.data.id
     self.revision = b.data.revision
     self.generation = b.generation
     self.language = b.syntax.lang.copied-in(self.memory.space())
+  }
+
+  fn sync(*self, b: *editor/item) {
+    if self.current(b) return
+    self.init(b)
     if b.data.text.len() > LIMIT { self.note = "file is too large for the explore parse"; return }
     b.syntax.sync(b.data.&)
     if b.syntax.tree == ptr/null {
@@ -176,7 +192,6 @@ ns for outline {
 
   fn index-tree(*self, t: *doc/text, tree: ptr) {
     let found: list[occurrence] = []
-    let definitions: list[size] = []
     let stack: list[node] = [ts/root(tree)]
     while stack.len > 0 {
       let n = stack.[stack.len - 1]
@@ -184,7 +199,6 @@ ns for outline {
       if is-ident(syntax/kind(n)) {
         if syntax/end(n) <= syntax/start(n) or syntax/end(n) - syntax/start(n) > 256 continue
         let item = describe(t, n)
-        if item.role is :definition { definitions.append(found.len) }
         found.append(item)
       } else {
         let i = ts/count(n).as-size()
@@ -196,23 +210,33 @@ ns for outline {
     }
     let a = self.memory.space()
     let names: list[occurrence] = list/new-in(a, found.len)
-    let defs: list[size] = list/new-in(a, definitions.len)
-    for item in found {
-      let label = item.name.copied-in(a)
-      let bucket = self.index.get-or-insert-in(a, label, fn. matches.0)
-      bucket.items.append-in(a, names.len)
-      if item.role is :definition {
-        if bucket.definition.is-none() { bucket.definition = :some names.len }
-      } else { bucket.references = bucket.references + 1 }
-      names.append-in(a, item | .{
-        name       = label,
-        label      = item.label.copied-in(a),
-        annotation = item.annotation.copied-in(a)
-      })
-    }
-    for i in definitions { defs.append-in(a, i) }
+    for item in found { self.add(names.&, item) }
     self.names = names.as-span()
-    self.definitions = defs.as-span()
+  }
+
+  fn add(*self, names: *list[occurrence], item: occurrence) {
+    let a = self.memory.space()
+    let label = item.name.copied-in(a)
+    let bucket = self.index.get-or-insert-in(a, label, fn. matches.0)
+    bucket.items.append-in(a, names.len)
+    if item.role is :definition {
+      if bucket.definition.is-none() { bucket.definition = :some names.len }
+      if item.declaration == "fn" {
+        let parent = self.functions.len - 1
+        while parent >= 0 {
+          let outer = self.functions.[parent]
+          if names.[outer.index].contains(item.first) break
+          parent = outer.parent
+        }
+        self.functions.append-in(a, .{ index = names.len, parent })
+      }
+    } else { bucket.references = bucket.references + 1 }
+    names.append-in(a, item | .{
+      name        = label,
+      label       = item.label.copied-in(a),
+      declaration = item.declaration.copied-in(a),
+      annotation  = item.annotation.copied-in(a)
+    })
   }
 }
 
@@ -267,14 +291,40 @@ ns for outline {
     if lo < self.names.len() and self.names.[lo].points-at(offset) :some self.names.[lo] else :none
   }
 
+  // A follow lock may match a common variable in thousands of unrelated
+  // functions. Find the nearest function first, then walk only its parents.
   fn inside(*self, offset: size): ?occurrence {
-    let result: ?occurrence = :none
-    for i in self.definitions {
-      let name = self.names.[i]
-      if name.first > offset break
-      if name.declaration == "fn" and name.contains(offset) { result = :some name }
+    let lo: size = 0
+    let hi = self.functions.len
+    while lo < hi {
+      let mid = lo + (hi - lo) / 2
+      if self.names.[self.functions.[mid].index].first <= offset { lo = mid + 1 } else { hi = mid }
     }
-    result
+    let i = lo - 1
+    while i >= 0 {
+      let scope = self.functions.[i]
+      let name = self.names.[scope.index]
+      if name.contains(offset) return :some name
+      i = scope.parent
+    }
+    :none
+  }
+
+  fn lower(*self, indexes: span[size], at: size): size {
+    let lo: size = 0
+    let hi = indexes.len()
+    while lo < hi {
+      let mid = lo + (hi - lo) / 2
+      if self.names.[indexes.[mid]].at < at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+  }
+
+  fn scoped(*self, label: string, scope: ?occurrence): span[size] {
+    let indexes = self.matching(label)
+    if scope is :some fn-name {
+      indexes.slice(self.lower(indexes, fn-name.first), self.lower(indexes, fn-name.last))
+    } else indexes.take(indexes.len().min(80))
   }
 
   fn definition(*self, label: string): ?occurrence {
@@ -285,10 +335,10 @@ ns for outline {
   fn resolve(*self, name: occurrence): ?occurrence {
     if name.role is :definition return :some name
     let scope = self.inside(name.at)
-    for i in self.matching(name.name) {
+    let matches = if scope.is-some() self.scoped(name.name, scope) else self.matching(name.name)
+    for i in matches {
       let item = self.names.[i]
       if item.declaration != "let" continue
-      if scope is :some function and not function.contains(item.at) continue
       return :some item
     }
     self.definition(name.name)
@@ -322,6 +372,7 @@ type state = {
   active: outline,
   project: project,
   scan: scan,
+  parsing: parse-task,
   lock: lifetime/region,
   following: follow,
   history: lifetime/region,
@@ -351,6 +402,7 @@ ns for state {
     self.active.clear()
     self.project.clear()
     self.scan.stop()
+    self.parsing.stop()
     self.forget()
     self.history.release()
     self.* = .0
@@ -375,10 +427,22 @@ ns for state {
     "following ${item.name}"
   }
 
+  fn followed(*self): span[size] {
+    let focus = self.following
+    if focus.buffer != self.active.buffer or focus.name.is-empty() return []
+    if focus.scope.is-empty() return self.active.scoped(focus.name, :none)
+    for i in self.active.matching(focus.scope) {
+      let f = self.active.names.[i]
+      if f.row > focus.row break
+      if f.row == focus.row and f.declaration == "fn" return self.active.scoped(focus.name, :some f)
+    }
+    []
+  }
+
   fn tracked(*self, item: occurrence): bool {
     let focus = self.following
     if focus.buffer != self.active.buffer or focus.name != item.name return false
-    if focus.scope.is-empty() return true
+    if focus.scope.is-empty() return self.active.lower(self.active.matching(item.name), item.at) < 80
     require self.active.inside(item.at) is :some parent else { return false }
     parent.name == focus.scope and parent.row == focus.row
   }

@@ -46,6 +46,24 @@ ns for indexed-file {
     self.symbols = .0
   }
 
+  // Keep the destination path and review membership when transferring
+  // a newer set of live names. Both belong to the destination project.
+  fn replace(*self, source: *indexed-file) {
+    self.reset()
+    self.* = source.* | .{ path = self.path, changed = self.changed }
+    source.memory = .0
+    source.symbols = .0
+  }
+
+  fn add(*self, t: *doc/text, word: occurrence) {
+    if word.role is :definition {
+      self.define(word.name, .{
+        at = word.at, row = word.row, kind = word.declaration,
+        annotation = word.annotation, signature = signature(t, word)
+      })
+    } else self.mention(word.name, .{ at = word.at, row = word.row })
+  }
+
   fn symbol(*self, name: string): *group {
     if self.symbols.get-ref(name) is :some hit return hit
     let a = self.memory.space()
@@ -85,6 +103,21 @@ ns for project {
     next
   }
 
+  fn retain-large(*self, prior: *project, b: *editor/item) {
+    if b.data.text.len() <= INLINE or b.file.path.is-empty() return
+    for file in prior.files {
+      if file.buffer == b.data.id and file.revision == b.data.revision and file.generation == b.generation {
+        self.file(b.file.path).replace(file)
+        return
+      }
+    }
+    // An unfinished edit invalidates the disk results even if the
+    // replacement names have not arrived yet.
+    if b.data.dirty {
+      for file in self.files { if file.path == b.file.path file.reset() }
+    }
+  }
+
   fn update(*self, b: *editor/item, data: *outline) {
     if b.file.path.is-empty() return
     let file = self.file(b.file.path)
@@ -93,14 +126,7 @@ ns for project {
     file.buffer = b.data.id
     file.revision = data.revision
     file.generation = data.generation
-    for word in data.names {
-      if word.role is :definition {
-        file.define(word.name, .{
-          at = word.at, row = word.row, kind = word.declaration, annotation = word.annotation,
-          signature = signature(b.data.text.&, word)
-        })
-      } else file.mention(word.name, .{ at = word.at, row = word.row })
-    }
+    for word in data.names { file.add(b.data.text.&, word) }
   }
 
   fn best(*self, name: string, current: string): ?resolved {
@@ -153,6 +179,14 @@ ns for project {
 
 ns for state {
   fn sync(*self, b: *editor/item) {
+    if self.active.current(b) return
+    self.parsing.stop()
+    if deferred(b) {
+      self.active.init(b)
+      self.active.note = "waiting for syntax tree"
+      self.parsing.queued = std/time/read-cpu-counter()
+      return
+    }
     self.active.sync(b)
     self.project.update(b, self.active.&)
   }

@@ -98,3 +98,49 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns tests-explore {
+  fn(test-runtime) explore-cancels-the-superseded-revision-and-releases-the-parser() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = std/json/parse[std/json/json]("{\"lsp\":{\"enabled\":false}}").!
+    let body = string-builder/new()
+    for 0.until(3000) { body.write("fn f() { let x = 1; }\n") }
+    let b = a.install("a.rs", body.build(), :none)
+    let state = a.explore.&
+    state.enabled = true
+    state.sync(b)
+    assert(state.parsing.queued != 0)
+    std/thread/sleep-ms(45)
+    let _ = state.parse-step(b)
+    test-editor/keys(a, ["i", "/", "/", "<Esc>"])
+    state.sync(b)
+    assert(state.active.names.is-empty())
+    assert(state.active.current(b))
+    assert(state.parsing.queued != 0)
+    let other = a.install("b.rs", "fn g() {}", :none)
+    assert(state.parse-step(other))
+    assert-equals(state.parsing.queued, 0)
+    state.sync(other)
+    assert-equals(state.active.definition("g").!.at, 3)
+    assert(state.active.definition("f").is-none())
+    a.switch-to(b)
+    state.sync(b)
+    a.explore-command("off")
+    assert-equals(state.parsing.queued, 0)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) explore-finds-parent-scope-after-nested-functions() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = std/json/parse[std/json/json]("{\"lsp\":{\"enabled\":false}}").!
+    let b = a.install("f.rs", "fn outer() {\n fn inner() { let val = 1; }\n inner();\n}\n", :none)
+    a.explore.sync(b)
+    let data = a.explore.active.&
+    assert-equals(data.inside(b.data.text.start(1) + 18).!.name, "inner")
+    assert-equals(data.inside(b.data.text.start(2) + 2).!.name, "outer")
+    assert(data.inside(b.data.text.len()).is-none())
+  }
+}

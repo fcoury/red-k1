@@ -13,6 +13,7 @@ ns(lib("trees")) ts {
   fn(extern("ts_parser_set_timeout_micros")) timeout(p: ptr, micros: u64)
   fn(extern("ts_parser_reset")) reset(p: ptr)
   fn(extern("ts_parser_parse_string")) parse(p: ptr, old: ptr, data: ptr, n: u32): ptr
+  fn(extern("ts_tree_copy")) copy-tree(tree: ptr): ptr
   fn(extern("ts_tree_delete")) destroy-tree(tree: ptr)
   fn(extern("ts_tree_edit")) update(tree: ptr, e: *edit)
   fn(extern("ts_tree_root_node")) root(tree: ptr): node
@@ -126,6 +127,16 @@ ns for state {
     let copy = change
     ts/update(self.tree, copy.&)
     self.tracked = before + 1
+  }
+
+  // When a background parse is pending, only try the cheap incremental
+  // update on this frame. It can hand back a complete tree after timeout.
+  fn sync-view(*self, d: *doc/document, deferred: bool) {
+    if not deferred { self.sync(d); return }
+    if self.tree == ptr/null or self.parser == ptr/null or self.revision == d.revision return
+    ts/timeout(self.parser, 2000)
+    self.sync(d)
+    ts/timeout(self.parser, parse-budget-us())
   }
 
   fn sync(*self, d: *doc/document) {

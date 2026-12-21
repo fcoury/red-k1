@@ -157,3 +157,31 @@ class ExploreTest(unittest.TestCase):
         self.assertEqual((end["scanned"], end["skipped"]), (1, 2))
         self.assertEqual([w["name"] for b in batches for w in b["words"]], ["visible"])
         self.assertNotIn("outside", result.stdout)
+
+    def test_large_buffer_replaces_a_pending_parse_after_edits_and_switches(self):
+        text = (
+            "fn origin() {}\n"
+            + "fn item() { let value = 1; value }\n" * 4000
+            + "fn test() { origin(); }\n"
+        )
+        (self.root / "small.rs").write_text("fn small() {}\n")
+        ed = self.start("large.rs", text)
+        ed.send(":explore on\rG12l")
+        ed.sees("4002:13")
+        ed.send("inew_")
+        ed.sees("new_origin();")
+        ed.send("\x1b")
+        ed.wait(lambda: "new_origin  call" in ed.screen, timeout=15)
+        self.assertNotIn("large.rs:1 ", ed.screen)
+        ed.send("u:e small.rs\r")
+        ed.wait(lambda: "small.rs" in ed.screen and "small" in ed.lines[4])
+        ed.send(":e large.rs\rG012l")
+        ed.wait(lambda: "large.rs:1 " in ed.screen, timeout=15)
+        ed.send(" ed")
+        ed.sees("1:4")
+        ed.send("Gk0fv ef")
+        ed.wait(lambda: "Following value (2)" in ed.screen, timeout=10)
+        ed.send(" eq")
+        ed.sees("Code explore off.")
+        ed.quit()
+        self.assertEqual((self.root / "large.rs").read_text(), text)
