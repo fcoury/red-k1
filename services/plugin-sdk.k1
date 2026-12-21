@@ -229,6 +229,12 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       // from each window's replaceable content.
       let layer = w.surface-for(kind, text, if (kind is :bar) -1 else 0).try
       let _ = w.publish(layer.options.&, second).try
+      // Recreating an overlay resets its content in place. The existing
+      // slot keeps the ordering relative to other floating layers.
+      if kind is :overlay {
+        layer.content.clear()
+        layer.set-busy(false)
+      }
       if kind is :bar {
         a.bar-sequence = a.bar-sequence + 1
         layer.bar-sequence = a.bar-sequence
@@ -265,7 +271,7 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
           return :ok :null
         }
       }
-      if kind is :panel and w.lookup(kind, text, window).is-none() return :ok :null
+      if (kind is :panel or kind is :overlay) and w.lookup(kind, text, window).is-none() return :ok :null
       let layer = w.surface-for(kind, text, window).try
       if method == "UpdateTextPanel" and layer.filter.active() {
         let _ = w.publish(layer.filter.content.&, second).try
@@ -315,18 +321,13 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
         else {
           let label = value/str(second, value/prop(second, "label"))
           layer.status = layer.status-storage.store(label)
-          let busy = value/yes(value/field(second, "busy"), false)
-          if busy and not layer.busy {
-            layer.busy-since = std/time/read-cpu-counter()
-            layer.pulse = 0
-          }
-          layer.busy = busy
+          layer.set-busy(value/yes(value/field(second, "busy"), false))
           layer.stream = value/yes(value/field(second, "stream"), false)
         }
       }
     },
     "UpdateOverlayBusy" -> {
-      if w.lookup(:overlay, text, 0) is :some layer { layer.busy = value/yes(second, false) }
+      if w.lookup(:overlay, text, 0) is :some layer { layer.set-busy(value/yes(second, false)) }
     },
     "Refresh" or "log" -> {},
     _ -> {

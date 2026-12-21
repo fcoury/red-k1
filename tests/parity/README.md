@@ -68,6 +68,8 @@ Run `python3 tests/parity/plugin_events.py .cache/reference/target/release/red` 
 
 Run `python3 tests/parity/symbols.py .cache/reference/target/release/red` with the local [symbol server](../symbol_lsp_fixture.py) to check the bundled breadcrumb bar. Compare full styled frames, cursor positions, ordered language-server requests and notifications after initialization, and the exact bytes after a UTF-16 jump, replacement and undo. The fixture also delays and reverses replies after editing the document. The same driver exercises the document and workspace symbol pickers, nested branch guides, filtering, previews, command aliases and Helix navigation. Raw request IDs and temporary directory names differ between sessions.
 
+Run `python3 tests/parity/overlays.py .cache/reference/target/release/red` to compare plugin overlays. The driver checks width in display cells, both truncation directions, light and dark colors, alignment, resize, spinner phases and replacement. A late update after removal must leave the old overlay closed.
+
 Run `python3 tests/parity/window_bars.py .cache/reference/target/release/red` to check per-window Lua bars, their priorities and how closing a single bar affects another split. The fixture checks both columns of a wide glyph, the ends of clickable segments, truncation markers, and the text a plugin actually receives on each click.
 
 Run `python3 tests/parity/scrolling.py .cache/reference/target/release/red` to compare Vim paging, line scrolling, jumps and the mouse wheel. Tests include custom scroll distances, zero wheel movement, wrapping, wide characters, scroll margins and split focus. A pending count must survive physical Page keys that have no default Vim binding.

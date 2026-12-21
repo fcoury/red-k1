@@ -6,7 +6,6 @@ use std/json/json
 
 type window-bar = { settings: json, content: *plugins/view }
 type bar-piece = { x: size, width: size, text: string, style: json, source: json }
-type bar-colors = { ink: screen/override-color, face: screen/face }
 
 ns for app {
   fn reserve-bar(*self, id: size): bool {
@@ -102,53 +101,12 @@ ns for window-bar {
   }
 }
 
-fn bar-color(f: *frame, semantic: json, style: json, key: string, fallback: string): string {
-  let foreground = key == "fg"
-  if sdk/channels-of(value/field(style, key)) is :some c {
-    return screen/channel-color.{ r = c.r, g = c.g, b = c.b }.decimal()
-  }
-  if foreground and semantic is :str name return f.named(name) ? fallback
-  let field = if foreground "foreground" else "background"
-  for candidate in value/elements(value/field(semantic, field)) {
-    if candidate is :str name and f.named(name) is :some rgb return rgb
-  }
-  fallback
-}
-
-fn bar-style(f: *frame, data: json, base: screen/override-color): bar-colors {
-  let semantic = value/field(data, "semantic")
-  let style = value/field(data, "style")
-  let flags = if style is :object _ style else semantic
-  .{
-    ink = .{
-      fg = bar-color(f, semantic, style, "fg", base.fg),
-      bg = bar-color(f, semantic, style, "bg", base.bg)
-    },
-    face = .{
-      bold = value/yes(value/field(flags, "bold"), false),
-      italic = value/yes(value/field(flags, "italic"), false),
-      underline = value/yes(value/field(flags, "underline"), false)
-    }
-  }
-}
-
-fn bar-span(f: *frame, x: size, y: size, count: size, text: string, style: bar-colors) {
-  let used = f.label(x, y, count, text, :text, :paper, style.face.bold)
-  let index = f.ink-index(style.ink.fg, style.ink.bg)
-  for i in x.until(x + used) {
-    let cell = f.cells.[y * f.cols + i].&
-    cell.ink = index
-    cell.italic = style.face.italic
-    cell.underline = style.face.underline
-  }
-}
-
 fn draw-header(a: *app, f: *frame, w: *window, id: size) {
   let area = w.area
   require a.plugin-bar(id) is :some bar else { return }
-  let colors = bar-style(f, value/field(bar.settings, "style"), .0)
-  bar-span(f, area.x, area.y, area.width, spaces(area.width), colors)
+  let colors = plugin-style(f, value/field(bar.settings, "style"), .0)
+  plugin-span(f, area.x, area.y, area.width, spaces(area.width), colors)
   for part in bar.pieces(area.width) {
-    bar-span(f, area.x + part.x, area.y, part.width, part.text, bar-style(f, part.style, colors.ink))
+    plugin-span(f, area.x + part.x, area.y, part.width, part.text, plugin-style(f, part.style, colors.ink))
   }
 }

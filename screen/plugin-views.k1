@@ -41,23 +41,40 @@ fn draw-panel(a: *app, f: *frame, layer: *view) {
   }
 }
 
+// Clip in display cells before aligning. A two-cell glyph at the cut
+// can leave a gap, so measure the surviving text again.
+fn overlay-line(text: string, width: size, config: json): string {
+  if width <= 0 return ""
+  if display-cells(text) <= width return text
+  let label = value/str(value/field(config, "truncate_marker"), "…")
+  let marker = label.take(unicode/at-column(label, width, 1))
+  let room = width - display-cells(marker)
+  if value/prop(config, "overflow") == "truncate_right" {
+    text.take(unicode/at-column(text, room, 1)).concat(marker)
+  } else marker.concat(title-tail(text, room))
+}
+
 fn draw-layer(f: *frame, layer: *view) {
   let config = layer.options.data
   let right = f.cols - value/number(value/field(config, "x_padding"), 1).min(f.cols).max(0)
   let max = value/number(value/field(config, "max_width"), 0)
   let width = if max > 0 max.min(right) else right
-  let rows = layer.rows().take((f.rows - 2).max(0))
+  let height = (f.rows - 2).max(0)
+  let rows = layer.rows().take(height)
+  if width == 0 or rows.is-empty() return
   let padding = value/number(value/field(config, "y_padding"), 0).min(f.rows).max(0)
-  let top = if (value/prop(config, "align") == "top") padding else f.rows - 2 - padding - rows.len()
+  let align = value/prop(config, "align")
+  let above = align == "top" or (align == "avoid_cursor" and f.cursor-y >= f.rows / 2)
+  let top = if above padding else (height - padding - rows.len()).max(0)
   for row in rows {
-    let text = sdk/text-of(row)
-    let cells = unicode/column(text, text.len(), 1)
-    if cells > width and value/prop(config, "overflow") != "truncate_right" {
-      let marker = value/str(value/field(config, "truncate_marker"), "…")
-      let skip = cells - width + unicode/column(marker, marker.len(), 1)
-      text = marker.concat(text.drop(unicode/at-column(text, skip, 1)))
-    }
-    let _ = f.label(right - cells.min(width), top + it-index, width, text, :text, :panel, false)
+    let y = top + it-index
+    if y >= height break
+    let prefix = if layer.busy and it-index == 0 "${screen/SPINNER.[layer.pulse % screen/SPINNER.len()]} " else ""
+    let body = overlay-line(sdk/text-of(row), width - display-cells(prefix), config)
+    let text = if prefix.is-empty() body else prefix.concat(body)
+    let style = if row is :array pair value/arg(pair, 1) else value/field(row, "style")
+    let x = right - display-cells(text).min(width)
+    plugin-span(f, x, y, width, text, plugin-style(f, style, .0))
   }
 }
 

@@ -1,0 +1,48 @@
+// Plugin text uses the same face and RGB overrides on every surface.
+ns editor
+use screen/frame
+use std/json/json
+
+type plugin-colors = { ink: screen/override-color, face: screen/face }
+
+fn plugin-color(f: *frame, semantic: json, style: json, key: string, fallback: string): string {
+  let foreground = key == "fg"
+  if sdk/channels-of(value/field(style, key)) is :some c {
+    return screen/channel-color.{ r = c.r, g = c.g, b = c.b }.decimal()
+  }
+  if foreground and semantic is :str name return f.named(name) ? fallback
+  let field = if foreground "foreground" else "background"
+  for candidate in value/elements(value/field(semantic, field)) {
+    if candidate is :str name and f.named(name) is :some rgb return rgb
+  }
+  fallback
+}
+
+fn plugin-style(f: *frame, data: json, base: screen/override-color): plugin-colors {
+  let semantic = value/field(data, "semantic")
+  // Bars can carry semantic names. Overlay rows supply a literal style.
+  let style = data.get("style") ? (if (semantic is :null) data else json:null)
+  let flags = if style is :object _ style else semantic
+  .{
+    ink = .{
+      fg = plugin-color(f, semantic, style, "fg", base.fg),
+      bg = plugin-color(f, semantic, style, "bg", base.bg)
+    },
+    face = .{
+      bold = value/yes(value/field(flags, "bold"), false),
+      italic = value/yes(value/field(flags, "italic"), false),
+      underline = value/yes(value/field(flags, "underline"), false)
+    }
+  }
+}
+
+fn plugin-span(f: *frame, x: size, y: size, count: size, text: string, style: plugin-colors) {
+  let used = f.label(x, y, count, text, :text, :paper, style.face.bold)
+  let index = f.ink-index(style.ink.fg, style.ink.bg)
+  for i in x.until(x + used) {
+    let cell = f.cells.[y * f.cols + i].&
+    cell.ink = index
+    cell.italic = style.face.italic
+    cell.underline = style.face.underline
+  }
+}

@@ -301,23 +301,23 @@ ns for app {
     self.warn("Plugin was unloaded")
   }
 
-  fn plugin-message(*self, w: *worker, msg: json) {
-    if value/prop(msg, "jsonrpc") != "2.0" { w.failed = true; return }
+  fn plugin-message(*self, w: *worker, msg: json): bool {
+    if value/prop(msg, "jsonrpc") != "2.0" { w.failed = true; return true }
     if msg.get("method").is-some() {
-      if not w.rpc return
+      if not w.rpc return true
       if plugins/read-request(msg) is {
         :err reason -> { w.fatal = reason.copied-in(w.memory.space()); w.failed = true },
         :ok call -> {
-          require call.id is :some id else { return }
+          require call.id is :some id else { return true }
           let result = self.rpc-host(w, call.method, call.params)
           if result is :err _ self.cancel-playback(w.ticket)
           w.respond(id, result)
         }
       }
-      return
+      return true
     }
     let id = value/number(value/field(msg, "id"), -1)
-    if id != w.pending or id < 1 { w.failed = true; return }
+    if id != w.pending or id < 1 { w.failed = true; return true }
     if msg.get("error") is :some error {
       w.retire-prompt()
       self.cancel-playback(w.ticket)
@@ -326,12 +326,12 @@ ns for app {
       w.pending = 0
       w.set-text(w.staged.&, "")
       if not w.ready { w.failed = true; w.fatal = value/prop(error, "message").copied-in(w.memory.space()) }
-      return
+      return true
     }
     let result = value/field(msg, "result")
     if not (w.ready or w.activating) {
       w.pending = 0
-      if not w.handshake(result) { w.failed = true; return }
+      if not w.handshake(result) { w.failed = true; return true }
       for other in self.workers {
         if other.path == w.path or other.failed or not other.ready continue
         for command in w.commands {
@@ -339,7 +339,7 @@ ns for app {
             w.fatal = "$command already registered by ${other.name}".copied-in(w.memory.space())
             self.warn(w.fatal)
             w.failed = true
-            return
+            return true
           }
         }
       }
@@ -353,20 +353,28 @@ ns for app {
         })
         let _ = self.enqueue-at(w, start, :event, 0, :none, w.snapshot)
       }
-      return
+      return true
     }
     if w.rpc {
       require msg.get("result") is :some payload and valid-command-result(payload) else {
         w.fatal = "RPC command returned an invalid result"
         w.failed = true
-        return
+        return true
       }
       let text = value/prop(result, "message")
       if text.non-empty() self.say(text)
       self.plugin-complete(w.ticket)
       w.ticket = 0
       w.pending = 0
-    } else self.runtime-step(w, result)
+      return true
+    }
+    // Registration has no visible rows yet. Like an empty callback,
+    // it needs no frame until the next update or editor action.
+    let method = value/prop(result, "method")
+    let redraw = w.activating or w.staged.non-empty() or w.opening-composer or w.ticket != 0 or
+                 (method.non-empty() and method != "CreateOverlay")
+    self.runtime-step(w, result)
+    redraw or w.failed
   }
 
   fn drain-plugin(*self, w: *worker): bool {
@@ -379,10 +387,10 @@ ns for app {
         w.failed = true
         break
       }
-      if std/json/parse[json](line) is :ok msg self.plugin-message(w, msg)
-      else { w.failed = true }
+      if std/json/parse[json](line) is :ok msg {
+        if self.plugin-message(w, msg) { changed = true }
+      } else { w.failed = true }
       mem/current-arena().pop-to-mark(mark)
-      changed = true
       if w.failed break
     }
     // Hand host replies to the child before drawing a picker that may
@@ -437,7 +445,7 @@ ns for app {
     for w in self.workers {
       if w.child.pid == 0 continue
       for layer in w.views {
-        if layer.busy and layer.visible and layer.composer.area.is-some() {
+        if layer.busy and layer.visible and (layer.kind is :overlay or layer.composer.area.is-some()) {
           let next = std/time/elapsed-ms(layer.busy-since).i() / 120
           if next != layer.pulse { changed = true; layer.pulse = next }
         }

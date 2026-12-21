@@ -1,0 +1,44 @@
+#if k1/test ns test-overlays {
+  use std/json/json
+
+  fn(test-runtime) overlay-replacement-preserves-order-and-late-updates-cannot-recreate-it() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("test.txt", "body\n", :none)
+    let w = plugins/new-worker("fixture", "layers")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    a.surface-size(30, 10)
+    let options = std/json/to-value(.{ align = "bottom", max_width = 8 })
+    let _ = sdk/host(a, w, "CreateOverlay", [:str "one", options], 1).!
+    let _ = sdk/host(a, w, "CreateOverlay", [:str "two", options], 2).!
+    let first = w.views.[0]
+    let high: size = 0
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let style = std/json/to-value(.{ bold = true, italic = true })
+      let row: json = :array [:str "abc雪-$i", style]
+      let _ = sdk/host(a, w, "UpdateOverlay", [:str "one", :array [row]], 3).!
+      let _ = sdk/host(a, w, "UpdateOverlayBusy", [:str "one", :bool true], 4).!
+      mem/current-arena().pop-to-mark(mark)
+      let f = editor/paint(a)
+      assert(f.row-text(7).contains-string("⠋ "))
+      assert(f.row-text(7).contains-string("雪-$i"))
+      assert(f.cells.[7 * f.cols + 28].bold and f.cells.[7 * f.cols + 28].italic)
+      let _ = sdk/host(a, w, "CreateOverlay", [:str "one", options], 5).!
+      assert-equals(w.views.len, 2)
+      assert(w.views.[0].as[ptr] == first.as[ptr])
+      assert(first.rows().is-empty() and not first.busy)
+      if i == 0 { high = lifetime/census/live }
+      assert-equals(lifetime/census/live, high)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    let _ = sdk/host(a, w, "RemoveOverlay", [:str "one"], 6).!
+    let _ = sdk/host(a, w, "UpdateOverlay", [:str "one", :array [:str "late"]], 7).!
+    let _ = sdk/host(a, w, "UpdateOverlayBusy", [:str "one", :bool true], 8).!
+    assert-equals(w.views.len, 1)
+    assert-equals(w.views.[0].id, "two")
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+}
