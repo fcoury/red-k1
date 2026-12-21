@@ -1,0 +1,83 @@
+"""Compare source colors, font styles and cursor cells after a real edit."""
+
+import argparse
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from helix_views import ESC, painted
+from terminal_views import capture, difference
+from welcome import BINARY, first_launch
+
+RUST = r'''fn main() {
+    let value = 42;
+    let ready = true;
+    let greeting = "hey 👋";
+    let escaped = "quote \"\n";
+    // a line comment
+    println!("{}", greeting);
+    client.run(value);
+}
+
+#[derive(Debug)]
+pub struct Client<'a> {
+    name: &'a str,
+}
+
+impl<'a> Client<'a> {
+    fn run(&self, count: usize) -> Option<u8> {
+        if count > 0 { Some(42) } else { None }
+    }
+}
+'''
+CASES = {
+    "counted": ("jumps.txt", "".join(f"row {i} content\n" for i in range(1, 91)),
+                ["50G", "2l", "61G", "88G", "90G", "gg", "14G", "G", "gg"]),
+    "large": ("large.rs", "fn sample(x: i32) -> Option<i32> { Some(x + 1) } // comment\n" * 6000,
+              ["j", "3141G", "w", "ciwrenamed", ESC, "u", "G", "gg"]),
+    "pairs": ("paired.txt", "(a [b] c)\n[head\n{tail}\n]\n", [
+        "l", "h", "3l", "2l", "0", "i", ESC, "j", "j", "j", "k", "x", "u",
+    ]),
+    "quoted": ("quoted.txt", "(left\n\"ignore )\" // )\n/* more ) */\nright)\n", [
+        "l", "h", "j", "k", "3j", "$", "x", "u",
+    ]),
+    "lifetime": ("lifetime.rs", "fn f<'a>(\n    thing: &'a str,\n    value: char,\n) {}\n", [
+        "8l", "j", "2j", "0", "3l", "l", "h", "gg", "8l",
+    ]),
+    "custom": ("pairs.txt", "«hello 👋»\n(two)\n", ["l", "h", "j", "0", "k", "$"]),
+    "basic": ("main.rs", "fn main() {\n    let value = 42;\n}\n", ["j", "k", "w", "ciwstart", ESC, "u"]),
+    "rust": ("names.rs", RUST, ["j", "k", "3j", "2j", "4j", "4j", "4j", "gg"]),
+    "light": ("names.rs", RUST, ["j", "k", "3j", "2j", "4j", "4j", "4j", "gg"]),
+}
+
+
+def trial(exe, reference, case):
+    name, content, steps = CASES[case]
+    options = ["theme=red-light.json"] if case == "light" else []
+    if case == "custom":
+        options.append('matchit.pairs=[["«","»"]]')
+    with first_launch(exe, reference, name=name, content=content, options=options) as (ed, _):
+        return capture(ed, steps, painted)
+
+
+def compare(red, cases):
+    total = errors = 0
+    for case in cases:
+        expected = trial(red, True, case)
+        actual = trial(BINARY, False, case)
+        for key, old, new in zip(CASES[case][2], expected, actual, strict=True):
+            total += 1
+            if diff := difference(old, new):
+                errors += 1
+                print(f"{case} {key!r} {diff}")
+    print(f"{total-errors}/{total} source grids, cursors and styles matched.")
+    return not errors
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("red", type=Path)
+    parser.add_argument("cases", nargs="*")
+    args = parser.parse_args()
+    if not compare(args.red.resolve(), args.cases or CASES):
+        raise SystemExit(1)

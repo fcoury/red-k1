@@ -11,7 +11,7 @@ def grid(editor):
 # Compare the painted cells, including the selected row and bold matches.
 # The session client serializes true-color foreground and background per run.
 MENU_ROW = re.compile(r"╭[^╮]*╮|│[^│]*│|╰[^╯]*╯")
-STYLE = re.compile(rb"\x1b\[0;((?:[13];)*)38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m([^\x1b]+)")
+STYLE = re.compile(rb"\x1b\[0;((?:[134];)*)38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m([^\x1b]+)")
 
 
 def menu_grid(ed, pattern=MENU_ROW):

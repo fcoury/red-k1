@@ -25,12 +25,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from replay import CONFIG
 
 
-def sample(binary, reference, size, cols, rows, root, *, completion=False):
-    data = b"first line\n" + (
-        b"source text for a typical line in a project\n" * (size // 43 + 1)
-    )
-    data = data[:size]
-    doc = root / "bench.txt"
+def sample(binary, reference, size, cols, rows, root, *, completion=False, rust_source=False):
+    if rust_source:
+        seed = b"first();\n"
+        line = b"fn sample(x: i32) -> Option<i32> { Some(x + 1) } // comment\n"
+    else:
+        seed = b"first line\n"
+        line = b"source text for a typical line in a project\n"
+    data = (seed + line * (size // len(line) + 1))[:size]
+    doc = root / ("bench.rs" if rust_source else "bench.txt")
     doc.write_bytes(data)
     env = dict(
         HOME=str(root),
@@ -117,6 +120,7 @@ def main():
     p.add_argument("--red", help="optional reference binary")
     p.add_argument("--k1", default="bin/red-k1")
     p.add_argument("--completion", action="store_true", help="enable automatic buffer-word completion")
+    p.add_argument("--rust-source", action="store_true", help="exercise the Rust parser and syntax colors")
     args = p.parse_args()
     for cmd, reference in ((args.k1, False), (args.red, True)):
         if not cmd:
@@ -135,6 +139,7 @@ def main():
                                 rows,
                                 Path(folder).resolve(),
                                 completion=args.completion,
+                                rust_source=args.rust_source,
                             )
                         ),
                         flush=True,

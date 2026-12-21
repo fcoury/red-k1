@@ -6,7 +6,13 @@ use std/json/json
 // The renderer indexes by role. Size the table from the same enum so a new
 // style cannot silently outgrow the palette.
 let ROLE_COUNT: size = types/enum@(role)/members().len()
-type palette = { memory: lifetime/region, name: string, hx-italic: bool, rgb: array[string, ROLE_COUNT] }
+type palette = {
+  memory: lifetime/region,
+  name: string,
+  rgb: array[string, ROLE_COUNT],
+  faces: array[face, ROLE_COUNT],
+  selection-foreground: bool
+}
 
 fn hex-digit(b: u8): size {
   if b >= 48 and b <= 57 return b.as-size() - 48
@@ -87,6 +93,12 @@ ns for palette {
     next.surface-colors(colors, bg, light)
     next.helix-colors(colors, bg, light)
     next.history-colors(theme, light)
+    let match = card-background(colors, "editorBracketMatch.background", bg, bg)
+    let edge = swatch(colors, ["editorBracketMatch.foreground", "editorBracketMatch.border", "editor.foreground"],
+                      channels(color(:text, light)))
+    next.set-color(:pair-paper, match)
+    next.set-color(:pair-ink, edge.contrast(match, 4.5))
+    next.syntax-colors(theme)
     let raised: channel-color = .{
       r = (bg.r + 25).min(255),
       g = (bg.g + 25).min(255),
@@ -328,7 +340,7 @@ fn(test-runtime) dialog-colors-match-the-embedded-themes() {
       :surface-text, :surface-muted, :surface-accent, :surface-secondary,
       :hx-selection, :hx-selection-ink, :hx-active-selection, :hx-active-ink,
       :hx-point, :hx-active-point, :hx-point-ink, :hx-empty, :hx-empty-ink, :hx-candidate, :hx-hint,
-      :action-bg, :action-text,
+      :pair-ink, :pair-paper, :action-bg, :action-text,
       :prompt-bg, :prompt-edge, :prompt-text, :prompt-active-bg, :prompt-active-edge, :prompt-active-text,
       :dialog, :dialog-text, :dialog-edge, :dialog-key, :dialog-hint,
       :dialog-selection, :dialog-selected-text, :card, :card-text, :card-guide, :card-arrow
@@ -399,6 +411,7 @@ ns for palette {
     let active = card-background(colors, "editor.lineHighlightBackground", paper, paper)
     let selection = card-background(colors, "editor.selectionBackground", paper, ink).contrast(paper, 3.0)
     let focus = card-background(colors, "editor.selectionBackground", active, ink).contrast(active, 3.0)
+    self.selection-foreground = rgb-code(value/prop(colors, "editor.selectionForeground")).is-some()
     let selected-ink = swatch(colors, ["editor.selectionForeground"], ink)
     let requested = swatch(colors, ["editorCursor.foreground"], ink)
     let point = requested.contrast(selection, 3.0)
@@ -423,15 +436,5 @@ ns for palette {
     let colors = value/field(theme, "colors")
     self.set-color(:hx-candidate, swatch(colors, ["list.activeSelectionBackground", "quickInputList.focusBackground"],
                                         channels(color(:hx-candidate, light))))
-    let muted = swatch(colors, ["editor.foreground"], channels(color(:text, light)))
-    for entry in value/elements(value/field(theme, "tokenColors")) {
-      let scope = value/field(entry, "scope")
-      if value/str(scope, "") != "comment" and
-         value/elements(scope).find-index(fn name. value/str(name, "") == "comment").is-none() continue
-      let settings = value/field(entry, "settings")
-      muted = swatch(settings, ["foreground"], muted)
-      self.hx-italic = value/prop(settings, "fontStyle").contains-string("italic")
-    }
-    self.set-color(:hx-hint, muted)
   }
 }

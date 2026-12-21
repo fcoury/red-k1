@@ -109,7 +109,7 @@ fn draw-source(
             else area.x + numbers - 1 - (if part.column > 0 1 else label.len())
     let tone: role = if part.row == cursor-row and label.non-empty() :current-gutter else :gutter
     for col in area.x.until(area.x + numbers) {
-      f.put(col, y, " ", 1, if col >= x tone else :gutter, :paper, false)
+      f.put(col, y, " ", 1, if col >= area.x + 2 tone else :gutter, :paper, false)
     }
     let _ = f.label(x, y, numbers - 2, label, tone, :paper, false)
   }
@@ -128,18 +128,22 @@ fn draw-source(
   let text = t.slice(part.start, part.end)
   let at: size = 0
   let token = highlight/token.0
-  let spans = highlight/runs(b.syntax.&, t, part.start, part.end)
+  let spans = highlight/runs(b.syntax.&, l.source, t, part.start, part.end)
   while at < text.len() and col < left + l.width {
     let g = unicode/next(text, at, col, b.indentation.tabs())
     let end = col + unicode/source-width(text, at, g, a.hx.enabled)
     if end > left {
       if at >= token.end {
-        let fallback = highlight/classify(b.syntax.&, text, part.start, at)
+        let fallback: highlight/token = if b.syntax.builtin-highlights and l.source.tree != ptr/null {
+          .{ end = text.len(), color = :text }
+        } else highlight/classify(b.syntax.&, text, part.start, at)
         token = highlight/override(spans, part.start, at, fallback)
       }
       let first = part.start + at
       let last = part.start + g.end
       let colors: source-colors = .{ fg = token.color, bg = highlights.background(first, last, paper) }
+      let marked = if l.brackets is :some pair (first == pair.first or first == pair.last) else false
+      if marked { colors = .{ fg = :pair-ink, bg = :pair-paper } }
       if focus and a.hx.enabled {
         colors = helix-colors(hx-cell(ranges, first, last), colors, active)
       } else if focus and selected(a, t, first, part.row, col) { colors.bg = :selection }
@@ -150,7 +154,16 @@ fn draw-source(
         f.fill-styled(x, y, cells, colors.fg, bg)
       } else if not g.printable {
         f.put(x, y, "·", 1, :dim, bg, false)
-      } else { f.put(x, y, text.slice(at, g.end), g.cells, colors.fg, bg, false) }
+      } else {
+        f.put(x, y, text.slice(at, g.end), g.cells, colors.fg, bg, false)
+        if (b.syntax.builtin-highlights or marked) and x >= 0 and y >= 0 and x < f.cols and y < f.rows {
+          let cell = f.cells.[y * f.cols + x].&
+          let face = f.syntax-face(token.color)
+          cell.bold = face.bold
+          cell.italic = face.italic
+          cell.underline = marked or face.underline
+        }
+      }
     }
     col = end
     at = g.end
@@ -184,6 +197,11 @@ fn draw-pane(a: *app, f: *frame, id: size) {
   let focus = id == a.focus
   b.syntax.sync-view(b.data.&, focus and a.explore.enabled and explore/deferred(b))
   let l = measure(a, id)
+  if l.lines.non-empty() {
+    l.source = highlight/visible(b.syntax.&, b.data.&, l.lines.[0].start, l.lines.last().!.end)
+  }
+  defer l.source.release()
+  if focus { l.brackets = brackets/visible(a, b) }
   if l.header draw-header(a, f, w, b, focus, id)
   let highlights = if focus visible-hits(a, b, w.cursor) else search-highlights.0
   let notes = visible-diagnostics(a, b)

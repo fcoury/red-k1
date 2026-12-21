@@ -1,0 +1,136 @@
+// Resolve token colors once per palette. Captures only need a compact
+// role in each frame and never retain strings from a parsed theme.
+ns screen
+use std/json/json
+
+type face = { bold: bool, italic: bool, underline: bool }
+let SCOPES: json = std/json/parse[json](catalog/read("syntax-scopes.json")).!
+let CAPTURES: span[{ name: string, role }] = [
+  .{ name = "attribute", role = :syntax-attribute },
+  .{ name = "comment", role = :syntax-comment },
+  .{ name = "comment.documentation", role = :syntax-comment-documentation },
+  .{ name = "constant", role = :syntax-constant },
+  .{ name = "constant.builtin", role = :syntax-constant-builtin },
+  .{ name = "constructor", role = :syntax-constructor },
+  .{ name = "escape", role = :syntax-escape },
+  .{ name = "function", role = :syntax-function },
+  .{ name = "function.macro", role = :syntax-function-macro },
+  .{ name = "function.method", role = :syntax-function-method },
+  .{ name = "keyword", role = :syntax-keyword },
+  .{ name = "label", role = :syntax-label },
+  .{ name = "operator", role = :syntax-operator },
+  .{ name = "property", role = :syntax-property },
+  .{ name = "punctuation", role = :syntax-punctuation },
+  .{ name = "punctuation.bracket", role = :syntax-punctuation-bracket },
+  .{ name = "punctuation.delimiter", role = :syntax-punctuation-delimiter },
+  .{ name = "string", role = :syntax-string },
+  .{ name = "type", role = :syntax-type },
+  .{ name = "type.builtin", role = :syntax-type-builtin },
+  .{ name = "variable", role = :syntax-variable },
+  .{ name = "variable.builtin", role = :syntax-variable-builtin },
+  .{ name = "variable.parameter", role = :syntax-variable-parameter }
+]
+
+fn syntax-role(name: string): role {
+  for item in CAPTURES { if item.name == name return item.role }
+  :text
+}
+
+fn scope-name(name: string): string {
+  for part in name.split(" ") {
+    if part == "property" or part == "entity.name.tag.yaml" or part == "meta.property-name" return "property"
+    for prop in ["support.type.property-name", "punctuation.support.type.property-name",
+                 "variable.other.member", "variable.other.property"]: span[string] {
+      if part == prop or (part.starts-with(prop) and part.drop(prop.len()).starts-with(".")) return "property"
+    }
+  }
+  value/str(value/field(SCOPES, name), name)
+}
+
+type syntax-match = { rank: size, rgb: string, face }
+
+fn consider(matches: *array[syntax-match, ROLE_COUNT], raw: string, settings: json) {
+  let color = rgb-code(value/prop(settings, "foreground")) ? ""
+  let flags = value/prop(settings, "fontStyle")
+  let face: face = .{
+    bold = flags.contains-string("bold"),
+    italic = flags.contains-string("italic"),
+    underline = flags.contains-string("underline")
+  }
+  for scope in raw.split(",") {
+    let name = scope-name(scope.trim-ascii-space())
+    if name.is-empty() continue
+    for capture in CAPTURES {
+      if not capture.name.starts-with(name) continue
+      if capture.name != name and not capture.name.drop(name.len()).starts-with(".") continue
+      let best = matches.[capture.role.enum-value().as-size()].&
+      if best.rank < name.len() { best.* = .{ rank = name.len(), rgb = color, face } }
+    }
+  }
+}
+
+fn token-styles(theme: json): array[syntax-match, ROLE_COUNT] {
+  let matches: array[syntax-match, ROLE_COUNT] = .0
+  for item in value/elements(value/field(theme, "tokenColors")) {
+    let settings = value/field(item, "settings")
+    let scope = value/field(item, "scope")
+    if scope is :str name consider(matches.&, name, settings)
+    for name in value/elements(scope) { consider(matches.&, value/str(name, ""), settings) }
+  }
+  matches
+}
+
+// Startup and theme previews can use the bundled palettes without
+// reparsing their JSON at runtime. Use the same scope resolver for both.
+let DARK_SYNTAX: array[syntax-match, ROLE_COUNT] = token-styles(std/json/parse[json](catalog/read("themes/red.json")).!)
+let LIGHT_SYNTAX: array[syntax-match, ROLE_COUNT] = token-styles(std/json/parse[json](catalog/read("themes/red-light.json")).!)
+
+fn default-token(r: role, light: bool): syntax-match {
+  let i = r.enum-value().as-size()
+  if light LIGHT_SYNTAX.[i] else DARK_SYNTAX.[i]
+}
+
+fn syntax-color(r: role, light: bool): string {
+  let rgb = default-token(r, light).rgb
+  if rgb.is-empty() color(:text, light) else rgb
+}
+
+ns for frame {
+  fn syntax-face(*self, r: role): face {
+    if self.palette is :some p p.faces.[r.enum-value().as-size()] else default-token(r, self.light).face
+  }
+}
+
+ns for palette {
+  fn syntax-colors(*self, theme: json) {
+    let matches = token-styles(theme)
+    for capture in CAPTURES {
+      let index = capture.role.enum-value().as-size()
+      let style = matches.[index]
+      self.faces.[index] = style.face
+      self.rgb.[index] = if style.rgb.non-empty() style.rgb.copied-in(self.memory.space())
+                         else self.rgb.[role:text.enum-value().as-size()]
+    }
+    self.rgb.[role:hx-hint.enum-value().as-size()] = self.rgb.[role:syntax-comment.enum-value().as-size()]
+  }
+}
+
+ns for frame {
+  // A theme can leave the selection foreground unset to retain each
+  // syntax color. Compute the contrast correction once per visible role
+  // and surface, shared by the terminal, session and desktop encoders.
+  fn foreground(*self, c: cell): string {
+    let active = c.bg is :hx-active-selection
+    if not (active or c.bg is :hx-selection) return self.rgb(c.fg)
+    if c.fg is :text or (self.palette is :some p and p.selection-foreground) {
+      return self.rgb(if active :hx-active-ink else :hx-selection-ink)
+    }
+    if self.selection-colors.len == 0 { self.selection-colors = buffer/filled(ROLE_COUNT * 2, "") }
+    let index = c.fg.enum-value().as-size() + (if active ROLE_COUNT else 0)
+    let cached = self.selection-colors.[index].&
+    if cached.is-empty() {
+      cached.* = channels(self.rgb(c.fg)).contrast(channels(self.rgb(c.bg)), 4.5).decimal()
+    }
+    cached.*
+  }
+}

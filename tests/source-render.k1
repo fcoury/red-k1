@@ -1,0 +1,59 @@
+#if k1/test ns test-source-render {
+  fn(test-runtime) viewport-trees-use-document-offsets-and-never-serve-structural-motions() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    let source = string-builder/new()
+    for 0.until(3000) { source.write("fn sample() { Some(42) }\n") }
+    let b = a.install("sample.rs", source.build(), :none)
+    let t = b.data.text.&
+    let s = b.syntax.&
+    let retained: size = 0
+    let parsed = false
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let row = 1700 + i
+      let start = t.start(row)
+      let end = t.end(row)
+      s.sync-view(b.data.&, false)
+      assert(s.tree == ptr/null)
+      let view = highlight/visible(s, b.data.&, start, end)
+      assert(view.owned and view.base > 0)
+      if view.tree != ptr/null {
+        parsed = true
+        let runs = highlight/runs(s, view, t, start, end)
+        assert(runs.non-empty())
+        for run in runs { assert(run.first >= start and run.last <= end) }
+        assert-equals(highlight/override(runs, start, 0, .0 | .{ end = 10 }).color, screen/role:syntax-keyword)
+        assert-equals(highlight/override(runs, start, 3, .0 | .{ end = 10 }).color, screen/role:syntax-function)
+      }
+      view.release()
+      mem/current-arena().pop-to-mark(mark)
+      if i == 0 { retained = lifetime/census/live }
+      assert-equals(lifetime/census/live, retained)
+      assert(s.tree == ptr/null)
+    }
+    assert(parsed)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) bracket-cache-expires-on-edit-undo-and-language-change() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("brackets.rs", "(\n// )\n'life \" ) \"\n)\n", :none)
+    let t = a.text()
+    let closing = t.start(3)
+    assert-equals(brackets/visible(a, b).!.last, closing)
+    a.begin(:user)
+    assert(a.edit(closing, closing + 1, "x"))
+    assert(a.commit())
+    assert(brackets/visible(a, b).is-none())
+    a.undo(false)
+    assert-equals(brackets/visible(a, b).!.last, closing)
+    b.syntax.lang = "text"
+    assert(brackets/visible(a, b).is-none())
+    b.syntax.lang = "rust"
+    a.moved(closing)
+    assert-equals(brackets/visible(a, b).!.last, 0)
+  }
+}

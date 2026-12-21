@@ -103,6 +103,7 @@ static void resize_font(int size, int dpi) {
     for (int face = 0; face < RK_FACE_COUNT; ++face) {
         spec.lfWeight = (face & RK_BOLD) ? FW_BOLD : FW_DONTCARE;
         spec.lfItalic = (face & RK_ITALIC) != 0;
+        spec.lfUnderline = (face & RK_UNDERLINE) != 0;
         gui.fonts[face] = CreateFontIndirectW(&spec);
     }
     HDC dc = GetDC(gui.hwnd);

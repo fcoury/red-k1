@@ -27,7 +27,7 @@ static inline int rk_powerline(const void *data, size_t length) {
     return 0;
 }
 
-enum { RK_BOLD = 1, RK_ITALIC = 2, RK_FACE_COUNT = 4 };
+enum { RK_BOLD = 1, RK_ITALIC = 2, RK_UNDERLINE = 4, RK_FACE_COUNT = 8 };
 // A committed composition can contain just one ASCII character. Keep it
 // distinct from a direct key even in that case.
 enum { RK_IME_COMMIT = 9 };

@@ -4,6 +4,16 @@ use screen/role
 
 type run = { first: size, last: size, color: role }
 
+let RUST: string = catalog/read("queries/highlights/rust.scm")
+
+// Compile only on first use in a visible buffer. User-provided queries
+// own their capture names, and a shared library may use a different ABI.
+fn prepare(s: *syntax/state) {
+  if s.highlights != ptr/null or s.library != ptr/null or s.lang != "rust" or s.language != ts/rust() return
+  s.highlights = grammar/compile(s.language, RUST, "highlight").!
+  s.builtin-highlights = true
+}
+
 fn capture-color(name: string): role {
   if name.split-once(".").before is {
     "comment" or "conceal" -> :dim,
@@ -19,26 +29,56 @@ fn capture-color(name: string): role {
 
 // Query a visible byte range once. Keep unclipped lengths so the most
 // specific capture still wins when two ranges cross the viewport edge.
-fn runs(s: *syntax/state, t: *doc/text, start: size, end: size): span[run] {
-  if s.tree == ptr/null or s.highlights == ptr/null or end <= start return []
+type source = { tree: ptr, base: size, owned: bool }
+
+ns for source {
+  fn release(self) {
+    if self.owned and self.tree != ptr/null ts/destroy-tree(self.tree)
+  }
+}
+
+// A viewport tree is valid only for painting this window. Keep it out of
+// syntax/state so motions, jumps and text objects never see partial input.
+fn visible(s: *syntax/state, d: *doc/document, start: size, stop: size): source {
+  if s.parser == ptr/null or stop <= start return .0
+  prepare(s)
+  if s.tree != ptr/null and s.revision == d.revision return .{ tree = s.tree, base = 0, owned = false }
+  if not s.builtin-highlights return .0
+  let t = d.text.&
+  let from = t.start((t.row(start) - 8).max(0))
+  if start - from > 4096 { from = start }
+  let end = stop.min(from + 32768)
+  while end > from and not t.is-boundary(end) { end = end - 1 }
+  let text = t.slice(from, end)
+  ts/timeout(s.parser, 2000)
+  let tree = ts/parse(s.parser, ptr/null, text.data-ptr(), text.len().low[u32])
+  if tree == ptr/null ts/reset(s.parser)
+  ts/timeout(s.parser, syntax/parse-budget-us())
+  .{ tree, base = from, owned = true }
+}
+
+fn runs(s: *syntax/state, src: source, t: *doc/text, start: size, end: size): span[run] {
+  if src.tree == ptr/null or end <= start or start < src.base return []
+  if s.highlights == ptr/null return []
   let found: list[run] = []
   let cursor = ts/cursor()
   defer ts/free-cursor(cursor)
   ts/limit(cursor, 15000)
   ts/bound(cursor, 8192)
-  let _ = ts/byte-range(cursor, start.low[u32], end.low[u32])
-  ts/exec(cursor, s.highlights, ts/root(s.tree))
+  let _ = ts/byte-range(cursor, (start - src.base).low[u32], (end - src.base).low[u32])
+  ts/exec(cursor, s.highlights, ts/root(src.tree))
   let hit = syntax/query-match.0
   while ts/next-match(cursor, hit.&) {
-    if not syntax/accepts(s.highlights, t, hit) continue
+    if not syntax/accepts(s, s.highlights, t, hit, src.base) continue
     for i in 0.until(hit.count.as-size()) {
       let part = hit.captures.ref-at[syntax/capture](i).*
-      let first = syntax/start(part.node)
-      let last = syntax/end(part.node)
+      let first = src.base + syntax/start(part.node)
+      let last = src.base + syntax/end(part.node)
       if last <= start or first >= end or last <= first continue
       let size: u32 = 0
       let data = ts/name(s.highlights, part.index, size.&)
-      let color = capture-color(string/wrap-raw(data, size.as-size()))
+      let name = string/wrap-raw(data, size.as-size())
+      let color = if s.builtin-highlights screen/syntax-role(name) else capture-color(name)
       found.append(.{ first, last, color })
       if found.len > 100000 return []
     }

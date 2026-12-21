@@ -101,7 +101,27 @@ fn constant(query: ptr, index: u32): string {
 
 // The C API returns predicates for the caller to evaluate. Rust and Python
 // queries use them to separate tests from ordinary function declarations.
-fn accepts(query: ptr, t: *doc/text, hit: query-match): bool {
+type query-regex = { query: ptr, id: u32, matcher: pattern/matcher }
+
+// Predicate text belongs to the query. Its numeric ID is stable for as
+// long as the buffer's grammar remains installed.
+fn test-regex(s: *state, query: ptr, id: u32, text: string): bool {
+  for i in 0.until(s.predicates.len) {
+    let entry = s.predicates.[i].&
+    if entry.query == query and entry.id == id return entry.matcher.find(text, 0).is-some()
+  }
+  let matcher = if pattern/compile(constant(query, id), false) is {
+    :ok m -> m, :err _ -> pattern/matcher.0
+  }
+  if s.predicates.len == 256 {
+    defer matcher.destroy()
+    return matcher.find(text, 0).is-some()
+  }
+  s.predicates.append-in(s.memory.space(), .{ query, id, matcher })
+  s.predicates.[s.predicates.len - 1].matcher.find(text, 0).is-some()
+}
+
+fn accepts(s: *state, query: ptr, t: *doc/text, hit: query-match, base: size): bool {
   let count: u32 = 0
   let steps = ts/predicates(query, hit.pattern.as[u32], count.&)
   let i: size = 0
@@ -117,11 +137,11 @@ fn accepts(query: ptr, t: *doc/text, hit: query-match): bool {
     for n in 0.until(hit.count.as-size()) {
       let c = hit.captures.ref-at[capture](n).*
       if c.index != field.id continue
-      let text = node-text(t, c.node)
+      let text = t.slice(base + start(c.node), base + end(c.node))
       if name == "eq?" and text != expected return false
       if name == "not-eq?" and text == expected return false
-      if name == "not-match?" and filetype/matches(text, expected) return false
-      if name == "match?" and not filetype/matches(text, expected) return false
+      if name == "not-match?" and test-regex(s, query, val.id, text) return false
+      if name == "match?" and not test-regex(s, query, val.id, text) return false
     }
     i = i + 4
   }
@@ -142,7 +162,7 @@ ns for state {
     let hit = query-match.0
     let found: list[directed] = []
     while ts/next-match(cursor, hit.&) {
-      if not accepts(self.query, t, hit) continue
+      if not accepts(self, self.query, t, hit, 0) continue
       let start: size = -1
       let end: size = 0
       for i in 0.until(hit.count.as-size()) {

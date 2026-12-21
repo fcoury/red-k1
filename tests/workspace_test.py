@@ -73,8 +73,12 @@ class WorkspaceTest(unittest.TestCase):
         e.sees("NORMAL")
         e.sees("src/main.rs")
         self.assertIn("a.txt", e.screen)
-        self.assertIn(b"204;155;194", e.raw)
-        self.assertIn(b"143;178;218", e.raw)
+        # The Rust query resolves fn and the function name to distinct
+        # token scopes. The block caret can cover the first letter.
+        e.sees("fn main()")
+        row = next(y for y, text in e.lines.items() if "fn main()" in text)
+        self.assertRegex(e.ansi_rows[row], rb"38;2;229;102;107;48;2;[\d;]+m(?:f)?n")
+        self.assertRegex(e.ansi_rows[row], rb"38;2;143;168;200;48;2;[\d;]+mmain")
         e.quit()
 
     def test_tree_focus_and_mouse(self):

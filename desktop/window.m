@@ -452,6 +452,7 @@ void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
           attributes:@{ NSForegroundColorAttributeName:color(fg),
              NSFontAttributeName:(face & RK_BOLD) ? canvas.bold : canvas.regular,
              NSObliquenessAttributeName:(face & RK_ITALIC) ? @0.18 : @0,
+             NSUnderlineStyleAttributeName:(face & RK_UNDERLINE) ? @(NSUnderlineStyleSingle) : @0,
              NSLigatureAttributeName:@0 }];
         [canvas.rows[y] addObject:run];
         [canvas setNeedsDisplayInRect:[canvas cell:x row:y count:width]];

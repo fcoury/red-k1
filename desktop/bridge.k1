@@ -46,7 +46,11 @@
   }
 
   fn color(f: *screen/frame, role: screen/role): u32 {
-    let rgb = session/rgb-value(f, role).Rgb
+    packed-color(f.rgb(role))
+  }
+
+  fn packed-color(css: string): u32 {
+    let rgb = screen/channels(css)
     (rgb.r * 65536 + rgb.g * 256 + rgb.b).low[u32]
   }
 
@@ -73,13 +77,13 @@
         }
       }
       let text = out.build()
-      // Bit 0 is weight and bit 1 is slant in desktop/window.h.
-      let face: i32 = (if c.bold 1 else 0) | (if c.italic 2 else 0)
+      // Keep the font flags in sync with desktop/window.h.
+      let face: i32 = (if c.bold 1 else 0) | (if c.italic 2 else 0) | (if c.underline 4 else 0)
       os/draw(
         start,
         y,
         x - start,
-        color(f, c.fg),
+        packed-color(f.foreground(c)),
         color(f, c.bg),
         face,
         text.data-ptr(),

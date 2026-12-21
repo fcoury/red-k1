@@ -18,6 +18,8 @@ type role = either(u8) {
   amber,
   violet,
   selection,
+  pair-ink,
+  pair-paper,
   hx-selection,
   hx-selection-ink,
   hx-active-selection,
@@ -71,7 +73,30 @@ type role = either(u8) {
   card-arrow,
   ink,
   caret,
-  under-caret
+  under-caret,
+  syntax-attribute,
+  syntax-comment,
+  syntax-comment-documentation,
+  syntax-constant,
+  syntax-constant-builtin,
+  syntax-constructor,
+  syntax-escape,
+  syntax-function,
+  syntax-function-macro,
+  syntax-function-method,
+  syntax-keyword,
+  syntax-label,
+  syntax-operator,
+  syntax-property,
+  syntax-punctuation,
+  syntax-punctuation-bracket,
+  syntax-punctuation-delimiter,
+  syntax-string,
+  syntax-type,
+  syntax-type-builtin,
+  syntax-variable,
+  syntax-variable-builtin,
+  syntax-variable-parameter
 }
 
 type cell = {
@@ -81,17 +106,19 @@ type cell = {
   wide: bool,
   tail: bool,
   bold: bool,
-  italic: bool
+  italic: bool,
+  underline: bool
 }
 
 ns for cell {
   fn same-style(self, other: cell): bool {
-    self.fg == other.fg and self.bg == other.bg and self.bold == other.bold and self.italic == other.italic
+    self.fg == other.fg and self.bg == other.bg and self.bold == other.bold and self.italic == other.italic and self.underline == other.underline
   }
 }
 
 type frame = {
   palette: ?*palette,
+  selection-colors: buffer[string],
   cols: size,
   rows: size,
   cells: buffer[cell],
@@ -127,6 +154,7 @@ fn color(role, light: bool): string {
       :hx-selection -> "198;123;129", :hx-selection-ink -> "42;41;46",
       :hx-active-selection -> "191;118;124", :hx-active-ink -> "36;35;41",
       :hx-point -> "128;34;38", :hx-active-point -> "120;32;36", :hx-point-ink -> "250;248;247",
+      :pair-ink -> "104;101;109", :pair-paper -> "233;227;228",
       :hx-candidate -> "198;123;129", :hx-hint -> "133;130;140",
       :hx-empty -> "217;58;64", :hx-empty-ink -> "255;254;254",
       :other-match -> "248;226;227",
@@ -145,7 +173,8 @@ fn color(role, light: bool): string {
       :dialog-key -> "120;117;126", :dialog-hint -> "151;147;153",
       :dialog-selection -> "198;123;129", :dialog-selected-text -> "31;30;36",
       :card -> "228;228;231", :card-text -> "59;95;146", :card-guide -> "190;200;215", :card-arrow -> "59;95;146",
-      :ink -> "255;255;255", :caret -> "217;58;64", :under-caret -> "250;248;247"
+      :ink -> "255;255;255", :caret -> "217;58;64", :under-caret -> "250;248;247",
+      _ -> syntax-color(role, light)
     }
   }
   if role is {
@@ -157,6 +186,7 @@ fn color(role, light: bool): string {
     :hx-selection -> "95;95;103", :hx-selection-ink -> "217;217;223",
     :hx-active-selection -> "99;99;107", :hx-active-ink -> "224;224;228",
     :hx-point -> "241;156;158", :hx-active-point -> "242;164;166", :hx-point-ink -> "16;16;20",
+    :pair-ink -> "180;180;192", :pair-paper -> "52;49;61",
     :hx-candidate -> "38;38;46", :hx-hint -> "90;90;102",
     :hx-empty -> "229;72;77", :hx-empty-ink -> "16;16;20",
     :other-match -> "51;38;42",
@@ -175,7 +205,8 @@ fn color(role, light: bool): string {
     :dialog-key -> "128;128;134", :dialog-hint -> "99;99;107",
     :dialog-selection -> "100;100;104", :dialog-selected-text -> "232;232;236",
     :card -> "39;39;43", :card-text -> "143;168;200", :card-guide -> "55;63;76", :card-arrow -> "143;168;200",
-    :ink -> "16;16;20", :caret -> "229;72;77", :under-caret -> "16;16;20"
+    :ink -> "16;16;20", :caret -> "229;72;77", :under-caret -> "16;16;20",
+    _ -> syntax-color(role, light)
   }
 }
 
@@ -199,7 +230,7 @@ ns for frame {
       self.cells.[at + 1] = blank(bg) | .{ tail = true }
     }
     let text = if width == 2 and not wide " " else s
-    self.cells.[at] = .{ text, fg, bg, wide, tail = false, bold, italic = false }
+    self.cells.[at] = .{ text, fg, bg, wide, tail = false, bold, italic = false, underline = false }
   }
 
   fn fill(*self, x: size, y: size, width: size, bg: role) {
@@ -244,8 +275,9 @@ ns for frame {
         out.write("[0")
         if c.bold out.write(";1")
         if c.italic out.write(";3")
+        if c.underline out.write(";4")
         out.write(";38;2;")
-        out.write(self.rgb(c.fg))
+        out.write(self.foreground(c))
         out.write(";48;2;")
         out.write(self.rgb(c.bg))
         out.write("m")

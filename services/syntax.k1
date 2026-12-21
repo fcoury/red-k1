@@ -75,6 +75,8 @@ type state = {
   language: ptr,
   library: ptr,
   highlights: ptr,
+  builtin-highlights: bool,
+  predicates: list[query-regex],
   injections: ptr,
   tree: ptr,
   query: ptr,
@@ -110,6 +112,7 @@ ns for state {
 
   fn destroy(*self) {
     self.invalidate()
+    for i in 0.until(self.predicates.len) { self.predicates.[i].matcher.destroy() }
     if self.query != ptr/null ts/free-query(self.query)
     if self.indent-query != ptr/null ts/free-query(self.indent-query)
     if self.highlights != ptr/null ts/free-query(self.highlights)
@@ -132,7 +135,12 @@ ns for state {
   // When a background parse is pending, only try the cheap incremental
   // update on this frame. It can hand back a complete tree after timeout.
   fn sync-view(*self, d: *doc/document, deferred: bool) {
-    if not deferred { self.sync(d); return }
+    // Keep the full tree for structural editing. Rendering a large Rust
+    // file can use a viewport parse when no current tree exists.
+    if not (deferred or (self.lang == "rust" and d.text.len() > 48 * 1024)) {
+      self.sync(d)
+      return
+    }
     if self.tree == ptr/null or self.parser == ptr/null or self.revision == d.revision return
     ts/timeout(self.parser, 2000)
     self.sync(d)

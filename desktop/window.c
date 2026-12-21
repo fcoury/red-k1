@@ -182,6 +182,10 @@ void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
         color(view.cr, fg, 1);
         cairo_move_to(view.cr, left, top + 1);
         pango_cairo_show_layout(view.cr, view.layout);
+        if (face & RK_UNDERLINE) {
+            cairo_rectangle(view.cr, left, top + view.line - 2, width * view.pitch, 1);
+            cairo_fill(view.cr);
+        }
     }
     cairo_restore(view.cr);
 }

@@ -1,0 +1,99 @@
+// Bracket decoration is exact. Navigation can instead search ahead on
+// the line. The cache holds only byte positions in the current revision.
+ns brackets
+use std/json/json
+
+type pair = { left: i32, right: i32 }
+type hit = { first: size, last: size }
+type cache = { revision: size, rust: bool, pair, at: size, partner: ?size }
+type state = either(u8) { code, single, double, line, block }
+
+fn delimiter(config: json, cp: i32): ?pair {
+  if cp < 0 return :none
+  let configured = value/nested(config, "matchit", "pairs")
+  if configured is :null {
+    return if cp is {
+      40 or 41 -> :some .{ left = 40, right = 41 },
+      91 or 93 -> :some .{ left = 91, right = 93 },
+      123 or 125 -> :some .{ left = 123, right = 125 },
+      _ -> :none
+    }
+  }
+  for entry in value/elements(configured) {
+    let open = value/str(value/arg(value/elements(entry), 0), "")
+    let close = value/str(value/arg(value/elements(entry), 1), "")
+    if open.is-empty() or close.is-empty() continue
+    let a = unicode/decode(open, 0)
+    let b = unicode/decode(close, 0)
+    if a.end != open.len() or b.end != close.len() continue
+    if cp == a.value or cp == b.value return :some .{ left = a.value, right = b.value }
+  }
+  :none
+}
+
+fn lifetime-start(t: *doc/text, pos: size): bool {
+  let cp = editor/code-at(t, pos)
+  if cp < 0 return false
+  let category = unicode/proc/category(cp)
+  if cp != 95 and not (category >= 1 and category <= 5) return false
+  editor/code-at(t, editor/next-scalar(t, pos)) != 39
+}
+
+fn scan(t: *doc/text, at: size, symbols: pair, rust: bool): ?size {
+  let scopes: list[size] = []
+  let mode = state:code
+  let pos: size = 0
+  let found = false
+  while pos < t.len() {
+    if pos > at and not found return :none
+    let start = pos
+    let cp = editor/code-at(t, start)
+    pos = editor/next-scalar(t, start)
+    if mode is {
+      :line -> { if cp == 10 { mode = :code } },
+      :block -> {
+        if cp == 42 and editor/code-at(t, pos) == 47 { mode = :code; pos = pos + 1 }
+      },
+      :single or :double -> {
+        if cp == 92 and pos < t.len() { pos = editor/next-scalar(t, pos) }
+        else if (cp == 39 and mode is :single) or (cp == 34 and mode is :double) { mode = :code }
+      },
+      :code -> {
+        if cp == 47 and editor/code-at(t, pos) == 47 { mode = :line; pos = pos + 1 }
+        else if cp == 47 and editor/code-at(t, pos) == 42 { mode = :block; pos = pos + 1 }
+        else if cp == 34 { mode = :double }
+        else if cp == 39 {
+          if not (rust and lifetime-start(t, pos)) { mode = :single }
+        } else if cp == symbols.left {
+          scopes.append(start)
+          if start == at { found = true }
+        } else if cp == symbols.right and scopes.pop() is :some open {
+          if start == at return :some open
+          if open == at return :some start
+        }
+      }
+    }
+  }
+  :none
+}
+
+fn visible(a: *editor/app, b: *editor/item): ?hit {
+  if not (a.mode is :normal or a.mode is :insert or a.visual()) return :none
+  if a.completion.visible(a) or a.prompt-active() or a.current-panel().is-some() return :none
+  let t = b.data.text.&
+  let at = a.view().cursor
+  let match = delimiter(a.config, editor/code-at(t, at))
+  if match.is-none() and a.mode is :insert and at > t.start(t.row(at)) {
+    at = editor/scalar-before(t, at)
+    match = delimiter(a.config, editor/code-at(t, at))
+  }
+  require match is :some pair else { return :none }
+  let rust = b.syntax.lang == "rust"
+  let cache = b.brackets.&
+  if cache.at != at or cache.revision != b.data.revision or cache.rust != rust or
+     cache.pair.left != pair.left or cache.pair.right != pair.right {
+    cache.* = .{ at, revision = b.data.revision, rust, pair, partner = scan(t, at, pair, rust) }
+  }
+  let other = cache.partner.try
+  :some .{ first = at, last = other }
+}
