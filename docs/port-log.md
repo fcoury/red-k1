@@ -8,6 +8,16 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Opening changed files in Helix
+
+At `0cf81d3`, press `Space g` to list tracked changes and untracked files. Type to filter, use `Ctrl-F` and `Ctrl-B` to page the preview, then press `Enter` to open a file. `Ctrl-O` returns to the previous selection. A preview scans up to 8 MiB to locate its starting line.
+
+The [changed-file comparison](../tests/parity/changed_files.py) matched 346 styled screens, 341 Git index snapshots and 346 working-tree checks across 51 cases. It verified two saves through edit and undo, ignored a delayed scan after cancellation and reached entry 549 where navigation had previously stopped at 499.
+
+An earlier run matched 339 of 340 screens. Random parent directory names changed which paths matched the filter. The final run used separate fresh repositories at the same path and normalized only the spinner phase. Eight sanitizer checks and 29 workspace and prompt process tests passed.
+
+The frozen build also matched 42 diagnostic screens, 167 reference screens and 73 messages, 231 symbol screens and 142 messages, and both symbol saves. The language-server suite matched 877 screens, 160 requests and 68 saves, with six cursor corrections checked separately. Git checks repeated 208 dashboard screens, 205 index comparisons, 58 hunk screens and indexes, and two saves.
+
 ### Waiting for the RPC picker to finish
 
 On Debian under QEMU at `a7b25c8`, the ordinary and optimized builds each passed 318 runtime tests. The process run passed 391 of 392. The test queried `RpcLastEvent` while the picker was still busy.
@@ -35,6 +45,10 @@ At `48a54af`, subscribed Lua workers receive progress grouped by server and toke
 **An intermittent third request.** All 231 [symbol screens](../tests/parity/symbols.py) matched, but after an invalid response Rust sometimes issued three requests where K1 issued two. When the client attached immediately, the first movement could trigger an extra window layout event. At `6073788`, the driver waits for both startup requests before attaching and still compares the complete protocol log.
 
 With that driver and the frozen `28d432e` build, the 28-screen, 13-message group passed five times. All 16 symbol, reference and event groups then matched at `fe83d8c`. The Apple Silicon run at `6073788` passed 320 tests per runtime configuration, 393 process tests, 22 keyboard cases and 63 terminal replays, plus the desktop build and benchmarks.
+
+**Desktop checks.** The frozen `6073788` AppKit build passed native text input, Alt-click with two carets, undo, rejected cut, draft editing, late paste, accessibility bounds, command focus, project tree and a 1080×680 capture.
+
+**Windows under Wine.** The x64 cross-build at `4d3221a` used the editor code from `fe83d8c`. The checks verified DLLs, resources and executable subsystems. Under Wine 8 in the Debian guest, the console and desktop passed private file, input, write, exit, self-check, plugin, authenticated session, undo and 1072×634 capture checks. Native Windows execution remains open.
 
 **Opening the picker.** Two development builds differed only in whether they used the worker-local helpers from `92eeb2e`. The local fixture returned 100 references and 99 after filtering. The trial used 12 opens per build and reversed the order for the second round. The median time to the complete terminal grid with the spinner gone was 168.28 ms before the change, 62.76 ms with local helpers and 103.99 ms in Rust Red. This measures terminal output for this fixture and excludes physical display time.
 
