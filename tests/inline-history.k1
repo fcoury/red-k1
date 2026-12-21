@@ -1,0 +1,47 @@
+#if k1/test ns test-inline-history {
+  fn(test-runtime) retained-requests-own-text-and-release-previous-revisions() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("sample.txt", "雪 red\n", :none)
+    let history = a.inline-history.&
+    a.prepare-agent(true, "")
+    let scratch = mem/current-arena().mark()
+    let instruction = "Ask".concat(" about red")
+    let _ = history.begin-turn(a, instruction).!
+    mem/current-arena().pop-to-mark(scratch)
+    let id = a.assist.history-id
+    let occupied = lifetime/census/live
+    for i in 0.until(24) {
+      let next = std/json/to-value(.{ answer = "step $i" })
+      assert(history.patch(a, id, next))
+      mem/current-arena().pop-to-mark(scratch)
+      let turn = inline-log/turns(inline-log/groups(history.snapshot()).[0]).[0]
+      assert-equals(value/prop(turn, "prompt"), "Ask about red")
+      assert-equals(value/prop(turn, "answer"), "step $i")
+      assert-equals(value/prop(turn, "before"), "雪 red")
+      assert-equals(lifetime/census/live, occupied)
+    }
+    a.normal()
+    a.open-history()
+    a.key("D")
+    assert(a.inline-browser.confirm)
+    a.key("y")
+    assert(inline-log/groups(history.snapshot()).is-empty())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) reject-oversized-inline-prompt-before-submission() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let _ = a.install("sample.txt", "body", :none)
+    a.prepare-agent(true, "")
+    let text = string-builder/new()
+    for 0.until(128) { text.write(editor/spaces(513)) }
+    assert(a.inline-history.begin-turn(a, text.build()) is :err _)
+    assert(inline-log/groups(a.inline-history.snapshot()).is-empty())
+    assert-equals(a.assist.child.pid, 0)
+  }
+}

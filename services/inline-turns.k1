@@ -1,0 +1,199 @@
+// An inline question enters history when explicitly sent. A proposal
+// becomes an edit only after the editor commits an approved transaction.
+ns inline-log
+use std/json/json
+use editor/app
+
+let RESERVE: size = 6 * 1024 * 1024
+
+fn initial(id: string, instruction: string, before: string, target: json): json {
+  std/json/to-value(.{
+    allow_expansion      = false,
+    request_id           = id,
+    created_at_ms        = (std/time/unix-nanos() / 1000000).i(),
+    prompt               = instruction,
+    answer               = "",
+    answer_truncated     = false,
+    context_reads        = json:array [],
+    before,
+    original_range       = value/field(target, "range"),
+    location             = target,
+    state                = "pending",
+    disposition          = "kept",
+    result               = json:null,
+    error                = json:null,
+    transaction_id       = json:null,
+    session_id           = json:null,
+    hidden_comments      = json:array [],
+    comment_fingerprints = json:array [],
+    comment_locations    = json:array [],
+    comment_source_ids   = json:array []
+  })
+}
+
+fn change-set(before: string, after: string): json {
+  let hunks: list[json] = []
+  if line-diff/view/new(before) is :some left and line-diff/view/new(after) is :some right {
+    let offsets: list[size] = [0]
+    for i in 0.until(right.len()) {
+      offsets.append(offsets.[i] + std/utf8/count-code-points(right.line(i)))
+    }
+    for part in line-diff/edits(left, right) {
+      hunks.append(std/json/to-value(.{ start_char = offsets.[part.right], end_char = offsets.[part.right-end] }))
+    }
+  } else {
+    hunks.append(std/json/to-value(.{ start_char = 0, end_char = std/utf8/count-code-points(after) }))
+  }
+  std/json/to-value(.{ hunks = hunks.as-span(), hidden = false })
+}
+
+ns for store {
+  fn begin-turn(*self, a: *app, prompt: string): result[empty, string] {
+    let r = a.assist.&
+    if not r.inline return :ok
+    if prompt.len() > MAX-ANSWER return :err "inline question is too large to retain"
+    if r.original.len() > MAX-EDIT return :err "inline target is too large to retain"
+    let base = self.current(a)
+    if std/json/to-string(base).len() + RESERVE > MAX-BYTES {
+      return :err "Inline history is full. Export or forget old conversations before continuing"
+    }
+    let b = a.active()
+    let id = doc/transaction-id()
+    let area = location(b, r.from, r.to)
+    let record = initial(id, prompt, r.original, area)
+    let all = list/from-span(groups(base))
+    let discussion = r.discussion
+    if discussion.is-empty() {
+      discussion = doc/transaction-id()
+      all.append(std/json/to-value(.{
+        id = discussion, cwd = a.root, file = b.file.path, turns = json:array [record], resolved = false
+      }))
+    } else {
+      require all.as-span().find-index(fn[discussion] group. value/prop(group, "id") == discussion) is :some index else {
+        return :err "Inline conversation is no longer available"
+      }
+      let group = all.[index]
+      let history = list/from-span(turns(group))
+      history.append(record)
+      all.[index] = group.merge(std/json/to-value(.{ turns = history.as-span(), resolved = false }))
+    }
+    let _ = self.save(a, base.merge(std/json/to-value(.{ conversations = all.as-span() }))).try
+    r.discussion = discussion.copied-in(r.memory.space())
+    r.history-id = id.copied-in(r.memory.space())
+    :ok
+  }
+
+  fn patch(*self, a: *app, id: string, patch: json): bool {
+    if id.is-empty() return false
+    let base = self.current(a)
+    let all = list/from-span(groups(base))
+    for group in all {
+      let index = it-index
+      let list = turns(group)
+      require list.find-index(fn[id] turn. request(turn) == id) is :some pos else { continue }
+      let entries = list/from-span(list)
+      entries.[pos] = entries.[pos].merge(patch)
+      all.[index] = group.merge(std/json/to-value(.{ turns = entries.as-span() }))
+      let next = base.merge(std/json/to-value(.{ conversations = all.as-span() }))
+      if self.save(a, next) is :err why { a.warn(why); return false }
+      return true
+    }
+    false
+  }
+
+  fn received(*self, a: *app, background: bool) {
+    let r = a.assist.&
+    if r.history-id.is-empty() return
+    let result = json:null
+    let state = if r.stage is {
+      :failed -> "failed",
+      :proposal -> "ready",
+      :answer -> "completed",
+      _ -> { return }
+    }
+    let end = unicode/floor(r.response, r.response.len().min(MAX-ANSWER))
+    let answer = r.response.take(end)
+    let failed = r.stage is :failed
+    if not failed {
+      let replacement: json = if r.stage is :proposal { :str r.replacement } else :null
+      result = std/json/to-value(.{ replacement, comments = json:array [] })
+    }
+    let values = std/json/to-value(.{
+      state, result,
+      answer           = if failed "" else answer,
+      answer_truncated = end < r.response.len(),
+      error            = if failed json:str answer else json:null,
+      session_id       = if r.thread.is-empty() json:null else json:str r.thread
+    })
+    if self.patch(a, r.history-id, values) and background {
+      self.completion = self.latest.store(r.history-id)
+    }
+  }
+
+  fn settled(*self, a: *app, state: string) {
+    let id = a.assist.history-id
+    if id.is-empty() return
+    let _ = self.patch(a, id, std/json/to-value(.{ state }))
+  }
+
+  fn applied(*self, a: *app, b: *editor/item) {
+    let r = a.assist.&
+    if r.history-id.is-empty() return
+    let target = location(b, r.from, r.from + r.replacement.len())
+    let values = std/json/to-value(.{
+      state          = "completed",
+      transaction_id = b.data.nodes.[b.data.current].id,
+      location       = target,
+      change_summary = change-set(r.original, r.replacement)
+    })
+    let _ = self.patch(a, r.history-id, values)
+  }
+
+  fn replayed(*self, a: *app, b: *editor/item, tx: string, redo: bool, edits: span[doc/delta]) {
+    for group in groups(self.snapshot()) {
+      let latest = ""
+      let id = ""
+      for turn in turns(group) {
+        if value/prop(turn, "state") == "completed" { latest = request(turn) }
+        if value/prop(turn, "transaction_id") == tx { id = request(turn) }
+      }
+      if id.is-empty() continue
+      let disposition = if not redo "undone" else if id == latest "kept" else "superseded"
+      let values = std/json/to-value(.{ disposition })
+      if edits.len() == 1 {
+        let d = edits.[0]
+        let target = location(b, d.at, d.at + d.inserted)
+        values = value/with-field(values, "location", target)
+      }
+      let _ = self.patch(a, id, values)
+      return
+    }
+  }
+}
+
+fn discussion(data: json, id: string): string {
+  if id.is-empty() return ""
+  for group in groups(data) {
+    if value/prop(group, "id") != id continue
+    let entries = turns(group)
+    let start = entries.len()
+    let remaining: size = 4
+    while start > 0 and remaining > 0 {
+      start = start - 1
+      if value/prop(entries.[start], "state") != "pending" { remaining = remaining - 1 }
+    }
+    let transcript = string-builder/new()
+    for turn in entries.drop(start) {
+      if value/prop(turn, "state") == "pending" continue
+      let answer = response(turn)
+      if proposed(turn) {
+        let diff = line-diff/unified(value/prop(turn, "before"), reviewed(turn), "before", "proposed")
+        answer = "$answer\n\nProposed edit · not applied\n\n$diff"
+      }
+      let text = "\nYou: ${value/prop(turn, "prompt")}\nAssistant: $answer\nOutcome: ${status(turn)}\n"
+      if transcript.peek().len() + text.len() <= 16 * 1024 transcript.write(text)
+    }
+    return transcript.build()
+  }
+  ""
+}

@@ -15,6 +15,7 @@ type row = {
 type browser = {
   open: bool, workspace: bool, searching: bool, confirm: bool,
   query: string, search: lifetime/bytes,
+  forgetting: string, confirmation: lifetime/bytes,
   index: size, view: size, scroll: size, limit: size,
   memory: lifetime/region, origin: string, expanded: map[string, bool]
 }
@@ -111,6 +112,7 @@ fn source-state(a: *editor/app, turn: json): string {
 ns for browser {
   fn close(*self) {
     self.search.release()
+    self.confirmation.release()
     self.memory.release()
     self.* = .0
   }
@@ -138,7 +140,7 @@ ns for browser {
   fn rows(*self, a: *editor/app): span[row] {
     let matches: list[row] = []
     let query = editor/transformed(self.query, "gu")
-    for group in groups(a.inline-history.snapshot()) {
+    for group in groups(a.inline-history.current(a)) {
       let entries = turns(group)
       if entries.is-empty() continue
       let newest = entries.[entries.len() - 1]

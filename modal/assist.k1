@@ -2,6 +2,10 @@ ns editor
 
 ns for app {
   fn prepare-agent(*self, inline: bool, initial: string) {
+    self.prepare-agent-at(inline, initial, :none, "")
+  }
+
+  fn prepare-agent-at(*self, inline: bool, initial: string, area: ?target, discussion: string) {
     if value/yes(value/field(self.config, "disable_ai"), false) {
       self.warn("AI is disabled")
       return
@@ -26,12 +30,17 @@ ns for app {
       return
     }
     let range = between(cursor, cursor)
-    if self.visual() { range = self.selection() }
+    if area is :some chosen { range = chosen }
+    else if self.visual() { range = self.selection() }
     else if inline {
       b.syntax.sync(b.data.&)
       range = if syntax/enclosing(b.syntax.&, cursor, "f") is :some node {
         between(syntax/ts/start(node).as-size(), syntax/ts/end(node).as-size())
       } else between(t.start(row), t.end(row))
+    }
+    if range.from < 0 or range.to < range.from or (not t.is-boundary(range.from)) or not t.is-boundary(range.to) {
+      self.warn("Choose a current target first")
+      return
     }
     if range.to - range.from > 131072 { self.warn("Select at most 128 KiB"); return }
     let backend = value/str(value/nested(self.config, "agent", "backend"), "codex")
@@ -44,7 +53,9 @@ ns for app {
     let a = memory.space()
     r.* = .0 | .{
       memory,
-      stage    = :compose,
+      discussion = discussion.copied-in(a),
+      prior      = inline-log/discussion(self.inline-history.snapshot(), discussion).copied-in(a),
+      stage      = :compose,
       inline,
       id       = b.data.id,
       revision = b.data.revision,
@@ -74,8 +85,9 @@ ns for app {
     let purpose = if r.inline "Inline edit" else "Ask"
     let title = "$purpose  ·  $provider"
     let scope = if r.path.is-empty() "No document text attached" else "${r.path}   ·   ${r.original.len()} bytes"
+    let prior = if r.prior.non-empty() "\n\nEARLIER DISCUSSION${r.prior}" else ""
     let details = if r.stage is {
-      :compose -> "CONTEXT TO SEND\n$scope\nUses the provider's local settings and workspace.\n\n${r.original}",
+      :compose -> "CONTEXT TO SEND\n$scope\nUses the provider's local settings and workspace.\n\n${r.original}$prior",
       :waiting -> "Waiting for $provider…\n$scope\n\nCtrl-C stops the request. Escape returns to your file.",
       :proposal -> "${r.response}\n\nORIGINAL\n${r.original}\n\nPROPOSED\n${r.replacement}",
       :answer -> r.response,
@@ -105,10 +117,12 @@ ns for app {
     self.normal()
     let _ = b.data.commit(self.view().cursor)
     if not changed {
+      self.inline-history.settled(self, "completed")
       self.say("No change applied")
       r.destroy()
       return
     }
+    self.inline-history.applied(self, b)
     r.destroy()
     if save {
       if self.save(b, "", false) is :err why self.warn("Applied and still unsaved. $why")
@@ -116,6 +130,7 @@ ns for app {
   }
 
   fn stop-agent(*self) {
+    if self.assist.stage is :waiting or self.assist.stage is :proposal { self.inline-history.settled(self, "cancelled") }
     self.assist.stop()
     if (self.mode is :agent) self.normal()
     self.say("Assistance stopped. No changes applied")
@@ -144,13 +159,16 @@ ns for app {
           self.warn("The target changed. Reopen assistance")
           return
         }
+        if self.inline-history.begin-turn(self, self.prompt) is :err why { self.warn(why); return }
         r.start(value/field(self.config, "agent"), self.root, self.prompt)
+        if r.stage is :failed { self.inline-history.received(self, false) }
         self.agent-panel()
       } else if key == "<Enter>" self.prompt-edit(self.prompt-at, self.prompt-at, " ")
       else if key != "<BS>" or self.prompt.non-empty() self.prompt-key(key)
     } else if r.stage is :proposal and (key == "a" or key == "s" or key == "d") {
       if self.vim.depth != 0 { self.warn("Choose an action directly"); return }
       if key == "d" {
+        self.inline-history.settled(self, "declined")
         r.destroy()
         self.normal()
         self.say("Proposal declined")
@@ -162,6 +180,7 @@ ns for app {
 
   fn poll-agent(*self): bool {
     if not self.assist.poll() return false
+    self.inline-history.received(self, not self.mode is :agent)
     if (self.mode is :agent) self.agent-panel()
     else self.say("Agent result ready. Use :AgentResult to review")
     true

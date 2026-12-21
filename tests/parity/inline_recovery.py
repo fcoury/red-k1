@@ -12,7 +12,7 @@ import time
 TESTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS))
 from replay import CONFIG
-from terminal_test import BINARY, existing_user
+from terminal_test import BINARY, Editor, existing_user
 
 KEYS = [
     " H", "l", "j", "j", "v", "v", "v", "v", "v", "k", "d", "D", "n",
@@ -56,7 +56,37 @@ def snapshot(root):
     return data
 
 
-def run(exe, reference):
+def recorded(root):
+    """Keep the real K1 transaction ID and dirty buffer for Red to undo."""
+    provider = root / "fixture"
+    shutil.copyfile(TESTS / "agent_fixture.py", provider)
+    provider.chmod(0o755)
+    (root / "sample.txt").write_text("red\n")
+    editor = Editor(root, [
+        "-c", "disable_ai=false", "-c", "agent.backend=codex",
+        "-c", "clipboard.enabled=false", "-c", "lsp.enabled=false",
+        "-c", f"agent.command={json.dumps(str(provider))}", "sample.txt",
+    ])
+    try:
+        editor.sees("NORMAL")
+        editor.send(" ireword this\x13")
+        editor.sees("PROPOSED")
+        editor.send("a")
+        editor.sees("Applied without saving")
+        editor.send(":SessionSave inline\r")
+        editor.sees("Saved workspace")
+        editor.quit()
+    finally:
+        editor.close()
+    snapshot = (root / "state/red-k1/workspace-inline.json").read_text()
+    data = json.loads(snapshot)
+    turn = data["inline_history"]["conversations"][0]["turns"][0]
+    transaction = data["buffers"][0]["undo_history"]["nodes"][0]["transaction"]
+    assert turn["transaction_id"] == transaction["id"]
+    return data
+
+
+def run(exe, reference, *, live=False):
     with tempfile.TemporaryDirectory(prefix="rk-ih-", dir="/tmp") as tmp:
         root = Path(tmp).resolve()
         env = dict(
@@ -76,7 +106,9 @@ def run(exe, reference):
             '{"welcome_completed":true,"last_seen_version":"99.0.0"}\n'
         )
         source = folder / "latest.json"
-        source.write_text(json.dumps(snapshot(root)))
+        original = recorded(root) if live else snapshot(root)
+        source.write_text(json.dumps(original))
+        events = (root / "provider.events").read_bytes() if live else None
         source.chmod(0o600)
         command = [exe, "--resume"] if reference else [exe, "--import-red", source]
 
@@ -97,16 +129,30 @@ def run(exe, reference):
                 if time.monotonic() >= until:
                     raise AssertionError(pane())
                 time.sleep(0.05)
-            for key in KEYS:
+            keys = KEYS if not live else [
+                " H", "v", "v", "v", "v", "q", "u", " H", "q",
+                ":InlineHistoryExport log.json", "Enter",
+            ]
+            for key in keys:
                 flags = [] if key in ("Escape", "Enter") else ["-l", "--"]
                 tmux("send-keys", "-t", "history:0", *flags, key)
                 time.sleep(0.15)
                 screens.append(pane().splitlines())
             report = json.loads((root / "log.json").read_text())
             groups = report["conversations"]
-            assert len(groups) == 2 and groups[1]["resolved"] is True
-            assert [entry["request_id"] for entry in groups[1]["turns"]] == ["id-1", "id-2"]
-            assert "It is a color." in "\n".join(screens[14])
+            if live:
+                assert "Applied" in "\n".join(screens[0]), screens[0]
+                assert "undone" in "\n".join(screens[7]), screens[7]
+                target = groups[0]["turns"][0]
+                applied = original["inline_history"]["conversations"][0]["turns"][0]
+                assert target["transaction_id"] == applied["transaction_id"]
+                assert target["disposition"] == "undone"
+                assert target["before"] == "red" and target["result"]["replacement"] == "Edited"
+                assert (root / "provider.events").read_bytes() == events
+            else:
+                assert len(groups) == 2 and groups[1]["resolved"] is True
+                assert [entry["request_id"] for entry in groups[1]["turns"]] == ["id-1", "id-2"]
+                assert "It is a color." in "\n".join(screens[14])
             assert (root / "sample.txt").read_bytes() == b"red\n"
             tmux("send-keys", "-t", "history:0", ":qa!", "Enter")
             time.sleep(0.15)
@@ -128,3 +174,6 @@ if __name__ == "__main__":
             if left != right:
                 raise AssertionError(f"Step {i} {KEYS[i]!r}, row {line}\nRed {left!r}\nK1  {right!r}")
     print(f"{len(expected)} restored inline history screens and resolved conversation exports matched.")
+    run(args.red.resolve(), True, live=True)
+    run(BINARY, False, live=True)
+    print("Both editors reopened and undid a K1 inline transaction without contacting the provider.")

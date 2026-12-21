@@ -10,6 +10,9 @@ type request = {
   answer: lifetime/bytes,
   stage,
   inline: bool,
+  history-id: string,
+  discussion: string,
+  prior: string,
   provider: string,
   id: size,
   revision: size,
@@ -90,12 +93,16 @@ ns for request {
   }
 
   fn start(*self, cfg: json, root: string, task: string) {
-    let input = std/json/to-string(.{
+    let fields = std/json/to-value(.{
       instruction   = task,
       file          = self.path,
       source        = self.original,
       edits_allowed = self.inline
     })
+    if self.prior.non-empty() {
+      fields = value/with-field(fields, "earlier_discussion", :str self.prior)
+    }
+    let input = std/json/to-string(fields)
     self.prompt = input.copied-in(self.memory.space())
     self.root = root.copied-in(self.memory.space())
     let args: list[string] = []

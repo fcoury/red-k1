@@ -9,14 +9,26 @@ ns for app {
 
   fn last-inline(*self) {
     let id = self.inline-history.completion
-    if id.non-empty() {
-      self.open-history()
-      for item in self.inline-browser.rows(self) {
-        if inline-log/request(item.turn) == id { self.inline-browser.index = it-index; return }
-      }
-      self.inline-browser.close()
+    if id.is-empty() {
+      self.say("no background inline completion yet · Space H opens history")
+      return
     }
-    self.say("no background inline completion yet · Space H opens history")
+    self.open-history()
+    let browser = self.inline-browser.&
+    for group in inline-log/groups(self.inline-history.snapshot()) {
+      for turn in inline-log/turns(group) {
+        if inline-log/request(turn) == id browser.expand(value/prop(group, "id"), true)
+      }
+    }
+    for item in browser.rows(self) {
+      if inline-log/request(item.turn) != id continue
+      browser.index = it-index
+      if self.assist.history-id == id self.open-turn(item)
+      else if inline-log/changed(item.turn) { browser.view = 4 }
+      return
+    }
+    browser.close()
+    self.say("inline result is no longer available · Space H opens history")
   }
 
   fn history-input(*self, s: stroke) {
@@ -50,9 +62,10 @@ ns for app {
       if key == "<Esc>" or key == "n" { browser.confirm = false; return }
       if key != "y" return
       browser.confirm = false
-      if n == 0 return
-      let id = value/prop(items.[browser.index].group, "id")
-      if self.inline-history.change-group(id, true) is :err why self.warn(why)
+      let id = browser.forgetting
+      if id.is-empty() return
+      if self.assist.discussion == id { self.assist.stop() }
+      if self.inline-history.change-group(self, id, true) is :err why self.warn(why)
       return
     }
     if key is {
@@ -64,7 +77,15 @@ ns for app {
       "/" -> { browser.searching = true },
       "<PageDown>" or "<C-d>" -> { browser.scroll = (browser.scroll + 4).min(browser.limit) },
       "<PageUp>" or "<C-u>" -> { browser.scroll = (browser.scroll - 4).max(0) },
-      "D" -> { browser.confirm = true },
+      "D" -> {
+        // A background completion can reorder the list before confirmation.
+        // Bind the confirmation to the displayed conversation.
+        if n > 0 {
+          let id = value/prop(items.[browser.index].group, "id")
+          browser.forgetting = browser.confirmation.store(id)
+          browser.confirm = true
+        }
+      },
       _ -> {
         if n == 0 return
         let item = items.[browser.index]
@@ -73,9 +94,11 @@ ns for app {
           "l" or "<Right>" -> browser.expand(id, true),
           "h" or "<Left>" -> browser.expand(id, false),
           "d" -> {
-            if self.inline-history.change-group(id, false) is :err why self.warn(why)
+            if self.inline-history.change-group(self, id, false) is :err why self.warn(why)
           },
-          "g" or "<Enter>" -> self.history-jump(item),
+          "g" -> self.history-jump(item),
+          "<Enter>" -> self.open-turn(item),
+          "r" or "R" -> self.continue-turn(item, key == "R"),
           _ -> {}
         }
       }
@@ -83,20 +106,50 @@ ns for app {
   }
 
   fn history-jump(*self, item: inline-log/row) {
-    let location = value/field(item.turn, "location")
-    let offset = value/number(value/field(location, "start_char"), -1)
-    for b in self.buffers {
-      if b.file.path != item.path continue
-      if b.data.text.scalar-byte(offset) is :some at {
-        let old = self.location-here()
-        self.inline-browser.close()
-        self.switch-to(b)
-        self.view().jumps.remember(old)
-        self.moved(at)
-        return
-      }
+    require inline-log/locate(self, item.turn) is :some target else {
+      self.say("Source is detached")
+      return
     }
-    self.say("Source is detached")
+    let old = self.location-here()
+    self.inline-browser.close()
+    self.switch-to(target.buffer)
+    self.view().jumps.remember(old)
+    self.moved(target.start)
+  }
+
+  // Previously saved text is read-only. A live request still carries its
+  // original target revision and must pass fresh-target on approval.
+  fn open-turn(*self, item: inline-log/row) {
+    if self.assist.history-id == inline-log/request(item.turn) and not self.assist.stage is :idle {
+      self.inline-browser.close()
+      self.mode = :agent
+      self.agent-panel()
+      return
+    }
+    let detail = inline-log/browser.0 | .{ view = self.inline-browser.view }
+    let lines = history-detail(self, [item], detail.&)
+    let details = string/join(lines, "\n")
+    self.inline-browser.close()
+    self.show-info("Inline assist · reopened", details)
+  }
+
+  fn continue-turn(*self, item: inline-log/row, recheck: bool) {
+    if self.assist.stage is :waiting or self.assist.stage is :proposal {
+      self.inline-browser.close()
+      self.mode = :agent
+      self.agent-panel()
+      return
+    }
+    require inline-log/locate(self, item.turn) is :some target else {
+      self.say("Source is detached. Select the intended code and start a new inline request")
+      return
+    }
+    let initial = if recheck {
+      "Recheck this earlier request against the current code: ${value/prop(item.turn, "prompt")}"
+    } else ""
+    let id = value/prop(item.group, "id")
+    self.history-jump(item)
+    self.prepare-agent-at(true, initial, :some between(target.start, target.end), id)
   }
 
   fn history-click(*self, m: terminal/mouse) {
@@ -117,7 +170,7 @@ ns for app {
     let index = l.first + offset
     let rows = browser.rows(self)
     if index >= rows.len() return
-    if index == browser.index self.history-jump(rows.[index])
+    if index == browser.index self.open-turn(rows.[index])
     else { browser.index = index; browser.scroll = 0 }
   }
 }

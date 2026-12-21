@@ -23,7 +23,7 @@ class AssistTest(unittest.TestCase):
         self.provider.chmod(0o755)
         self.log = self.root / "provider.events"
 
-    def start(self, backend="codex", path="file.txt"):
+    def start(self, backend="codex", path="file.txt", options=()):
         option = "command" if backend == "codex" else "claude_command"
         e = Editor(
             self.root,
@@ -32,12 +32,138 @@ class AssistTest(unittest.TestCase):
                 f"agent.{option}={json.dumps(str(self.provider))}",
                 "-c",
                 f"agent.backend={backend}",
+                *options,
                 path,
             ],
         )
         self.addCleanup(e.close)
         e.sees("NORMAL")
         return e
+
+    def history(self, e, name):
+        e.send(f":InlineHistoryExport {name}.json\r")
+        e.sees(f"exported inline history to {name}.json")
+        return json.loads((self.root / f"{name}.json").read_text())["conversations"]
+
+    def test_history_tracks_approval_undo_and_scalar_offsets(self):
+        e = self.start()
+        e.send("j irewrite this\x13")
+        e.sees("PROPOSED")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        proposal = self.history(e, "proposal")[0]["turns"][0]
+        self.assertEqual(proposal["prompt"], "rewrite this")
+        self.assertEqual(proposal["before"], "second")
+        self.assertEqual(proposal["state"], "ready")
+        self.assertEqual(proposal["result"]["replacement"], "Edited")
+        self.assertIsNone(proposal["transaction_id"])
+        e.send(":AgentResult\ra")
+        e.sees("Applied without saving")
+        kept = self.history(e, "kept")[0]["turns"][0]
+        self.assertEqual(kept["state"], "completed")
+        self.assertEqual(kept["disposition"], "kept")
+        self.assertTrue(kept["transaction_id"])
+        self.assertEqual(kept["change_summary"]["hunks"], [{"start_char": 0, "end_char": 6}])
+        e.send("u")
+        e.sees("second")
+        undone = self.history(e, "undone")[0]["turns"][0]
+        self.assertEqual(undone["disposition"], "undone")
+        e.send("\x12")
+        e.sees("Edited")
+        e.send("ggI雪👋")
+        e.sees("雪👋first")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        shifted = self.history(e, "shifted")[0]["turns"][0]
+        self.assertEqual(shifted["transaction_id"], kept["transaction_id"])
+        self.assertEqual(shifted["disposition"], "kept")
+        self.assertEqual(shifted["location"]["start_char"], 8)
+        self.assertEqual(shifted["location"]["end_char"], 14)
+        e.send(" H")
+        e.sees("✓ Applied")
+        e.sees("Unsaved")
+        e.send("g")
+        e.sees("2:1")
+        e.send(":SessionSave records\r")
+        e.sees("Saved workspace")
+        e.quit()
+        self.assertEqual(self.file.read_text(), "first\nsecond\n")
+        events = self.log.read_bytes()
+        again = Editor(self.root, ["--session", "records"])
+        self.addCleanup(again.close)
+        again.sees("Edited")
+        again.send(" H")
+        again.sees("rewrite this")
+        again.sees("✓ Applied")
+        again.send("q")
+        again.quit()
+        self.assertEqual(self.log.read_bytes(), events)
+
+    def test_stepping_away_from_a_request_and_declining_leave_history(self):
+        e = self.start()
+        e.send(" islow\x13")
+        e.sees("Waiting")
+        e.send("\x1b")
+        e.sees("Agent result ready")
+        e.send(" N")
+        e.sees("PROPOSED")
+        e.sees("Test proposal")
+        e.send("d")
+        e.sees("Proposal declined")
+        e.send(" islow\x13")
+        e.sees("Waiting")
+        e.send("\x03")
+        e.sees("stopped")
+        groups = self.history(e, "cancelled")
+        self.assertEqual([g["turns"][0]["state"] for g in groups], ["declined", "cancelled"])
+        e.quit()
+        self.assertEqual(self.file.read_text(), "first\nsecond\n")
+
+    def test_opt_out_preserves_live_history_only(self):
+        e = self.start(options=("-c", "persist_inline_history=false"))
+        e.send(" iremember in memory\x13")
+        e.sees("PROPOSED")
+        e.send("d")
+        e.sees("declined")
+        e.send(" H")
+        e.sees("remember in memory")
+        e.send("q:SessionSave ephemeral\r")
+        e.sees("Saved workspace")
+        e.quit()
+        data = (self.root / "state/red-k1/workspace-ephemeral.json").read_text()
+        self.assertEqual(json.loads(data)["inline_history"]["conversations"], [])
+        self.assertNotIn("remember in memory", data)
+        self.assertNotIn("Test proposal", data)
+
+    def test_continue_previews_previous_turns_before_explicit_send(self):
+        e = self.start()
+        e.send("jvll ireword\x13")
+        e.sees("PROPOSED")
+        e.send("d")
+        e.sees("declined")
+        old = self.log.read_bytes()
+        e.send(" Hr")
+        e.sees("EARLIER DISCUSSION")
+        e.sees("reword")
+        self.assertEqual(self.log.read_bytes(), old)
+        e.send("second request\x13")
+        e.sees("PROPOSED")
+        e.send("d")
+        e.sees("declined")
+        messages = [json.loads(line) for line in self.log.read_text().splitlines()]
+        requests = [m for m in messages if m.get("method") == "turn/start"]
+        self.assertEqual(len(requests), 2)
+        payload = json.loads(requests[-1]["params"]["input"][0]["text"])
+        self.assertEqual(payload["source"], "sec")
+        self.assertIn("Outcome: declined", payload["earlier_discussion"])
+        groups = self.history(e, "discussion")
+        self.assertEqual(len(groups), 1)
+        self.assertEqual([t["prompt"] for t in groups[0]["turns"]], ["reword", "second request"])
+        e.send(" HR")
+        e.sees("Recheck this earlier request")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        e.quit()
 
     def test_context_apply_and_undo(self):
         e = self.start()

@@ -14,7 +14,9 @@ type store = {
   data: json,
   generation: size,
   latest: lifetime/bytes,
-  completion: string
+  completion: string,
+  anchors: list[anchor],
+  moved: bool
 }
 
 fn enabled(cfg: json): bool { value/yes(value/field(cfg, "persist_inline_history"), true) }
@@ -123,6 +125,8 @@ ns for store {
     require saved is :ok record else { next.release(); return :err "Could not encode inline history" }
     self.memory.release()
     self.memory = next
+    self.anchors = .0
+    self.moved = false
     self.data = record
     self.generation = self.generation + 1
     :ok
@@ -134,16 +138,16 @@ ns for store {
     self.replace(restored(data).try)
   }
 
-  fn export(*self, root: string, name: string): result[empty, string] {
+  fn export(*self, a: *editor/app, name: string): result[empty, string] {
     if name.is-empty() or name.contains-string("\0") return :err "Missing output path"
-    let path = if name.starts-with("/") name else "$root/$name"
+    let path = if name.starts-with("/") name else "${a.root}/$name"
     let parent = std/files/dir-of(path)
     let folder = disk/temporary-directory-in(parent, ".red-history").try
     defer { let _ = std/files/remove-dir(folder) }
     // Write privately, then publish exclusively. Even a symlink installed
     // while serializing the report cannot make this replace another file.
     let temp = "$folder/history.json"
-    let bytes = std/json/to-string-pretty(self.snapshot(), 2)
+    let bytes = std/json/to-string-pretty(self.current(a), 2)
     let written = disk/os/checkpoint(temp.to-c(), bytes.data-ptr(), bytes.len())
     if written < 0 return :err disk/message(written)
     defer { let _ = std/files/remove(temp) }
@@ -154,10 +158,11 @@ ns for store {
 }
 
 ns for store {
-  fn change-group(*self, id: string, forget: bool): result[empty, string] {
+  fn change-group(*self, a: *editor/app, id: string, forget: bool): result[empty, string] {
     let groups: list[json] = []
     let referenced = map/new[string, bool]()
-    for group in inline-log/groups(self.snapshot()) {
+    let base = self.current(a)
+    for group in inline-log/groups(base) {
       if value/prop(group, "id") == id {
         if forget continue
         let resolved = value/yes(value/field(group, "resolved"), false)
@@ -171,12 +176,12 @@ ns for store {
         }
       }
     }
-    let next = value/with-field(self.snapshot(), "conversations", :array groups.as-span())
+    let next = value/with-field(base, "conversations", :array groups.as-span())
     if forget and value/field(next, "sources") is :object records {
       let keep: list[{ key: string, value: json }] = []
       for pair in records { if referenced.contains(pair.key) keep.append(pair) }
       next = value/with-field(next, "sources", :object keep.as-span())
     }
-    self.replace(next)
+    self.save(a, next)
   }
 }

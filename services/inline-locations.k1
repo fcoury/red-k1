@@ -1,0 +1,126 @@
+// The saved ranges count Unicode scalars. Live editing uses byte offsets.
+// Rebase these small anchors on edits and materialize the updated ranges
+// only when a view or a snapshot actually needs them.
+ns inline-log
+use std/json/json
+use editor/app
+
+type anchor = {
+  group: size, turn: size, slot: size, buffer: size, start: size, end: size,
+  detached: bool, moved: bool
+}
+
+fn point(t: *doc/text, at: size): json {
+  let p = t.position(at)
+  std/json/to-value(.{ line = p.row, character = p.scalar })
+}
+
+fn location(b: *editor/item, from: size, to: size): json {
+  let t = b.data.text.&
+  let first = t.scalar-offset(from)
+  let last = t.scalar-offset(to)
+  let start = t.scalar-byte((first - 128).max(0)) ? 0
+  let end = t.scalar-byte(last + 128) ? t.len()
+  std/json/to-value(.{
+    file           = b.file.path,
+    range          = .{ start = point(t, from), end = point(t, to) },
+    start_char     = first,
+    end_char       = last,
+    detached       = false,
+    context_before = t.slice(start, from),
+    context_after  = t.slice(to, end)
+  })
+}
+
+ns for store {
+  fn attach(*self, a: *app, group: size, turn: size, slot: size, loc: json) {
+    if not loc is :object _ return
+    let path = value/prop(loc, "file")
+    let first = value/number(value/field(loc, "start_char"), -1)
+    let last = value/number(value/field(loc, "end_char"), -1)
+    if first < 0 or last < first return
+    for b in a.buffers {
+      if b.file.path != path continue
+      if path.is-empty() and b.data.id != a.view().buffer-id continue
+      let t = b.data.text.&
+      require t.scalar-byte(first) is :some start and t.scalar-byte(last) is :some end else { return }
+      self.anchors.append-in(self.memory.space(), .{
+        group, turn, slot, buffer = b.data.id, start, end,
+        detached = value/yes(value/field(loc, "detached"), false), moved = false
+      })
+      return
+    }
+  }
+
+  fn bind(*self, a: *app) {
+    self.anchors.clear()
+    self.moved = false
+    for group in groups(self.snapshot()) {
+      let g = it-index
+      for turn in turns(group) {
+        let i = it-index
+        self.attach(a, g, i, -2, value/field(turn, "location"))
+        self.attach(a, g, i, -1, value/field(turn, "expanded_location"))
+        for loc in value/elements(value/field(turn, "comment_locations")) {
+          self.attach(a, g, i, it-index, loc)
+        }
+      }
+    }
+  }
+
+  fn track(*self, buffer: size, delta: doc/delta) {
+    for i in 0.until(self.anchors.len) {
+      let anchor = self.anchors.[i].&
+      if anchor.buffer != buffer or delta.at > anchor.end continue
+      if delta.removed > 0 and delta.inserted == 0 and delta.at <= anchor.start and
+         delta.at + delta.removed >= anchor.end { anchor.detached = true }
+      anchor.start = doc/map-mark(anchor.start, delta, true)
+      anchor.end = doc/map-mark(anchor.end, delta, false).max(anchor.start)
+      anchor.moved = true
+      self.moved = true
+    }
+  }
+
+  fn current(*self, a: *app): json {
+    let original = self.snapshot()
+    if not self.moved return original
+    let result = list/from-span(groups(original))
+    let next: size = 0
+    for group in groups(original) {
+      let g = it-index
+      if next >= self.anchors.len break
+      if self.anchors.[next].group != g continue
+      let entries = list/from-span(turns(group))
+      while next < self.anchors.len and self.anchors.[next].group == g {
+        let mark = self.anchors.[next]
+        next = next + 1
+        if not mark.moved continue
+        require a.lookup(mark.buffer) is :some b else { continue }
+        let t = b.data.text.&
+        if (not t.is-boundary(mark.start)) or not t.is-boundary(mark.end) continue
+        let patch = std/json/to-value(.{
+          file = b.file.path, start_char = t.scalar-offset(mark.start), end_char = t.scalar-offset(mark.end),
+          range = .{ start = point(t, mark.start), end = point(t, mark.end) }, detached = mark.detached
+        })
+        let turn = entries.[mark.turn]
+        if mark.slot < 0 {
+          let key = if mark.slot == -2 "location" else "expanded_location"
+          entries.[mark.turn] = value/with-field(turn, key, value/field(turn, key).merge(patch))
+        } else {
+          let comments = list/from-span(value/elements(value/field(turn, "comment_locations")))
+          comments.[mark.slot] = comments.[mark.slot].merge(patch)
+          entries.[mark.turn] = value/with-field(turn, "comment_locations", :array comments.as-span())
+        }
+      }
+      let file = value/str(value/nested(entries.[0], "location", "file"), value/prop(group, "file"))
+      result.[g] = group.merge(std/json/to-value(.{ file, turns = entries.as-span() }))
+    }
+    value/with-field(original, "conversations", :array result.as-span())
+  }
+
+  fn save(*self, a: *app, data: json): result[empty, string] {
+    let _ = self.replace(data).try
+    self.bind(a)
+    :ok
+  }
+}

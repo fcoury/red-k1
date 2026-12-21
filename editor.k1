@@ -346,6 +346,7 @@ ns for app {
   // Helix updates its own ranges while applying a multi-selection edit.
   fn track(*self, id: size, d: doc/delta) {
     let b = self.lookup(id).!
+    self.inline-history.track(id, d)
     b.cursor = doc/map-anchor(b.cursor, d)
     if b.last-area is :some area {
       b.last-area = :some(area | .{
@@ -446,9 +447,12 @@ ns for app {
   fn undo(*self, redo: bool) {
     let b = self.active()
     if b.readonly { self.warn("Buffer is read-only"); return }
+    let previous = b.data.current
     if b.data.replay(redo) is {
       :some result -> {
         for d in result.deltas { self.track(b.data.id, d) }
+        let tx = b.data.nodes.[if redo b.data.current else previous]
+        if tx.origin is :agent { self.inline-history.replayed(self, b, tx.id, redo, result.deltas) }
         self.moved(result.cursor)
       },
       :none -> self.say(if redo "Already at newest change" else "Already at oldest change")
