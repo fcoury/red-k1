@@ -27,7 +27,7 @@ def read_messages():
             picker = message["params"]
             last_event = {
                 "name": f"picker:{picker['event']}",
-                "payload": {"file": picker["id"]},
+                "payload": {"file": picker["id"], "item": picker.get("item")},
             }
         elif method == "shutdown":
             send({"jsonrpc": "2.0", "id": message["id"], "result": None})
@@ -196,6 +196,8 @@ for message in incoming:
                 if last_event is None:
                     raise RuntimeError("no RPC editor event has been received")
                 event_file = last_event["payload"].get("file", "[scratch]")
+                if last_event["name"] == "picker:selected":
+                    event_file += "/" + last_event["payload"]["item"]["id"]
                 result = {
                     "message": f"Last RPC event: {last_event['name']} ({event_file})"
                 }
@@ -212,7 +214,8 @@ for message in incoming:
                         ],
                     },
                 )
-                result = None
+                # PickerOpen can paint before the editor receives the outer reply.
+                result = {"message": "RPC picker ready"}
             elif command == "RpcPanel":
                 request_host(
                     "red/TextPanelCreate",
