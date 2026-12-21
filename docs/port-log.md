@@ -8,11 +8,21 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Vim scrolling in split windows
+
+At `6a2a677`, all 317 [styled Vim screens](../tests/parity/scrolling.py) matched Rust Red across 36 cases. The comparison covered line and page counts, margins, wrapping, wide characters, jump history and mouse-wheel input. It also checked that pressing an unbound Page key leaves a pending count intact.
+
+Four focused sanitizer checks, 62 process tests, all 1,263 per-key states and version 5 session checks passed. A frozen Apple Silicon export passed 308 runtime tests per build mode, 389 process tests, 22 keyboard cases and 63 terminal replays, plus the desktop build and benchmarks.
+
+**Detached sessions.** At `e26c0e6`, the [reconnect check](../tests/parity/ssh_loss.py) waits for the provider’s reply and child process exit before attaching again. A [draft check](../tests/agent_prompt_test.py) waits for the complete prompt and draft in the same frame. Three focused tests passed six times each on Mac against `728b7c7`.
+
 ### Cursor positions in queued Lua callbacks
 
 At `c70e391`, a Lua callback sees the cursor position for its own movement even when several keys arrive together. In `é🌊wave`, the accent is a separate code point. Just before the `w`, the editor counts two graphemes, the language server counts four UTF-16 units and the buffer counts seven UTF-8 bytes.
 
 On Apple Silicon, the [plugin comparison](../tests/parity/plugin_events.py) matched 12 movement histories and 24 styled screens. It checked three snapshots during each callback, then queried the live cursor, viewport and windows. Seven sanitizer checks and 57 process tests passed. The editor rerun matched 251 screens and checked two startup frames and five cursor corrections separately. Both directions of the version 5 session protocol passed.
+
+A frozen Apple Silicon export at `c70e391` passed 305 tests per runtime configuration, 389 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed. The Windows x64 console and desktop cross-builds passed under Wine, including private console input, file writes, worker startup, authenticated session shutdown and undo.
 
 ### Navigating symbols from the window bar and pickers
 
