@@ -48,12 +48,8 @@ def reference(oracle, cases, temp):
     return observations, output
 
 
-def port(cases, reference_file, *, register_compat=False):
+def port(cases, reference_file):
     env = dict(os.environ, RED_K1_REFERENCE=str(reference_file), RED_K1_TRACE_STATE="compare")
-    if register_compat:
-        env["RED_K1_TEST_REGISTER_COMPAT"] = "1"
-    else:
-        env.pop("RED_K1_TEST_REGISTER_COMPAT", None)
     result = subprocess.run(
         [
             ROOT / "tools/k1",
@@ -147,24 +143,17 @@ def differences(red, k1, path=()):
         yield path, red, k1
 
 
-def compare(oracle, report, *, strict_defaults=False):
+def compare(oracle, report):
     original = json.loads(CASES.read_bytes())
     if any("states" not in case for case in original):
         raise ValueError("Missing original key checkpoints")
-    defaults_cases = original + json.loads(ADDITIONAL.read_bytes()) + json.loads(WINDOWS.read_bytes())
-    register_cases = json.loads(REGISTER_COMPAT.read_bytes())
-    cases = defaults_cases + register_cases
+    cases = original + json.loads(ADDITIONAL.read_bytes()) + json.loads(WINDOWS.read_bytes())
+    cases.extend(json.loads(REGISTER_COMPAT.read_bytes()))
     if len(set(case["id"] for case in cases)) != len(cases):
         raise ValueError("Duplicate editor scenario name")
     with tempfile.TemporaryDirectory(prefix="red-states-") as tmp:
-        observations, reference_file = reference(oracle, defaults_cases, Path(tmp).resolve())
-        found = port(defaults_cases, reference_file)
-        print(f"{len(found)} default key states compared", flush=True)
-        option = "default" if strict_defaults else "vim_register_prefix=false"
-        print(f"Comparing {len(register_cases)} register sequences with {option}", flush=True)
-        extra, reference_file = reference(oracle, register_cases, Path(tmp).resolve())
-        observations.extend(extra)
-        found.update(port(register_cases, reference_file, register_compat=not strict_defaults))
+        observations, reference_file = reference(oracle, cases, Path(tmp).resolve())
+        found = port(cases, reference_file)
     failures = []
     counts = collections.Counter()
     for case, expected in zip(cases, observations, strict=True):
@@ -206,7 +195,7 @@ if __name__ == "__main__":
     parser.add_argument("--report", type=Path)
     parser.add_argument(
         "--strict-defaults", action="store_true",
-        help="Exercise the intentional difference tracked in Red #533 using K1 defaults.",
+        help="Retained for existing callers. Every comparison now uses the default key bindings.",
     )
     args = parser.parse_args()
-    compare(args.oracle.resolve(), args.report, strict_defaults=args.strict_defaults)
+    compare(args.oracle.resolve(), args.report)
