@@ -8,13 +8,28 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Inspecting Agent activity
+
+At `b1f143d`, click **Activity** or use `:AgentActivity` to expand the latest turn. Choose **View all details…** to inspect command status and output. Press `q` to return to the conversation.
+
+On Apple Silicon, all 63 [activity screens and caret positions](../tests/parity/agent_activity.py) matched Rust Red. Fifty of those checks also compared colors and emphasis in the conversation pane, excluding the inspector and elapsed time. The [lifetime tests](../tests/agent-activity.k1) replaced the model 48 times. The approval comparison again matched 53 screens and 49 replies after waiting for the final status.
+
+At `aa34229`, a [local provider fixture](../tests/parity/agent_tool_activity.py) reported outcomes for all 20 advertised editor tools in native and editor-only modes. All 176 grids and caret positions matched on Apple Silicon across 96×26 and 176×45 terminals. **These were activity notifications.** The fixture made no editor calls. Separate checks confirmed that file bytes and undo history stayed unchanged.
+
+| Apple Silicon revision | Runtime per build | Process | Keyboard | Terminal replays |
+| --- | ---: | ---: | ---: | ---: |
+| `aa34229` | 238 | 369 | 22 | 63 |
+| `b1f143d` | 235 | 366 | 22 | 63 |
+
+AppKit and Wine smoke tests passed at both revisions.
+
 ### Reviewing a native command or patch
 
 At `3ac8803`, the Agent approval dialog defaults to **Decline**. Use the arrow keys to read the request. To approve just that request, press `Right` to select **Allow once**, then `Enter`. If the patch changes, the editor withdraws the old question. The provider executes approved actions outside editor undo.
 
 On Apple Silicon, the [simulated provider](../tests/parity/agent_native.py) matched 49 replies and 53 terminal screens against Rust Red, including 35 styled dialogs. It executed no commands and applied no patches. The comparison checked that the original bytes stayed intact. [Process tests](../tests/agent_native_test.py) covered queued requests and revoked trust. The [lifetime test](../tests/agent-native.k1) repeated output and cancellation 32 times.
 
-Apple Silicon passed 233 tests per runtime configuration, 363 process tests, 22 keyboard cases and 63 terminal replays. The AppKit and Wine smoke tests passed.
+At `3ac8803`, Apple Silicon and Debian x86-64 under QEMU each passed 233 tests per runtime configuration, 363 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package repeated all 63 successfully. The AppKit and Wine smoke tests passed.
 
 ### Starting an Agent conversation with explicit grants
 
@@ -274,6 +289,8 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `1852fbf` | 6,172 | 1,285 | 4,883 | 4 |
+| `5b9467d` | 6,172 | 1,275 | 4,893 | 4 |
 | `07abb8b` | 6,172 | 1,268 | 4,900 | 4 |
 | `cdbbee6` | 6,172 | 1,262 | 4,906 | 4 |
 | `d7fb0f0` | 6,172 | 1,245 | 4,923 | 4 |
