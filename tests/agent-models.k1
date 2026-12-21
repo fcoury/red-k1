@@ -1,0 +1,84 @@
+#if k1/test ns model-tests {
+  use std/json/json
+
+  fn(test-runtime) model-pages-survive-scratch-and-retire-with-the-query() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "project", :none)
+    let w = plugins/new-worker("builtin:agent", "agent")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    w.pending = 1
+    let chat = a.chat.&
+    chat.child = child/start(["cat"]).!
+    chat.stage = :working
+    chat.expected = 37
+    chat.sequence = 37
+    chat.thread = "session"
+    let _ = chat.query-model(a, w, "AgentListModels", [], 12).!
+    let state = chat.models.&
+    assert-equals(state.pending.len, 1)
+    let q = state.pending.[0]
+    let initial = q.memory.reserved()
+    for page in 0.until(12) {
+      let mark = mem/current-arena().mark()
+      let rows: list[json] = []
+      for index in 0.until(6) {
+        let value = "model-${page}-$index"
+        let effort = std/json/to-value(.{ reasoningEffort = "low", description = "choice $value" })
+        rows.append(std/json/to-value(.{ model = value, supportedReasoningEfforts = [effort]: span[json] }))
+        rows.append(std/json/to-value(.{ model = value }))
+        rows.append(std/json/to-value(.{ model = "private", hidden = true }))
+      }
+      let response = std/json/to-value(.{ data = rows.as-span(), nextCursor = "next-$page" })
+      let _ = chat.receive(a, std/json/to-value(.{ id = "red-${q.wire}", result = response })).!
+      mem/current-arena().pop-to-mark(mark)
+      assert(chat.stage is :working)
+      assert-equals(chat.expected, 37)
+      assert-equals(q.models.len, 6 * (page + 1))
+      let option = q.models.[6 * page]
+      let efforts = value/elements(value/field(option, "supportedReasoningEfforts"))
+      assert-equals(value/prop(efforts.[0], "description"), "choice model-${page}-0")
+    }
+    assert(q.memory.reserved() > initial)
+    // Repeating a cursor fails just this query and leaves the turn live.
+    let page = std/json/to-value(.{ data = json:array [], nextCursor = "next-3" })
+    let _ = chat.receive(a, std/json/to-value(.{ id = "red-${q.wire}", result = page })).!
+    assert(state.pending.is-empty())
+    assert-equals(w.inbox.len, 1)
+    assert(w.inbox.[0].data.contains-string("pagination did not finish"))
+    assert(chat.stage is :working and chat.expected == 37)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) model-reply-is-private-to-the-requesting-worker-generation() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "project", :none)
+    let w = plugins/new-worker("builtin:agent", "agent")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    w.pending = 1
+    let chat = a.chat.&
+    chat.child = child/start(["cat"]).!
+    let _ = chat.query-model(a, w, "AgentReadDefaultModel", [], 12).!
+    let _ = chat.query-model(a, w, "AgentListModels", [], 13).!
+    let settings = std/json/to-value(.{ config = .{ model = "configured", model_reasoning_effort = "high" } })
+    let catalog = std/json/to-value(.{ data = json:array [] })
+    let _ = chat.receive(a, std/json/to-value(.{ id = "red-2", result = catalog })).!
+    assert-equals(w.inbox.len, 1)
+    assert(w.inbox.[0].data.contains-string("AgentListModels"))
+    a.workers.clear()
+    w.destroy()
+    let next = plugins/new-worker("builtin:agent", "agent")
+    next.ready = true
+    next.pending = 1
+    a.workers.append-in(a.registry.space(), next)
+    let _ = chat.receive(a, std/json/to-value(.{ id = "red-1", result = settings })).!
+    assert(chat.models.pending.is-empty())
+    assert(next.inbox.is-empty())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

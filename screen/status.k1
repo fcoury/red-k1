@@ -86,10 +86,12 @@ fn section(
     "clock" -> local-clock(a.minutes),
     "formatter" -> b.indicators.formatter,
     "agent_activity" -> {
-      if a.assist.stage is :waiting {
-        if value/yes(value/nested(a.config, "agent", "follow_tool_calls"), false) "agent following"
-        else "agent working"
-      } else ""
+      let phase = a.chat.stage
+      if not (a.assist.stage is :waiting or phase is :working or phase is :sending or phase is :stopping) return ""
+      let follow = value/yes(value/nested(a.config, "agent", "follow_tool_calls"), false)
+      let label = if (phase is :stopping) "agent stopping" else if follow "agent following" else "agent working"
+      let count = a.chat.queue.len
+      if count == 0 label else "$label · ${count} queued"
     },
     _ -> ""
   }
@@ -148,11 +150,14 @@ fn draw-status(a: *app, f: *frame) {
     // truncated. Drop whole inner segments before clipping the left side.
     let text = if it-index == 0 clipped-status(field, right - 1) else field.text
     let width = display-cells(text)
-    if right <= width break
-    right = right - width - 1
-    let bg: role = if it-index == 0 tone else :active
-    f.put(right, y, "", 1, bg, :panel, false)
-    let _ = f.label(right + 1, y, width, text, if it-index == 0 :ink else :text, bg, it-index == 0)
+    // Only the two outer bands change background. Inner fields, such
+    // as agent activity, join the base without a separator.
+    let edge: size = if it-index < 2 1 else 0
+    if right < width + edge break
+    right = right - width - edge
+    let bg: role = if it-index == 0 tone else if it-index == 1 :active else :panel
+    if edge != 0 { f.put(right, y, "", 1, bg, if it-index == 0 :active else :panel, false) }
+    let _ = f.label(right + edge, y, width, text, if it-index == 0 :ink else :text, bg, it-index == 0)
   }
   let x: size = 0
   for field in segments-for(a, w, b, "left") {

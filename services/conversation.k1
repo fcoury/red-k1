@@ -21,7 +21,10 @@ type session = {
   turn: string,
   turn-memory: lifetime/bytes,
   sequence: size,
+  expected: size,
+  models: model-state,
   settings: string,
+  turn-start: u64,
   started: u64
 }
 
@@ -43,6 +46,7 @@ fn native(cfg: json): bool {
 ns for session {
   fn destroy(*self) {
     self.child.destroy()
+    self.models.destroy()
     if self.current is :some p p.destroy()
     for p in self.queue { p.destroy() }
     self.turn-memory.release()
@@ -81,6 +85,11 @@ ns for session {
 
   fn fail(*self, a: *app, reason: string) {
     let message = reason.copied()
+    self.models.cancel(a, message)
+    if self.current.is-none() and self.thread.is-empty() {
+      self.destroy()
+      return
+    }
     // A failed startup leaves unsent text available for an explicit retry.
     // Never retry a turn that may already have reached its provider.
     let unsent: list[*prompt] = []
@@ -101,10 +110,15 @@ ns for session {
     a.say("Agent stopped. $message")
   }
 
-  fn request(*self, method: string, params: json, next: stage): result[empty, string] {
+  fn dispatch(*self, method: string, params: json): result[size, string] {
     self.sequence = self.sequence + 1
     let line = std/json/to-string(.{ id = "red-${self.sequence}", method, params })
     if not self.child.send("$line\n") return :err "Cannot send a request to the agent"
+    :ok self.sequence
+  }
+
+  fn request(*self, method: string, params: json, next: stage): result[empty, string] {
+    self.expected = self.dispatch(method, params).try
     self.stage = next
     self.started = std/time/read-cpu-counter()
     :ok
@@ -115,7 +129,6 @@ ns for session {
     if value/yes(value/field(a.config, "disable_ai"), false) or self.native != native(a.config) {
       return :err "Agent permissions changed"
     }
-    if self.native and not preferences/trusts-native(self.root) return :err "Workspace is not trusted"
     let settings = value/field(a.config, "agent")
     let command = value/str(value/field(settings, "command"), "codex")
     if value/str(value/field(settings, "backend"), "codex") != "codex" {
@@ -155,13 +168,18 @@ ns for session {
     }
     if self.root.is-empty() { self.root = item.root.copied-in(self.memory.space()) }
     self.native = native(a.config)
+    if self.stage is :initialize or self.stage is :account { self.publish(a); return }
+    self.open-thread(a)
+  }
+
+  fn open-thread(*self, a: *app) {
     self.allow = false
     self.scroll = 0
     self.started = std/time/read-cpu-counter()
     self.stage = :trust
     self.publish(a)
     if self.native and not preferences/trusts-native(self.root) return
-    if self.connect(a) is :err why self.fail(a, why)
+    if self.prepare-thread(a) is :err why self.fail(a, why)
   }
 
   fn confirm(*self, a: *app, allow: bool) {
@@ -169,7 +187,13 @@ ns for session {
     if not allow { self.fail(a, "Native Codex cancelled. No prompt was sent."); return }
     if a.root != self.root { self.fail(a, "Workspace changed"); return }
     if preferences/trust-native(self.root) is :err why { self.fail(a, why); return }
-    if self.connect(a) is :err why self.fail(a, why)
+    if self.prepare-thread(a) is :err why self.fail(a, why)
+  }
+
+  fn prepare-thread(*self, a: *app): result[empty, string] {
+    if self.native and not preferences/trusts-native(self.root) return :err "Workspace is not trusted"
+    if self.child.pid == 0 return self.connect(a)
+    self.request("config/read", std/json/to-value(.{ cwd = self.root, includeLayers = false }), :config)
   }
 
   fn send-turn(*self, a: *app): result[empty, string] {
@@ -190,12 +214,13 @@ ns for session {
       }))
     }
     let _ = self.request("turn/start", fields, :sending).try
+    self.turn-start = self.started
     self.publish(a)
     :ok
   }
 
   fn finish(*self, a: *app, status: string) {
-    let elapsed = std/time/elapsed-ms(self.started).i()
+    let elapsed = std/time/elapsed-ms(self.turn-start).i()
     emit(a, "agent:completed", std/json/to-value(.{
       session_id = self.thread, turn_id = self.turn, stop_reason = status, elapsed_ms = elapsed
     }))
@@ -231,7 +256,11 @@ ns for session {
 
 ns for session {
   fn response(*self, a: *app, message: json): result[empty, string] {
-    if value/prop(message, "id") != "red-${self.sequence}" return :ok
+    if self.expected == 0 or value/prop(message, "id") != "red-${self.expected}" {
+      self.receive-model(a, message)
+      return :ok
+    }
+    self.expected = 0
     if message.get("error") is :some error return :err value/str(value/field(error, "message"), "Agent request failed")
     let result = value/field(message, "result")
     if self.stage is {
@@ -243,7 +272,10 @@ ns for session {
         if value/yes(value/field(result, "requiresOpenaiAuth"), false) and value/field(result, "account") is :null {
           return :err "Sign in to Codex and retry"
         }
-        return self.request("config/read", std/json/to-value(.{ cwd = self.root, includeLayers = false }), :config)
+        self.stage = :idle
+        self.start-model-queries(a)
+        if self.current.is-some() self.open-thread(a)
+        return :ok
       },
       :config -> {
         require agent/restricted(message) is :some settings else { return :err "Cannot disable external tools" }
@@ -265,13 +297,14 @@ ns for session {
             sandbox = "read-only", environments = json:array [], approvalPolicy = "never"
           }))
         }
-        return self.request("thread/start", params, :start)
+        return self.request("thread/start", self.models.select-for-start(params), :start)
       },
       :start -> {
         let thread = value/str(value/nested(result, "thread", "id"), "")
         if thread.is-empty() or thread.len() > 512 return :err "Missing agent thread"
         self.thread = thread.copied-in(self.memory.space())
         emit(a, "agent:session_created", std/json/to-value(.{ session_id = thread }))
+        self.model-changed(a, result)
         return self.send-turn(a)
       },
       :sending -> {
@@ -297,7 +330,12 @@ ns for session {
       if not self.child.send(std/json/to-string(.{ id, error }).concat("\n")) return :err "Agent transport full"
       return :ok
     }
-    if self.thread.is-empty() or value/prop(params, "threadId") != self.thread or self.turn.is-empty() return :ok
+    if self.thread.is-empty() or value/prop(params, "threadId") != self.thread return :ok
+    if method == "thread/settings/updated" {
+      self.model-changed(a, value/field(params, "threadSettings"))
+      return :ok
+    }
+    if self.turn.is-empty() return :ok
     if method == "turn/completed" {
       let turn = value/field(params, "turn")
       if value/prop(turn, "id") != self.turn return :ok
@@ -305,6 +343,11 @@ ns for session {
       if status == "failed" return :err value/str(value/nested(turn, "error", "message"), "Agent turn failed")
       self.finish(a, status)
     } else if self.stage is :working and value/prop(params, "turnId") == self.turn {
+      if method == "model/rerouted" {
+        let model = value/prop(params, "toModel")
+        if model.non-empty() emit(a, "agent:model_rerouted", std/json/to-value(.{ session_id = self.thread, model }))
+        return :ok
+      }
       let item = value/field(params, "item")
       let delta = method == "item/agentMessage/delta"
       let complete = method == "item/completed" and value/prop(item, "type") == "agentMessage"
@@ -342,7 +385,9 @@ ns for session {
       self.fail(a, "Agent process stopped")
       return true
     }
-    if (not self.stage is :ready) and std/time/elapsed-ms(self.started) > 180000 {
+    if self.models.expire(a) { changed = true }
+    if not (self.stage is :ready or self.stage is :trust or self.stage is :idle) {
+      if std/time/elapsed-ms(self.started) <= 180000 return changed
       self.fail(a, "Agent request timed out")
       return true
     }

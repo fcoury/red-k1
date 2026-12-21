@@ -217,6 +217,20 @@ fn draw-compact(a: *app, f: *screen/frame) {
   let hint = value/prop(p.options.data, "placeholder")
   let area = draw-filter(a, f, p.title, hint, p.status, true)
   let style = picker-style(a)
+  let prefix = if style == "none" 2 else 4
+  let room = (area.width - prefix).max(0)
+  let first = value/prop(p.options.data, "item_layout") == "label_first"
+  let label: size = 0
+  let annotation: size = 0
+  if first {
+    // Keep descriptions aligned when a query hides the longest label.
+    for item in p.entries {
+      label = label.max(display-cells(item.title))
+      annotation = annotation.max(display-cells(item.annotation))
+    }
+  }
+  label = if first label.min(room) else room
+  annotation = annotation.min((room - label - 2).max(0))
   for i in p.first.until((p.first + area.height).min(p.hits.len)) {
     let y = area.y + i - p.first
     let choice = p.entries.[p.hits.[i].index]
@@ -224,11 +238,17 @@ fn draw-compact(a: *app, f: *screen/frame) {
     let bg: screen/role = if selected :selection else :active
     f.fill(area.x, y, area.width, bg)
     if selected f.put(area.x, y, "›", 1, :accent, bg, true)
-    if style != "none" and std/json/parse[std/json/json](choice.payload) is :ok entry {
-      let icon = compact-icon(value/prop(entry, "kind"), style)
+    if style != "none" {
+      let icon = if choice.glyph.non-empty() choice.glyph else compact-icon(choice.category, style)
       let _ = f.label(area.x + 2, y, 2, icon, :cyan, bg, false)
     }
-    let prefix = if style == "none" 2 else 4
-    let _ = f.label(area.x + prefix, y, area.width - prefix, choice.title, if selected :bright else :text, bg, selected)
+    let x = area.x + prefix
+    let _ = f.label(x, y, label, choice.title, if selected :bright else :text, bg, selected)
+    let next = label + 2
+    if annotation > 0 {
+      let _ = f.label(x + next, y, annotation, choice.annotation, :cyan, bg, false)
+      next = next + annotation + 2
+    }
+    if next < room { let _ = f.label(x + next, y, room - next, choice.detail, :dim, bg, false) }
   }
 }

@@ -25,6 +25,7 @@ def send(**fields):
 record(dict(pid=os.getpid(), args=sys.argv[1:]))
 thread = "local-session"
 counter = 0
+models = (ROOT / "models").exists()
 for line in sys.stdin:
     msg = json.loads(line)
     record(msg)
@@ -45,8 +46,45 @@ for line in sys.stdin:
         result = {"requirements": None}
     elif method == "model/list":
         result = {"data": [], "nextCursor": None}
+        if models:
+            if (ROOT / "model-error").exists():
+                send(id=ident, error={"code": -32000, "message": "try again"})
+                continue
+            if (ROOT / "model-wait").exists():
+                deadline = time.monotonic() + 10
+                while (ROOT / "model-wait").exists() and time.monotonic() < deadline:
+                    time.sleep(0.025)
+            assert params["includeHidden"] is False
+            if not params["cursor"]:
+                result = {"data": [
+                    {"model": "first", "displayName": "First", "description": "Default choice",
+                     "isDefault": True, "defaultReasoningEffort": "high", "supportedReasoningEfforts": []},
+                    {"model": "secret", "hidden": True},
+                ], "nextCursor": "page-2"}
+            else:
+                assert params["cursor"] == "page-2"
+                result["data"] = [
+                    {"model": "first", "displayName": "Duplicate"},
+                    {"model": "second", "displayName": "Second", "description": "Another option",
+                     "defaultReasoningEffort": "medium", "supportedReasoningEfforts": [
+                        {"reasoningEffort": "low", "description": "Short answer"},
+                        {"reasoningEffort": "medium", "description": "More analysis"},
+                    ]},
+                    {"model": "rejected", "displayName": "Rejected", "supportedReasoningEfforts": []},
+                ]
     elif method == "thread/start":
         result = {"thread": {"id": thread}}
+        if models:
+            result.update(model=params.get("model", "first"), modelProvider="demo",
+                          reasoningEffort=params.get("config", {}).get("model_reasoning_effort", "high"))
+    elif method == "thread/settings/update":
+        if params["model"] == "rejected":
+            send(id=ident, error={"code": -32602, "message": "model unavailable"})
+            continue
+        for name in ("foreign-thread", thread):
+            settings = dict(model=params["model"] if name == thread else "wrong", modelProvider="demo",
+                            effort=params.get("effort"))
+            send(method="thread/settings/updated", params={"threadId": name, "threadSettings": settings})
     elif method == "turn/interrupt":
         send(id=ident, result={})
         send(method="turn/completed", params={
@@ -60,7 +98,13 @@ for line in sys.stdin:
         turn = f"turn-{counter}"
         send(id=ident, result={"turn": {"id": turn}})
         prompt = params["input"][0]["text"]
-        if prompt == "await interrupt":
+        if prompt == "reroute":
+            for session, request in ((thread, "old-turn"), ("other-thread", turn), (thread, turn)):
+                model = "routed" if session == thread and request == turn else "wrong"
+                send(method="model/rerouted", params={
+                    "threadId": session, "turnId": request, "toModel": model,
+                })
+        if prompt in {"await interrupt", "reroute"}:
             send(method="item/agentMessage/delta",
                  params={"threadId": thread, "turnId": turn, "delta": "Partial answer"})
             continue

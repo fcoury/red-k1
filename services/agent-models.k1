@@ -1,0 +1,276 @@
+// The catalog, workspace defaults and thread settings can arrive in any
+// order, including while a turn is streaming. Each query owns its pages
+// and pairs one Lua callback with its current app-server request.
+ns conversation
+use std/json/json
+use editor/app
+use plugins/worker
+
+type model-state = {
+  pending: list[*model-query],
+  selected: plugins/model,
+  current: plugins/model
+}
+
+type model-query = {
+  memory: lifetime/region,
+  owner: string,
+  method: string,
+  callback: size,
+  wire: size,
+  started: u64,
+  thread: string,
+  selection: json,
+  previous: string,
+  provider: string,
+  effort: string,
+  listing: bool,
+  cursors: std/set[string],
+  names: std/set[string],
+  models: list[json],
+  bytes: size
+}
+
+fn model-info(name: string, provider: string, effort: string): json {
+  std/json/to-value(.{ model = name, provider, effort })
+}
+
+fn model-error(reason: string): json { std/json/to-value(.{ error = reason }) }
+
+ns for model-query {
+  fn destroy(*self) {
+    let memory = self.memory
+    memory.release()
+  }
+
+  fn reply(*self, a: *app, data: json) {
+    for w in a.workers {
+      if w.instance != self.owner or w.failed continue
+      a.send-step(w, std/json/to-string(.{ reply = self.method, request_id = self.callback, value = data }), false)
+      return
+    }
+  }
+
+  fn send(*self, connection: *session, method: string, params: json): result[empty, string] {
+    self.wire = connection.dispatch(method, params).try
+    self.started = std/time/read-cpu-counter()
+    :ok
+  }
+
+  fn list-page(*self, connection: *session, cursor: string): result[empty, string] {
+    let page = if cursor.is-empty() json:null else json:str cursor
+    self.listing = true
+    self.send(connection, "model/list", std/json/to-value(.{ limit = 100, cursor = page, includeHidden = false }))
+  }
+
+  fn start(*self, connection: *session): result[empty, string] {
+    if self.method == "AgentListModels" return self.list-page(connection, "")
+    if self.method == "AgentReadDefaultModel" {
+      return self.send(connection, "config/read", std/json/to-value(.{ cwd = connection.root, includeLayers = false }))
+    }
+    if self.thread != connection.thread or self.thread.is-empty() return :err "Agent conversation changed"
+    let settings = value/with-field(self.selection, "threadId", :str self.thread)
+    self.send(connection, "thread/settings/update", settings)
+  }
+
+  fn append-page(*self, data: json): result[empty, string] {
+    require data is :array entries else { return :err "Codex returned an invalid model catalog" }
+    let space = self.memory.space()
+    for item in entries {
+      let name = value/prop(item, "model")
+      if name.trim-ascii-space().is-empty() or value/yes(value/field(item, "hidden"), false) continue
+      if self.names.contains(name) continue
+      let raw = std/json/to-string(item)
+      self.bytes = self.bytes + raw.len()
+      if self.models.len >= 4096 or self.bytes > plugins/FRAME_LIMIT / 2 return :err "Model catalog too large"
+      // Retain all option fields the Lua picker can present, including nested efforts.
+      let copy = value/retained(item, space)
+      let _ = self.names.add-in(space, value/prop(copy, "model"))
+      self.models.append-in(space, copy)
+    }
+    :ok
+  }
+
+  fn response(*self, connection: *session, result: json): result[?json, string] {
+    if self.method == "AgentSetModel" {
+      if self.thread != connection.thread return :err "Agent conversation changed"
+      let current = connection.models.current.data
+      let current-model = value/prop(current, "model")
+      let requested = value/prop(self.selection, "effort")
+      let same = current-model == value/prop(self.selection, "model") and
+                 (requested.is-empty() or requested == value/prop(current, "effort"))
+      let changed = self.previous != std/json/to-string(current)
+      let confirmed = if changed or same current else json:null
+      return :ok :some std/json/to-value(.{ accepted = true, model_info = confirmed })
+    }
+    if not self.listing {
+      let config = value/field(result, "config")
+      if not config is :object _ return :err "Codex returned invalid model configuration"
+      let name = value/prop(config, "model").trim-ascii-space()
+      let provider = value/prop(config, "model_provider").trim-ascii-space()
+      let effort = value/prop(config, "model_reasoning_effort").trim-ascii-space()
+      if name.non-empty() return :ok :some std/json/to-value(.{ model_info = model-info(name, provider, effort) })
+      self.provider = provider.copied-in(self.memory.space())
+      self.effort = effort.copied-in(self.memory.space())
+      let _ = self.list-page(connection, "").try
+      return :ok :none
+    }
+    let _ = self.append-page(value/field(result, "data")).try
+    let next = value/prop(result, "nextCursor")
+    if next.non-empty() {
+      if next.len() > 4096 or self.cursors.len() >= 100 or self.cursors.contains(next) {
+        return :err "Codex model catalog pagination did not finish"
+      }
+      let space = self.memory.space()
+      let _ = self.cursors.add-in(space, next.copied-in(space))
+      let _ = self.list-page(connection, next).try
+      return :ok :none
+    }
+    if self.method == "AgentListModels" {
+      return :ok :some std/json/to-value(.{ models = self.models.as-span() })
+    }
+    for item in self.models {
+      if not value/yes(value/field(item, "isDefault"), false) continue
+      let effort = if self.effort.non-empty() self.effort else value/prop(item, "defaultReasoningEffort")
+      let info = model-info(value/prop(item, "model"), self.provider, effort)
+      return :ok :some std/json/to-value(.{ model_info = info })
+    }
+    :err "Codex did not return a default model"
+  }
+}
+
+ns for model-state {
+  fn destroy(*self) {
+    for query in self.pending { query.destroy() }
+    self.current.clear()
+    self.selected.clear()
+    self.* = .0
+  }
+
+  fn finish(*self, a: *app, index: size, data: json) {
+    let query = self.pending.[index]
+    self.pending.remove(index)
+    query.reply(a, data)
+    query.destroy()
+  }
+
+  fn cancel(*self, a: *app, reason: string) {
+    while self.pending.non-empty() { self.finish(a, 0, model-error(reason)) }
+  }
+
+  fn expire(*self, a: *app): bool {
+    let original = self.pending.len
+    let i = original
+    while i > 0 {
+      i = i - 1
+      let query = self.pending.[i]
+      if query.wire != 0 and std/time/elapsed-ms(query.started) > 30000 {
+        self.finish(a, i, model-error("Model request timed out"))
+      }
+    }
+    self.pending.len != original
+  }
+
+  fn select-for-start(*self, params: json): json {
+    let name = value/prop(self.selected.data, "model")
+    let effort = value/prop(self.selected.data, "effort")
+    if name.is-empty() return params
+    let result = value/with-field(params, "model", :str name)
+    if effort.non-empty() {
+      let config = value/with-field(value/field(params, "config"), "model_reasoning_effort", :str effort)
+      result = value/with-field(result, "config", config)
+    }
+    result
+  }
+}
+
+ns for session {
+  fn query-model(
+    *self, a: *app, w: *worker, method: string, args: span[json], id: size
+  ): result[json, string] {
+    if w.path != "builtin:agent" or value/yes(value/field(a.config, "disable_ai"), false) {
+      return :err "Agent model selection is unavailable"
+    }
+    if self.root.non-empty() and self.root != a.root return :err "Agent workspace changed"
+    if self.root.is-empty() {
+      self.root = a.root.copied-in(self.memory.space())
+      self.native = native(a.config)
+    }
+    let state = self.models.&
+    if state.pending.len >= 8 return :err "Too many model requests"
+    let selection = json:null
+    if method == "AgentSetModel" {
+      let thread = value/str(value/arg(args, 0), "")
+      if thread != self.thread return :err "The agent conversation changed; choose its model again"
+      let choice = value/arg(args, 1)
+      let name = value/prop(choice, "model").trim-ascii-space()
+      let effort = value/prop(choice, "effort")
+      if name.is-empty() or name.len() > 512 or effort.len() > 128 return :err "Choose a model"
+      selection = std/json/to-value(.{ model = name })
+      if effort.non-empty() { selection = value/with-field(selection, "effort", :str effort) }
+      if self.thread.is-empty() {
+        if self.current.is-some() return :err "Wait for the conversation to start"
+        let _ = state.selected.set(selection).try
+        return :ok std/json/to-value(.{ accepted = true, error = "" })
+      }
+    }
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    let q = alloc.new(model-query.0)
+    q.memory = memory
+    q.owner = w.instance.copied-in(alloc)
+    q.method = method.copied-in(alloc)
+    q.callback = id
+    q.thread = self.thread.copied-in(alloc)
+    if method == "AgentSetModel" {
+      q.previous = std/json/to-string(state.current.data).copied-in(alloc)
+      q.selection = value/retained(selection, alloc)
+    }
+    state.pending.append-in(self.memory.space(), q)
+    // A prefetch during first submission waits for workspace consent.
+    // Opening the model picker alone may query metadata without a thread.
+    if self.child.pid == 0 {
+      if self.stage is :idle and w.submitted.is-none() {
+        if self.connect(a) is :err why self.fail(a, why)
+      }
+    } else if not (self.stage is :initialize or self.stage is :account) self.start-model-queries(a)
+    :ok :null
+  }
+
+  fn start-model-queries(*self, a: *app) {
+    let i: size = 0
+    while i < self.models.pending.len {
+      let q = self.models.pending.[i]
+      if q.wire == 0 and q.start(self) is :err why {
+        self.models.finish(a, i, model-error(why))
+      } else { i = i + 1 }
+    }
+  }
+
+  fn receive-model(*self, a: *app, message: json) {
+    let id = value/prop(message, "id")
+    for q in self.models.pending {
+      if q.wire == 0 or id != "red-${q.wire}" continue
+      if message.get("error") is :some error {
+        let reason = value/str(value/field(error, "message"), "Codex model request failed")
+        self.models.finish(a, it-index, model-error(reason))
+      } else if q.response(self, value/field(message, "result")) is {
+        :ok :some reply -> self.models.finish(a, it-index, reply),
+        :ok :none -> {},
+        :err reason -> self.models.finish(a, it-index, model-error(reason))
+      }
+      return
+    }
+  }
+
+  fn model-changed(*self, a: *app, value: json) {
+    let name = value/prop(value, "model").trim-ascii-space()
+    if name.is-empty() or name.len() > 512 return
+    let effort = value/str(value/field(value, "reasoningEffort"), value/prop(value, "effort"))
+    let info = model-info(name, value/prop(value, "modelProvider"), effort)
+    if std/json/to-string(info) == std/json/to-string(self.models.current.data) return
+    if self.models.current.set(info) is :err _ return
+    self.models.selected.clear()
+    emit(a, "agent:model_changed", std/json/to-value(.{ session_id = self.thread, model_info = info }))
+  }
+}

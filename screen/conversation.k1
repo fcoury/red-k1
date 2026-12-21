@@ -44,10 +44,15 @@ fn draw-agent-trust(a: *app, f: *frame) {
 
 type transcript-line = { text: string, user: bool, content: string }
 
-fn panel-lines(blocks: span[json], width: size): span[transcript-line] {
+fn panel-lines(blocks: span[json], width: size, stream: bool): span[transcript-line] {
   let output: list[transcript-line] = []
+  let last: size = -1
+  if stream {
+    for block in blocks { if value/prop(block, "kind") == "agent" { last = it-index } }
+  }
   for block in blocks {
     let text = sdk/text-of(block)
+    if it-index == last { text = text.concat("▌") }
     if text.is-empty() continue
     if output.non-empty() output.append(.0)
     let kind = value/prop(block, "kind")
@@ -80,10 +85,17 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
   let agent = layer.id == "agent-conversation"
   let title = value/prop(layer.options.data, "title")
   if agent and conversation/native(a.config) { title = "$title · Native" }
+  let base = title
   let detail = value/prop(layer.header.data, "text")
+  let secondary = value/prop(layer.header.data, "secondary")
   if detail.non-empty() { title = "$title · $detail" }
   let actions = panel-buttons(layer, true, width)
   let right = width - display-cells(actions) - 2
+  if secondary.non-empty() and display-cells("$title · $secondary") <= right - 2 {
+    title = "$title · $secondary"
+  } else if value/field(layer.header.data, "compact_text") is :str compact and compact.non-empty() {
+    title = "$base · $compact"
+  }
   let _ = f.label(x + 1, y, right - 1, title, :bright, :paper, true)
   let _ = f.label(x + right, y, width - right, actions, :choice, :paper, false)
   let input = layer.composer.&
@@ -166,7 +178,7 @@ fn transcript-layout(layer: *view): transcript-geometry {
   let top = area.y + area.height - rows - 3
   let reserved = if layer.busy 2 else if layer.status.non-empty() 1 else 0
   let visible = (top - area.y - 2 - reserved).max(0)
-  let lines = panel-lines(layer.rows(), area.width.max(4))
+  let lines = panel-lines(layer.rows(), area.width.max(4), layer.stream)
   let offset = (lines.len() - visible - layer.top).max(0)
   .{ lines, prompt, width, rows, top, visible, offset }
 }
