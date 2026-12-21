@@ -1,0 +1,169 @@
+// Cargo resolves an isolated dependency. Inspection never runs a build,
+// rustdoc, a crate's tests or its build script in the source directory.
+ns husk-crate
+use std/json/json
+
+type request = {
+  name: string,
+  version: string,
+  features: list[string],
+  specializations: list[string],
+  includes: list[string],
+  path: string,
+  output: string,
+  offline: bool,
+  defaults: bool,
+  structured: bool
+}
+
+fn arguments(op: string, args: span[string]): result[request, string] {
+  let opts = request.0 | .{ version = "*", defaults = true }
+  let i: size = 0
+  while i < args.len() {
+    let arg = args.[i]
+    i = i + 1
+    if not arg.starts-with("-") {
+      if opts.name.non-empty() return :err "unexpected argument '$arg' found"
+      opts.name = arg
+      continue
+    }
+    if arg == "--offline" { opts.offline = true; continue }
+    if arg == "--no-default-features" { opts.defaults = false; continue }
+    if op == "inspect" and arg == "--json" { opts.structured = true; continue }
+    let pair = arg.split-once("=")
+    let flag = pair.before
+    let value = if pair.after is {
+      :some v -> v,
+      :none -> {
+        if i == args.len() return :err "missing value for '$flag'"
+        i = i + 1
+        args.[i - 1]
+      }
+    }
+    if flag is {
+      "--version" -> { opts.version = value },
+      "--features" -> { for part in value.split(",") { opts.features.append(part) } },
+      "--specialize" -> opts.specializations.append(value),
+      "--path" -> { opts.path = value },
+      "--include" -> {
+        if op == "inspect" return :err "unexpected argument '$flag' found"
+        opts.includes.append(value)
+      },
+      "--output" -> {
+        if op != "adapter" return :err "unexpected argument '$flag' found"
+        opts.output = value
+      },
+      _ -> { return :err "unexpected argument '$flag' found" }
+    }
+  }
+  if opts.name.is-empty() return :err "missing crate name"
+  if op == "interface" and opts.includes.len == 0 return :err "missing --include"
+  if op == "adapter" and opts.output.is-empty() return :err "missing --output"
+  :ok opts
+}
+
+fn valid-name(name: string): bool {
+  if name.is-empty() return false
+  for c in name {
+    if not (c.is-ascii-letter() or (c >= '0' and c <= '9') or c == '_' or c == '-') return false
+  }
+  true
+}
+
+fn check-version(version: string): result[empty, string] {
+  let value = version.trim-ascii-space()
+  if value.is-empty() return :err "invalid Cargo version requirement ``: unexpected end of input while parsing major version number"
+  for clause in value.split(",") {
+    let part = clause.trim-ascii-space()
+    let body = part.drop-while(fn c. "^~<>= ".contains(c))
+    if body == "*" or body == "x" or body == "X" continue
+    if body.is-empty() return :err "invalid Cargo version requirement `$version`"
+    let first = body.[0]
+    if first < '0' or first > '9' {
+      return :err "invalid Cargo version requirement `$version`: unexpected character '$first' while parsing major version number"
+    }
+    let fields = body.split-once("-").before.split-once("+").before.split(".").to-list()
+    if fields.len > 3 return :err "invalid Cargo version requirement `$version`"
+    for field in fields {
+      if field == "*" or field == "x" or field == "X" continue
+      if terminal/number(field, -1) < 0 or (field.len() > 1 and field.starts-with("0")) {
+        return :err "invalid Cargo version requirement `$version`"
+      }
+    }
+  }
+  :ok
+}
+
+fn manifest(req: request): result[string, string] {
+  if not valid-name(req.name) return :err "invalid Cargo crate name `${req.name}`"
+  let _ = check-version(req.version).try
+  let source = "version = ${value/quote(req.version)}"
+  if req.path.non-empty() {
+    let path = if disk/resolve(req.path) is {
+      :ok full -> full,
+      :err rc -> { return :err "resolve local crate path `${req.path}`: ${disk/message(rc)} (os error ${rc.negated()})" }
+    }
+    if disk/os/kind("$path/Cargo.toml".to-c()) != 0 return :err "local crate path `$path` has no Cargo.toml"
+    source = "path = ${value/quote(path)}"
+  }
+  let features: list[string] = []
+  for f in req.features { features.append(value/quote(f)) }
+  let out = string-builder/new()
+  out.writeln("[package]\nname = \"husk-crate-inspect\"\nversion = \"0.0.0\"\nedition = \"2024\"")
+  out.writeln("[dependencies.inspected]\npackage = ${value/quote(req.name)}")
+  out.writeln(source)
+  out.writeln("default-features = ${req.defaults}")
+  out.writeln("features = [${string/join(features.as-span(), ", ")}]")
+  :ok out.build()
+}
+
+fn metadata(req: request): result[json, string] {
+  let project = manifest(req).try
+  let dir = disk/temporary-directory("husk-inspect").try
+  defer { let _ = packages/clear(dir, 0) }
+  let file = "$dir/Cargo.toml"
+  let _ = disk/write(file, .0, "", project, false).try
+  if std/files/make-dir("$dir/src") is :err _ return :err "create isolated inspection source directory"
+  let _ = disk/write("$dir/src/lib.rs", .0, "", "", false).try
+  let args: list[string] = [
+    std/sys/env("CARGO") ? "cargo", "metadata", "--format-version", "1", "--manifest-path", file
+  ]
+  if req.offline args.append("--offline")
+  let proc = child/spawn(args.as-span(), dir, :none).try
+  defer proc.destroy()
+  proc.close-after-write = true
+  let started = std/time/read-cpu-counter()
+  while not proc.done() {
+    proc.pump()
+    if proc.failed return :err "Cargo metadata exceeded the output limit"
+    if std/time/elapsed-ms(started) > 120000 return :err "Cargo metadata timed out"
+    if not proc.done() std/thread/sleep-ms(1)
+  }
+  if proc.status != 0 return :err "Cargo could not resolve `${req.name}`:\n${proc.stderr()}\n"
+  // The JSON reader can return string slices into its input. Retain the
+  // response in the calling command's scratch arena past pipe teardown.
+  let body = proc.incoming.view().copied()
+  require std/json/parse[json](body) is :ok result else { return :err "parse Cargo metadata output" }
+  :ok result
+}
+
+fn dependency(data: json, name: string): result[{ package: json, features: json }, string] {
+  let root = value/str(value/nested(data, "resolve", "root"), "")
+  let nodes = value/elements(value/nested(data, "resolve", "nodes"))
+  let id = ""
+  for item in nodes {
+    if value/prop(item, "id") != root continue
+    for dep in value/elements(value/field(item, "deps")) {
+      if value/prop(dep, "name") == "inspected" { id = value/prop(dep, "pkg"); break }
+    }
+  }
+  if id.is-empty() return :err "Cargo metadata omitted the inspected dependency"
+  let enabled = json:array []
+  for item in nodes {
+    if value/prop(item, "id") == id { enabled = value/field(item, "features"); break }
+  }
+  for item in value/elements(value/field(data, "packages")) {
+    if value/prop(item, "id") == id return :ok .{ package = item, features = enabled }
+  }
+  :err "Cargo resolved the inspection project without package `$name`"
+}

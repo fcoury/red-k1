@@ -1,0 +1,25 @@
+#if k1/test ns test-husk-crates {
+  use husk-crate/request
+  use husk-crate/specialize
+  use husk-crate/selections
+  use husk-crate/wit-name
+
+  fn(test-runtime) crate-names-and-concrete-types-stay-data() {
+    assert-equals(specialize("demo :: decode::<Result<Vec<String>,demo::Error>>").!,
+                  "demo::decode<Result<Vec<String>, demo::Error>>")
+    for bad in ["demo::f", "demo::f<>", "demo::f<Value>; extra()", "demo::f<&Value>", "demo::f<Value,>"]: span[string] {
+      assert(specialize(bad) is :err _)
+    }
+    let req = request.0 | .{ name = "serde_json" }
+    assert-equals(selections(req, "1.0.80").!.len(), 3)
+    assert(selections(req, "2.0.0").!.is-empty())
+    req.specializations = ["serde_json::from_str<serde_json::Value>", "serde_json::from_str::<serde_json::Value>"]
+    assert(selections(req, "1.0.80") is :err _)
+    req.specializations = ["another::from_str<serde_json::Value>"]
+    assert(selections(req, "1.0.80") is :err _)
+    assert-equals(wit-name("serde_json"), "serde-json")
+    assert-equals(wit-name("processHTTP"), "process-http")
+    assert-equals(wit-name("type"), "%type")
+    assert-equals(wit-name(" 1name"), "item-1name")
+  }
+}

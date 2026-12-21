@@ -101,6 +101,8 @@ bin/red-k1 plugin try demo-picker DemoPicker --fixture demo-picker/tests/two-buf
 
 `bin/red-k1 husk new hello` creates a package. Use `husk check hello`, `husk run --locked hello`, `husk test hello` or `husk repl` with the same binary. Opening a `.hk` file starts the embedded language server under the default settings.
 
+With Cargo on the path, `bin/red-k1 husk crate inspect NAME --path DIR --offline --json` resolves a local Rust dependency in a disposable project. It reports features, targets and build requirements without building the crate. Local inspections can use the built-in `serde_json` 1.x interface profile.
+
 Use `:PluginLoad path/to/plugin.hk` or `:PluginLoad path/to/Husk.toml` for a trusted legacy extension. The editor also loads configured local scripts from `[plugins]` at startup. Husk commands share the Lua plugin worker’s limits and host permissions. The `plugin check`, `test` and `try` author tools accept Lua entries.
 
 Use `:statusline` to preview the layout. Move between columns with **h/l**, select a field with **j/k**, and move it left or right with **H/L**. **K/J** reorders it, **x** removes it, **s** saves, and **Esc** cancels.

@@ -1,0 +1,147 @@
+ns husk-crate
+use std/json/json
+
+fn unavailable(reason: string): json {
+  std/json/to-value(.{
+    status                = "unavailable",
+    source                = json:null,
+    format_version        = json:null,
+    unavailable_reason    = reason,
+    resources             = json:array [],
+    compatible_items      = 0,
+    specializable_items   = 0,
+    incompatible_items    = 0,
+    items                 = json:array []
+  })
+}
+
+fn inspect(req: request): result[json, string] {
+  let selected = dependency(metadata(req).try, req.name).try
+  let pkg = selected.package
+  let name = value/prop(pkg, "name")
+  let version = value/prop(pkg, "version")
+  if name != req.name or not packages/version(version) return :err "Invalid package returned by Cargo"
+  let available: list[string] = []
+  if value/field(pkg, "features") is :object fields {
+    for item in fields { available.append(item.key) }
+  }
+  available.sort()
+  let targets: list[json] = []
+  let library = false
+  let macros = false
+  let build = false
+  for item in value/elements(value/field(pkg, "targets")) {
+    let kind = value/field(item, "kind")
+    let types = value/field(item, "crate_types")
+    targets.append(std/json/to-value(.{ name = value/prop(item, "name"), kind, crate_types = types }))
+    for tag in value/elements(types) {
+      if value/str(tag, "") is {
+        "lib" or "rlib" or "cdylib" or "staticlib" -> { library = true },
+        "proc-macro" -> { macros = true },
+        _ -> {}
+      }
+    }
+    for tag in value/elements(kind) { if value/str(tag, "") == "custom-build" { build = true } }
+  }
+  let blockers: list[string] = []
+  if not library {
+    blockers.append("no Rust library target is available")
+    if macros blockers.append("procedural macro crates cannot become runtime adapters")
+  }
+  let warnings: list[string] = []
+  if build {
+    warnings.append("the crate has a build script; a future adapter build must run it in the build sandbox")
+  }
+  let links = value/field(pkg, "links")
+  if links is :str lib {
+    warnings.append("the crate links native library `$lib`; portable wasm compatibility is unproven")
+  }
+  let source = value/str(value/field(pkg, "source"), "local path")
+  let reason = if req.path.non-empty() "local crates require sandboxed Rustdoc generation, which is not implemented yet"
+               else "only crates.io releases currently have a safe API source"
+  let api = unavailable(reason)
+  if value/field(api, "unavailable_reason") is :str issue {
+    warnings.append("public API analysis is unavailable: $issue")
+  }
+  let selected-types = selections(req, version).try
+  api = apply-profile(api, selected-types).try
+  let analyzed = value/prop(api, "status") == "available"
+  let readiness = if blockers.len > 0 "unsupported" else if analyzed "ready-for-adapter-design" else "ready-for-api-analysis"
+  let next = if analyzed "select the compatible API surface and generate an adapter"
+             else "extract and classify the crate's public Rust API"
+  let document = std/json/to-value(.{
+    name, version, source,
+    rust_version       = value/field(pkg, "rust_version"),
+    license            = value/field(pkg, "license"),
+    repository         = value/field(pkg, "repository"),
+    enabled_features   = selected.features,
+    available_features = available.as-span(),
+    targets            = targets.as-span(),
+    has_library        = library,
+    has_build_script   = build,
+    native_links       = links,
+    readiness,
+    blockers           = blockers.as-span(),
+    warnings           = warnings.as-span(),
+    next_step          = next
+  })
+  if selected-types.non-empty() {
+    document = document.merge(std/json/to-value(.{
+      specialization_profile = PROFILE, specializations = selected-types
+    }))
+  }
+  :ok value/with-field(document, "public_api", api)
+}
+
+fn summary(report: json) {
+  let features: list[string] = []
+  for item in value/elements(value/field(report, "enabled_features")) { features.append(value/str(item, "")) }
+  let compiler = value/str(value/field(report, "rust_version"), "unspecified")
+  println("crate: ${value/prop(report, "name")} ${value/prop(report, "version")}")
+  println("source: ${value/prop(report, "source")}")
+  println("rust-version: $compiler")
+  println("readiness: ${value/prop(report, "readiness")}")
+  println("library-target: ${if value/yes(value/field(report, "has_library"), false) "yes" else "no"}")
+  println("build-script: ${if value/yes(value/field(report, "has_build_script"), false) "yes" else "no"}")
+  println("enabled-features: ${if features.len == 0 "none" else string/join(features.as-span(), ", ")}")
+  for item in value/elements(value/field(report, "blockers")) { println("blocker: ${value/str(item, "")}") }
+  for item in value/elements(value/field(report, "warnings")) { println("warning: ${value/str(item, "")}") }
+  if value/field(report, "specialization_profile") is :str profile { println("specialization-profile: $profile") }
+  for item in value/elements(value/field(report, "specializations")) { println("specialization: ${value/str(item, "")}") }
+  let api = value/field(report, "public_api")
+  println("public-api: ${value/prop(api, "status")}")
+  if value/field(api, "source") is :str source {
+    println("public-api-source: $source")
+    for category in ["compatible", "specializable", "incompatible"]: span[string] {
+      println("${category}-api-items: ${value/number(value/field(api, "${category}_items"), 0)}")
+    }
+    for item in value/elements(value/field(api, "items")) {
+      if value/prop(item, "compatibility") == "compatible" {
+        println("compatible: ${value/prop(item, "signature")} [${value/prop(item, "kind")}]")
+      }
+    }
+  }
+  println("next: ${value/prop(report, "next_step")}")
+}
+
+fn run(args: span[string]): result[i32, string] {
+  if args.is-empty() return :ok manual/show("husk crate", "missing")
+  let op = args.[0]
+  if op != "inspect" and op != "interface" and op != "adapter" return husk/invalid("Unknown crate command $op")
+  let opts = if arguments(op, args.drop(1)) is {
+    :ok req -> req,
+    :err why -> { return husk/invalid(why) }
+  }
+  let report = inspect(opts).try
+  if op == "interface" {
+    let selected = select(value/field(report, "public_api"), opts.includes.as-span()).try
+    println(render-wit(report, selected).try)
+    return :ok 0
+  }
+  if op == "adapter" {
+    if disk/os/kind(opts.output.to-c()) != -2 return :err "adapter output `${opts.output}` already exists"
+    return :err "adapter source generation currently requires a crates.io release"
+  }
+  if opts.structured println(std/json/to-string-pretty(report, 2)) else summary(report)
+  :ok 0
+}

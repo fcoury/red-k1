@@ -1,0 +1,162 @@
+// Parse concrete paths before generating anything. Rust source text from
+// --specialize never passes through into an adapter as an expression.
+ns husk-crate
+use std/json/json
+
+let PROFILE: string = "serde_json/value@1"
+let DEFAULTS: span[string] = [
+  "serde_json::from_str<serde_json::Value>",
+  "serde_json::to_string<serde_json::Value>",
+  "serde_json::to_string_pretty<serde_json::Value>"
+]
+
+type type-parser = { rest: string }
+
+ns for type-parser {
+  fn skip(*self) { self.rest = self.rest.drop-while(fn c. c.is-ascii-space()) }
+
+  fn eat(*self, s: string): bool {
+    self.skip()
+    if not self.rest.starts-with(s) return false
+    self.rest = self.rest.drop(s.len())
+    true
+  }
+
+  fn path(*self): result[string, string] {
+    let parts: list[string] = []
+    loop {
+      self.skip()
+      if self.rest.is-empty() or not (self.rest.[0] == '_' or self.rest.[0].is-ascii-letter()) {
+        return :err "expected a Rust identifier"
+      }
+      let part = self.rest.take-while(fn c. c == '_' or c.is-ascii-letter() or (c >= '0' and c <= '9'))
+      parts.append(part)
+      self.rest = self.rest.drop(part.len())
+      let prior = self.rest
+      if not self.eat("::") break
+      self.skip()
+      if self.rest.starts-with("<") { self.rest = prior; break }
+    }
+    :ok string/join(parts.as-span(), "::")
+  }
+
+  fn arguments(*self, depth: size): result[string, string] {
+    if depth >= 16 return :err "generic specialization exceeds the maximum type depth of 16"
+    if not self.eat("<") return :err "expected concrete type arguments"
+    let names: list[string] = []
+    loop {
+      self.skip()
+      if self.rest.starts-with(">") return :err "empty type argument"
+      let name = self.path().try
+      self.skip()
+      if self.rest.starts-with("<") { name = name.concat(self.arguments(depth + 1).try) }
+      names.append(name)
+      if self.eat(">") break
+      if not self.eat(",") return :err "expected `,` or `>` in type arguments"
+    }
+    :ok "<${string/join(names.as-span(), ", ")}>"
+  }
+}
+
+fn specialize(text: string): result[string, string] {
+  let reason = "invalid generic specialization `$text`"
+  if text.is-empty() or text.len() > 4096 {
+    return :err "$reason: generic specialization must contain between 1 and 4096 bytes"
+  }
+  let parser = type-parser.{ rest = text }
+  let path = if parser.path() is {
+    :ok value -> value,
+    :err why -> { return :err "$reason: parse generic function path: $why" }
+  }
+  let _ = parser.eat("::")
+  let types = if parser.arguments(0) is {
+    :ok value -> value,
+    :err why -> { return :err "$reason: parse generic type arguments: $why" }
+  }
+  parser.skip()
+  if parser.rest.non-empty() return :err "$reason: unexpected trailing specialization input"
+  :ok "$path$types"
+}
+
+fn selections(req: request, version: string): result[span[string], string] {
+  let supported = req.name == "serde_json" and version.starts-with("1.")
+  if supported and req.specializations.len == 0 return :ok DEFAULTS
+  let values: list[string] = []
+  for text in req.specializations { values.append(specialize(text).try) }
+  values.sort()
+  let prefix = value/replace(req.name, "-", "_").concat("::")
+  for value in values {
+    if it-index > 0 and value == values.[it-index - 1] return :err "duplicate generic specialization `$value`"
+    if not value.starts-with(prefix) {
+      return :err "generic specialization `$value` does not belong to crate `${req.name}`"
+    }
+  }
+  if values.len > 0 and not supported {
+    return :err "crate `${req.name}` does not yet provide a portable lowering profile for generic specializations"
+  }
+  :ok values.as-span()
+}
+
+fn specialized-item(path: string): result[json, string] {
+  let name = path.split-once("<").before
+  if path != "$name<serde_json::Value>" {
+    return :err "the `$PROFILE` profile requires the concrete type `serde_json::Value`; got `$path`"
+  }
+  let decode = name == "serde_json::from_str"
+  let method = name.drop("serde_json::".len())
+  if (not decode) and method != "to_string" and method != "to_string_pretty" {
+    return :err "the `$PROFILE` profile has no portable lowering for `$name`"
+  }
+  let signature = if decode "fn $path(input: &str) -> Result<serde_json::Value, serde_json::Error>"
+                  else "fn $path(value: &serde_json::Value) -> Result<String, serde_json::Error>"
+  let declaration = if decode "from-str-value: func(input: string) -> result<value, string>;"
+                    else "${value/replace(method, "_", "-")}: func() -> result<string, string>;"
+  let rust = string-builder/new()
+  if decode {
+    rust.writeln("fn from_str_value(input: String) -> Result<Value, String> {")
+    rust.writeln("    inspected::from_str::<inspected::Value>(&input)")
+    rust.writeln("        .map(|value| Value::new(AdapterValue(value)))")
+  } else {
+    rust.writeln("fn $method(&self) -> Result<String, String> {")
+    rust.writeln("    inspected::$method::<inspected::Value>(&self.0)")
+  }
+  rust.write("        .map_err(|error| error.to_string())\n}")
+  let resources: span[string] = ["value"]
+  let types: span[json] = [std/json/to-value(.{ wit_name = "value", rust_path = "serde_json::Value" })]
+  :ok std/json/to-value(.{
+    path, kind = if decode "function" else "method", signature,
+    documentation  = "Portable `$name` specialization for `serde_json::Value`.",
+    compatibility  = "compatible",
+    reason         = json:null,
+    specialization = path,
+    wit = .{
+      owner_resource = if decode json:null else json:str "value",
+      declaration, resources, resource_types = types,
+      adapter = .{ implementation = rust.build() }
+    }
+  })
+}
+
+fn apply-profile(base: json, selected: span[string]): result[json, string] {
+  if selected.is-empty() return :ok base
+  let api = base
+  if value/prop(api, "status") != "available" {
+    api = api.merge(std/json/to-value(.{
+      status = "available", source = "built-in $PROFILE profile", unavailable_reason = json:null
+    }))
+  }
+  let items = list/from-span(value/elements(value/field(api, "items")))
+  let resources: list[string] = []
+  for item in value/elements(value/field(api, "resources")) {
+    let name = value/str(item, "")
+    if name != "serde_json::Value" resources.append(name)
+  }
+  resources.append("serde_json::Value")
+  resources.sort()
+  for path in selected { items.append(specialized-item(path).try) }
+  items.sort-by(fn item. value/prop(item, "path"))
+  let count = value/number(value/field(api, "compatible_items"), 0)
+  :ok api.merge(std/json/to-value(.{
+    resources = resources.as-span(), compatible_items = count + selected.len(), items = items.as-span()
+  }))
+}

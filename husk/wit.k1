@@ -1,0 +1,121 @@
+// The proposal and the generated adapter share a single ordered selection.
+// Reject collisions after WIT name normalization, even across Rust modules.
+ns husk-crate
+use std/json/json
+use std/map
+
+fn keyword(name: string): bool {
+  if name is {
+    "as" or "async" or "bool" or "borrow" or "char" or "constructor" or "enum" or "export" or
+    "f32" or "f64" or "flags" or "from" or "func" or "future" or "import" or "include" or
+    "interface" or "list" or "map" or "option" or "own" or "record" or "resource" or "result" or
+    "s16" or "s32" or "s64" or "s8" or "static" or "stream" or "string" or "tuple" or "type" or
+    "u16" or "u32" or "u64" or "u8" or "use" or "variant" or "with" or "world" -> true,
+    _ -> false
+  }
+}
+
+fn wit-name(name: string): string {
+  let word = string-builder/new()
+  let lower = false
+  let separator = false
+  for c in name {
+    if c.is-ascii-letter() or (c >= '0' and c <= '9') {
+      if separator or (lower and c.is-ascii-upper()) word.write("-")
+      if word.peek().is-empty() and not c.is-ascii-letter() word.write("item-")
+      word.write-char(c.to-ascii-lower())
+      separator = false
+      lower = c.is-ascii-lower()
+    } else {
+      separator = word.peek().non-empty()
+      lower = false
+    }
+  }
+  let result = word.build()
+  if result.is-empty() "item" else if keyword(result) "%$result" else result
+}
+
+fn select(api: json, includes: span[string]): result[span[json], string] {
+  if value/prop(api, "status") != "available" {
+    let why = value/str(value/field(api, "unavailable_reason"), "unknown reason")
+    return :err "public API analysis is unavailable: $why"
+  }
+  let paths = list/from-span(includes)
+  paths.sort()
+  for path in paths {
+    if it-index > 0 and path == paths.[it-index - 1] {
+      return :err "the interface selection contains duplicate API paths"
+    }
+  }
+  let available = map/new[string, json]()
+  for item in value/elements(value/field(api, "items")) { available.insert(value/prop(item, "path"), item) }
+  let selected: list[json] = []
+  for path in paths {
+    require available.get(path) is :some item else { return :err "public API item `$path` was not found" }
+    if value/prop(item, "compatibility") != "compatible" {
+      let reason = value/str(value/field(item, "reason"), "unknown reason")
+      return :err "public API item `$path` is incompatible: $reason"
+    }
+    selected.append(item)
+  }
+  :ok selected.as-span()
+}
+
+type symbol = { owner: string, name: string, code: string }
+
+fn declaration-name(code: string): string {
+  if code.starts-with("constructor(") "constructor" else code.split-once(":").before
+}
+
+fn render-wit(report: json, items: span[json]): result[string, string] {
+  let symbols: list[symbol] = []
+  let names = map/new[string, bool]()
+  let resources: list[string] = []
+  for item in items {
+    let path = value/prop(item, "path")
+    let mapping = value/field(item, "wit")
+    if mapping is :null return :err "public API item `$path` has no WIT mapping"
+    let owner = value/prop(mapping, "owner_resource")
+    for resource in value/elements(value/field(mapping, "resources")) {
+      let name = value/str(resource, "")
+      if not plugins/matches(resources, name) resources.append(name)
+    }
+    let code = value/prop(mapping, "declaration")
+    let member = declaration-name(code)
+    let id = "$owner.$member"
+    if names.contains(id) {
+      if owner.is-empty() return :err "selected APIs produce duplicate WIT function `$member`"
+      return :err "selected APIs produce duplicate WIT member `$id`"
+    }
+    names.insert(id, true)
+    symbols.append(.{ owner, name = member, code })
+  }
+  symbols.sort-by(fn s. s.name)
+  resources.sort()
+  let name = value/prop(report, "name")
+  let package = wit-name(name)
+  let world = wit-name("${name}-adapter")
+  let out = string-builder/new()
+  out.writeln("package husk:$package@${value/prop(report, "version")};\n")
+  out.writeln("interface $package {")
+  for resource in resources {
+    let opened = false
+    for s in symbols {
+      if s.owner != resource continue
+      if not opened { opened = true; out.writeln("  resource $resource {") }
+      out.writeln("    ${s.code}")
+    }
+    if opened out.writeln("  }") else out.writeln("  resource $resource;")
+  }
+  let gap = resources.len > 0
+  for s in symbols {
+    if s.owner.non-empty() continue
+    if gap { gap = false; out.writeln("") }
+    out.writeln("  ${s.code}")
+  }
+  out.writeln("}\n")
+  out.writeln("world $world {")
+  out.writeln("  export $package;")
+  out.writeln("}")
+  :ok out.build()
+}
