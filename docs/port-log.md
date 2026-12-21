@@ -14,6 +14,15 @@ At `7f36e0d`, Rust highlighting uses the pinned Tree-sitter query. For large fil
 
 All 75 [source screens](../tests/parity/syntax_views.py) matched Rust Red, including colors, font styles, bracket pairs and cursor cells. One case jumped to line 3,141 of a 6,000-line Rust file, renamed a function and undid the change. The repeat comparisons matched 90 search screens, 33 completion screens, eight saves, six completion requests and 42 diagnostic screens.
 
+**Typing in a 1 MiB Rust file.** Five alternating [terminal trials](../tools/latency.py) typed 64 distinct characters per run and verified the exact saved bytes. The table reports the median of the five per-run medians. Each key was timed until its glyph arrived on the terminal stream. Physical display time is excluded.
+
+| Terminal | K1 before caching | K1 with viewport parsing | Rust Red |
+| --- | ---: | ---: | ---: |
+| 80×24 | 10.862 ms | 0.729 ms | 0.516 ms |
+| 160×50 | 10.936 ms | 1.332 ms | 1.806 ms |
+
+The K1 timings came from development builds before the counted `G` fix. They cover this workload only. A separate build combining `7f36e0d` with initial language-server changes passed AppKit, Wine and packaged GTK smoke checks, including the GTK package hash under Debian Xvfb. The macOS app icon was missing.
+
 ### Helix clipboard transfers and prompt history
 
 Use `Space y` to copy all selections, `Space Y` for the primary selection and `Space R` to replace them. At `97c516a`, [session checks](../tests/session_test.py) verified that a rejected, expired or disconnected clipboard request could not complete a cut later. A [lifetime test](../tests/helix-clipboard.k1) repeated 64 cycles of retaining and retiring copied fragments.
@@ -31,7 +40,7 @@ At all three revisions a private terminal matched 15 frames, four decoded OSC 52
 At `6eb178a`, nested macros pause for clipboard replies. A denial stopped playback without changing the document or moving the cursor across 48 cycles. Physical `F12` stays unbound by default. To opt into copying between Helix registers, set `keys.normal.F12 = "FelixCopyBetweenRegisters"`. At `8c651f0`, `Ctrl-R` again performs redo with multiple Vim cursors.
 
 - **At `97c516a`**, 71 process tests and 22 focused sanitizer checks passed. Debian x86-64 under QEMU passed 262 tests per runtime configuration, 379 process tests, 22 keyboard cases and 63 replays, including the installed terminal. AppKit, GTK including the packaged build, and Windows under Wine passed rejected-cut checks before the final change to shared polling.
-- **At `8c651f0`**, Apple Silicon passed 264 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. AppKit and Wine smoke tests passed.
+- **At `8c651f0`**, Apple Silicon and Debian x86-64 under QEMU each passed 264 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package passed all 63 again. AppKit and Wine smoke tests passed.
 
 ### Keeping Helix selections on the right words after a reload
 
