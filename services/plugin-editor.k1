@@ -245,6 +245,7 @@ ns for app {
     let id = value/number(value/field(msg, "id"), -1)
     if id != w.pending or id < 1 { w.failed = true; return }
     if msg.get("error") is :some error {
+      w.retire-prompt()
       self.cancel-playback(w.ticket)
       w.ticket = 0
       self.warn("${w.name}: ${value/prop(error, "message")}")
@@ -313,13 +314,62 @@ ns for app {
     changed
   }
 
+  fn dialog-input(*self, w: *worker, s: stroke) {
+    if w.composer.area.is-some() and self.vim.depth != 0 { self.warn("Edit prompts directly"); return }
+    let composer = w.composer.area.is-some()
+    let result = sdk/input-key(self, w, s.value, s.paste)
+    if result.is-empty() return
+    if composer and w.path == "builtin:agent" {
+      let reply = std/json/parse[json](result).!
+      if value/prop(reply, "dialog") == "submitted" {
+        let _ = self.send-prompt(w, value/prop(reply, "value"), result)
+        return
+      }
+    }
+    self.send-step(w, result, true)
+  }
+
+  fn finish-opening(*self, w: *worker) {
+    let active = w.composer.area.is-some() and w.dialog.non-empty()
+    if (not active) and (w.pending != 0 or w.inbox.non-empty()) return
+    w.opening-composer = false
+    let input = w.early-input
+    w.early-input = .0
+    defer input.release()
+    if input.truncated { self.warn("Prompt input exceeded the recording limit"); return }
+    if active {
+      for s in input.strokes {
+        if w.dialog.is-empty() break
+        self.dialog-input(w, s)
+      }
+      return
+    }
+    for layer in w.views {
+      if layer.focused and layer.visible and layer.composer.area.is-some() {
+        for s in input.strokes {
+          if (not layer.focused) or not (self.mode is :normal or self.visual()) break
+          self.compose-panel(w, layer, s.value, s.paste)
+        }
+        return
+      }
+    }
+  }
+
   fn poll-plugins(*self): bool {
     let changed = false
     for w in self.workers {
       if w.child.pid == 0 continue
+      for layer in w.views {
+        if layer.busy and layer.visible and layer.composer.area.is-some() {
+          let next = std/time/elapsed-ms(layer.busy-since).i() / 120
+          if next != layer.pulse { changed = true; layer.pulse = next }
+        }
+      }
       if self.drain-plugin(w) { changed = true }
       if (not w.failed) and w.search.poll(self, w) { changed = true }
       self.dispatch-next(w)
+      if (not w.rpc) and w.child.outgoing.view().non-empty() w.child.pump()
+      if w.opening-composer and (not w.failed) self.finish-opening(w)
       let timeout = w.pending > 0 and std/time/elapsed-ms(w.started) > (if w.rpc and w.ready 30000 else 5000)
       if w.failed or w.child.ended or w.child.failed or timeout or w.child.incoming.view().len() > plugins/FRAME_LIMIT {
         let err = if timeout "Timed out" else w.child.stderr().split-once("\n").before

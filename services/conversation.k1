@@ -1,0 +1,351 @@
+// The editor owns the provider and its queue, even with no attached client.
+// Only the built-in Agent receives these events. An ordinary plugin cannot
+// subscribe to another plugin's private prompts or model replies.
+ns conversation
+use std/json/json
+use editor/app
+
+type stage = either(u8) { idle, trust, initialize, account, config, requirements, start, ready, sending, working, stopping }
+type session = {
+  memory: lifetime/region,
+  root: string,
+  native: bool,
+  child: child/process,
+  stage,
+  allow: bool,
+  scroll: size,
+  paused: bool,
+  current: ?*prompt,
+  queue: list[*prompt],
+  thread: string,
+  turn: string,
+  turn-memory: lifetime/bytes,
+  sequence: size,
+  settings: string,
+  started: u64
+}
+
+fn emit(a: *app, event: string, payload: json) {
+  for w in a.workers {
+    if w.path == "builtin:agent" and w.ready and (not w.failed) and plugins/matches(w.events, event) {
+      a.send-step(w, std/json/to-string(.{ event, payload }), false)
+      return
+    }
+  }
+}
+
+fn native(cfg: json): bool {
+  let settings = value/field(cfg, "agent")
+  value/str(value/field(settings, "backend"), "codex") == "codex" and
+    value/yes(value/field(settings, "native_codex"), true)
+}
+
+ns for session {
+  fn destroy(*self) {
+    self.child.destroy()
+    if self.current is :some p p.destroy()
+    for p in self.queue { p.destroy() }
+    self.turn-memory.release()
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn publish(*self, a: *app) {
+    let phase = if self.stage is {
+      :idle or :ready -> "idle",
+      :sending or :working -> "working",
+      :stopping -> "stopping",
+      _ -> "starting"
+    }
+    let queued: list[json] = []
+    let active = json:null
+    if self.current is :some item {
+      if phase == "starting" queued.append(item.summary())
+      else { active = item.summary() }
+    }
+    for p in self.queue { queued.append(p.summary()) }
+    let pane = std/json/to-value(.{
+      phase,
+      backend        = "codex",
+      session_id     = if self.thread.is-empty() json:null else json:str self.thread,
+      turn_id        = if self.turn.is-empty() json:null else json:str self.turn,
+      queued         = queued.as-span(),
+      in_flight      = active,
+      paused         = self.paused,
+      resume_pending = false,
+      stop_failed    = false,
+      recap_pending  = false
+    })
+    emit(a, "agent:pane_state", pane)
+  }
+
+  fn fail(*self, a: *app, reason: string) {
+    let message = reason.copied()
+    // A failed startup leaves unsent text available for an explicit retry.
+    // Never retry a turn that may already have reached its provider.
+    let unsent: list[*prompt] = []
+    if self.current is :some current and self.turn.is-empty() and (not self.stage is :sending) {
+      unsent.append(current)
+      self.current = :none
+    }
+    unsent.append-span(self.queue.as-span())
+    self.queue.clear()
+    self.destroy()
+    if unsent.non-empty() {
+      self.root = unsent.[0].root.copied-in(self.memory.space())
+      for item in unsent { self.queue.append-in(self.memory.space(), item) }
+      self.paused = true
+    }
+    self.publish(a)
+    emit(a, "agent:error", std/json/to-value(.{ session_id = "", message }))
+    a.say("Agent stopped. $message")
+  }
+
+  fn request(*self, method: string, params: json, next: stage): result[empty, string] {
+    self.sequence = self.sequence + 1
+    let line = std/json/to-string(.{ id = "red-${self.sequence}", method, params })
+    if not self.child.send("$line\n") return :err "Cannot send a request to the agent"
+    self.stage = next
+    self.started = std/time/read-cpu-counter()
+    :ok
+  }
+
+  fn connect(*self, a: *app): result[empty, string] {
+    if a.root != self.root or disk/canonical(self.root).try != self.root return :err "Workspace changed"
+    if value/yes(value/field(a.config, "disable_ai"), false) or self.native != native(a.config) {
+      return :err "Agent permissions changed"
+    }
+    if self.native and not preferences/trusts-native(self.root) return :err "Workspace is not trusted"
+    let settings = value/field(a.config, "agent")
+    let command = value/str(value/field(settings, "command"), "codex")
+    if value/str(value/field(settings, "backend"), "codex") != "codex" {
+      return :err "This conversation requires Codex. Use :Ask for a read-only Claude request"
+    }
+    let args: list[string] = [command, "app-server", "--stdio"]
+    for feature in ["apps", "connectors", "plugins", "remote_plugin", "skill_mcp_dependency_install"]: span[string] {
+      args.append("-c")
+      args.append("features.$feature=false")
+    }
+    args.append("-c")
+    args.append("orchestrator.mcp.enabled=false")
+    self.child = child/spawn(args.as-span(), self.root, :none).try
+    self.request("initialize", std/json/to-value(.{
+      capabilities = .{ experimentalApi = true },
+      clientInfo = .{ name = "red", title = "Red Editor", version = release/VERSION }
+    }), :initialize)
+  }
+
+  fn submit(*self, a: *app, item: *prompt) {
+    if value/yes(value/field(a.config, "disable_ai"), false) or item.root != a.root {
+      item.destroy()
+      a.warn("Agent unavailable for this workspace")
+      return
+    }
+    if self.root.non-empty() and self.root != item.root self.destroy()
+    if self.current.is-some() or self.paused {
+      if self.queue.len >= 16 { item.destroy(); a.warn("Agent queue full"); return }
+      self.queue.append-in(self.memory.space(), item)
+      self.publish(a)
+      return
+    }
+    self.current = :some item
+    if self.stage is :ready {
+      if self.send-turn(a) is :err why self.fail(a, why)
+      return
+    }
+    if self.root.is-empty() { self.root = item.root.copied-in(self.memory.space()) }
+    self.native = native(a.config)
+    self.allow = false
+    self.scroll = 0
+    self.started = std/time/read-cpu-counter()
+    self.stage = :trust
+    self.publish(a)
+    if self.native and not preferences/trusts-native(self.root) return
+    if self.connect(a) is :err why self.fail(a, why)
+  }
+
+  fn confirm(*self, a: *app, allow: bool) {
+    if not self.stage is :trust return
+    if not allow { self.fail(a, "Native Codex cancelled. No prompt was sent."); return }
+    if a.root != self.root { self.fail(a, "Workspace changed"); return }
+    if preferences/trust-native(self.root) is :err why { self.fail(a, why); return }
+    if self.connect(a) is :err why self.fail(a, why)
+  }
+
+  fn send-turn(*self, a: *app): result[empty, string] {
+    require self.current is :some item else { return :err "Missing agent prompt" }
+    if a.root != self.root or self.native != native(a.config) or value/yes(value/field(a.config, "disable_ai"), false) {
+      return :err "Agent workspace or permissions changed"
+    }
+    let fields = std/json/to-value(.{
+      threadId = self.thread,
+      input = [
+        .{ type = "text", text = item.text },
+        .{ type = "text", text = item.payload(a) }
+      ]: span[{ type: string, text: string }]
+    })
+    if not self.native {
+      fields = fields.merge(std/json/to-value(.{
+        approvalPolicy = "never", environments = json:array [], sandboxPolicy = .{ type = "readOnly" }
+      }))
+    }
+    let _ = self.request("turn/start", fields, :sending).try
+    self.publish(a)
+    :ok
+  }
+
+  fn finish(*self, a: *app, status: string) {
+    let elapsed = std/time/elapsed-ms(self.started).i()
+    emit(a, "agent:completed", std/json/to-value(.{
+      session_id = self.thread, turn_id = self.turn, stop_reason = status, elapsed_ms = elapsed
+    }))
+    if self.current is :some p p.destroy()
+    self.current = :none
+    self.turn = ""
+    self.turn-memory.release()
+    self.stage = :ready
+    self.paused = status != "completed" and self.queue.non-empty()
+    self.publish(a)
+    if not self.paused self.send-next(a)
+  }
+
+  fn send-next(*self, a: *app) {
+    if (not self.stage is :ready) and (not self.stage is :idle) return
+    if self.queue.is-empty() return
+    self.paused = false
+    let item = self.queue.[0]
+    self.queue.remove(0)
+    self.submit(a, item)
+  }
+
+  fn stop(*self, a: *app) {
+    if self.stage is :stopping return
+    if self.stage is :working {
+      let params = std/json/to-value(.{ threadId = self.thread, turnId = self.turn })
+      if self.request("turn/interrupt", params, :stopping) is :err why self.fail(a, why)
+      else self.publish(a)
+    } else if self.current.is-some() { self.fail(a, "Stopped at your request") }
+    else a.say("No running agent turn")
+  }
+}
+
+ns for session {
+  fn response(*self, a: *app, message: json): result[empty, string] {
+    if value/prop(message, "id") != "red-${self.sequence}" return :ok
+    if message.get("error") is :some error return :err value/str(value/field(error, "message"), "Agent request failed")
+    let result = value/field(message, "result")
+    if self.stage is {
+      :initialize -> {
+        if not self.child.send("{\"method\":\"initialized\",\"params\":{}}\n") return :err "Cannot initialize agent"
+        return self.request("account/read", std/json/to-value(.{ refreshToken = true }), :account)
+      },
+      :account -> {
+        if value/yes(value/field(result, "requiresOpenaiAuth"), false) and value/field(result, "account") is :null {
+          return :err "Sign in to Codex and retry"
+        }
+        return self.request("config/read", std/json/to-value(.{ cwd = self.root, includeLayers = false }), :config)
+      },
+      :config -> {
+        require agent/restricted(message) is :some settings else { return :err "Cannot disable external tools" }
+        self.settings = settings.copied-in(self.memory.space())
+        return self.request("configRequirements/read", :object [], :requirements)
+      },
+      :requirements -> {
+        if not agent/compatible(message) return :err "Managed features conflict with this agent"
+        let params = std/json/to-value(.{
+          config = std/json/parse[json](self.settings).!,
+          cwd = self.root,
+          ephemeral = false,
+          serviceName = "red",
+          threadSource = "red",
+          dynamicTools = json:array []
+        })
+        if not self.native {
+          params = params.merge(std/json/to-value(.{
+            sandbox = "read-only", environments = json:array [], approvalPolicy = "never"
+          }))
+        }
+        return self.request("thread/start", params, :start)
+      },
+      :start -> {
+        let thread = value/str(value/nested(result, "thread", "id"), "")
+        if thread.is-empty() or thread.len() > 512 return :err "Missing agent thread"
+        self.thread = thread.copied-in(self.memory.space())
+        emit(a, "agent:session_created", std/json/to-value(.{ session_id = thread }))
+        return self.send-turn(a)
+      },
+      :sending -> {
+        let turn = value/str(value/nested(result, "turn", "id"), "")
+        if turn.is-empty() or turn.len() > 512 return :err "Missing agent turn"
+        self.turn = self.turn-memory.store(turn)
+        self.stage = :working
+        self.publish(a)
+        emit(a, "agent:turn_started", std/json/to-value(.{ session_id = self.thread, turn_id = turn }))
+      },
+      _ -> {}
+    }
+    :ok
+  }
+
+  fn receive(*self, a: *app, message: json): result[empty, string] {
+    let method = value/prop(message, "method")
+    if method.is-empty() return self.response(a, message)
+    let params = value/field(message, "params")
+    if message.get("id") is :some id {
+      // A tool request can never be acknowledged as an ordinary message.
+      let error = .{ code = -32601, message = "Unsupported Agent request" }
+      if not self.child.send(std/json/to-string(.{ id, error }).concat("\n")) return :err "Agent transport full"
+      return :ok
+    }
+    if self.thread.is-empty() or value/prop(params, "threadId") != self.thread or self.turn.is-empty() return :ok
+    if method == "turn/completed" {
+      let turn = value/field(params, "turn")
+      if value/prop(turn, "id") != self.turn return :ok
+      let status = value/prop(turn, "status")
+      if status == "failed" return :err value/str(value/nested(turn, "error", "message"), "Agent turn failed")
+      self.finish(a, status)
+    } else if self.stage is :working and value/prop(params, "turnId") == self.turn {
+      let item = value/field(params, "item")
+      let delta = method == "item/agentMessage/delta"
+      let complete = method == "item/completed" and value/prop(item, "type") == "agentMessage"
+      if delta or complete {
+        let text = if delta value/prop(params, "delta") else value/prop(item, "text")
+        if text.len() > 1048576 return :err "Agent message too large"
+        let event = if delta "agent:update" else "agent:message_completed"
+        emit(a, event, std/json/to-value(.{ session_id = self.thread, turn_id = self.turn, text }))
+      }
+    }
+    :ok
+  }
+
+  fn poll(*self, a: *app): bool {
+    if self.child.pid == 0 return false
+    if a.root != self.root or self.native != native(a.config) or value/yes(value/field(a.config, "disable_ai"), false) {
+      self.fail(a, "Agent workspace or permissions changed")
+      return true
+    }
+    self.child.pump()
+    let changed = false
+    for 0.until(32) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      require self.child.incoming.take-line("\n") is :some line else { break }
+      if line.len() > 8 * 1024 * 1024 { self.fail(a, "Agent frame too large"); return true }
+      require std/json/parse[json](line) is :ok message else { self.fail(a, "Invalid agent reply"); return true }
+      if self.receive(a, message) is :err why { self.fail(a, why); return true }
+      // A completed turn can immediately start the next one. If that
+      // failed, the old connection has already been released.
+      if self.child.pid == 0 return true
+      changed = true
+    }
+    if self.child.failed or self.child.done() {
+      self.fail(a, "Agent process stopped")
+      return true
+    }
+    if (not self.stage is :ready) and std/time/elapsed-ms(self.started) > 180000 {
+      self.fail(a, "Agent request timed out")
+      return true
+    }
+    changed
+  }
+}

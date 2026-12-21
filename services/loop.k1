@@ -41,6 +41,7 @@ ns for app {
     if self.poll-opener() { changed = true }
     if self.poll-clipboard() { changed = true }
     if self.poll-agent() { changed = true }
+    if self.chat.poll(self) { changed = true }
     if self.poll-git() { changed = true }
     if self.poll-explore() { changed = true }
     if self.explore.parsing.queued != 0 and self.explore.parse-step(self.active()) { changed = true }
@@ -56,6 +57,11 @@ ns for app {
   }
 
   fn wait-ms(*self): i32 {
+    // Lua yields for each host call. Keep short chains interactive without
+    // spinning on external commands or idle workers.
+    for w in self.workers {
+      if (not w.rpc) and w.pending > 0 and time/elapsed-ms(w.started) < 250 return 1
+    }
     if self.completion.scheduled.is-some() return 1
     if self.explore.parsing.queued != 0 return 1
     if self.explore.scan.proc.pid > 0 return 5
@@ -63,6 +69,6 @@ ns for app {
     if self.opener.pid > 0 or self.jobs.len > 0 or self.updater.worker.pid > 0 or self.formatter.child.pid > 0 or
        self.shell.proc.pid > 0 or self.copilot.scheduled or self.copilot.server.is-some() or self.clip.proc.pid > 0 or
        self.chooser.job.pid > 0 or self.servers.len > 0 or self.workers.len > 0 or
-       self.git-job.proc.pid > 0 or (self.assist.stage is :waiting) 12 else 80
+       self.git-job.proc.pid > 0 or self.chat.child.pid > 0 or (self.assist.stage is :waiting) 12 else 80
   }
 }

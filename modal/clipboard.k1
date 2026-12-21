@@ -15,6 +15,47 @@ ns for app {
     self.clip.pending = true
   }
 
+  // The file can stay active while input moves to a prompt. Record the
+  // actual destination before crossing an asynchronous clipboard boundary.
+  fn paste-surface(*self): ?string {
+    if self.chat.stage is :trust or self.shortcuts.open or self.inline-browser.open or self.comparison.open return :none
+    if self.inline-form.open {
+      if self.inline-form.choice.is-some() return :none
+      return :some "inline/${self.inline-form.identity}/${self.prompt-at}"
+    }
+    if self.focused-composer() is :some target {
+      if target.panel is :some panel { if panel.disabled or panel.navigating return :none }
+      let draft = target.input.area.!
+      return :some "draft/${target.input.identity}/${draft.active().data.revision}/${draft.view().cursor}"
+    }
+    for w in self.workers {
+      if w.failed continue
+      if w.opening-composer or (w.dialog.non-empty() and w.confirm) return :none
+      if w.dialog.non-empty() return :some "dialog/${w.path}/${w.dialog}/${w.input-at}"
+    }
+    if self.current-panel().is-some() return :none
+    :some "editor/${self.window-identity()}"
+  }
+
+  fn remember-paste(*self): bool {
+    let c = self.clip.&
+    c.reading = false
+    require self.paste-surface() is :some destination else { return false }
+    c.target = self.active().data.id
+    c.revision = self.active().data.revision
+    c.cursor = self.view().cursor
+    c.mode = self.mode
+    c.surface = c.destination.store(destination)
+    true
+  }
+
+  fn paste-current(*self): bool {
+    let c = self.clip.&
+    require self.paste-surface() is :some destination else { return false }
+    destination == c.surface and self.mode == c.mode and self.view().cursor == c.cursor and
+      self.active().data.id == c.target and self.active().data.revision == c.revision
+  }
+
   fn read-clipboard(*self) {
     let b = self.active()
     if b.readonly { self.warn("Read-only buffer"); return }
@@ -23,14 +64,10 @@ ns for app {
       return
     }
     let c = self.clip.&
-    // The native clipboard helper can finish after the user has moved on.
-    c.target = b.data.id
-    c.revision = b.data.revision
-    c.cursor = self.view().cursor
     #if params.desktop {
       if c.desktop { desktop/request-paste(self); return }
     }
-    if c.start(:none) is :err reason self.warn(reason)
+    if self.remember-paste() and c.start(:none) is :err reason self.warn(reason)
   }
 
   fn poll-clipboard(*self): bool {
@@ -55,12 +92,10 @@ ns for app {
     defer c.proc.destroy()
     if c.proc.status != 0 { self.warn("Native clipboard unavailable"); return true }
     if c.reading {
-      let b = self.active()
-      if b.data.id != c.target or b.data.revision != c.revision or self.view().cursor != c.cursor or
-         (not self.mode is :normal) {
-           self.warn("Paste destination changed")
-           return true
-         }
+      if not self.paste-current() {
+        self.warn("Paste destination changed")
+        return true
+      }
       let value = c.proc.incoming.view()
       if not std/utf8/is-valid(value.span-bytes()) {
         self.warn("Clipboard is not UTF-8")

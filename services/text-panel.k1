@@ -1,0 +1,45 @@
+// Panels are scoped to a worker. Its callbacks only refer to the panel ID,
+// never to a borrowed list position or to another worker's input state.
+ns sdk
+use std/json/json
+
+fn text-panel(
+  a: *editor/app, w: *plugins/worker, method: string, name: string, second: json, third: json
+): result[empty, string] {
+  require w.lookup(:panel, name, 0) is :some layer else { return :ok }
+  if method is {
+    "SetTextPanelComposerHistory" -> layer.composer.set-history(value/elements(second)),
+    "SetTextPanelComposerState" -> {
+      layer.disabled = not value/yes(second, true)
+      layer.hint = layer.hint-storage.store(value/str(third, ""))
+    },
+    "ClearTextPanelComposer" -> layer.composer.clear(),
+    "FocusTextPanelComposer" or "RestorePanelFocus" -> {
+      layer.visible = true
+      if method == "FocusTextPanelComposer" {
+        layer.navigating = false
+        if layer.composer.area is :some draft and not draft.mode is :insert {
+          draft.start-insert(draft.view().cursor)
+        }
+      }
+      a.focus-panel(name)
+      if not a.error a.say("")
+    },
+    "SetTextPanelHeaderDetail" -> { let _ = w.publish(layer.header.&, second).try },
+    "SetTextPanelActions" -> { let _ = w.publish(layer.actions.&, second).try },
+    "AppendTextPanel" -> {
+      let id = value/str(second, "")
+      let rows = list/from-span(layer.rows())
+      for row in rows {
+        if value/prop(row, "id") != id continue
+        let text = value/prop(row, "text").concat(value/str(third, ""))
+        rows.[it-index] = value/with-field(row, "text", :str text)
+        let _ = w.publish(layer.content.&, :array rows.as-span()).try
+        if layer.composer.area.is-some() editor/transcript-updated(layer)
+        break
+      }
+    },
+    _ -> { return :err "Unknown text panel operation" }
+  }
+  :ok
+}

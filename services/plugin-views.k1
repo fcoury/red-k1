@@ -13,10 +13,23 @@ type view = {
   kind: surface,
   options: model,
   content: model,
+  header: model,
+  actions: model,
+  composer: composer/state,
+  hint-storage: lifetime/bytes,
+  hint: string,
+  disabled: bool,
+  navigating: bool,
+  transcript-row: ?size,
+  transcript-initialized: bool,
+  transcript-start: size,
+  transcript-column: size,
   status: string,
   visible: bool,
   focused: bool,
   busy: bool,
+  busy-since: u64,
+  pulse: size,
   index: size,
   top: size,
   window: size
@@ -46,6 +59,10 @@ ns for view {
   fn destroy(*self) {
     self.options.clear()
     self.content.clear()
+    self.header.clear()
+    self.actions.clear()
+    self.composer.close()
+    self.hint-storage.release()
     self.status-storage.release()
     self.owner.release()
   }
@@ -87,7 +104,9 @@ ns for worker {
 
   fn publish(*self, target: *model, data: json): result[empty, string] {
     let n: size = 0
-    for view in self.views { n = n + view.options.bytes + view.content.bytes }
+    for view in self.views {
+      n = n + view.options.bytes + view.content.bytes + view.header.bytes + view.actions.bytes
+    }
     if n - target.bytes + std/json/to-string(data).len() > child/LIMIT return :err "Too many retained plugin rows"
     target.set(data)
   }

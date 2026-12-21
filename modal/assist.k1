@@ -1,6 +1,25 @@
 ns editor
 
 ns for app {
+  fn agent-prompt(*self, command: string) {
+    if value/yes(value/field(self.config, "disable_ai"), false) {
+      self.warn("AI is disabled")
+      return
+    }
+    if not self.invoke-plugin(command, "") {
+      self.warn("Agent plugin is unavailable")
+      return
+    }
+    // The plugin reads prompt history asynchronously. Protect keystrokes
+    // arriving in the same terminal read as Space A from reaching the file.
+    for w in self.workers {
+      if w.path == "builtin:agent" and (not w.failed) and w.dialog.is-empty() {
+        w.opening-composer = true
+        break
+      }
+    }
+  }
+
   fn prepare-agent(*self, inline: bool, initial: string) {
     self.prepare-agent-at(inline, initial, :none, "")
   }
@@ -85,7 +104,7 @@ ns for app {
       // The source selection and mode remain visible beneath the prompt.
       self.start-prompt(self.mode, initial)
       let recall = self.inline-history.prior-prompts(self.root).non-empty()
-      self.inline-form = .0 | .{ open = true, recall }
+      self.inline-form = .0 | .{ open = true, recall, identity = doc/transaction-id().copied-in(a) }
     } else {
       self.start-prompt(:agent, initial)
       self.agent-panel()

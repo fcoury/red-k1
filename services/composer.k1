@@ -1,0 +1,242 @@
+// A composer owns a fileless editor. Vim operations share document,
+// selection and undo semantics with the source, but never its registers,
+// command dispatcher, provider handles or project state.
+ns composer
+use std/json/json
+
+let LIMIT: size = 128 * 1024
+let TOO_LARGE: string = "Prompt exceeds 128 KiB"
+type decision = either(u8) { editing, submit, cancel }
+type state = {
+  area: ?*editor/app,
+  identity: string,
+  history-memory: lifetime/region,
+  history: span[string],
+  index: size,
+  scratch: lifetime/bytes,
+  original: string,
+  status: string,
+  goal: ?size
+}
+
+fn normalize(text: string): string {
+  if not text.contains('\r') return text
+  let result = string-builder/with-capacity(text.len())
+  for c in text {
+    if c == '\r' {
+      if it-index + 1 >= text.len() or text.[it-index + 1] != '\n' result.write-char('\n')
+    } else result.write-char(c)
+  }
+  result.build()
+}
+
+fn rows(text: string, width: size): span[editor/prompt-row] {
+  let lines: list[editor/prompt-row] = []
+  let at: size = 0
+  loop {
+    let line = text.drop(at).split-once("\n")
+    for part in editor/prompt-rows(line.before, width.max(1)) {
+      lines.append(part | .{ start = at + part.start })
+    }
+    if line.after.is-none() {
+      // At an exact right edge the insertion point wraps onto an empty
+      // row. A hard newline already supplies that next row.
+      if lines.len > 0 and editor/display-cells(lines.[lines.len - 1].text) >= width.max(1) {
+        lines.append(.{ start = text.len(), text = "" })
+      }
+      break
+    }
+    at = at + line.before.len() + 1
+  }
+  lines.as-span()
+}
+
+type layout = { lines: span[editor/prompt-row], row: size, col: size }
+
+fn wrap(a: *editor/app, width: size): layout {
+  let lines = rows(a.text().contents(), width)
+  let cursor = a.view().cursor
+  let row: size = 0
+  for part in lines { if part.start <= cursor { row = it-index } }
+  let line = lines.[row]
+  let col = unicode/column(line.text, (cursor - line.start).min(line.text.len()), 1)
+  .{ lines, row, col }
+}
+
+fn box(cols: size, rows: size): editor/rect {
+  let width = (cols * 60 / 100).max(36).min(80).min(cols)
+  let height = (rows * 65 / 100).max(8).min(18).min(rows)
+  .{ x = cols - width, y = (rows - height) / 2, width, height }
+}
+
+// Only local text operations reach the editor. Prefixes cannot turn
+// a pasted command, a file motion or a plugin binding into an action.
+fn local-key(a: *editor/app, key: string): bool {
+  if a.mode is :insert {
+    return if key is {
+      "<Esc>" or "<BS>" or "<Delete>" or "<Home>" or "<End>" or "<Left>" or "<Right>" -> true,
+      _ -> false
+    }
+  }
+  if a.pending == "g" {
+    return key == "g" or key == "e" or key == "_" or key == "~"
+  }
+  if a.pending.non-empty() {
+    return if a.pending is {
+      "r" or "f" or "F" or "t" or "T" or "i" or "a" -> editor/literal(key),
+      _ -> false
+    }
+  }
+  if key is {
+    "<Esc>" or "<BS>" or "<Delete>" or "<Home>" or "<End>" or "<Left>" or "<Right>" or
+    "h" or "j" or "k" or "l" or "b" or "w" or "e" or "B" or "W" or "E" or
+    "g" or "G" or "0" or "^" or "\$" or "%" or "f" or "t" or "F" or "T" or ";" or "," or
+    "i" or "I" or "a" or "A" or "o" or "O" or "s" or "S" or "r" or "x" or "X" or
+    "d" or "c" or "C" or "p" or "P" or "y" or "Y" or "v" or "V" or "<C-v>" or "u" or "D" or "J" or "~" or "." -> true,
+    _ -> key.len() == 1 and key.[0] >= '1' and key.[0] <= '9'
+  }
+}
+
+ns for state {
+  fn close(*self) {
+    if self.area is :some a editor/destroy(a)
+    self.history-memory.release()
+    self.scratch.release()
+    self.* = .0
+  }
+
+  fn begin(*self, query: string, previous: span[json]) {
+    self.close()
+    self.install(query)
+    self.set-history(previous)
+  }
+
+  fn install(*self, query: string) {
+    let a = editor/new()
+    a.config = editor/PRACTICE_CONFIG
+    a.prompt-buffer = true
+    let initial = normalize(query)
+    if initial.len() > LIMIT { self.status = TOO_LARGE; initial = "" }
+    let _ = a.install("", initial, :none)
+    a.start-insert(initial.len())
+    self.identity = doc/transaction-id().copied-in(a.registry.space())
+    self.area = :some a
+  }
+
+  fn set-history(*self, previous: span[json]) {
+    let memory = lifetime/region.0
+    let choices: list[string] = []
+    for item in previous {
+      require item is :str text else { continue }
+      if text.len() > LIMIT { self.status = TOO_LARGE; continue }
+      let clean = normalize(text)
+      if clean.trim-ascii-space().is-empty() or choices.as-span().contains(clean) continue
+      let alloc = memory.space()
+      choices.append-in(alloc, clean.copied-in(alloc))
+      if choices.len == 50 break
+    }
+    self.history-memory.release()
+    self.history-memory = memory
+    self.history = choices.as-span()
+    self.index = 0
+  }
+
+  fn clear(*self) {
+    require self.area is :some a else { return }
+    // A submitted draft must not be recoverable from the next draft's
+    // undo tree, registers or dot replay.
+    editor/destroy(a)
+    self.install("")
+    self.index = 0
+    self.original = ""
+    self.scratch.release()
+    self.status = ""
+    self.goal = :none
+  }
+
+  fn recall(*self, a: *editor/app, previous: bool) {
+    if previous and self.index == self.history.len() return
+    if (not previous) and self.index == 0 return
+    if self.index == 0 { self.original = self.scratch.store(a.text().contents()) }
+    self.index = self.index + (if previous 1 else -1)
+    let text = if self.index == 0 self.original else self.history.[self.index - 1]
+    let d = a.active().data.&
+    let _ = d.commit(a.view().cursor)
+    a.begin(:user)
+    let _ = a.edit(0, d.text.len(), text)
+    a.moved(text.len())
+    let _ = d.commit(a.view().cursor)
+    if (a.mode is :insert) a.begin(:user)
+    self.goal = :none
+  }
+
+  fn vertical(*self, a: *editor/app, delta: size, width: size) {
+    let l = wrap(a, width)
+    let index = l.row + delta
+    if index < 0 or index >= l.lines.len() return
+    let target = l.lines.[index]
+    let column = self.goal ? l.col
+    self.goal = :some column
+    a.moved(target.start + unicode/at-column(target.text, column, 1))
+  }
+
+  fn key(*self, token: string, paste: bool, width: size): decision {
+    let a = self.area.!
+    let at = a.view().cursor
+    let insert = a.mode is :insert
+    let pending = a.op.non-empty() or a.pending.non-empty() or a.count > 0
+    let before = a.active().data.revision
+    self.status = ""
+    if not paste {
+      if token == "<C-c>" return :cancel
+      if token == "<Esc>" and a.mode is :normal and not pending return :cancel
+      if token == "<Enter>" or token == "<C-Enter>" {
+        if pending { a.reset-keys(); return :editing }
+        if a.text().contents().trim-ascii-space().is-empty() {
+          self.status = "Prompt is empty"
+          return :editing
+        }
+        return :submit
+      }
+      if token == "<C-p>" or token == "<C-n>" {
+        self.recall(a, token == "<C-p>")
+        return :editing
+      }
+      if token == "<Up>" or token == "<Down>" {
+        self.vertical(a, if token == "<Up>" -1 else 1, width)
+        return :editing
+      }
+    }
+    self.goal = :none
+    if paste or (insert and editor/literal(token)) {
+      let text = normalize(token)
+      if text.contains-string("\0") return :editing
+      if text.len() + a.text().len() > LIMIT { self.status = TOO_LARGE; return :editing }
+      if insert a.type-text(text) else a.paste(text)
+    } else if token is {
+      "<C-j>" or "<S-Enter>" or "<A-Enter>" -> { if insert a.type-text("\n") },
+      "<C-a>" -> a.moved(0),
+      "<C-e>" -> a.moved(a.text().len()),
+      "<C-z>" or "<C-r>" -> {
+        let _ = a.active().data.commit(at)
+        a.undo(token == "<C-r>")
+        if insert a.start-insert(a.view().cursor)
+      },
+      "<C-u>" or "<C-w>" or "<A-BS>" or "<C-BS>" -> {
+        if insert {
+          let text = a.text()
+          let first = if token == "<C-u>" text.start(text.row(at)) else editor/previous-word(text.contents(), at)
+          if first < at and a.edit(first, at, "") a.moved(first)
+        }
+      },
+      "<Esc>" -> a.key("<Esc>"),
+      _ -> {
+        if local-key(a, token) a.key(token)
+        else if pending a.reset-keys()
+      }
+    }
+    if a.error and a.msg == TOO_LARGE { self.status = TOO_LARGE }
+    if before != a.active().data.revision { self.index = 0 }
+    :editing
+  }
+}

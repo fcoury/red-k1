@@ -25,6 +25,7 @@ let METHODS: span[string] = [
 type timer = { id: size, start: u64, delay: size }
 type packet = {
   storage: lifetime/bytes,
+  submission: ?*conversation/prompt,
   data: string,
   document: size,
   revision: size,
@@ -75,6 +76,10 @@ type worker = {
   panel-text: string,
   dialog: string,
   dialog-title: string,
+  composer: composer/state,
+  opening-composer: bool,
+  submitted: ?*conversation/prompt,
+  early-input: editor/tape,
   confirm: bool,
   input: string,
   input-at: size,
@@ -118,10 +123,22 @@ ns for worker {
     false
   }
 
+  fn retire-prompt(*self) {
+    if self.submitted is :some prompt prompt.destroy()
+    self.submitted = :none
+  }
+
   fn destroy(*self) {
+    self.retire-prompt()
+    self.early-input.release()
+    self.composer.close()
     self.child.destroy()
     self.search.close()
-    for i in 0.until(self.inbox.len) { self.inbox.[i].storage.release() }
+    for i in 0.until(self.inbox.len) {
+      let item = self.inbox.[i].&
+      if item.submission is :some pending pending.destroy()
+      item.storage.release()
+    }
     for view in self.views { view.destroy() }
     self.messages.release()
     self.memory.release()

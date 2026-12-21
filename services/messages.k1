@@ -16,6 +16,7 @@ type record = {
   severity,
   phase,
   source: string,
+  issue: string,
   summary: string,
   details: string,
   count: size,
@@ -44,6 +45,7 @@ ns for record {
     let next = lifetime/region.0
     let storage = next.space()
     // The caller can pass a view of the previous summary or detailed text.
+    self.issue = self.issue.copied-in(storage)
     self.source = source.copied-in(storage)
     self.summary = bounded(summary, SUMMARY_LIMIT).copied-in(storage)
     self.details = bounded(details, DETAIL_LIMIT).copied-in(storage)
@@ -97,6 +99,37 @@ ns for store {
     row.set(source, summary, details, level, state)
     self.entries.append-in(self.memory.space(), row)
     self.serial
+  }
+
+  // Plugin issue keys are private to their owner. Replacing an issue
+  // keeps its ID so an open message browser still points to the remedy.
+  fn publish-issue(*self, owner: string, name: string, key: string, summary: string, details: string) {
+    let id = std/json/to-string([owner, key]: span[string])
+    for i in 0.until(self.entries.len) {
+      let row = self.entries.[i].&
+      if row.issue != id continue
+      row.set(name, summary, details, :error, :failed)
+      row.read = false
+      row.dismissed = false
+      row.persistent = true
+      return
+    }
+    let next = self.push(name, summary, details, :error, :failed)
+    if self.get(next) is :some row {
+      row.issue = id.copied-in(row.content.space())
+      row.persistent = true
+    }
+  }
+
+  fn resolve-issue(*self, owner: string, key: string) {
+    let id = std/json/to-string([owner, key]: span[string])
+    for i in 0.until(self.entries.len) {
+      let row = self.entries.[i].&
+      if row.issue != id continue
+      row.dismissed = true
+      row.persistent = false
+      return
+    }
   }
 
   fn notice(*self, level: severity, summary: string, details: string) {

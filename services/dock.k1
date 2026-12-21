@@ -11,6 +11,8 @@ type pane = {
   position: layout,
   box: rect,
   border: rect,
+  responsive: bool,
+  user-sized: bool,
   dragging: bool
 }
 
@@ -65,7 +67,7 @@ ns for pane {
     self.position = self.initial
     if saved is :object _ {
       let choice = layout/from-data(saved)
-      if choice.extent() > 0 { self.position = choice }
+      if choice.extent() > 0 { self.position = choice; self.user-sized = true }
     }
   }
 
@@ -75,6 +77,7 @@ ns for pane {
     if maximum < 1 return false
     let bounded = extent.max(if vertical 12 else 4).min(maximum)
     if self.position.edge == edge and self.position.extent() == bounded return false
+    self.user-sized = true
     self.position.edge = edge
     if vertical { self.position.width = bounded } else { self.position.height = bounded }
     true
@@ -95,6 +98,16 @@ ns for pane {
     }
     if maximum <= 0 or available.width < 1 or available.height < 1 return
     let length = self.position.extent().min(maximum)
+    if self.responsive and edge.vertical() {
+      // Reserve forty editor columns plus the separator. Below that
+      // threshold a focused composer covers the editor temporarily.
+      if span < 73 {
+        if focus { self.box = available.*; available.width = 0 }
+        return
+      }
+      let limit = if self.user-sized span - 41 else (span * 45 / 100).max(32).min(span - 41)
+      length = length.max(32).min(limit)
+    }
     if length <= 0 return
     self.box = available.*
     self.border = available.*

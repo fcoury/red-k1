@@ -1,0 +1,188 @@
+ns editor
+use screen/frame
+use screen/role
+use plugins/view
+use std/json/json
+
+let CANCEL: string = "[ n · Cancel ]"
+let TRUST: string = "[ Trust workspace ]"
+type trust-layout = { area: rect, lines: span[string], limit: size, buttons: size }
+
+fn trust-dialog(root: string, cols: size, rows: size): ?trust-layout {
+  let width = cols.min(78)
+  let buttons = display-cells(CANCEL) + 2 + display-cells(TRUST)
+  if width < buttons + 2 or rows < 6 return :none
+  let source = [
+    "Allow native Codex in ${value/quote(root)}?",
+    "",
+    "Commands can run automatically and change files outside Red undo. Codex may remember trust for the whole Git repository, including other worktrees.",
+    "",
+    "For editor-only tools, restart with -c agent.native_codex=false."
+  ]: span[string]
+  let lines = wrap-guidance(source, width - 2)
+  let height = (lines.len() + 3).min(rows - 2)
+  let area: rect = .{ x = (cols - width) / 2, y = (rows - 2 - height) / 2, width, height }
+  :some .{ area, lines, limit = lines.len() + 3 - height, buttons }
+}
+
+fn draw-agent-trust(a: *app, f: *frame) {
+  f.hide = true
+  require trust-dialog(a.chat.root, f.cols, f.rows) is :some dialog else {
+    centered(f, 0, "Resize or Esc to cancel", :accent)
+    return
+  }
+  let area = dialog.area
+  picker-box(f, area, "Trust this workspace?")
+  for line in dialog.lines.drop(a.chat.scroll.min(dialog.limit)).take(area.height - 3) {
+    let _ = f.label(area.x + 1, area.y + it-index + 1, area.width - 2, line, :choice, :active, false)
+  }
+  let x = area.x + (area.width - dialog.buttons) / 2
+  let y = area.y + area.height - 2
+  let n = f.label(x, y, area.width - 2, CANCEL, :bright, if a.chat.allow :active else :selection, not a.chat.allow)
+  let _ = f.label(x + n + 2, y, display-cells(TRUST), TRUST, :bright, if a.chat.allow :selection else :active, a.chat.allow)
+}
+
+type transcript-line = { text: string, user: bool, content: string }
+
+fn panel-lines(blocks: span[json], width: size): span[transcript-line] {
+  let output: list[transcript-line] = []
+  for block in blocks {
+    let text = sdk/text-of(block)
+    if text.is-empty() continue
+    if output.non-empty() output.append(.0)
+    let kind = value/prop(block, "kind")
+    let user = width >= 8 and (kind == "user" or kind == "queued")
+    if kind == "error" output.append(.0 | .{ text = "⚠ Error" })
+    let room = width - (if user 6 else 2)
+    if user {
+      output.append(.0 | .{ text = "╷${repeated("▄", width - 4)}╷", user })
+      let title = if (kind == "queued") "You · queued" else "You"
+      output.append(.0 | .{ text = "│ $title${spaces((room + 1 - display-cells(title)).max(0))}│", user })
+    }
+    for row in composer/rows(text, room.max(1)) {
+      let line = row.text.trim-ascii-space()
+      let padding = if user spaces((room + 1 - display-cells(line)).max(0)) else ""
+      output.append(.{ text = if user "│ $line$padding│" else line, user, content = line })
+    }
+    if user output.append(.0 | .{ text = "╵${repeated("▀", width - 4)}╵", user })
+  }
+  output.as-span()
+}
+
+fn draw-text-panel(a: *app, f: *frame, layer: *view) {
+  let box = layer.dock.box
+  let x = box.x
+  let y = box.y
+  let width = box.width
+  let end = y + box.height
+  if width < 4 or box.height < 6 return
+  for row in y.until(end) { f.fill(x, row, width, :paper) }
+  let agent = layer.id == "agent-conversation"
+  let title = value/prop(layer.options.data, "title")
+  if agent and conversation/native(a.config) { title = "$title · Native" }
+  let detail = value/prop(layer.header.data, "text")
+  if detail.non-empty() { title = "$title · $detail" }
+  let actions = panel-buttons(layer, true, width)
+  let right = width - display-cells(actions) - 2
+  let _ = f.label(x + 1, y, right - 1, title, :bright, :paper, true)
+  let _ = f.label(x + right, y, width - right, actions, :choice, :paper, false)
+  let input = layer.composer.&
+  let draft = input.area.!
+  let label = value/field(layer.options.data, "composer")
+  let bounds = transcript-layout(layer)
+  let line-width = bounds.width
+  let layout = bounds.prompt
+  let rows = bounds.rows
+  let top = bounds.top
+  let rule = repeated("─", width)
+  let _ = f.label(x, y + 1, width, rule, :edge, :paper, false)
+  let _ = f.label(x, top, width, rule, :edge, :paper, false)
+  let transcript = bounds.lines
+  let visible = bounds.visible
+  let offset = bounds.offset
+  for row in transcript.drop(offset).take(visible) {
+    let _ = f.label(x + 1, y + 2 + it-index, width - 2, row.text, if row.user :choice else :text, :paper, false)
+  }
+  if layer.status.non-empty() {
+    let status = layer.status
+    if layer.busy {
+      let frames: span[string] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+      let seconds = std/time/elapsed-ms(layer.busy-since).i() / 1000
+      let pad = if seconds % 60 < 10 "0" else ""
+      let duration = if seconds < 60 "${seconds}s" else "${seconds / 60}m$pad${seconds % 60}s"
+      status = "${frames.[layer.pulse % frames.len()]} $status · $duration"
+    }
+    let _ = f.label(x + 1, top - 1, width - 2, status, :dim, :paper, false)
+  }
+  let lead = if draft.text().len() > 0 and (layer.navigating or not layer.focused) "│" else "›"
+  let _ = f.label(x + 1, top + 1, 2, lead, :cyan, :paper, true)
+  let scroll = (layout.row + 1 - rows).max(0)
+  if draft.text().len() == 0 {
+    let hint = if layer.hint.non-empty() layer.hint else value/prop(label, "placeholder")
+    let _ = f.label(x + 3, top + 1, line-width, hint, :hint, :paper, false)
+  } else {
+    for row in layout.lines.drop(scroll).take(rows) {
+      let _ = f.label(x + 3, top + 1 + it-index, line-width, row.text, :choice, :paper, false)
+    }
+  }
+  let editing = a.mode is :normal or a.visual()
+  let focused = layer.focused and (not layer.navigating) and editing
+  if focused {
+    f.bar = draft.mode is :insert
+    f.hide = false
+    f.cursor-x = x + 3 + layout.col.min(line-width - 1)
+    f.cursor-y = top + 1 + layout.row - scroll
+  } else if layer.focused and editing {
+    f.hide = true
+    if layer.transcript-row is :some current and current >= offset and current < offset + visible and
+       current < transcript.len() {
+      let row = transcript.[current]
+      let start = if row.user 3 else 1
+      let at = unicode/at-column(row.content, (layer.transcript-column - start).max(0), 1)
+      let end = unicode/previous(row.content, row.content.len())
+      f.cursor-x = x + start + unicode/column(row.content, at.min(end), 1)
+      f.cursor-y = y + 2 + current - offset
+      f.hide = false
+      f.bar = false
+    }
+  }
+  let label-row = composer/panel-footer(layer, bounds, width - 2)
+  let _ = f.label(x + 1, end - 2, width - 2, label-row, :choice, :paper, false)
+  let buttons = panel-buttons(layer, false, width - 2)
+  let _ = f.label(x + 1, end - 1, width - 2, buttons, :dim, :paper, false)
+}
+
+type transcript-geometry = {
+  lines: span[transcript-line], prompt: composer/layout, width: size, rows: size,
+  top: size, visible: size, offset: size
+}
+
+fn transcript-layout(layer: *view): transcript-geometry {
+  let area = layer.dock.box
+  let width = (area.width - 4).max(1)
+  let prompt = composer/wrap(layer.composer.area.!, width)
+  let configured = value/number(value/nested(layer.options.data, "composer", "rows"), 1)
+  let rows = configured.max(1).max(prompt.lines.len()).min((area.height / 2).max(1)).min((area.height - 5).max(1))
+  let top = area.y + area.height - rows - 3
+  let reserved = if layer.busy 2 else if layer.status.non-empty() 1 else 0
+  let visible = (top - area.y - 2 - reserved).max(0)
+  let lines = panel-lines(layer.rows(), area.width.max(4))
+  let offset = (lines.len() - visible - layer.top).max(0)
+  .{ lines, prompt, width, rows, top, visible, offset }
+}
+
+fn panel-buttons(layer: *view, header: bool, width: size): string {
+  let labels: list[string] = []
+  let used: size = 0
+  for action in value/elements(value/field(layer.options.data, "header_actions")) {
+    if value/yes(value/field(action, "show_in_header"), true) != header continue
+    let key = value/prop(action, "key")
+    let name = value/prop(action, "label")
+    let label = if header name else "$key $name"
+    let length = display-cells(label) + (if labels.non-empty() 3 else 0)
+    if used + length > width break
+    used = used + length
+    labels.append(label)
+  }
+  string/join(labels.as-span(), if header "   " else " · ")
+}

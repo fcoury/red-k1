@@ -1,0 +1,109 @@
+// The action bar and F1 help use the same list for each focus region.
+ns composer
+use plugins/view
+use editor/bar-item
+
+let NAV: span[reference] = [
+  .{ group = "Navigation", key = "PageUp / PageDown", label = "Previous / next page" },
+  .{ group = "Navigation", key = "Ctrl+b / Ctrl+f", label = "Previous / next page" },
+  .{ group = "Focus", key = "Esc", label = "Return focus to the editor" },
+  .{ group = "Focus", key = "Tab / Shift+Tab", label = "Switch composer and transcript" },
+  .{ group = "Conversation", key = "N", label = "Start a new conversation" },
+  .{ group = "Conversation", key = "x", label = "Clear the conversation" }
+]
+let TRANSCRIPT: span[reference] = [
+  .{ group = "Navigation", key = "0 / ^ / \$", label = "Line start / first nonblank / line end" },
+  .{ group = "Navigation", key = "w / W / b / B / e / E", label = "Move by word" },
+  .{ group = "Navigation", key = "{ / }", label = "Previous / next paragraph" },
+  .{ group = "Navigation", key = "Ctrl+b / Ctrl+f", label = "Previous / next page" },
+  .{ group = "Navigation", key = "Ctrl+u / Ctrl+d", label = "Scroll half a page" },
+  .{ group = "Navigation", key = "H / M / L", label = "Top / middle / bottom of viewport" },
+  .{ group = "Navigation", key = "f<char> / F<char> / t<char> / T<char>", label = "Find or move until a character" },
+  .{ group = "Navigation", key = "; / ,", label = "Repeat character motion / reverse" },
+  .{ group = "Navigation", key = "g / G", label = "First / latest output" },
+  .{ group = "Focus", key = "i / a / Esc", label = "Return to the composer" },
+  .{ group = "Search", key = "n / N", label = "Next / previous search result" }
+]
+
+type key-hint = { key: string, short: string, group: string, label: string, token: string }
+
+fn hint(key: string, short: string, group: string, label: string, token: string): key-hint {
+  .{ key, short, group, label, token }
+}
+
+fn panel-mode(layer: *view): string {
+  if not layer.focused return "NAV"
+  if layer.navigating return "SCROLLBACK NORMAL"
+  let draft = layer.composer.area.!
+  if draft.visual() return "VISUAL"
+  if (draft.mode is :normal) "NORMAL" else "INSERT"
+}
+
+fn panel-hints(mode: string): span[key-hint] {
+  if mode is {
+    "NAV" -> [
+      hint("a", "edit", "Composer", "Edit the follow-up", "a"),
+      hint("j/k", "scroll", "Navigation", "Scroll down / up", "j"),
+      hint("q", "close", "Pane", "Close the pane", "q"),
+      hint("^C", "stop", "Conversation", "Stop the current turn", "<C-c>"),
+      hint("g/G", "ends", "Navigation", "Jump to first / latest output", "G")
+    ],
+    "SCROLLBACK NORMAL" -> [
+      hint("Tab", "edit", "Focus", "Focus the composer", "<Tab>"),
+      hint("m", "actions", "Conversation", "Actions for the selected turn", "m"),
+      hint("/?", "search", "Search", "Search forward / backward", "/"),
+      hint("[p/]p", "prompt", "Navigation", "Previous / next prompt", ""),
+      hint("[l/]l", "link", "Navigation", "Previous / next link", ""),
+      hint("G", "latest", "Navigation", "Jump to latest output", "G"),
+      hint("hjkl/arrows", "move", "Navigation", "Move the transcript cursor", "h"),
+      hint("y", "copy", "Selection", "Copy the selection", "y"),
+      hint("v/V", "select", "Selection", "Select characters / lines", "v")
+    ],
+    "NORMAL" -> [
+      hint("Enter", "send", "Composer", "Send the follow-up", "<Enter>"),
+      hint("i/a", "edit", "Composer", "Edit the follow-up", "i"),
+      hint("Tab", "transcript", "Focus", "Focus the transcript", "<Tab>"),
+      hint("j/k ↑/↓", "scroll", "Navigation", "Scroll down / up", "j"),
+      hint("v", "select", "Actions", "select", "v"),
+      hint("u", "undo", "Editing", "Undo the last edit", "u")
+    ],
+    "VISUAL" -> [
+      hint("d/c", "edit", "Actions", "edit", "d"),
+      hint("y", "yank", "Selection", "Copy the selection", "y"),
+      hint("Esc", "normal", "Mode", "Return to Normal mode", "<Esc>")
+    ],
+    _ -> [
+      hint("Enter", "send", "Composer", "Send the follow-up", "<Enter>"),
+      hint("^J", "newline", "Composer", "Insert a new line", "<C-j>"),
+      hint("Tab", "transcript", "Focus", "Focus the transcript", "<Tab>"),
+      hint("Esc", "normal", "Mode", "Return to Normal mode", "<Esc>"),
+      hint("^K", "scroll", "Actions", "scroll", "<C-k>"),
+      hint("↑/↓", "history", "History", "Previous / next prompt", "<Up>"),
+      hint("^R", "history search", "History", "Search previous prompts", "<C-r>"),
+      hint("^g/^G", "ends", "Navigation", "Jump to first / latest output", "<C-g>")
+    ]
+  }
+}
+
+fn references(mode: string): span[reference] {
+  if mode == "NAV" return NAV
+  if mode == "SCROLLBACK NORMAL" return TRANSCRIPT
+  let result = list/from-span(if (mode == "INSERT") INSERT else NORMAL)
+  result.append-span(COMMON)
+  result.as-span()
+}
+
+fn panel-footer(layer: *view, bounds: editor/transcript-geometry, width: size): string {
+  let mode = panel-mode(layer)
+  let items: list[bar-item] = []
+  for key in panel-hints(mode) {
+    let priority: size = if it-index == 0 or key.key == "Esc" 0 else 2
+    items.append(.{ label = "${key.key} ${key.short}", priority })
+  }
+  if (not layer.navigating) and bounds.lines.len() > bounds.visible {
+    let label = if layer.top == 0 "↑ history" else if bounds.offset == 0 "↓ more" else "↑↓ more"
+    items.append(.{ label, priority = 2 })
+  }
+  for binding in references(mode) { items.append(.{ label = binding.key, priority = 3 }) }
+  editor/bar-label(width.max(0), mode, items.as-span())
+}

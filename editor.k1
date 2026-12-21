@@ -101,6 +101,7 @@ type app = {
   recent-buffers: list[size],
   global-marks: array[?place, 26],
   next-id: size,
+  prompt-buffer: bool,
   panes: list[pane],
   focus: size,
   last-focus: size,
@@ -131,6 +132,7 @@ type app = {
   multi,
   hx: helix,
   assist: agent/request,
+  chat: conversation/session,
   inline-history: inline-log/store,
   inline-browser: inline-log/browser,
   inline-form: inline-form,
@@ -258,6 +260,7 @@ fn destroy(a: *app) {
   a.opener.destroy()
   a.multi.memory.release()
   a.hx.destroy()
+  a.chat.destroy()
   a.assist.stop()
   stop-git(a.git-job.&)
   a.tree.destroy()
@@ -416,6 +419,10 @@ ns for app {
 
   fn change(*self, b: *item, revision: size, from: size, to: size, insert: string): bool {
     if b.readonly { self.warn("Buffer is read-only"); return false }
+    if self.prompt-buffer and b.data.text.len() - (to - from) + insert.len() > composer/LIMIT {
+      self.warn(composer/TOO_LARGE)
+      return false
+    }
     if b.data.text.len() - (to - from) + insert.len() > disk/LIMIT {
       self.warn("Edit exceeds the 64 MiB document limit")
       return false

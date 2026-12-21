@@ -143,16 +143,17 @@
 
   fn request-paste(a: *editor/app) {
     let c = a.clip.&
+    if not a.remember-paste() return
     c.request = c.request + 1
     c.reading = true
-    c.target = a.active().data.id
-    c.revision = a.active().data.revision
-    c.cursor = a.view().cursor
-    c.mode = a.mode
     os/paste(c.request)
   }
 
   fn menu(a: *editor/app, cmd: string) {
+    if a.chat.stage is :trust {
+      if cmd == "close" or cmd == "quit" a.key("<Esc>")
+      return
+    }
     if a.comparison.open {
       if cmd == "close" or cmd == "quit" a.comparison-key("<Esc>")
       return
@@ -168,6 +169,11 @@
     }
     if a.browser.open {
       if cmd == "quit" or cmd == "close" a.browser.close()
+      return
+    }
+    if a.prompt-active() {
+      if cmd == "paste" request-paste(a)
+      else a.prompt-menu(cmd)
       return
     }
     // Native menus normally operate on the owner. During practice the
@@ -218,8 +224,7 @@
         let c = a.clip.&
         if e.x != c.request or not c.reading return
         c.reading = false
-        if a.mode != c.mode or a.active().data.id != c.target or a.active().data.revision != c.revision or
-           a.view().cursor != c.cursor {
+        if not a.paste-current() {
           a.warn("Paste destination changed")
           return
         }
@@ -229,6 +234,7 @@
       4 -> a.event(:mouse .{ button = e.button, x = e.x, y = e.y, release = e.release != 0 }),
       5 -> menu(a, text),
       6 -> {
+        if a.prompt-active() { a.warn("Finish the prompt before opening another file"); return }
         a.comparison.close()
         a.shortcuts.close()
         if a.guide.practice.is-some() a.close-practice()
@@ -243,7 +249,7 @@
           }
         } else a.open-path(text)
       },
-      7 -> close(a),
+      7 -> if a.prompt-active() menu(a, "quit") else close(a),
       8 -> { a.refresh = true },
       _ -> {}
     }
@@ -286,6 +292,36 @@
     os/test-access() != 0
   }
 
+  fn check-composer(): bool {
+    let probe = editor/new()
+    defer editor/destroy(probe)
+    probe.config = config/BUILTIN
+    let file = probe.install("", "source", :none)
+    let w = plugins/new-worker("fixture:draft", "draft")
+    probe.workers.append-in(probe.registry.space(), w)
+    w.ready = true
+    w.set-text(w.dialog.&, "input")
+    w.composer.begin("note", [])
+    if os/test-commit(:some "東京".to-c()) == 0 return false
+    let event = input.0
+    while os/event(event.&, 0) != 0 { handle(probe, event) }
+    if not w.composer.area.!.text().matches("note東京") return false
+    menu(probe, "undo")
+    if not w.composer.area.!.text().matches("note") return false
+    menu(probe, "redo")
+    menu(probe, "quit")
+    if probe.quit or not w.composer.area.!.text().matches("note東京") return false
+    // Deliver a synthetic pending reply through the same native event
+    // boundary without reading or replacing the user's clipboard.
+    if not probe.remember-paste() return false
+    probe.clip.reading = true
+    w.composer.close()
+    w.set-text(w.dialog.&, "")
+    let late = "late paste"
+    handle(probe, .0 | .{ kind = 3, x = probe.clip.request, data = late.data-ptr(), len = late.len() })
+    file.data.text.matches("source") and (not file.data.dirty) and probe.msg == "Paste destination changed"
+  }
+
   fn smoke(a: *editor/app, path: string, cache: *screen/cache): i32 {
     let e = input.0
     let initial = a.text().contents().copied()
@@ -306,6 +342,8 @@
     a.key("u")
     if not a.text().matches(initial) return 1
     if not check-composition() return 1
+    if not check-composer() { eprintln("Draft focus check failed"); return 1 }
+    println("Draft input, menu undo and late paste checks passed")
     #if k1/platform-macos {
       if not check-accessibility(cache) { eprintln("Native accessibility check failed"); return 1 }
       println("AppKit text, visual selection, screen bounds and command focus passed")

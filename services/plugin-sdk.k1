@@ -20,7 +20,7 @@ fn dialog-key(a: *app, w: *worker, key: string): result[string, string] {
       key
     }
   }
-  if w.dialog.non-empty() return :ok input-key(w, token, false)
+  if w.dialog.non-empty() return :ok input-key(a, w, token, false)
   if not a.mode is :picker return :err "key $key requires an open dialog"
   let picker = a.chooser.&
   if not picker.kind is :plugin { a.picker-key(token); return :ok "" }
@@ -206,8 +206,13 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       w.set-text(w.dialog.&, "input-$id")
       w.set-text(w.dialog-title.&, text)
       w.confirm = method == "OpenConfirm"
-      w.set-text(w.input.&, value/str(second, ""))
-      w.input-at = w.input.len()
+      if method == "OpenComposer" {
+        w.composer.begin(value/str(second, ""), value/elements(third))
+      } else {
+        w.composer.close()
+        w.set-text(w.input.&, value/str(second, ""))
+        w.input-at = w.input.len()
+      }
       a.say("")
       return :ok :str w.dialog
     },
@@ -218,6 +223,11 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       let layer = w.surface-for(kind, text, 0).try
       let _ = w.publish(layer.options.&, second).try
       layer.visible = true
+      if method == "CreateTextPanel" and value/field(second, "composer") is :object _ and layer.composer.area.is-none() {
+        layer.composer.begin("", [])
+        layer.dock.responsive = true
+        layer.navigating = true
+      }
       if kind is :panel and layer.dock.initial.extent() == 0 {
         let edge = dock/side/parse(value/prop(second, "side"))
         a.init-panel(layer.dock.&, text, edge, value/number(value/field(second, "width"), 30))
@@ -235,7 +245,13 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       if kind is :panel and w.lookup(kind, text, window).is-none() return :ok :null
       let layer = w.surface-for(kind, text, window).try
       let _ = w.publish(layer.content.&, if (kind is :bar) third else second).try
+      if layer.composer.area.is-some() editor/transcript-updated(layer)
       layer.index = layer.index.min((layer.rows().len() - 1).max(0))
+    },
+    "SetTextPanelComposerHistory" or "SetTextPanelComposerState" or "ClearTextPanelComposer" or
+    "SetTextPanelHeaderDetail" or "SetTextPanelActions" or "AppendTextPanel" or
+    "FocusTextPanelComposer" or "RestorePanelFocus" -> {
+      let _ = text-panel(a, w, method, text, second, third).try
     },
     "CloseWorkspace" -> w.discard(:workspace, text),
     "ClosePanel" -> w.discard(:panel, text),
@@ -259,7 +275,16 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
             if value/prop(row, "id") == value/str(second, "") { layer.index = it-index; break }
           }
         } else if method == "SetPanelVisible" { layer.visible = value/yes(second, false) }
-        else { layer.status = layer.status-storage.store(value/str(second, "")) }
+        else {
+          let label = value/str(second, value/prop(second, "label"))
+          layer.status = layer.status-storage.store(label)
+          let busy = value/yes(value/field(second, "busy"), false)
+          if busy and not layer.busy {
+            layer.busy-since = std/time/read-cpu-counter()
+            layer.pulse = 0
+          }
+          layer.busy = busy
+        }
       }
     },
     "UpdateOverlayBusy" -> {
@@ -280,19 +305,30 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
   :ok :null
 }
 
-fn input-key(w: *worker, token: string, paste: bool): string {
+fn finish-input(w: *worker, cancel: bool, text: string): string {
+  let dialog = if cancel "cancelled" else if w.confirm "selected" else "submitted"
+  let result: json = if cancel :null else if w.confirm :bool true else :str text
+  let reply = std/json/to-string(.{ dialog, id = w.dialog, value = result })
+  w.composer.close()
+  w.set-text(w.dialog.&, "")
+  w.set-text(w.dialog-title.&, "")
+  w.set-text(w.input.&, "")
+  w.input-at = 0
+  reply
+}
+
+fn input-key(owner: *app, w: *worker, token: string, paste: bool): string {
+  if w.composer.area is :some a {
+    let width = composer/box(owner.cols, owner.rows - 2).width - 2
+    return if w.composer.key(token, paste, width.max(1)) is {
+      :submit -> finish-input(w, false, a.text().contents()),
+      :cancel -> finish-input(w, true, ""),
+      :editing -> ""
+    }
+  }
   let accept = token == "<Enter>" or (w.confirm and (token == "y" or token == "Y"))
   let cancel = token == "<Esc>" or token == "<C-c>" or (w.confirm and (token == "n" or token == "N"))
-  if (accept or cancel) and not paste {
-    let dialog = if cancel "cancelled" else if w.confirm "selected" else "submitted"
-    let result: json = if cancel :null else if w.confirm :bool true else :str w.input
-    let reply = std/json/to-string(.{ dialog, id = w.dialog, value = result })
-    w.set-text(w.dialog.&, "")
-    w.set-text(w.dialog-title.&, "")
-    w.set-text(w.input.&, "")
-    w.input-at = 0
-    return reply
-  }
+  if (accept or cancel) and not paste return finish-input(w, cancel, w.input)
   if w.confirm return ""
   let start = w.input-at
   let end = start

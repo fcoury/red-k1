@@ -1,0 +1,148 @@
+#if k1/test ns conversation-tests {
+  use std/json/json
+
+  fn(test-runtime) drafts-retain-only-their-own-text-and-history() {
+    let before = lifetime/census/live
+    let draft = composer/state.0
+    let ceiling: size = 0
+    for pass in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let text = "東京 $pass\r\ncase"
+      let recent: span[json] = [:str "note $pass", :str text, :str "note $pass"]
+      draft.begin(text, recent)
+      mem/current-arena().pop-to-mark(mark)
+      let a = draft.area.!
+      assert-equals(a.text().contents(), "東京 $pass\ncase")
+      assert-equals(draft.history.len(), 2)
+      let _ = draft.key("<C-p>", false, 32)
+      assert-equals(a.text().contents(), "note $pass")
+      let _ = draft.key("<C-n>", false, 32)
+      assert-equals(a.text().contents(), "東京 $pass\ncase")
+      let _ = draft.key("<Esc>", false, 32)
+      let _ = draft.key("0", false, 32)
+      let _ = draft.key("D", false, 32)
+      assert-equals(a.text().contents(), "東京 $pass\n")
+      let _ = draft.key("u", false, 32)
+      assert-equals(a.text().contents(), "東京 $pass\ncase")
+      draft.clear()
+      let _ = draft.key("<C-z>", false, 32)
+      assert(draft.area.!.text().contents().is-empty())
+      if pass == 0 { ceiling = lifetime/census/live }
+      assert-equals(lifetime/census/live, ceiling)
+    }
+    draft.close()
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) submission-is-scoped-to-a-single-worker-call() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "file text", :none)
+    let w = plugins/new-worker("builtin:agent", "agent")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    w.child = child/start(["cat"]).!
+    a.send-step(w, "{}", false)
+    let mark = mem/current-arena().mark()
+    for i in 0.until(16) {
+      assert(a.send-prompt(w, "question $i", "{\"number\":$i}"))
+    }
+    assert(not a.send-prompt(w, "over limit", "{}"))
+    mem/current-arena().pop-to-mark(mark)
+    assert(a.agent-submit(w, "question 0") is :err _)
+    for i in 0.until(16) {
+      a.runtime-step(w, :object [])
+      assert(w.submitted.is-none())
+      a.dispatch-next(w)
+      assert-equals(w.submitted.!.text, "question $i")
+      assert(w.submitted.!.payload(a).contains-string("file text"))
+      if i == 2 {
+        assert(a.agent-submit(w, "a different question") is :err _)
+        assert(w.submitted.is-none())
+      }
+    }
+    a.runtime-step(w, :object [])
+    assert(w.submitted.is-none())
+    assert(w.inbox.is-empty())
+    assert(a.chat.child.pid == 0)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) stale-packet-and-late-context-release-their-own-storage() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "source", :none)
+    let w = plugins/new-worker("builtin:agent", "agent")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    w.pending = 1
+    let p = conversation/prompt/capture(a, "test")
+    assert(a.send-prompt(w, "queued", "{}"))
+    assert-equals(w.inbox.len, 1)
+    a.key("x")
+    assert(p.payload(a).contains-string("omitted"))
+    assert(not p.payload(a).contains-string("source"))
+    p.destroy()
+    w.pending = 0
+    a.dispatch-next(w)
+    assert(w.submitted.is-none() and w.inbox.is-empty())
+    assert-equals(w.pending, 0)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) issues-replace-their-details-and-resolve-only-by-owner() {
+    let before = lifetime/census/live
+    let messages = messages/store.0
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      messages.publish-issue("one", "tool", "setup", "summary $i", "details $i")
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(messages.entries.len, 1)
+      assert-equals(messages.entries.[0].details, "details $i")
+    }
+    messages.publish-issue("two", "tool", "setup", "another issue", "")
+    messages.resolve-issue("two", "setup")
+    assert(messages.entries.[0].&.attention())
+    assert(not messages.entries.[1].&.attention())
+    messages.release()
+    assert-equals(lifetime/census/live, before)
+  }
+}
+
+#if k1/test ns conversation-tests {
+  fn(test-runtime) menu-and-paste-stay-with-the-original-prompt() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let source = a.install("file.txt", "document", :none)
+    let w = plugins/new-worker("builtin:agent", "agent")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    assert(a.remember-paste())
+    w.set-text(w.dialog.&, "open")
+    w.composer.begin("private", [])
+    assert(not a.paste-current())
+    assert(a.remember-paste())
+    assert(a.paste-current())
+    desktop/type-input(a, "東京", true)
+    assert(not a.paste-current())
+    a.prompt-menu("undo")
+    assert(w.composer.area.!.text().matches("private"))
+    a.prompt-menu("redo")
+    assert(w.composer.area.!.text().matches("private東京"))
+    a.prompt-menu("quit")
+    assert(a.prompt-active() and not a.quit)
+    assert(a.remember-paste())
+    w.composer.begin("private東京", [])
+    assert(not a.paste-current())
+    w.composer.close()
+    w.set-text(w.dialog.&, "")
+    assert(not a.paste-current())
+    assert(source.data.text.matches("document"))
+    assert(not source.data.dirty)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

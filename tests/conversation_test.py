@@ -1,0 +1,235 @@
+"""Drive the bundled Agent with only an isolated project and local stdio fixture."""
+
+import json
+from pathlib import Path
+import shutil
+import tempfile
+import time
+import unittest
+
+from terminal_test import Editor, existing_user
+
+
+class ConversationTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="rk-conversation-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.file = self.root / "demo.txt"
+        self.file.write_bytes("first\nsecond\nthird\n".encode())
+        self.events = self.root / "conversation.events"
+        self.provider = self.root / "provider"
+        shutil.copyfile(Path(__file__).with_name("conversation_fixture.py"), self.provider)
+        self.provider.chmod(0o700)
+        existing_user(self.root)
+        self.prefs = self.root / "config/red-k1/preferences.json"
+        prior = json.loads(self.prefs.read_text())
+        self.prefs.write_text(json.dumps({**prior, "unrelated": "preserved"}))
+
+    def start(self, file="demo.txt", *, native=False):
+        ed = Editor(self.root, [
+            "-c", f'agent.command="{self.provider}"',
+            "-c", f"agent.native_codex={str(native).lower()}",
+            "-c", "lsp.enabled=false", "-c", "updates.mode=off",
+            "-c", "clipboard.enabled=false", file,
+        ])
+        self.addCleanup(ed.close)
+        ed.sees("NORMAL")
+        return ed
+
+    def records(self):
+        if not self.events.exists():
+            return []
+        return [json.loads(line) for line in self.events.read_bytes().split(b"\n")[:-1]]
+
+    def calls(self, method="turn/start"):
+        return [m["params"] for m in self.records() if m.get("method") == method]
+
+    def begin(self, ed, prompt):
+        ed.send(" A", frame=False)
+        ed.sees("Agent prompt")
+        ed.send(prompt + "\r", frame=False)
+
+    def test_direct_enter_sends_exact_text_and_editor_only_policy(self):
+        ed = self.start()
+        ed.send(" A")
+        ed.sees("Agent prompt")
+        ed.send("\r")
+        ed.sees("Prompt is empty")
+        ed.send("\x1b[200~one\r\n二 é\x1b[201~")
+        ed.sees("二 é")
+        ed.send("\x13", frame=False)
+        self.assertFalse(self.events.exists())
+        ed.send("\r", frame=False)
+        ed.sees("Fixture answer 1.")
+        ed.sees("Worked for")
+        self.assertEqual(len(self.calls("thread/start")), 1)
+        thread, = self.calls("thread/start")
+        self.assertEqual(thread["sandbox"], "read-only")
+        self.assertEqual(thread["environments"], [])
+        self.assertEqual(thread["approvalPolicy"], "never")
+        self.assertFalse(thread["config"]["features"]["hooks"])
+        call, = self.calls()
+        self.assertEqual(call["input"][0], {"type": "text", "text": "one\n二 é"})
+        self.assertEqual(call["sandboxPolicy"], {"type": "readOnly"})
+        self.assertIn("first\nsecond\nthird\n", call["input"][1]["text"])
+        self.assertEqual(self.file.read_bytes(), b"first\nsecond\nthird\n")
+
+    def test_decline_then_retry_requires_fresh_consent_and_keeps_the_draft(self):
+        ed = self.start(native=True)
+        self.begin(ed, "save this prompt")
+        ed.sees("Trust this workspace?")
+        # Typeahead during setup and bracketed paste cannot approve.
+        ed.send("\x1b[C\r", frame=False)
+        time.sleep(0.42)
+        ed.send("\x1b[200~l\r\x1b[201~y", frame=False)
+        ed.send("\r", frame=False)
+        ed.sees("Retry the saved prompt")
+        ed.sees("save this prompt")
+        self.assertFalse(self.events.exists())
+        self.assertNotIn("native_codex_workspaces", json.loads(self.prefs.read_text()))
+        ed.send("\r", frame=False)
+        ed.sees("Trust this workspace?")
+        self.assertFalse(self.events.exists())
+        time.sleep(0.42)
+        ed.send("\x1b[C\x1b[C\r", frame=False)
+        ed.sees("Fixture answer 1.")
+        prefs = json.loads(self.prefs.read_text())
+        self.assertEqual(prefs["native_codex_workspaces"], [str(self.root)])
+        self.assertEqual(prefs["unrelated"], "preserved")
+        call, = self.calls()
+        self.assertEqual(call["input"][0]["text"], "save this prompt")
+        self.assertNotIn("sandboxPolicy", call)
+        self.assertNotIn("needs attention", ed.screen)
+
+    def test_pending_prompt_loses_access_when_ignored_before_dispatch(self):
+        ed = self.start()
+        self.begin(ed, "hold")
+        ed.sees("Thinking")
+        ed.send("second prompt\r", frame=False)
+        ed.sees("1 queued")
+        self.assertEqual(len(self.calls()), 1)
+        (self.root / ".gitignore").write_text("demo.txt\n")
+        (self.root / "release").touch()
+        ed.sees("Fixture answer 2.")
+        first, second = self.calls()
+        self.assertIn("first\nsecond\nthird", first["input"][1]["text"])
+        self.assertEqual(second["input"][0]["text"], "second prompt")
+        self.assertIn("an ignored file", second["input"][1]["text"])
+        self.assertNotIn("demo.txt", str(second))
+        self.assertNotIn("third", str(second))
+
+    def test_stop_holds_the_queue_and_rejects_late_events(self):
+        ed = self.start()
+        self.begin(ed, "await interrupt")
+        ed.sees("Partial answer")
+        ed.send("ask later\r", frame=False)
+        ed.sees("1 queued")
+        ed.send("\x03", frame=False)
+        ed.sees("1 held")
+        self.assertEqual(self.calls("turn/interrupt"), [{"threadId": "local-session", "turnId": "turn-1"}])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertNotIn("late after stop", ed.screen)
+        ed.send("\x17l", frame=False)
+        ed.sees("NAV · a edit")
+        ed.send(":AgentSendQueued\r", frame=False)
+        ed.sees("Fixture answer 2.")
+        self.assertEqual([m["input"][0]["text"] for m in self.calls()], ["await interrupt", "ask later"])
+        self.assertNotIn("late after stop", ed.screen)
+
+    def test_sensitive_nested_ignored_and_excluded_sources_stay_local(self):
+        for path, rule in ((".env.local", None), ("sub/note.txt", "sub/.ignore"),
+                           ("other.txt", ".git/info/exclude"), ("id_ed25519", None)):
+            with self.subTest(path=path):
+                document = self.root / path
+                document.parent.mkdir(exist_ok=True)
+                document.write_text("must never reach provider\n")
+                if rule:
+                    ignore = self.root / rule
+                    ignore.parent.mkdir(parents=True, exist_ok=True)
+                    ignore.write_text(document.name + "\n")
+                ed = self.start(path)
+                count = len(self.calls())
+                self.begin(ed, "summarize")
+                ed.wait(lambda: len(self.calls()) > count)
+                call = self.calls()[-1]
+                self.assertIn("red-buffer://omitted", str(call))
+                self.assertNotIn("must never", str(call))
+                self.assertNotIn(document.name, str(call))
+                ed.sees("Fixture answer 1.")
+                ed.send("\x17l", frame=False)
+                ed.sees("NAV · a edit")
+                ed.quit()
+
+    def test_mismatched_identifiers_and_unknown_tool_requests_are_not_accepted(self):
+        ed = self.start()
+        self.begin(ed, "stale")
+        ed.sees("Fixture answer 1.")
+        ed.sees("Worked for")
+        ed.wait(lambda: any(m.get("id") == "request-1" for m in self.records()))
+        reply, = [m for m in self.records() if m.get("id") == "request-1"]
+        self.assertEqual(reply["error"]["code"], -32601)
+        self.assertNotIn("wrong response", ed.screen)
+        self.assertNotIn("wrong response", ed.raw.decode())
+
+    def test_plugin_cannot_submit_in_the_name_of_the_user(self):
+        (self.root / "other.lua").write_text("""
+local red = require("red")
+red.command { name = "InjectPrompt", run = function()
+    red.agent.submit("not from user", "")
+end }
+""")
+        ed = self.start()
+        ed.send(":PluginLoad other.lua\r")
+        ed.sees("Loaded other")
+        ed.send(":InjectPrompt\r", frame=False)
+        ed.sees("Agent submission needs a user prompt")
+        self.assertFalse(self.events.exists())
+        self.begin(ed, "my prompt")
+        ed.sees("Fixture answer 1.")
+        sent, = self.calls()
+        self.assertEqual(sent["input"][0]["text"], "my prompt")
+
+    def test_rapid_followups_are_bound_to_individual_callbacks(self):
+        ed = self.start()
+        self.begin(ed, "hold")
+        ed.sees("Thinking")
+        ed.send("first follow-up\r二\rthird follow-up\r", frame=False)
+        ed.sees("3 queued")
+        self.assertEqual(len(self.calls()), 1)
+        (self.root / "release").touch()
+        ed.sees("Fixture answer 4.")
+        self.assertEqual(
+            [call["input"][0]["text"] for call in self.calls()],
+            ["hold", "first follow-up", "二", "third follow-up"],
+        )
+        self.assertEqual(self.file.read_bytes(), b"first\nsecond\nthird\n")
+
+    def test_consent_is_scoped_to_exact_directory(self):
+        prefs = json.loads(self.prefs.read_text())
+        prefs["native_codex_workspaces"] = [str(self.root.parent), str(self.root / "nested")]
+        self.prefs.write_text(json.dumps(prefs))
+        ed = self.start(native=True)
+        self.begin(ed, "only this workspace")
+        ed.sees("Trust this workspace?")
+        ed.send("\x03", frame=False)
+        ed.sees("Retry the saved prompt")
+        self.assertFalse(self.events.exists())
+        saved = json.loads(self.prefs.read_text())
+        self.assertEqual(saved["native_codex_workspaces"], prefs["native_codex_workspaces"])
+
+    def test_failed_startup_cannot_send_before_manual_retry(self):
+        (self.root / "signed-out").touch()
+        ed = self.start()
+        self.begin(ed, "held for sign in")
+        ed.sees("Retry the saved prompt")
+        self.assertFalse(self.calls())
+        (self.root / "signed-out").unlink()
+        ed.send("\r", frame=False)
+        ed.sees("Fixture answer 1.")
+        sent, = self.calls()
+        self.assertEqual(sent["input"][0]["text"], "held for sign in")
+
+
+if __name__ == "__main__":
+    unittest.main()

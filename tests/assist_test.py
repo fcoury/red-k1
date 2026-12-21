@@ -351,7 +351,7 @@ class AssistTest(unittest.TestCase):
         e.sees("Waiting")
         e.send("\x03")
         e.sees("stopped")
-        e.send(" Aask\x13")
+        e.send(":Ask ask\r\x13")
         e.sees("Test proposal")
         self.assertNotIn("PROPOSED", e.screen)
         e.send("\x1b")

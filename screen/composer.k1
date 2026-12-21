@@ -1,0 +1,160 @@
+// Position the draft against the right edge of the editor viewport.
+// Newlines are source bytes. Soft wraps only change the projected rows.
+ns composer
+use editor/display-cells
+use screen/frame
+
+let TIPS: span[string] = [
+  "It sees the file you are in and edits through Red",
+  "Ctrl+C stops a turn; new messages queue behind it",
+  "One u undoes an agent edit · :AgentHistory lists them"
+]
+
+type reference = { group: string, key: string, label: string }
+let INSERT: span[reference] = [
+  .{ group = "Editing", key = "Backspace / Delete", label = "Delete previous / next character" },
+  .{ group = "Editing", key = "Ctrl+w / Alt+Backspace", label = "Delete previous word" },
+  .{ group = "Navigation", key = "← / → / ↑ / ↓", label = "Move the text cursor" },
+  .{ group = "Navigation", key = "Home / End", label = "Start / end of line" },
+  .{ group = "History", key = "Ctrl+p / Ctrl+n", label = "Previous / next submitted prompt" }
+]
+let NORMAL: span[reference] = [
+  .{ group = "Navigation", key = "h / j / k / l", label = "Move left / down / up / right" },
+  .{ group = "Navigation", key = "w / W / b / B / e / E", label = "Move by word" },
+  .{ group = "Navigation", key = "{ / }", label = "Previous / next paragraph" },
+  .{ group = "Navigation", key = "( / )", label = "Previous / next sentence" },
+  .{ group = "Navigation", key = "0 / ^ / \$", label = "Line start / first nonblank / line end" },
+  .{ group = "Navigation", key = "gg / G", label = "First / last line" },
+  .{ group = "Navigation", key = "f<char> / F<char> / t<char> / T<char>", label = "Find or move until a character" },
+  .{ group = "Navigation", key = "; / , / %", label = "Repeat character motion / reverse / match delimiter" },
+  .{ group = "Editing", key = "i / I / a / A / o / O", label = "Insert before / at start / after / at end / on a new line" },
+  .{ group = "Editing", key = "d / c / y + motion", label = "Delete / change / copy a text range" },
+  .{ group = "Editing", key = "dd / cc / yy", label = "Delete / change / copy lines" },
+  .{ group = "Editing", key = "D / C / Y", label = "Delete / change / copy to line end" },
+  .{ group = "Editing", key = "x / X / s / S", label = "Delete or replace characters / lines" },
+  .{ group = "Editing", key = "p / P", label = "Paste after / before" },
+  .{ group = "Editing", key = "u / U / Ctrl+r", label = "Undo / redo" },
+  .{ group = "Editing", key = "r<char> / ~ / J / .", label = "Replace / change case / join / repeat edit" },
+  .{ group = "Selection", key = "v / V / Ctrl+v", label = "Character / line / block selection" },
+  .{ group = "Search", key = "/ / ? / n / N", label = "Search forward / backward / repeat" },
+  .{ group = "Macros", key = "q<register> / @<register>", label = "Record / replay a macro" },
+  .{ group = "Editing", key = "1–9", label = "Repeat the next motion or edit" }
+]
+let COMMON: span[reference] = [
+  .{ group = "Editing", key = "Ctrl+z / Ctrl+r", label = "Undo / redo" },
+  .{ group = "Navigation", key = "Ctrl+a / Ctrl+e", label = "Start / end of prompt" },
+  .{ group = "History", key = "Ctrl+p / Ctrl+n", label = "Previous / next submitted prompt" },
+  .{ group = "Composer", key = "Alt+Enter / Shift+Enter / Ctrl+j", label = "Insert a new line" }
+]
+
+fn tips(width: size, room: size): span[string] {
+  if width < 12 return []
+  let result: list[string] = []
+  for tip in TIPS {
+    let wrapped = rows(tip, width - 2)
+    if result.len + wrapped.len() > room break
+    for part in wrapped {
+      let lead = if it-index == 0 "· " else "  "
+      result.append(lead.concat(part.text.trim-ascii-space()))
+    }
+  }
+  result.as-span()
+}
+
+ns for state {
+  fn footer(*self, width: size): string {
+    let a = self.area.!
+    let normal = a.mode is :normal
+    let mode = if normal "NORMAL" else if a.visual() "VISUAL" else "INSERT"
+    let cancel = if normal "Esc cancel" else "Esc normal"
+    let error = self.status.non-empty()
+    let minimal = display-cells(cancel) + (if error 0 else 9)
+    let preferred = minimal + (if normal or error 0 else 18)
+    let reserved = display-cells(self.status)
+    let need = if preferred + reserved + 4 <= width preferred else minimal
+    let help = if error and minimal + reserved + 4 > width 0
+               else (width - need - 1 - (if error reserved + 1 else 0)).max(2).min(width)
+    let extra = COMMON.len() + (if (a.mode is :insert) INSERT.len() else NORMAL.len())
+    let total = extra + (if error 2 else if normal 3 else 4)
+    let suffix = editor/overflow-label(0, help)
+    let content = ""
+    for 0.until(5) {
+      let limit = (width - (if suffix.non-empty() suffix.len() + 1 else 0)).max(0)
+      let gap = if minimal + reserved + 3 <= limit 3 else 1
+      let room = if error (limit - reserved - gap).max(minimal.min(limit)) else limit
+      let full = minimal + (if error 0 else 4)
+      let segments: list[string] = []
+      for needed in [full, minimal]: span[size] {
+        if needed + 3 + mode.len() <= room { segments.append(mode); break }
+        if needed + 4 <= room { segments.append(mode.take(1)); break }
+      }
+      let shown: size = 0
+      let left = room - (if segments.len > 0 segments.[0].len() + 3 else 0)
+      if (not error) and left >= 6 {
+        let label = if left >= full "Enter send" else "↵ send"
+        segments.append(label)
+        shown = shown + 1
+        left = left - display-cells(label) - 3
+      }
+      if left >= cancel.len() {
+        segments.append(cancel)
+        shown = shown + 1
+        left = left - cancel.len() - 3
+      }
+      if error {
+        if left >= 6 {
+          segments.append(if left >= 10 "Enter send" else "↵ send")
+          shown = shown + 1
+        }
+      } else {
+        if (not normal) and left >= 15 { segments.append("Ctrl+J new line"); shown = shown + 1; left = left - 18 }
+        if left >= 12 {
+          segments.append(if left >= 16 "Ctrl+P/N history" else "^P/N history")
+          shown = shown + 1
+        }
+      }
+      content = string/join(segments.as-span(), " · ")
+      if error {
+        let sep = if content.is-empty() "" else if gap == 3 " · " else " "
+        content = content.concat(sep).concat(self.status)
+      }
+      let next = editor/overflow-label(total - shown, help)
+      if next == suffix break
+      suffix = next
+    }
+    let pad = (width - display-cells(content) - suffix.len()).max(0)
+    "$content${editor/spaces(pad)}$suffix"
+  }
+
+  fn draw(*self, f: *frame, title: string) {
+    let a = self.area.!
+    let area = box(f.cols, (f.rows - 2).max(1))
+    f.hide = true
+    if area.width < 3 or area.height < 3 return
+    editor/picker-box(f, area, title)
+    let x = area.x + 1
+    let y = area.y + 1
+    let width = area.width - 2
+    let height = area.height - 2
+    let body = (height - 1).max(1)
+    let l = wrap(a, width)
+    let scroll = (l.row + 1 - body).max(0)
+    if a.text().len() == 0 {
+      let _ = f.label(x, y, width, "What should the agent do?", :hint, :active, false)
+      let hints = tips(width, (body - 3).max(0))
+      for hint in hints {
+        let row = y + body - hints.len() - 1 + it-index
+        let _ = f.label(x, row, width, hint, :hint, :active, false)
+      }
+    } else {
+      for line in l.lines.drop(scroll).take(body) {
+        let _ = f.label(x, y + it-index, width, line.text, :choice, :active, false)
+      }
+    }
+    if height > body { let _ = f.label(x, y + body, width, self.footer(width), :dim, :active, false) }
+    f.cursor-x = (x + l.col).min(f.cols - 1)
+    f.cursor-y = y + l.row - scroll
+    f.bar = a.mode is :insert
+    f.hide = false
+  }
+}

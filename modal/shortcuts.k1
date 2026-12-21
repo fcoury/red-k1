@@ -19,6 +19,7 @@ type shortcut-browser = {
   draft: lifetime/bytes,
   open: bool,
   surface: string,
+  composer-id: string,
   mode: mode,
   picker: picker/kind,
   all: bool,
@@ -102,6 +103,9 @@ ns for app {
       let actions = inline-actions(self.inline-form)
       actions.sort-by(fn item. "${item.label} ${item.key}")
       for item in actions { help.local(item.key, item.label, item.token) }
+    } else if self.focused-composer() is :some target {
+      index = -1
+      help.composer-actions(target)
     } else if self.guide.page is :notes {
       index = -1
       help.surface = "Dialog"
@@ -148,7 +152,7 @@ ns for app {
         action      = row.action
       })
     }
-    help.add(.0 | .{
+    if help.composer-id.is-empty() help.add(.0 | .{
       group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true
     })
     help.filter()
@@ -164,6 +168,13 @@ ns for app {
       help.close()
       self.warn("The active context changed")
       return
+    }
+    if help.composer-id.non-empty() {
+      require self.focused-composer() is :some target and target.input.identity == help.composer-id else {
+        help.close()
+        self.warn("The prompt changed")
+        return
+      }
     }
     let token = item.token.copied()
     let action = std/json/parse[json](std/json/to-string(item.action)).!
@@ -239,5 +250,54 @@ ns for app {
       }
     }
     true
+  }
+}
+
+ns for shortcut-browser {
+  fn composer-actions(*self, target: composer-target) {
+    let a = self.memory.space()
+    self.composer-id = target.input.identity.copied-in(a)
+    let draft = target.input.area.!
+    let normal = draft.mode is :normal
+    let mode = if normal "NORMAL" else if draft.visual() "VISUAL" else "INSERT"
+    if target.panel is :some layer {
+      mode = composer/panel-mode(layer)
+      self.surface = "${target.title} · $mode".copied-in(a)
+      for item in composer/panel-hints(mode) {
+        self.add(.0 | .{ group = item.group, key = item.key, label = item.label, token = item.token, here = true })
+      }
+      if layer.navigating {
+        for action in value/elements(value/field(layer.options.data, "header_actions")) {
+          let key = value/prop(action, "key")
+          let label = value/prop(action, "description")
+          if not key.starts-with("Alt-") continue
+          self.local(key.copied-in(a), label.copied-in(a), "<A-${key.drop(4)}>".copied-in(a))
+        }
+      }
+      if layer.id == "agent-conversation" {
+        self.add(.0 | .{
+          group = "Conversation", key = "Alt-m", label = "Change the agent model", token = "<A-m>", here = true
+        })
+      }
+    } else {
+      self.surface = target.title.copied-in(a)
+      self.local("Enter", "send", "<Enter>")
+      self.local("Esc", if normal "cancel" else "normal", "<Esc>")
+      if target.input.status.is-empty() {
+        if not normal self.local("Ctrl+J", "new line", "<C-j>")
+        self.local("Ctrl+P/N", "history", "<C-p>")
+      }
+    }
+    for binding in composer/references(mode) {
+      let duplicate = false
+      for row in self.rows {
+        if row.group == binding.group and row.key == binding.key { duplicate = true; break }
+      }
+      if not duplicate self.add(.0 | .{
+        group = binding.group, key = binding.key, label = binding.label, here = true
+      })
+    }
+    self.add(.0 | .{ group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true })
+    self.rows.sort-by(fn item. "${item.group}\0${item.label}\0${item.key}")
   }
 }

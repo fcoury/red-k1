@@ -10,32 +10,42 @@ ns for app {
   }
 
   fn issue-step(*self, w: *worker, data: string, guarded: bool, ticket: size) {
-    if w.failed { self.cancel-playback(ticket); return }
+    let _ = self.enqueue-step(w, data, guarded, ticket, :none)
+  }
+
+  // A user submission belongs to exactly one invocation, including its
+  // yielded host calls. Keep it on that packet until the worker is ready.
+  fn enqueue-step(
+    *self, w: *worker, data: string, guarded: bool, ticket: size, submission: ?*conversation/prompt
+  ): bool {
+    if w.failed { self.cancel-playback(ticket); return false }
     if w.pending > 0 {
       let bytes = data.len()
       for item in w.inbox { bytes = bytes + item.data.len() }
       if w.inbox.len >= 128 or bytes > plugins/FRAME_LIMIT {
         self.cancel-playback(ticket)
         if guarded self.warn("Plugin queue full")
-        return
+        return false
       }
       let storage = lifetime/bytes.0
       let copy = storage.store(data)
       w.inbox.append-in(w.memory.space(), .{
-        storage, ticket,
+        storage, ticket, submission,
         data       = copy,
         query      = false,
         document   = if guarded self.view().buffer-id else 0,
         revision   = self.active().data.revision,
         generation = self.search.generation
       })
-      return
+      return true
     }
     w.ticket = ticket
     w.from-id = self.view().buffer-id
     w.from-revision = self.active().data.revision
     w.from-search = self.search.generation
-    if not w.request("runtime/step", data) { w.failed = true }
+    if not w.request("runtime/step", data) { w.failed = true; return false }
+    w.submitted = submission
+    true
   }
 
   fn dispatch-next(*self, w: *worker) {
@@ -57,16 +67,18 @@ ns for app {
       let item = w.inbox.[0]
       for i in 1.until(w.inbox.len) { w.inbox.[i - 1] = w.inbox.[i] }
       w.inbox.len = w.inbox.len - 1
+      let accepted = false
       if self.playback-current(item.ticket) {
         if item.document == 0 or
            (item.document == self.view().buffer-id and item.revision == self.active().data.revision) {
-          self.issue-step(w, item.data, true, item.ticket)
+          accepted = self.enqueue-step(w, item.data, item.document != 0, item.ticket, item.submission)
           w.from-search = item.generation
         } else {
           self.cancel-playback(item.ticket)
           self.warn("Document changed. Cancelled queued plugin command")
         }
       }
+      if (not accepted) and item.submission is :some prompt prompt.destroy()
       item.storage.release()
     }
   }
@@ -102,6 +114,37 @@ ns for app {
     let first = value/arg(args, 0)
     let text = value/str(first, "")
     if method is {
+      "AgentSubmit" -> { return self.agent-submit(w, text) },
+      "AgentStop" or "AgentCancel" -> {
+        if w.path != "builtin:agent" return :err "Only the built-in Agent can cancel a turn"
+        self.chat.stop(self)
+        return :ok :null
+      },
+      "AgentSendQueued" -> {
+        if w.path != "builtin:agent" return :err "Invalid Agent owner"
+        self.chat.send-next(self)
+        return :ok :null
+      },
+      "AgentDiscardQueued" -> {
+        if w.path != "builtin:agent" return :err "Invalid Agent owner"
+        for p in self.chat.queue { p.destroy() }
+        self.chat.queue.clear()
+        self.chat.paused = false
+        self.chat.publish(self)
+        return :ok :null
+      },
+      "PublishIssue" -> {
+        let summary = value/str(value/arg(args, 1), "")
+        let detail = value/str(value/arg(args, 2), "")
+        if text.is-empty() or text.len() > 512 return :err "Invalid plugin issue key"
+        self.messages.publish-issue(w.path, w.name, text, summary, detail)
+        self.say("")
+        return :ok :null
+      },
+      "ResolveIssue" -> {
+        self.messages.resolve-issue(w.path, text)
+        return :ok :null
+      },
       "MonotonicTime" -> { return :ok :int std/time/elapsed-ms(w.clock).i() },
       "SetTimeout" -> {
         let delay = value/number(first, -1)
@@ -167,6 +210,7 @@ ns for app {
     let method = value/prop(result, "method")
     let unchanged = self.view().buffer-id == w.from-id and self.active().data.revision == w.from-revision
     if method.is-empty() {
+      w.retire-prompt()
       if unchanged and value/yes(value/field(result, "finished"), false) self.plugin-complete(w.ticket)
       else self.cancel-playback(w.ticket)
       w.ticket = 0

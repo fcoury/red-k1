@@ -307,6 +307,7 @@ ns for app {
 
   fn deliver(*self, s: stroke) {
     if self.vim.depth == 0 and self.vim.waiting.ticket != 0 self.vim.waiting.clear()
+    if self.chat.stage is :trust { self.trust-input(s); return }
     if self.resize.active {
       if not s.paste self.resize-key(s.value)
       return
@@ -320,6 +321,12 @@ ns for app {
       return
     }
     if self.guide-input(s) return
+    for w in self.workers {
+      if w.opening-composer {
+        if self.vim.depth == 0 w.early-input.push(s)
+        return
+      }
+    }
     if self.shortcut-input(s) return
     if self.inline-browser.open { self.history-input(s); return }
     if self.inline-form.open { self.inline-prompt-key(s); return }
@@ -330,11 +337,11 @@ ns for app {
     }
     for w in self.workers {
       if w.dialog.is-empty() or w.failed continue
-      let result = sdk/input-key(w, s.value, s.paste)
-      if result.non-empty() self.send-step(w, result, true)
+      self.dialog-input(w, s)
       return
     }
-    if self.mode is :normal and self.view-input(s.value, s.paste) return
+    let panel = self.mode is :normal or (self.visual() and self.focused-composer().is-some())
+    if panel and self.view-input(s.value, s.paste) return
     let v = self.vim.&
     let ready = (self.mode is :normal) and self.op.is-empty() and self.pending.is-empty()
     if v.depth == 0 and v.recording > 0 {
