@@ -8,6 +8,12 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Preserving JSON values in Lua plugins
+
+At `ae9d285`, K1’s [standard JSON decoder](../services/lua-json.k1) places values directly on the Lua stack without new native C code. Lua plugins can distinguish `null`, an empty array and an empty object. The [comparison](../tests/parity/plugin_json.py) matched Rust Red on 18 round trips, 43 decoder errors and 14 Lua value checks. Cases included large integers, decimal rounding, Unicode escapes, sparse tables and source locations in errors.
+
+Four helper cases, 12 event histories and 87 styled window-bar screens also matched. An Apple Silicon archive at this revision passed 324 tests in each ordinary, optimized and sanitized build, 393 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed.
+
 ### Opening changed files in Helix
 
 At `0cf81d3`, press `Space g` to list tracked changes and untracked files. Type to filter, use `Ctrl-F` and `Ctrl-B` to page the preview, then press `Enter` to open a file. `Ctrl-O` returns to the previous selection. A preview scans up to 8 MiB to locate its starting line.
@@ -17,6 +23,12 @@ The [changed-file comparison](../tests/parity/changed_files.py) matched 346 styl
 An earlier run matched 339 of 340 screens. Random parent directory names changed which paths matched the filter. The final run used separate fresh repositories at the same path and normalized only the spinner phase. Eight sanitizer checks and 29 workspace and prompt process tests passed.
 
 The frozen build also matched 42 diagnostic screens, 167 reference screens and 73 messages, 231 symbol screens and 142 messages, and both symbol saves. The language-server suite matched 877 screens, 160 requests and 68 saves, with six cursor corrections checked separately. Git checks repeated 208 dashboard screens, 205 index comparisons, 58 hunk screens and indexes, and two saves.
+
+**Apple Silicon at `0cf81d3`.** The frozen build passed 323 runtime tests per configuration, 393 process tests in 138.433 seconds, 22 keyboard cases and 63 terminal replays. The desktop build passed. The CLI completed 100,000 movement and redraw events in 2,101 ms, with 68,784 peak scratch bytes and 3,641 retained frame bytes.
+
+One [terminal run](testing.md#measure-interactive-work) per viewport typed 64 characters into a 10 MiB file. At 80×24 the median was 0.120 ms and the 95th percentile was 0.191 ms. At 160×50 they were 0.168 ms and 0.207 ms. Timing stopped at terminal output and excluded physical display time.
+
+**Debian at `0cf81d3`.** The first process run passed 392 of 393 tests. One timed out at “Loading agent” before sending events. The same binary (SHA-256 prefix `91f73478`) passed eight unchanged retries on Debian. The case also passed 12 times on Mac. The full Debian retry remained pending.
 
 ### Waiting for the RPC picker to finish
 
