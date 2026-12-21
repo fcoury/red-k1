@@ -1,0 +1,77 @@
+// Each provider request carries an opaque JSON id. Answer it once, with
+// the original action object or null, even when another dialog has focus.
+ns editor
+use std/json/json
+
+type provider-question = { memory: lifetime/region, body: string }
+type provider-inbox = {
+  entries: array[provider-question, 32],
+  head: size,
+  count: size
+}
+
+ns for provider-inbox {
+  fn close(*self) {
+    for i in 0.until(self.entries.len()) { self.entries.[i].memory.release() }
+    self.* = .0
+  }
+
+  fn enqueue(*self, srv: *lsp/server, msg: json) {
+    let serialized = std/json/to-string(msg)
+    if self.count == self.entries.len() or serialized.len() > 65536 {
+      srv.respond(msg, "window/showMessageRequest")
+      return
+    }
+    let slot = (self.head + self.count) % self.entries.len()
+    let question = self.entries.[slot].&
+    question.body = serialized.copied-in(question.memory.space())
+    self.count = self.count + 1
+  }
+
+  fn next(*self): ?json {
+    if self.count == 0 return :none
+    let question = self.entries.[self.head].&
+    let data = question.body.copied()
+    question.memory.release()
+    question.body = ""
+    self.head = (self.head + 1) % self.entries.len()
+    self.count = self.count - 1
+    :some std/json/parse[json](data).!
+  }
+}
+
+ns for app {
+  fn provider-question(*self): bool {
+    if self.detached or self.copilot.login.open() or self.copilot.inbox.count == 0 return false
+    if not (self.mode is :normal or self.mode is :insert) return false
+    if self.guide.practice.is-some() or
+       (not self.guide.page is :none) or self.comparison.open or self.shortcuts.open or
+       self.status.open or self.browser.open or self.copilot.preview return false
+    for w in self.workers { if w.dialog.non-empty() return false }
+    require self.copilot.inbox.next() is :some msg else { return false }
+    let params = value/field(msg, "params")
+    let p = self.chooser.&
+    p.begin(:copilot)
+    p.insert = self.mode is :insert
+    p.tag = std/json/to-string(value/field(msg, "id")).copied-in(p.results.space())
+    p.set-footer(messages/bounded(value/prop(params, "message"), 1024), "")
+    for option in value/elements(value/field(params, "actions")).take(16) {
+      let text = messages/bounded(value/str(value/field(option, "title"), "Continue"), 120)
+      p.add(.0 | .{ title = "${it-index + 1}. $text", payload = std/json/to-string(option) })
+    }
+    p.add(.0 | .{ title = "Dismiss", payload = "null" })
+    self.start-prompt(:picker, "")
+    p.rank("", true)
+    true
+  }
+
+  fn answer-provider(*self, result: string) {
+    let p = self.chooser.&
+    if self.copilot.server is :some server {
+      server.send("{\"jsonrpc\":\"2.0\",\"id\":${p.tag},\"result\":$result}")
+    }
+    let insert = p.insert
+    p.close()
+    if insert { self.mode = :insert; self.clamp(true) } else self.normal()
+  }
+}

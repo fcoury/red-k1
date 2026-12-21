@@ -45,6 +45,14 @@ def main():
                     {"section": "telemetry.telemetryLevel"}, {"section": "other"}, {},
                 ]})
                 send(method="didChangeStatus", params={"message": "Fixture ready"})
+                if mode == "prompts":
+                    for serial in ("first", 41):
+                        send(id=serial, method="window/showMessageRequest", params={
+                            "message": f"Question {serial}",
+                            "actions": [{"title": "One", "extra": 1}, {"title": "Two", "extra": 2}],
+                        })
+                    send(id="open", method="window/showDocument", params={"uri": "file:///not-used"})
+                    send(id="edit", method="workspace/applyEdit", params={"edit": {}})
             if not method or "id" not in msg:
                 continue
             result = None

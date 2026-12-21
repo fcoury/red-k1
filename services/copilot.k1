@@ -14,6 +14,7 @@ type copilot = {
   hint-checked: u64,
   sign-out: bool,
   login: sign-in,
+  inbox: provider-inbox,
   server: ?*lsp/server,
   document: lsp/attachment,
   attached: size,
@@ -56,6 +57,7 @@ ns for copilot {
     self.clear()
     self.document.close()
     self.login.close()
+    self.inbox.close()
     if self.server is :some s { s.shutdown() }
     self.feedback.release()
     let seen = self.hint-seen
@@ -314,7 +316,13 @@ ns for app {
       require next is :ok :some msg else { break }
       let method = value/prop(msg, "method")
       if method.non-empty() {
-        if msg.get("id").is-some() srv.respond(msg, method)
+        if msg.get("id").is-some() {
+          if method == "window/showMessageRequest" c.inbox.enqueue(srv, msg)
+          else if method == "window/showDocument" {
+            let id = std/json/to-string(value/field(msg, "id"))
+            srv.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"success\":false}}")
+          } else srv.respond(msg, method)
+        }
         else if method == "didChangeStatus" or method == "window/showMessage" {
           let params = value/field(msg, "params")
           let text = value/prop(params, "message")
@@ -341,6 +349,7 @@ ns for app {
     if srv.failed or srv.child.failed or srv.child.ended or
        ((not srv.ready) and time/elapsed-ms(srv.started) > 15000) {
       c.close()
+      if self.mode is :picker and self.chooser.kind is :copilot { self.answer-provider("null") }
       c.enabled = true
       c.failed = true
       c.report("Stopped")
@@ -357,7 +366,7 @@ ns for app {
       self.warn("Copilot request timed out")
       return true
     }
-    changed
+    self.provider-question() or changed
   }
 }
 

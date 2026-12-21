@@ -275,3 +275,28 @@ class CopilotTest(unittest.TestCase):
         self.assertFalse(self.cfg.exists())
         self.assertFalse(self.log.exists())
         self.assertFalse(json.loads((self.cfg.parent / "preferences.json").read_text())["copilot_setup_hint_seen"])
+
+    def test_requests_keep_ids_and_payloads_and_decline_external_side_effects(self):
+        e = self.start(mode="prompts")
+        e.send(":Copilot enable\r")
+        e.sees("Question first")
+        e.sees("1. One")
+        e.sees("2. Two")
+        e.send("\x1b[B\r")
+        e.sees("Question 41")
+        e.send("\x1b")
+        e.sees("NORMAL")
+
+        def answers():
+            return {v["id"]: v["result"] for v in self.records() if "result" in v}
+
+        e.wait(lambda: "first" in answers() and 41 in answers())
+        result = answers()
+        self.assertEqual(result["first"], {"title": "Two", "extra": 2})
+        self.assertIsNone(result[41])
+        self.assertFalse(result["open"]["success"])
+        self.assertFalse(result["edit"]["applied"])
+        self.assertEqual(result["settings"], ["off", None, {"telemetry": {"telemetryLevel": "off"}}])
+        self.assertFalse(self.records("textDocument/didOpen"))
+        e.quit()
+        self.assertEqual(self.source.read_text(), "text\n")
