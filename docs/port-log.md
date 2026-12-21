@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Reverting one edit from history
+
+At `4d8c1d3`, the editor keeps [previews](../services/edit-preview.k1) for up to 256 recent Agent transactions. Open `:AgentHistory`, select an edit with `j` or `k` and press `Tab` to inspect the diff. Press `r` to revert that edit in memory. The buffer stays unsaved. Use `u` there to undo the revert.
+
+At `bdcd7d6`, all 81 shared [history screens](../tests/parity/agent_history.py) and 33 tool replies matched on Apple Silicon. **Two additional checks verified a deliberate difference.** Switching to an empty list of Agent edits and back left Rust showing an older diff. Both editors selected and reverted the newer edit. K1 showed the newer edit’s diff. The tests verified undo and unchanged bytes on disk.
+
+Apple Silicon passed 245 tests per runtime configuration, 374 process tests, 22 keyboard cases and 63 terminal replays. AppKit and Wine smoke tests passed.
+
 ### Following edits and reviewing changed files
 
 At `b4a2587`, press `Alt-F` in the Agent pane to preview edits. Move between changed sections with `Alt-J` and `Alt-K`. **A follow-up still uses the original file and cursor as context.** Click the preview to open the target file. The preview leaves the original selection and draft intact.
@@ -19,6 +27,8 @@ The [Follow comparison](../tests/parity/agent_follow.py) made real edits in a di
 **Protecting edits while filtering.** Before `3b61789`, typing `/story` in `:AgentHistory` could trigger Revert on the `r`. The filter now consumes typed and pasted text. Row actions only target visible entries.
 
 Apple Silicon passed 240 runtime tests per configuration and 372 process tests at `b4a2587`, then 243 and 373 respectively at `8cbe14f`. Both runs passed 22 keyboard cases, 63 terminal replays and AppKit and Wine smoke checks. The later run also matched 144 inline prompt and style checks, 19 recovery screens and 90 search screens.
+
+At `8cbe14f`, Debian x86-64 under QEMU matched the Apple Silicon runtime, process, keyboard and replay counts. The installed Linux package passed all 63 replays again.
 
 ### Inspecting Agent activity
 
@@ -301,6 +311,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `b2f5bef` | 6,172 | 1,301 | 4,867 | 4 |
 | `c6b8c2b` | 6,172 | 1,292 | 4,876 | 4 |
 | `1852fbf` | 6,172 | 1,285 | 4,883 | 4 |
 | `5b9467d` | 6,172 | 1,275 | 4,893 | 4 |
