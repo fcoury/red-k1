@@ -6,13 +6,19 @@
 
 ## 21 December 2026
 
-**Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. Their earlier changes remain in the project history without a claim of full parity.
+**Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
+
+### Command palette layout
+
+At `b287d7f`, all 30 [terminal text grids](../tests/parity/command_views.py) matched Rust across four sizes, with the input at the top or bottom. The checks covered plugin categories, search and shortcut help. All 17 [visible choices](../tests/parity/discovery.py) matched and 34 macOS process tests passed. The caret color and active search highlight still differed at this revision.
 
 ### Matching Rust Red’s default keys
 
 The port now targets Rust Red’s defaults, with K1 additions available by opt-in. Starting at `12f3bd3`, Vim Normal mode leaves `"` unbound. Typing `"ap` appends a literal `p` in both editors. Set `vim_register_prefix = true` to paste from register `a` with `"ap` or yank to the clipboard with `"+y`.
 
 The previous defaults produced 34 mismatches across [12 quote-key sequences](../tests/parity/register-compat.json). The [per-key comparison](../tests/parity/editor.py) now runs every sequence with the same defaults. All 1,263 states matched. The [opt-in shortcuts](../tests/workspace_test.py) have separate tests. The focused run passed 59 process tests and two sanitizer checks.
+
+On Debian x86-64 under QEMU, `560a4bc` passed 165 runtime tests in each of three configurations and 272 process tests. The package checksum matched and the installed terminal passed all 63 replays.
 
 ### Managing language packs from the editor
 
@@ -36,7 +42,9 @@ Apple Silicon and Debian x86-64 under QEMU each passed 161 runtime tests per bui
 
 ### What the comparison inventory counts
 
-At `809b87c`, [the inventory](../tests/parity/README.md) contained 800 entries with partial evidence, 5,850 unverified entries and four blocked platform checks. The four cover terminal and desktop builds on Intel Macs and native Windows. Workflows, commands and tests overlap, so these counts cannot measure a percentage of the port completed.
+At `27ed6b6`, the 6,172 editor entries included **898 with partial evidence, 5,270 unverified and four blocked**. The four cover terminal and desktop builds on Intel Macs and native Windows. Workflows, commands and tests overlap, so these counts cannot measure a percentage of the port completed.
+
+The earlier inventory at `809b87c` counted all 6,654 entries before the scope change. It recorded 800 partial, 5,850 unverified and four blocked.
 
 ### Reopening an inline conversation
 
