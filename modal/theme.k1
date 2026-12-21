@@ -10,6 +10,15 @@ ns for app {
     if self.options.light "red-light.json" else "red.json"
   }
 
+  fn displayed-theme(*self): { colors: *screen/palette, light: bool, file: string } {
+    let browser = self.chooser.themes.&
+    if self.mode is :picker and browser.previewing {
+      let theme = browser.preview.&
+      return .{ colors = theme.colors.&, light = theme.light, file = theme.file() }
+    }
+    .{ colors = self.palette.&, light = self.options.light, file = self.theme-file() }
+  }
+
   fn theme-changed(*self, name: string, persisted: bool) {
     self.refresh = true
     self.plugin-event("theme:changed", std/json/to-string(.{ name, persisted }))
@@ -21,49 +30,82 @@ ns for app {
   }
 
   fn follow-terminal(*self) {
-    if not self.automatic-theme() return
+    if self.chooser.themes.previewing or not self.automatic-theme() return
     require self.terminal-light is :some light else { return }
-    let key = if light "light_theme" else "dark_theme"
-    let next = value/prop(value/field(self.config, "appearance"), key)
+    let next = self.preference(light)
     if next.is-empty() or next == self.theme-file() return
-    self.set-theme(next)
-    if not self.error self.theme-changed(next, false)
+    if screen/theme/prepare(next) is {
+      :ok theme -> { self.install-theme(theme); self.theme-changed(next, false) },
+      :err reason -> self.warn("Could not apply $next: $reason")
+    }
+  }
+
+  fn install-theme(*self, theme: screen/theme) {
+    self.palette.clear()
+    self.palette = theme.colors
+    self.options.light = theme.light
+    self.refresh = true
   }
 
   fn set-theme(*self, name: string) {
-    let file = if name.ends-with(".json") name else "$name.json"
-    if file.contains('/') {
-      if disk/canonical(file) is :ok path and disk/read(path, 2097152) is :ok image {
-        self.apply-theme(name, image.content)
-        return
-      }
-    } else if assets/resolve("themes", file, true) is :some src {
-      // Red's built-in dark and light palettes have precomputed terminal roles.
-      // An override with the same name must still win.
-      if src.layer == "embedded" and (file == "red.json" or file == "red-light.json") {
-        self.palette.clear()
-        self.options.light = file == "red-light.json"
-        self.refresh = true
-        return
-      }
-      if src.read() is {
-        :ok data -> self.apply-theme(file, data),
-        :err reason -> self.warn(reason)
-      }
-      return
+    if screen/theme/prepare(name) is {
+      :ok theme -> self.install-theme(theme),
+      :err reason -> self.warn(reason)
     }
-    self.warn("Unknown theme: $name. Use :themes or :theme path.json")
   }
 
-  fn apply-theme(*self, name: string, contents: string) {
-    if contents.len() > 2097152 or not std/utf8/is-valid(contents.span-bytes()) {
-      self.warn("Expected a UTF-8 theme no larger than 2 MiB")
-      return
+  fn preference(*self, light: bool): string {
+    value/prop(value/field(self.config, "appearance"), if light "light_theme" else "dark_theme")
+  }
+
+  fn suggested-theme(*self, light: bool): string {
+    let existing = self.preference(light)
+    if existing.non-empty() return existing
+    if self.options.light == light return self.theme-file()
+    if light "red-light.json" else "red.json"
+  }
+
+  fn toggle-appearance(*self): result[empty, string] {
+    if self.automatic-theme() {
+      let _ = self.persist-settings([
+        .{ path = ["theme"], value = :str self.theme-file() },
+        .{ path = ["appearance", "mode"], value = :str "fixed" }
+      ]).try
+    } else {
+      // Check both preferences before touching the config, even if the
+      // attached terminal can only show one of them right now.
+      let light = self.suggested-theme(true)
+      let dark = self.suggested-theme(false)
+      for name in [light, dark]: span[string] {
+        let theme = screen/theme/prepare(name).try
+        theme.colors.clear()
+      }
+      let _ = self.persist-settings([
+        .{ path = ["appearance", "mode"], value = :str "terminal" },
+        .{ path = ["appearance", "light_theme"], value = :str light },
+        .{ path = ["appearance", "dark_theme"], value = :str dark }
+      ]).try
+      self.follow-terminal()
     }
-    if self.palette.load(name, contents) is {
-      :ok style -> { self.options.light = style; self.refresh = true },
-      :err err -> self.warn(err)
+    :ok
+  }
+
+  fn commit-theme(*self, name: string, slot: ?bool): result[empty, string] {
+    let theme = screen/theme/prepare(name).try
+    let published = false
+    defer { if not published theme.colors.clear() }
+    if slot is :some light {
+      let key = if light "light_theme" else "dark_theme"
+      let _ = self.persist-settings([.{ path = ["appearance", key], value = :str name }]).try
+      // Choosing the *other* preference leaves the current colors alone.
+      if self.terminal-light is :none or self.terminal-light.! != light return :ok
+    } else {
+      let _ = self.persist-settings([.{ path = ["theme"], value = :str name }]).try
     }
+    self.install-theme(theme)
+    published = true
+    self.theme-changed(name, true)
+    :ok
   }
 }
 

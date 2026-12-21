@@ -1,5 +1,7 @@
 // Map VS Code color roles to the same presentation in every frontend.
 ns screen
+use std/math/pow
+use std/json/json
 
 type palette = { memory: lifetime/region, name: string, rgb: array[string, 16] }
 
@@ -59,7 +61,7 @@ ns for palette {
         next.rgb.[key.role.enum-value().as-size()] = color.copied-in(a)
       }
     }
-    let light = value/prop(theme, "type") == "light"
+    let light = light-canvas(colors)
     self.clear()
     self.* = next
     :ok light
@@ -125,4 +127,70 @@ fn(test-runtime) comments-in-themes() {
   let sample = "{\"url\":\"https://example/\\\"/*text*/\",// ignore\n\"color\":/*X*/1}"
   assert-equals(strip-comments(sample), "{\"url\":\"https://example/\\\"/*text*/\",\n\"color\": 1}")
   assert(strip-comments("{}/*").is-empty())
+}
+
+fn linear(n: size): f64 {
+  let f = n.to-f64() / 255.0
+  if f <= 0.04045 f / 12.92 else ((f + 0.055) / 1.055).pow(2.4)
+}
+
+fn is-light(r: size, g: size, b: size): bool {
+  0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) > 0.5
+}
+
+// Red paints the canvas over the theme background. Both colors may
+// include alpha, and theme metadata can disagree with what is visible.
+fn light-canvas(colors: json): bool {
+  let code = value/prop(colors, "editor.background")
+  if code.len() == 4 and code.[0] == '#' {
+    code = "#${code.[1]}${code.[1]}${code.[2]}${code.[2]}${code.[3]}${code.[3]}"
+  }
+  if (code.len() != 7 and code.len() != 9) or code.[0] != '#' return false
+  let values: array[size, 4] = .0
+  values.[3] = 255
+  for i in 0.until(code.len() / 2) {
+    let hi = hex-digit(code.[i * 2 + 1].as-u8())
+    let lo = hex-digit(code.[i * 2 + 2].as-u8())
+    if hi < 0 or lo < 0 return false
+    values.[i] = hi * 16 + lo
+  }
+  if values.[3] != 255 {
+    let a = values.[3]
+    for i in 0.until(3) {
+      let n = a * values.[i]
+      values.[i] = (n + (n / 255) * (255 - a)) / 255
+    }
+  }
+  is-light(values.[0], values.[1], values.[2])
+}
+
+// A preview owns its palette independently. Publishing or discarding
+// it transfers or releases a single region, regardless of catalog size.
+type theme = { colors: palette, light: bool }
+
+ns for theme {
+  fn file(self): string {
+    if self.colors.name.non-empty() return self.colors.name
+    if self.light "red-light.json" else "red.json"
+  }
+
+  fn prepare(name: string): result[theme, string] {
+    let file = if name.ends-with(".json") name else "$name.json"
+    let colors = palette.0
+    let data = if file.contains('/') {
+      let path = disk/canonical(file).try
+      disk/read(path, 2097152).try.content
+    } else {
+      require assets/resolve("themes", file, true) is :some src else {
+        return :err "Unknown theme: $name. Use :themes or :theme path.json"
+      }
+      // Explicit overrides must win even when a built-in has the same name.
+      if src.layer == "embedded" and (file == "red.json" or file == "red-light.json") {
+        return :ok .{ colors, light = file == "red-light.json" }
+      }
+      src.read().try
+    }
+    let light = colors.load(file, data).try
+    :ok .{ colors, light }
+  }
 }

@@ -468,6 +468,37 @@ class DetachTest(unittest.TestCase):
         self.assertEqual(p.wait(timeout=4), 0)
         self.assertEqual(self.file.read_bytes(), "👋abc\r\n".encode())
 
+    def test_appearance_is_owned_by_the_current_attachment(self):
+        existing_user(self.root)
+        cfg = self.root / "config/red-k1/config.toml"
+        cfg.write_text(
+            '[appearance]\nmode = "terminal"\nlight_theme = "red-light.json"\n'
+            'dark_theme = "red.json"\n'
+        )
+        proc = self.owner()
+        e = Editor(self.root, ["--attach", "test"])
+        self.addCleanup(e.close)
+        e.sees("abc")
+        e.send("\x1b[?997;2n")
+        e.wait(lambda: b"250;248;247" in e.raw)
+        e.quit("\x1c")
+        second = Editor(self.root, ["--attach", "test"])
+        self.addCleanup(second.close)
+        second.sees("abc")
+        self.assertIn(b"250;248;247", second.raw)
+        second.send(" t\x14")
+        second.sees("Terminal: Unknown")
+        second.raw = b""
+        second.send("\x1b[?997;1n")
+        second.sees("Terminal: Dark")
+        second.wait(lambda: b"16;16;20" in second.raw)
+        second.send("\x1b")
+        second.sees("Editing Dark")
+        second.send("\x1b")
+        second.sees("NORMAL")
+        second.quit()
+        self.assertEqual(proc.wait(timeout=4), 0)
+
     def test_filter_runs_after_client_disconnects(self):
         proc = self.owner()
         e = Editor(self.root, ["--attach", "test"])

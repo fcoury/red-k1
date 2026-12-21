@@ -1,5 +1,6 @@
 """Theme previews, terminal notifications and saved preferences in actual PTYs."""
 
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -64,3 +65,102 @@ class ThemeTest(unittest.TestCase):
         e.send("\x1b")
         e.quit(":wq\r")
         self.assertEqual(self.source.read_bytes(), b"XYuntouched\n")
+
+    def test_filter_preview_cancel_save_and_restart(self):
+        self.settings.write_text('theme = "red.json" # retained\nwrap = false\n')
+        e = self.start()
+        e.send(" t")
+        e.sees("134 themes")
+        self.color(e, "red-light", PAPER)
+        self.assertIn("red.json", self.settings.read_text())
+        self.color(e, "\x1b", NIGHT)
+        self.assertEqual(self.settings.read_text(), 'theme = "red.json" # retained\nwrap = false\n')
+        e.send(":ThemeBrowser\r")
+        e.sees("134 themes")
+        self.color(e, "red-light", PAPER)
+        e.send("\r")
+        e.sees("NORMAL")
+        e.quit()
+        self.assertEqual(self.settings.read_text(), 'theme = "red-light.json" # retained\nwrap = false\n')
+        e = self.start()
+        self.assertIn(PAPER, e.raw)
+        e.quit()
+
+    def test_toggle_light_dark_clamps_slots_and_defers_reports_during_preview(self):
+        e = self.start()
+        e.send(" t\x14")
+        e.sees("Light/dark themes")
+        e.sees("[ ] Enable automatic switching")
+        self.assertFalse(self.settings.exists())
+        e.send(" ")
+        e.sees("[x] Enable automatic switching")
+        expected = (
+            '[appearance]\nmode = "terminal"\nlight_theme = "red-light.json"\n'
+            'dark_theme = "red.json"\n'
+        )
+        self.assertEqual(self.settings.read_text(), expected)
+        e.send("\x1b[B\r")
+        e.sees("Editing Light")
+        e.sees("19 themes")
+        e.send("gruvbox")
+        e.sees("No matching themes")
+        self.color(e, "\x12", b"40;40;40")
+        e.sees("134 themes")
+        e.send("\t")
+        e.sees("Editing Dark")
+        e.sees("gruvbox")
+        e.raw = b""
+        e.send(LIGHT)
+        self.assertNotIn(PAPER, e.raw)
+        self.color(e, "\r", PAPER)
+        e.sees("Light/dark themes")
+        e.sees("Terminal: Light")
+        self.assertEqual(self.settings.read_text(), expected.replace('"red.json"', '"gruvbox.json"'))
+        self.color(e, DARK, b"40;40;40")
+        e.sees("Terminal: Dark")
+        e.send(" ")
+        e.sees("[ ] Enable automatic switching")
+        e.send("\x1b")
+        e.sees("134 themes")
+        e.send("\x1b")
+        e.quit()
+        data = self.settings.read_text()
+        self.assertTrue(data.startswith('theme = "gruvbox.json"'))
+        self.assertIn('mode = "fixed"', data)
+
+    def test_bad_theme_and_bad_config_preserve_working_theme(self):
+        themes = self.settings.parent / "themes"
+        themes.mkdir()
+        (themes / "broken.json").write_text("{garbage")
+        self.settings.write_text("invalid=[")
+        e = self.start()
+        e.send(" tbroken")
+        e.sees("Invalid theme JSON")
+        e.send("\x1b")
+        e.send(" t")
+        self.color(e, "red-light", PAPER)
+        self.color(e, "\r", NIGHT)
+        e.sees("Theme selection")
+        self.assertEqual(self.settings.read_text(), "invalid=[")
+        e.send("\x1b")
+        e.quit()
+
+    def test_cancel_after_file_removal_restores_the_actual_palette(self):
+        themes = self.settings.parent / "themes"
+        themes.mkdir()
+        path = themes / "custom.json"
+        path.write_text(json.dumps({
+            "name": "Current",
+            "type": "light",
+            "colors": {"editor.background": "#131724"},
+        }))
+        self.settings.write_text('theme = "custom.json"\n')
+        e = self.start()
+        self.assertIn(b"19;23;36", e.raw)
+        e.send(" t")
+        e.sees("135 themes")
+        self.color(e, "red-light", PAPER)
+        path.unlink()
+        self.color(e, "\x1b", b"19;23;36")
+        self.assertEqual(self.settings.read_text(), 'theme = "custom.json"\n')
+        e.quit()

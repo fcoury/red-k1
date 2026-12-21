@@ -106,7 +106,9 @@ Use `:diffdisk` to compare unsaved text with the current file. **Enter** keeps b
 
 ## Themes and overrides
 
-Put VS Code JSON themes under `~/.config/red-k1/themes/` or select a file with `:theme /path/to/theme.json`. The editor uses the theme's editor and terminal color roles.
+Press **Space t** or run `:ThemeBrowser` to preview a theme. **Enter** saves the choice and **Esc** restores the original palette. **Ctrl-T** opens light and dark preferences. Enable automatic switching there to follow your terminal. Use **Tab** to switch between preferences and **Ctrl-R** to include all themes.
+
+Put VS Code JSON themes under `~/.config/red-k1/themes/` or try a file for this session with `:theme /path/to/theme.json`. The editor uses the theme’s editor and terminal color roles.
 
 Start with [examples/config.toml](examples/config.toml). Options load in order from built-in defaults, the user file and repeated `-c key=value` arguments. `--config-file PATH` selects another TOML file for that launch.
 

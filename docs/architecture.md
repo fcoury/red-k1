@@ -51,6 +51,8 @@ The event loop owns the editor. A retained allocation belongs to the shortest li
 | Launch configuration | Until the editor finishes | Each parse attempt can be discarded on error. The editor borrows the effective settings. |
 | App | One editor invocation | Buffer IDs identify independently closed documents. The pane table holds views, so several windows can share a document. |
 | Picker | Open through selection, cancellation or restart | Search results belong to one query. Reuse hit storage. Replace the preview and status when their contents change. Copy a chosen action before closing. |
+| Theme browser | One open picker | The picker owns a separate preview palette. The original palette survives file removal and failed saves. A terminal reports appearance for one attachment, and reports received during a preview apply when it ends. |
+| Search | Pattern change or buffer edit | The app owns the compiled pattern. Each document caches byte offsets by pattern generation and revision, shared across its split windows. |
 | Document | Buffer installation through removal | Text and line capacity grow with the largest live edit. The saved baseline changes on successful writes. Selection storage belongs to its current holder. |
 | Pending edit | Transaction start through commit or cancellation | Coalesce typing without retaining obsolete prefixes. Transfer only finalized changes and selection snapshots. |
 | Undo tree | Until rollover or document close | Rollover preserves the newest complete transaction, including when that transaction exceeds the usual budget. |

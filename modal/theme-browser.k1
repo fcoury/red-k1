@@ -1,0 +1,145 @@
+ns editor
+
+ns for app {
+  fn open-theme-list(*self, slot: ?bool, back: bool) {
+    let p = self.chooser.&
+    p.themes.settings = false
+    p.themes.slot = slot
+    p.themes.back = back
+    p.themes.all = slot.is-none()
+    p.rank(self.prompt, true)
+    let initial = if slot is :some light self.suggested-theme(light) else self.theme-file()
+    p.select-theme(initial)
+    self.refresh = true
+  }
+
+  fn end-preview(*self, notify: bool) {
+    let browser = self.chooser.themes.&
+    if not browser.previewing return
+    browser.previewing = false
+    browser.preview.colors.clear()
+    self.refresh = true
+    if notify self.theme-changed(self.theme-file(), false)
+  }
+
+  fn preview-theme(*self) {
+    let p = self.chooser.&
+    let browser = p.themes.&
+    if browser.settings return
+    p.set-footer("", "")
+    require p.current() is :some chosen else {
+      self.end-preview(true)
+      return
+    }
+    if browser.previewing and browser.preview.file() == chosen.path return
+    if screen/theme/prepare(chosen.path) is {
+      :ok theme -> {
+        self.end-preview(false)
+        browser.preview = theme
+        browser.previewing = true
+        self.theme-changed(chosen.path, false)
+      },
+      :err why -> {
+        self.end-preview(true)
+        p.set-footer(why, "")
+        self.warn("Theme selection: $why")
+      }
+    }
+  }
+
+  fn theme-settings(*self) {
+    self.end-preview(true)
+    self.follow-terminal()
+    self.start-prompt(:picker, "")
+    let p = self.chooser.&
+    p.set-footer("", "")
+    p.themes.settings = true
+    p.themes.row = 0
+    self.refresh = true
+  }
+
+  fn close-themes(*self, back: bool) {
+    if back { self.theme-settings(); return }
+    self.end-preview(true)
+    self.chooser.close()
+    self.normal()
+    self.follow-terminal()
+    self.refresh = true
+  }
+
+  fn choose-theme(*self) {
+    let p = self.chooser.&
+    let browser = p.themes.&
+    if browser.settings {
+      if browser.row == 0 {
+        if self.toggle-appearance() is :err why self.warn("Theme selection: $why")
+      } else if self.automatic-theme() {
+        self.open-theme-list(:some(browser.row == 1), true)
+      }
+      return
+    }
+    require p.current() is :some selected else { return }
+    self.end-preview(false)
+    if self.commit-theme(selected.path, browser.slot) is :err why {
+      self.theme-changed(self.theme-file(), false)
+      self.warn("Theme selection: $why")
+      return
+    }
+    let custom = assets/bundled("themes/${selected.path}").is-none()
+    let label = if custom selected.title.copied() else ""
+    self.close-themes(browser.back)
+    if custom and not self.error self.say(label)
+  }
+
+  fn theme-key(*self, key: string) {
+    let p = self.chooser.&
+    let browser = p.themes.&
+    let cancel = key == "<Esc>" or key == "<C-c>" or key == "<C-[>"
+    if browser.settings {
+      if cancel {
+        let slot: ?bool = if self.automatic-theme() :some(self.terminal-light ? self.options.light) else :none
+        self.open-theme-list(slot, false)
+      } else if key == "<Enter>" or (key == " " and browser.row == 0) {
+        self.choose-theme()
+      } else if self.automatic-theme() {
+        if key == "<Up>" { browser.row = (browser.row - 1).max(0) }
+        if key == "<Down>" { browser.row = (browser.row + 1).min(2) }
+      }
+      return
+    }
+    if cancel { self.close-themes(browser.back); return }
+    if key == "<Enter>" or key == "<C-m>" { self.choose-theme(); return }
+    if key == "<C-t>" { self.theme-settings(); return }
+    let before = if p.current() is :some row row.path else ""
+    if browser.slot is :some light {
+      if key == "<Tab>" or key == "<S-Tab>" {
+        browser.slot = :some(not light)
+        p.rank(self.prompt, true)
+        p.select-theme(self.suggested-theme(not light))
+        self.preview-theme()
+        return
+      }
+      if key == "<C-r>" {
+        browser.all = not browser.all
+        p.rank(self.prompt, true)
+        p.select-theme(before)
+        self.preview-theme()
+        return
+      }
+    }
+    if key is {
+      "<Up>" or "<C-p>" or "<C-k>" or "<S-Tab>" -> p.move(-1),
+      "<Down>" or "<C-n>" or "<C-j>" or "<Tab>" -> p.move(1),
+      "<PageUp>" or "<C-u>" -> p.move(0 - p.display-rows.max(1)),
+      "<PageDown>" or "<C-d>" -> p.move(p.display-rows.max(1)),
+      _ -> {
+        if self.prompt.is-empty() and (key == "<BS>" or key == "<C-h>") return
+        let original = self.prompt.copied()
+        self.prompt-key(key)
+        if self.prompt != original p.rank(self.prompt, true)
+      }
+    }
+    if p.current() is :some row and before == row.path return
+    self.preview-theme()
+  }
+}

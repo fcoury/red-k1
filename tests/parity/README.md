@@ -63,7 +63,7 @@ Run `python3 tests/parity/learn.py .cache/reference/target/release/red` to compa
 
 ## Check command-line editing
 
-`python3 tests/parity/prompts.py .cache/reference/target/release/red` compares 96 live drafts and the saved command and search history through the v5 client. It includes caret movement, prefix recall, forward and reverse Tab, file paths, nested `bufdo` commands and multiline paste. [Prompt tests](../prompt_test.py) also exercise Unicode suffixes, a fresh process and quoted Helix split arguments.
+`python3 tests/parity/prompts.py .cache/reference/target/release/red` compares 101 live drafts and the saved command and search history through the v5 client. It includes caret movement, prefix recall, forward and reverse Tab, file paths, nested `bufdo` commands and multiline paste. [Prompt tests](../prompt_test.py) also exercise Unicode suffixes, a fresh process and quoted Helix split arguments.
 
 ## Compare command discovery
 
@@ -81,4 +81,6 @@ Run `python3 tests/parity/inspection.py .cache/reference/target/release/red` to 
 
 Run `python3 tests/parity/jobs.py .cache/reference/target/release/red` to start two concurrent shell commands in each editor, cancel only the second, search output from the first, apply a filter and undo it. The [local shell tests](../jobs_test.py) cover split control sequences, truncation, CRLF preservation, warnings and dismissal. The [session suite](../session_test.py) disconnects during a filter.
 
-Use `python3 tests/parity/settings_ui.py .cache/reference/target/release/red` to preview and reorder status-line fields in each editor. The check compares exact saved TOML and validates cancellation. [The local settings tests](../settings_ui_test.py) exercise CRLF, comments, symlinks, file permissions, concurrent writers, malformed TOML, size changes and restarting the editor.
+Use `python3 tests/parity/settings_ui.py .cache/reference/target/release/red` to preview and reorder status-line fields in each editor. The check compares exact saved TOML and validates cancellation. [The local settings tests](../settings_ui_test.py) exercise CRLF, comments, symlinks, file permissions, concurrent writers, malformed TOML, size changes, Git refresh and restarting the editor.
+
+Run `python3 tests/parity/themes.py .cache/reference/target/release/red` to compare terminal appearance and theme selection. Both v5 sessions receive light and dark reports while typing. The check compares actual background colors, preview rollback, the two catalog sizes and exact configuration bytes after enabling automatic switching, changing one preference and returning to a fixed theme.

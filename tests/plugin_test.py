@@ -36,7 +36,7 @@ class PluginsTest(unittest.TestCase):
         self.assertIn("one.txt", e.screen)
         self.assertIn("two.txt", e.screen)
         e.send(":ThemeBrowser\r")
-        e.sees("Red Light")
+        e.sees("134 themes")
         e.send("\x0e\r")
         self.assertIn(b"250;248;247", e.raw)
         e.quit()

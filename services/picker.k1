@@ -53,6 +53,7 @@ type state = {
   display-rows: size,
   row-start: size,
   history-key: string,
+  themes: theme-browser,
   inspection,
   job: child/process,
   outside-git: bool,
@@ -108,6 +109,7 @@ ns for state {
   fn close(*self) {
     self.job.destroy()
     self.options.clear()
+    self.themes.preview.colors.clear()
     self.preview-memory.release()
     self.footer.release()
     self.results.release()
@@ -147,7 +149,10 @@ ns for state {
     for i in 0.until(self.entries.len) {
       let c = self.entries.[i]
       let s: size = if self.kind is :grep or self.external-filter { 0 }
-        else if self.commands.non-empty() {
+        else if self.kind is :themes {
+          if not self.themes.includes(c.id) continue
+          if theme-score(c, query) is :some n n else continue
+        } else if self.commands.non-empty() {
           require self.commands.[i].&.score(query) is :some points else { continue }
           points
         } else if (self.kind is :inspect) and query.non-empty() {

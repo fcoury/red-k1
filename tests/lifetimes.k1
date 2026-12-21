@@ -557,3 +557,36 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-lifetimes {
+  fn(test-runtime) theme-preview-releases-on-replace-and-close() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("", "unchanged", :none)
+    a.set-theme("gruvbox")
+    let mark = mem/current-arena().mark()
+    a.begin-picker(:themes, "")
+    mem/current-arena().pop-to-mark(mark)
+    let p = a.chooser.&
+    let room = p.results.reserved()
+    let active = lifetime/census/live
+    assert-equals(a.theme-file(), "gruvbox.json")
+    for i in 0.until(50) {
+      let source = if i % 2 == 0 "kanagawa-lotus.json" else "gruvbox.json"
+      let scratch = mem/current-arena().mark()
+      p.select-theme(source)
+      a.preview-theme()
+      mem/current-arena().pop-to-mark(scratch)
+      assert-equals(a.displayed-theme().file, source)
+      assert-equals(a.displayed-theme().light, i % 2 == 0)
+      assert-equals(p.results.reserved(), room)
+      assert-equals(lifetime/census/live, active + 1)
+    }
+    a.cancel-picker()
+    assert-equals(a.displayed-theme().file, "gruvbox.json")
+    assert(a.text().matches("unchanged"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

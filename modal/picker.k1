@@ -28,25 +28,9 @@ ns for app {
         }
       },
       :themes -> {
-        let custom = self.palette.name.non-empty()
-        p.add(.0 | .{
-          title  = "Red Dark",
-          path   = "red.json",
-          detail = if self.options.light or custom "" else "active"
-        })
-        p.add(.0 | .{
-          title  = "Red Light",
-          path   = "red-light.json",
-          detail = if self.options.light and not custom "active" else ""
-        })
-        for row in assets/listed("themes") {
-          if row.file == "red.json" or row.file == "red-light.json" continue
-          p.add(.0 | .{
-            title  = row.file.drop-right(5),
-            path   = row.file,
-            detail = if self.palette.name == row.file "active" else row.source
-          })
-        }
+        p.load-themes()
+        self.open-theme-list(if self.automatic-theme() :some(self.terminal-light ? self.options.light) else :none, false)
+        return
       },
       :commands -> {
         p.commands = mem/with-arena(p.results.space(), commands/collect(self, commands/keymap(self)))
@@ -75,6 +59,7 @@ ns for app {
     if self.prompts.persist and p.history-key.non-empty() and self.prompt.trim-ascii-space().non-empty() {
       let _ = preferences/append-history("picker_history", p.history-key, self.prompt)
     }
+    if kind is :themes { self.choose-theme(); return }
     if kind is :plugin {
       let action = if split.is-empty() "" else if (split == "v") "open_vertical" else "open_horizontal"
       self.plugin-choice("selected", action)
@@ -99,7 +84,6 @@ ns for app {
     p.close()
     self.normal()
     if kind is {
-      :themes -> { self.set-theme(path); if not self.error self.say(title) },
       :commands -> self.command(title),
       :recovery -> { if self.recover(path) is :err err self.warn(err) },
       _ -> {
@@ -117,11 +101,15 @@ ns for app {
   }
 
   fn filter-picker(*self) {
-    if (self.chooser.kind is :grep) self.chooser.queue-search()
+    if self.chooser.kind is :themes {
+      self.chooser.rank(self.prompt, true)
+      self.preview-theme()
+    } else if (self.chooser.kind is :grep) self.chooser.queue-search()
     else self.chooser.rank(self.prompt, true)
   }
 
   fn cancel-picker(*self) {
+    if self.chooser.kind is :themes { self.close-themes(false); return }
     if self.chooser.kind is :plugin { self.plugin-choice("cancelled", ""); return }
     let insert = self.chooser.insert
     self.chooser.close()
@@ -131,6 +119,7 @@ ns for app {
 
   fn picker-key(*self, key: string) {
     let p = self.chooser.&
+    if p.kind is :themes { self.theme-key(key); return }
     if p.kind is :plugin and key.starts-with("<") {
       for spec in value/elements(value/field(p.options.data, "actions")) {
         for label in value/prop(spec, "key").split(" / ") {
