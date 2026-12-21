@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Creating, inspecting and moving files from Lua
+
+At `b421345` and `9c51c6b`, the Lua file operation API supports nested creation patterns, file metadata and moves. The [comparison](../tests/parity/file_operations.py) matched 60 replies and 27 styled screens across 23 temporary workspaces. It checked file bytes, permissions, timestamps and symlink targets. Two cases moved an edited document, saved at its new path and checked undo. The directory outside the workspace stayed unchanged.
+
+Eight pinned Rust filesystem tests and five focused sanitizer checks passed. Copying and deleting files were outside this run.
+
+**Windows test correction.** The x64 binaries passed executable checks. The first Wine run timed out after 60 seconds in `io.exe`, whose test declaration lacked the new metadata argument. At `32245da`, the [test](../tests/windows_io.c) uses the shared header and checks creation time and write permissions. Only `io.exe` was rebuilt against the same `9c51c6b` sources. The terminal, desktop and console helper stayed unchanged. The standard Wine run then passed. It did not exercise the Lua file operations.
+
 ### Searching NeoTree without editing the file
 
 At `a0c1b7b`, use `/` to jump to a path, `D` to search directories and `f` to keep a filter visible while navigating. The search field has its own undo history. Cancelling restores the previous selection. Typing the query together with `Ctrl-E` also restores the original root on cancellation.
@@ -16,7 +24,7 @@ The [NeoTree comparison](../tests/parity/neotree.py) matched 775 styled screens 
 
 The first run captured loading rows. Waiting for the selected file and Git badges fixed the settled views, but two aliases never opened the tree. After correcting the wait, the six cases in the affected groups matched all 37 screens. The totals above include those reruns. The two startup tests still sent keys immediately. Each preserved file bytes across eight repeats.
 
-The run also passed 16 panel checks, 21 focused sanitizer checks, 75 process tests and 38 pinned Rust prompt and panel tests. Desktop input routing was tested in K1 only. File operations still needed separate comparisons.
+The run also passed 16 panel checks, 21 focused sanitizer checks, 75 process tests and 38 pinned Rust prompt and panel tests. Desktop input routing was tested in K1 only. A [later comparison](#creating-inspecting-and-moving-files-from-lua) exercised the Lua file operations.
 
 The frozen Apple Silicon build at `a0c1b7b` passed 343 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. Of 400 process tests, 399 passed and one was skipped. The desktop build and benchmarks passed.
 
@@ -61,7 +69,7 @@ At `00f2044`, Vim’s `Ctrl-E` and `:NeoTree` open the bundled Lua tree. Press `
 
 **Input during startup.** In Vim, `x` deletes a character. In NeoTree, it marks a path. The [startup test](../tests/workspace_test.py) sent `Ctrl-E` and `x` together, returned to the editor and saved. All eight repeats preserved the original file bytes.
 
-**Debian at `00f2044`.** The first process run passed 398 of 399 tests. The startup test saw a root warning where it expected the save notice. The cause was still under investigation.
+**Debian at `00f2044`.** The first process run passed 398 of 399 tests. The startup test saw a root warning where it expected the save notice. Ten isolated repeats on the same binary (SHA-256 prefix `260d5ef0`) all changed the modification time and preserved the exact file bytes. Seven displayed the save notice before the warning. Three displayed only the warning.
 
 All 39 comparison groups passed. The 76 [NeoTree cases](../tests/parity/neotree.py) matched 498 styled screens and checked the Git index and both source files. Seven [custom Lua tree cases](../tests/parity/tree_panel.py) matched 36 screens and 29 complete events. The run also covered 16 panel checks, 75 JSON cases, 25 directory cases with 26 replies, 115 syntax screens and 18 pinned Rust tree tests.
 
