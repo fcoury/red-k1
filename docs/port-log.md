@@ -8,6 +8,16 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Restoring NeoTree across editors
+
+At `53edb4b`, NeoTree keeps expanded workspace folders when a filter is active and includes any changes to marked paths in the next checkpoint. The [restore code](../sessions/tree.k1) holds the selected row while directory replies arrive. New input cancels a pending focus change.
+
+On Mac, the [schema 2 comparison](../tests/parity/neotree_restore.py) matched 107 screens, cursor positions and saved panel data across 21 workspaces. Sixteen snapshots opened directly in the other editor. A fresh filter and legacy-state pair passed 16 repeats. These runs preceded the final private field renames. At `53edb4b`, eight tree sanitizer checks passed, including 48 state replacements.
+
+**Which workspace opens.** At `2bef61f`, Lua and NeoTree use the nearest Git checkout or a containing language root. The [workspace comparison](../tests/parity/file_workspace.py) matched 12 Lua replies and 48 styled screens, including a checkout with a `.git` file. To check Git badges reliably, the fixture now tracks a descendant and waits for the untracked sibling’s marker. At `e4d6c69`, automatic Pyright selection requires an available executable and respects an explicitly configured Python server.
+
+**Other focused checks before the renames.** The Mac run matched 258 settings cases, 192 Agent language replies, 20 screens, 43 rename messages and 19 inline restores. Language reload, both directions of the session protocol and undo and redo of unsaved text passed. The process suite ran 113 tests with one Linux-only skip. Twelve focused sanitizer checks and seven Rust tests passed.
+
 ### Commands typed while a panel is opening
 
 At `3b7f623`, NeoTree keeps the rest of a command typed during opening, navigation or filter submission. The initial comparison matched six of 15 screens. The expanded [panel run](../tests/parity/neotree.py) matched all 28 styled screens across five cases. The [command suite](../tests/parity/command_views.py) matched 138 screens. All 101 prompt drafts and both command and search histories matched. Seven sanitizer checks passed, including integer limit cases.
