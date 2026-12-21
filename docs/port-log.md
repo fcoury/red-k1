@@ -12,7 +12,15 @@
 
 At `4a41a2c`, pausing after the first key of a shortcut shows choices from the active bindings. All 100 [key hint screens](../tests/parity/key_hints.py) matched Rust Red, including 54 styled popups. The tests exercised inherited and custom bindings, pointer movement, cancellation and disabled hints. The [reload test](../tests/key-hints.k1) repeated 48 cycles.
 
-All 101 [Helix screens](../tests/parity/helix_views.py) matched, including source colors, prompts and cursor positions. The separate [Felix suite](../tests/felix.k1) passed 240 model cases, and all 1,263 per-key states matched. Independent Helix selections in each window and full platform checks remained open at this revision.
+All 101 [Helix screens](../tests/parity/helix_views.py) matched, including source colors, prompts and cursor positions. The separate [Felix suite](../tests/felix.k1) passed 240 model cases, and all 1,263 per-key states matched.
+
+**Editing in splits.** At `6b78ce2`, each window keeps its own selections for a shared document. This fixed edits landing on the wrong ranges after moving in another split. The expanded comparison matched 113 screens and the exact bytes from four saves across both panes, including undo and redo. A [lifetime test](../tests/helix-views.k1) closed and reused panes 64 times.
+
+**Shell filters.** At `be65698`, both editors discarded a late [filter result](../tests/parity/helix_filters.py) after the cursor moved away and back. Closing the original pane or keeping only a different pane stopped the child process. A fresh filter and undo still worked.
+
+**Mouse input.** At `cf9f34e`, the suite added Alt-click, reversed drags and insertion with three carets. All 152 styled Helix screens and four saves matched. The 100 key hint screens, including 54 styled popups, still matched. Both version 5 session clients passed.
+
+AppKit, the Windows console and desktop under Wine, and the Apple Silicon ZIP and mounted DMG passed their checks. Intel Mac coverage was limited to inspecting binaries and packages.
 
 ### Reverting one edit from history
 
