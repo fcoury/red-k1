@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Helix language-server navigation
+
+At `fd0f47a`, Helix ties requests to the window and selection that issued them. The [local server comparison](../tests/parity/helix_language.py) held replies across edits, cursor movement and split replacement. It covered document highlights, range formatting, five jump commands (`gd`, `gD`, `gi`, `gy` and `gr`) and previews when the server returned several destinations.
+
+Both editors matched on 152 styled screens, 33 request payloads and four saves. Undo restored the original bytes. All 1,263 per-key states matched. The focused run passed 42 process tests, seven sanitizer checks and three syntax checks.
+
+Completion comparisons matched 117 word screens, 33 server screens, eight saves and six requests. The Agent language-server comparison matched 192 replies, 20 screens and 43 rename messages.
+
 ### Rust highlighting and cursor placement
 
 At `7f36e0d`, Rust highlighting uses the pinned Tree-sitter query. For large files, a temporary parse can color the visible rows without supplying a partial tree to editing commands.
@@ -21,7 +29,9 @@ All 75 [source screens](../tests/parity/syntax_views.py) matched Rust Red, inclu
 | 80×24 | 10.862 ms | 0.729 ms | 0.516 ms |
 | 160×50 | 10.936 ms | 1.332 ms | 1.806 ms |
 
-The K1 timings came from development builds before the counted `G` fix. They cover this workload only. A separate build combining `7f36e0d` with initial language-server changes passed AppKit, Wine and packaged GTK smoke checks, including the GTK package hash under Debian Xvfb. The macOS app icon was missing.
+The K1 timings came from development builds before the counted `G` fix. They cover this workload only. A separate build combining `7f36e0d` with initial language-server changes passed AppKit, Wine and packaged GTK smoke checks, including the GTK package hash under Debian Xvfb. The Rust file-type glyph was missing from the status line on macOS.
+
+At `0b1592d`, the [undo regression](../tests/project.k1) also checks that the restored Rust breadcrumb, keyword and function name appear with the expected styling.
 
 ### Helix clipboard transfers and prompt history
 
