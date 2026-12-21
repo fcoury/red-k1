@@ -8,6 +8,18 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Git status in Lua plugins
+
+At `dd41f27`, a Lua worker owns each Git status request. A separate helper indexes the result. Cancelling a request or reloading the plugin stops both the helper and Git. After rechecking the checkout and index, K1 can reuse up to 16 successful listings for 250 ms. Large checkouts skip the cache.
+
+On Apple Silicon, 17 [Git status cases](../tests/parity/git_status.py) matched Rust Red on 23 styled screens and 20 Lua results. They covered linked checkouts, ignored paths, cancellation, failures and replies arriving out of order. The 13 plugin scenarios and 39 bundled tests passed. Process runs covered 42 tests and a focused set of 35. Twelve sanitizer checks passed.
+
+**Time to display a 1,200-file summary.** Seven runs per build alternated order while a Debian guest was running. Timing started with `:ChangesSummary` input and stopped at “summary ready” in the terminal stream. The median was 7,903.18 ms on the K1 development build before the pipe change, 249.11 ms afterward and 306.99 ms on Rust Red.
+
+Each run checked the 1,200 file and index key counts, the first and last paths, one middle entry’s status and the use of a single Git process. This measures the local fixture only. Physical display time and the full NeoTree workflow remain outside this comparison.
+
+**Platform checks at `dd41f27`.** Apple Silicon passed 328 tests per runtime configuration, 395 process tests, 22 keyboard cases, 63 terminal replays, the desktop build and benchmarks. The hidden AppKit test checked the caret, draft, undo, accessibility and a 1080×680 frame. The Windows x64 build passed file, worker, private console, authenticated session and desktop checks under Wine 8, including undo, the project tree and a 1072×634 frame. Separately, 31 pinned Rust tests passed for Git status, Lua JSON and location previews.
+
 ### Preserving JSON values in Lua plugins
 
 At `ae9d285`, K1’s [standard JSON decoder](../services/lua-json.k1) places values directly on the Lua stack without new native C code. Lua plugins can distinguish `null`, an empty array and an empty object. The [comparison](../tests/parity/plugin_json.py) matched Rust Red on 18 round trips, 43 decoder errors and 14 Lua value checks. Cases included large integers, decimal rounding, Unicode escapes, sparse tables and source locations in errors.
@@ -28,7 +40,9 @@ The frozen build also matched 42 diagnostic screens, 167 reference screens and 7
 
 One [terminal run](testing.md#measure-interactive-work) per viewport typed 64 characters into a 10 MiB file. At 80×24 the median was 0.120 ms and the 95th percentile was 0.191 ms. At 160×50 they were 0.168 ms and 0.207 ms. Timing stopped at terminal output and excluded physical display time.
 
-**Debian at `0cf81d3`.** The first process run passed 392 of 393 tests. One timed out at “Loading agent” before sending events. The same binary (SHA-256 prefix `91f73478`) passed eight unchanged retries on Debian. The case also passed 12 times on Mac. The full Debian retry remained pending.
+**Debian at `0cf81d3`.** The first process run passed 392 of 393 tests. One timed out at “Loading agent” before sending events. The same binary (SHA-256 prefix `91f73478`) passed eight unchanged retries on Debian. The case also passed 12 times on Mac.
+
+The Agent check passed on the first full retry. A separate release-notes test read the mock browser’s log before it had written the URL. At `6daae0e`, only the [test](../tests/release_notes_test.py) changed. It now waits for the complete line. Two release checks passed eight times on Mac and four times on Debian. The second full retry was still pending.
 
 ### Waiting for the RPC picker to finish
 
