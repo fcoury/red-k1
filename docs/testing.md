@@ -57,6 +57,20 @@ Copy [tools/wire-check.rs](../tools/wire-check.rs) to `examples/red_k1_wire.rs` 
 python3 tests/parity/wire.py .cache/reference/target/release/red .cache/reference/target/debug/examples/red_k1_wire
 ```
 
+## Reconnect after losing a terminal
+
+Run `python3 tests/parity/ssh_loss.py` to drop two local clients without sending the detach key. The same [test](../tests/parity/ssh_loss.py) runs under `make verify`. It starts an offline provider fixture and a shell filter, then waits for each to finish without a client. On reconnect it checks the owner PID, inline and undo IDs, selective revert, subsequent edits and a final explicit write. Shutdown must remove the session socket, PID and token.
+
+For a transport trial, run the test and a loopback OpenSSH server inside the same disposable VM. Use an empty private directory shared by the driver and the test account. Supply `run(home, command)` with a Python function returning an argument list for each action. Each invocation must allocate a PTY, use the same test home and working directory, and run one of these commands.
+
+| Action | Command on the guest |
+|---|---|
+| `start` | `red-k1 --detach=ssh-check notes.txt` |
+| `attach` | `red-k1 --attach ssh-check` |
+| `stop` | `red-k1 --stop ssh-check` |
+
+Set `HOME` to the test directory and `XDG_CONFIG_HOME` and `XDG_STATE_HOME` to its `config` and `state` subdirectories. The Debian trial used a guest without a network adapter, an unprivileged account, temporary keys and a pinned host key. The driver terminated only the OpenSSH clients it started. No external provider account is needed.
+
 ## Check snapshot compatibility
 
 `python3 tests/parity/roundtrip.py .cache/reference/target/release/red` creates a Rust owner in a temporary project, types a Unicode draft, then imports the dirty snapshot into K1. K1 undoes and redoes the draft, adds another edit and saves a new named workspace. The test copies the new file into the isolated Red home, runs the Rust terminal with `--resume`, traverses the history and checks the written file bytes.

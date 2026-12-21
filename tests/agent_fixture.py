@@ -2,6 +2,7 @@
 """Local structured-output fixtures. No network or model calls."""
 
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -14,6 +15,12 @@ def send(method=None, params=None, id_=None, result=None):
         print(json.dumps({"method": method, "params": params}), flush=True)
     else:
         print(json.dumps({"id": id_, "result": result}), flush=True)
+
+
+def signal_provider(name):
+    marker = Path("provider.tmp")
+    marker.write_text(str(os.getpid()))
+    marker.rename(name)
 
 
 def main():
@@ -63,6 +70,13 @@ def main():
             info = json.loads(p["input"][0]["text"])
             if info["instruction"] == "slow":
                 time.sleep(0.5)
+            if info["instruction"] == "wait for reconnect":
+                signal_provider("provider.pid")
+                deadline = time.monotonic() + 45
+                while not Path("release").exists():
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("disconnected session did not release the proposal")
+                    time.sleep(0.05)
             reply = {"message": "Test proposal", "replacement": "Edited"}
             send(
                 "item/completed",
@@ -76,6 +90,8 @@ def main():
                 "turn/completed",
                 {"threadId": "test", "turn": {"id": "turn", "status": "completed"}},
             )
+            if info["instruction"] == "wait for reconnect":
+                signal_provider("provider.done")
             continue
         send(id_=req["id"], result=result)
 

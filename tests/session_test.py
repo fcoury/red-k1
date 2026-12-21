@@ -565,6 +565,13 @@ class DetachTest(unittest.TestCase):
         self.assertEqual(proc.wait(timeout=4), 0)
         self.assertEqual(self.file.read_bytes(), b"ABC\n")
 
+    def test_client_loss_during_inline_request_and_filter(self):
+        from parity.ssh_loss import run
+
+        home = self.root / "drop"
+        home.mkdir()
+        run(home)
+
     def test_actual_detach_and_reattach(self):
         def stop():
             subprocess.run(
