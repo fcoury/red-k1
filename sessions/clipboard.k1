@@ -1,0 +1,130 @@
+// The version 5 clipboard exchange is part of one input. No render or
+// second input can overtake the result for a pending register operation.
+ns session
+use std/json/json
+
+fn capabilities(data: json): clipboard/capabilities {
+  let primary: clipboard/access = if value/prop(data, "primary") is {
+    "read_write" -> :read-write, "write_only" -> :write-only, _ -> :unavailable
+  }
+  .{
+    primary,
+    system-write-only = value/yes(value/field(data, "system_write_only"), false),
+    acknowledge       = data is :object _
+  }
+}
+
+fn clipboard-answer(data: json): ?result[?string, string] {
+  require data is :object fields and fields.len() == 1 else { return :none }
+  if data.get("Err") is :some :str reason and reason.len() <= 4096 return :some :err reason
+  require data.get("Ok") is :some answer else { return :none }
+  if answer is :null return :some :ok :none
+  if answer is :str text and text.len() <= clipboard/LIMIT return :some :ok :some text
+  :none
+}
+
+ns for owner {
+  fn ask-clipboard(*self, sequence: size) {
+    let t = self.editor.clip.transfer.&
+    self.clipboard-sequence = :some sequence
+    let primary = t.target is :primary
+    if t.writing() {
+      let text = core/base64/encode(t.text().span-bytes(), core/base64/alpha-standard, true)
+      let target = if primary "primary" else "system"
+      self.peer.send(std/json/to-string(.{ type = "register_write", target, base64 = text }))
+    } else {
+      self.peer.send(if primary "{\"type\":\"primary_read\"}" else "{\"type\":\"clipboard_read\"}")
+    }
+  }
+
+  fn answer-clipboard(*self, sequence: size, msg: json) {
+    let t = self.editor.clip.transfer.&
+    require value/prop(msg, "type") == "clipboard_read_result" and
+      clipboard-answer(value/field(msg, "result")) is :some result and
+      not (t.writing() and result is :ok :some _) else {
+      self.peer.end(error-message("Expected clipboard response"))
+      self.disconnect()
+      return
+    }
+    self.clipboard-sequence = :none
+    self.editor.hx-clipboard-reply(result)
+    self.draw(sequence, false)
+  }
+}
+
+// Only the active attachment can use its clipboard. The input's render
+// closes the exchange. Heartbeats, reconnects and background frames
+// never open one.
+type client-clipboard = {
+  memory: lifetime/region,
+  config: json,
+  offer: string,
+  waiting: size,
+  pending: bool,
+  local: clipboard/state
+}
+
+ns for client-clipboard {
+  fn configure(*self, policy: json) {
+    let a = self.memory.space()
+    self.config = value/with-field(json:object [], "clipboard", policy)
+    self.config = value/retained(self.config, a)
+    if (not policy is :object _) or clipboard/backend(self.config) == "none" return
+    let caps = clipboard/local(self.config)
+    self.local.capabilities = caps
+    let primary = if caps.primary is {
+      :unavailable -> "unavailable", :read-write -> "read_write", :write-only -> "write_only"
+    }
+    let encoded = std/json/to-string(.{ primary, system_write_only = caps.system-write-only })
+    self.offer = ",\"clipboard\":$encoded".copied-in(a)
+  }
+
+  fn close(*self) { self.local.free(); self.memory.release() }
+
+  fn reply(*self, s: *stream, result: result[?string, string]) {
+    self.pending = false
+    let value = if result is {
+      :ok text -> std/json/to-string(.{ Ok = text }),
+      :err reason -> std/json/to-string(.{ Err = reason })
+    }
+    if value.len() + 64 > LIMIT {
+      value = std/json/to-string(.{ Err = "clipboard text exceeds protocol frame limit" })
+    }
+    s.send("{\"type\":\"clipboard_read_result\",\"result\":$value}")
+  }
+
+  fn request(*self, s: *stream, msg: json): result[empty, string] {
+    if self.waiting == 0 or self.pending return :err "Unexpected clipboard request"
+    let kind = value/prop(msg, "type")
+    let c = self.local.&
+    let caps = c.capabilities
+    let target: clipboard/target = if kind == "primary_read" :primary else :system
+    if kind == "register_write" {
+      if value/prop(msg, "target") is {
+        "system" -> { target = :system },
+        "primary" -> { target = :primary },
+        _ -> { return :err "Invalid clipboard target" }
+      }
+      if target is :primary and caps.primary is :unavailable return :err "Primary clipboard write was not advertised"
+      require msg.get("base64") is :some :str encoded and
+        core/base64/decode(encoded, core/base64/alpha-standard, true) is :some bytes and
+        bytes.len() <= clipboard/LIMIT and std/utf8/is-valid(bytes) else { return :err "Invalid clipboard write" }
+      self.pending = true
+      if c.deliver-target(self.config, string/wrap-bytes(bytes), target) is {
+        :err why -> self.reply(s, :err why),
+        :ok -> { if c.proc.pid == 0 self.reply(s, :ok :none) }
+      }
+    } else {
+      if (target is :primary and not caps.primary is :read-write) or
+         (target is :system and caps.system-write-only) return :err "Clipboard read was not advertised"
+      self.pending = true
+      if c.start-target(:none, target) is :err why self.reply(s, :err why)
+    }
+    :ok
+  }
+
+  fn poll(*self, s: *stream) {
+    // Leave time to deliver the answer before the owner's 3s timeout.
+    if self.local.poll(2500) is :some result and self.pending self.reply(s, result)
+  }
+}

@@ -1,24 +1,25 @@
 ns session
 use std/time
 
-fn send-event(s: *stream, seq: *size, event: string) {
+fn send-event(s: *stream, seq: *size, event: string, offer: string) {
   seq.* = seq.* + 1
-  s.send("{\"type\":\"input\",\"sequence\":${seq.*},\"event\":$event}")
+  s.send("{\"type\":\"input\",\"sequence\":${seq.*},\"event\":$event$offer}")
 }
 
-fn send-input(s: *stream, seq: *size, event: terminal/event) {
+fn send-input(s: *stream, seq: *size, event: terminal/event, c: *client-clipboard) {
+  let previous = seq.*
   if event is {
     :key key -> {
       if key == "<C-\\>" or key == "<C-z>" s.send("{\"type\":\"detach\"}")
-      else if encode-key(key) is :some data send-event(s, seq, data)
+      else if encode-key(key) is :some data send-event(s, seq, data, c.offer)
     },
     :repeat key -> {
-      if encode-key(key) is :some data send-event(s, seq, "${data.drop-right(1)},\"key_kind\":\"repeat\"}")
+      if encode-key(key) is :some data send-event(s, seq, "${data.drop-right(1)},\"key_kind\":\"repeat\"}", c.offer)
     },
-    :mouse m -> send-event(s, seq, encode-mouse(m)),
+    :mouse m -> send-event(s, seq, encode-mouse(m), ""),
     :appearance light -> {
       let appearance = if light "Light" else "Dark"
-      send-event(s, seq, std/json/to-string(.{ kind = "terminal_appearance", appearance }))
+      send-event(s, seq, std/json/to-string(.{ kind = "terminal_appearance", appearance }), "")
     },
     :focus focused -> {
       if focused terminal/query-appearance()
@@ -34,12 +35,13 @@ fn send-input(s: *stream, seq: *size, event: terminal/event) {
           text        = text.slice(start, end),
           final_chunk = end == text.len()
         })
-        send-event(s, seq, event)
+        send-event(s, seq, event, "")
         start = end
       }
     },
     _ -> {}
   }
+  if c.offer.non-empty() and seq.* > previous and (event is :key _ or event is :repeat _) { c.waiting = seq.* }
 }
 
 fn dimensions(d: *terminal/device): { columns: size, rows: size } {
@@ -63,11 +65,8 @@ fn attached(s: *stream, token: string, reference: bool): result[empty, string] {
   let escape: u64 = 0
   let seq: size = 0
   let connected = false
-  let clipboard-policy = ""
-  let policy = lifetime/bytes.0
-  defer policy.release()
-  let local = clipboard/state.0
-  defer local.free()
+  let c = client-clipboard.0
+  defer c.close()
   let paste = child/queue.0
   defer paste.destroy()
   let input: array[u8, 8192] = .0
@@ -75,20 +74,20 @@ fn attached(s: *stream, token: string, reference: bool): result[empty, string] {
   loop {
     mem/current-arena().pop-to-mark(mark)
     s.pump()
-    if local.proc.pid > 0 {
-      local.proc.pump()
-      if local.proc.done() or time/elapsed-ms(local.started) > 3000 local.proc.destroy()
-    }
+    c.poll(s)
     while s.next() is :some msg {
       let kind = value/prop(msg, "type")
       if kind == "stopped" or kind == "detached" return :ok
       if kind == "error" return :err value/prop(msg, "message").copied()
+      if kind == "clipboard_read" or kind == "primary_read" or kind == "register_write" {
+        let _ = c.request(s, msg).try
+        continue
+      }
       if kind == "clipboard_write" and connected {
         let text = value/prop(msg, "text")
         if paste.view().len() + text.len() > 1048576 or not paste.append(text) return :err "Oversize clipboard write"
         if value/yes(value/field(msg, "final_chunk"), false) {
-          let cfg = std/json/parse[std/json/json](clipboard-policy).!
-          if local.deliver(cfg, paste.view()) is :err reason {
+          if c.local.deliver(c.config, paste.view()) is :err reason {
             s.send("{\"type\":\"clipboard_result\",\"message\":${value/quote(reason)}}")
           }
           paste.destroy()
@@ -97,15 +96,28 @@ fn attached(s: *stream, token: string, reference: bool): result[empty, string] {
       }
       let delta = if kind == "connected" {
         if value/number(value/field(msg, "protocol_version"), 0) != VERSION return :err "Unexpected protocol version"
-        clipboard-policy = policy.store(std/json/to-string(.{ clipboard = value/field(msg, "clipboard") }))
+        if connected return :err "Repeated session handshake"
+        c.configure(value/field(msg, "clipboard"))
         connected = true
         value/field(msg, "render")
-      } else if kind == "render" value/field(msg, "delta") else continue
+      } else if kind == "render" {
+        if c.waiting > 0 and value/number(value/field(msg, "sequence"), -1) == c.waiting {
+          if c.pending return :err "Render arrived before clipboard reply"
+          c.waiting = 0
+        }
+        value/field(msg, "delta")
+      } else continue
       if not terminal/emit(display(delta, d.cols, d.rows)) return :err "Terminal write failed"
     }
     if s.failed return :err "Session connection closed"
     if time/elapsed-ms(s.activity) >= 15000 return :err "Session stopped responding"
     if not connected { os/idle(s.fd, -1, -1, 20); continue }
+    // Keep buffered keys in the terminal decoder until this input's
+    // clipboard operations and render have completed in order.
+    if c.waiting > 0 {
+      if s.output.view().is-empty() os/idle(s.fd, -1, -1, if c.pending 4 else 20)
+      continue
+    }
     let signal = terminal/os/take-signal()
     if signal == 1 or signal == 2 return :ok
     if signal == 3 or time/elapsed-ms(resize-check) >= 300 {
@@ -128,7 +140,8 @@ fn attached(s: *stream, token: string, reference: bool): result[empty, string] {
     terminal/update-protocol(d.&, "")
     while decoder.take(time/elapsed-ms(escape) >= 25) is :some event {
       if event is :protocol answer terminal/update-protocol(d.&, answer)
-      else send-input(s, seq.&, event)
+      else send-input(s, seq.&, event, c.&)
+      if c.waiting > 0 break
     }
     if s.output.view().is-empty() {
       let wait: i32 = if decoder.escape-wait() 10 else if reference 50 else 80

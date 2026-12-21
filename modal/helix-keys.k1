@@ -153,6 +153,7 @@ ns for app {
       return true
     }
     if self.pending.non-empty() return false
+    if self.hx-register-action(key, count) return true
     let structure = hx-structure-action(key)
     if structure.non-empty() {
       self.hx-structure(structure, "", count, 1)
@@ -242,7 +243,21 @@ ns for app {
       "y" -> { let _ = self.hx-yank(); self.mode = :normal },
       "u" or "U" or "<C-r>" -> { for 0.until(count.min(1000)) { self.hx-undo(key != "u") } },
       "C" or "<A-C>" -> self.hx-copies(key == "C", count),
-      _ -> { return false }
+      ":" -> { self.start-prompt(:command, ""); return true },
+      _ -> {
+        // Falling through to Vim can turn an unbound key such as Y
+        // into a write to the user's system clipboard.
+        let native = value/field(commands/FELIX, "normal")
+        if native.get(setting-key(key)) is :some binding {
+          self.reset-keys()
+          self.mapped-action(binding, 0)
+          return true
+        }
+        let token = if key.starts-with("<C-") "<c-${key.drop(3)}"
+                    else if key.starts-with("<A-") "<a-${key.drop(3)}"
+                    else if key.len() > 1 key.to-ascii-lower() else key
+        self.say("Unimplemented Helix key: $token")
+      }
     }
     self.hx-cursor()
     self.reset-keys()
@@ -264,9 +279,11 @@ ns for app {
       self.pending = self.mapping.storage.store(next)
       return true
     }
+    let count = self.count.max(1)
     self.reset-keys()
     if binding is :null return true
     let action = value/str(binding, "")
+    if self.hx-space-clipboard(action, count) return true
     if action is {
       "FelixBlockComments" -> self.hx-comments("block"),
       "FelixLineComments" -> self.hx-comments("line"),

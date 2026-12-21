@@ -527,16 +527,18 @@ int rk_gui_test_access(void) {
     }
 }
 
-void rk_gui_copy(const void *data, size_t n) {
+int rk_gui_copy(const void *data, size_t n, int primary) {
+    if (primary) return 0;
     @autoreleasepool {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
-        [pb clearContents]; [pb setString:string(data, n) forType:NSPasteboardTypeString];
+        [pb clearContents];
+        return [pb setString:string(data, n) forType:NSPasteboardTypeString];
     }
 }
-void rk_gui_paste(int64_t request) {
+void rk_gui_paste(int64_t request, int primary) {
     @autoreleasepool {
-        NSString *text = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
-        queue((RKInput){.type=3, .x=request}, text);
+        NSString *text = primary ? nil : [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        queue((RKInput){.type=3, .x=request, .y=text != nil}, text);
     }
 }
 

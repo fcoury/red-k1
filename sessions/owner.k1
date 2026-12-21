@@ -11,7 +11,8 @@ type owner = {
   frame: screen/cache,
   revision: size,
   paste: child/queue,
-  chunking: bool
+  chunking: bool,
+  clipboard-sequence: ?size
 }
 
 fn error-message(text: string): string {
@@ -26,6 +27,9 @@ ns for owner {
     // a different terminal, so retain the working palette without guessing.
     self.editor.terminal-light = :none
     self.editor.detached = true
+    self.clipboard-sequence = :none
+    self.editor.clip.transfer.clear()
+    self.editor.clip.capabilities = .0
     self.paste.destroy()
     self.chunking = false
     self.frame.clear()
@@ -69,7 +73,7 @@ ns for owner {
         backend       = value/str(value/field(cfg, "backend"), "auto"),
         max_bytes     = value/number(value/field(cfg, "max_bytes"), 65536).max(1).min(262144),
         sync_on_yank  = value/yes(value/field(cfg, "sync_on_yank"), false),
-        sync_on_paste = false
+        sync_on_paste = value/yes(value/field(cfg, "sync_on_paste"), true)
       })
       "{\"type\":\"connected\",\"protocol_version\":$VERSION,\"clipboard\":$policy,\"render\":$d}"
     } else "{\"type\":\"render\",\"sequence\":$sequence,\"delta\":$d}"
@@ -147,14 +151,17 @@ ns for owner {
   }
 
   fn message(*self, msg: json) {
+    if self.clipboard-sequence is :some seq { self.answer-clipboard(seq, msg); return }
     let s = self.peer.&
     let sequence: size = 0
     if value/prop(msg, "type") is {
       "input" -> {
+        self.editor.clip.capabilities = capabilities(value/field(msg, "clipboard"))
         sequence = value/number(value/field(msg, "sequence"), -1)
         if sequence < 0 or not self.input(value/field(msg, "event")) {
           s.end(error-message("Invalid input event")); self.disconnect(); return
         }
+        if self.editor.clip.transfer.active() { self.ask-clipboard(sequence); return }
       },
       "resize" -> {
         if not self.resize(msg) {
@@ -188,6 +195,11 @@ ns for owner {
     let peer = self.peer.&
     let candidate = self.candidate.&
     if peer.fd > 0 {
+      if self.clipboard-sequence.is-some() and time/elapsed-ms(self.editor.clip.transfer.started) >= 3000 {
+        peer.end(error-message("Clipboard client timed out"))
+        self.disconnect()
+        return
+      }
       peer.pump()
       for 0.until(64) {
         let mark = mem/current-arena().mark()
@@ -213,7 +225,7 @@ ns for owner {
       if peer.fd > 0 peer.end("{\"type\":\"stopped\"}")
       return
     }
-    if changed and self.push-updates and peer.fd > 0 self.draw(0, false)
+    if changed and self.push-updates and peer.fd > 0 and self.clipboard-sequence.is-none() self.draw(0, false)
     if peer.fd > 0 and peer.output.view().non-empty() peer.pump()
     if peer.input.view().contains-string("\n") return
     let fd = if peer.fd == 0 -1i32 else peer.fd
@@ -242,7 +254,8 @@ fn serve(a: *editor/app, l: listener): i32 {
     push-updates = false,
     revision     = 0,
     paste        = .0,
-    chunking     = false
+    chunking     = false,
+    clipboard-sequence = :none
   }
   defer {
     s.peer.close()

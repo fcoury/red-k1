@@ -29,8 +29,8 @@
     )
     fn(extern("rk_gui_cursor")) cursor(x: size, y: size, bar: i32, visible: i32)
     fn(extern("rk_gui_destination")) destination(suggested: *u8): ?*u8
-    fn(extern("rk_gui_copy")) copy(bytes: ptr, n: size)
-    fn(extern("rk_gui_paste")) paste(request: size)
+    fn(extern("rk_gui_copy")) copy(bytes: ptr, n: size, primary: i32): i32
+    fn(extern("rk_gui_paste")) paste(request: size, primary: i32)
     fn(extern("rk_gui_close_decision")) decision(): i32
     fn(extern("rk_gui_capture")) capture(dest: *u8): i32
     fn(extern("rk_gui_test_key")) test-key(text: *u8)
@@ -147,7 +147,7 @@
     if not a.remember-paste() return
     c.request = c.request + 1
     c.reading = true
-    os/paste(c.request)
+    os/paste(c.request, 0)
   }
 
   fn menu(a: *editor/app, cmd: string) {
@@ -192,11 +192,14 @@
     if (not a.guide.page is :none) and cmd != "quit" and cmd != "close" return
     if cmd == "paste" { request-paste(a); return }
     if cmd == "copy" or cmd == "cut" {
-      if a.visual() {
+      if a.hx.enabled and (a.mode is :normal or a.visual()) {
+        a.hx-clipboard("+", if cmd == "cut" :delete else :yank, 1)
+      } else if a.visual() {
         let r = a.selection()
         let text = a.text().slice(r.from, r.to)
-        os/copy(text.data-ptr(), text.len())
-        if cmd == "cut" a.key("d") else a.say("Copied selection")
+        if os/copy(text.data-ptr(), text.len(), 0) == 0 a.warn("Native clipboard unavailable")
+        else if cmd == "cut" a.key("d")
+        else a.say("Copied selection")
       } else a.say("Select text with v or drag to copy")
       return
     }
@@ -217,7 +220,10 @@
     let text = if e.len == 0 "" else string/wrap-raw(e.data, e.len)
     // Native clipboard owners may reply after focus or the input prompt
     // has changed. Never insert a late answer into another destination.
-    if e.kind != 3 and e.kind != 8 { a.clip.reading = false }
+    if e.kind != 3 and e.kind != 8 and a.clip.reading {
+      a.clip.reading = false
+      a.clip.transfer.clear()
+    }
     if e.kind is {
       1 -> a.event(:key text),
       2 or 9 -> type-input(a, text, e.kind == 9),
@@ -225,6 +231,11 @@
         let c = a.clip.&
         if e.x != c.request or not c.reading return
         c.reading = false
+        if c.transfer.active() {
+          if text.len() > clipboard/LIMIT a.hx-clipboard-reply(:err "clipboard read exceeds 1 MiB")
+          else a.hx-clipboard-reply(:ok(if e.y == 0 :none else :some text))
+          return
+        }
         if not a.paste-current() {
           a.warn("Paste destination changed")
           return
@@ -343,7 +354,16 @@
     probe.key("<Esc>")
     if not probe.text().matches("ZabZc\n") return false
     probe.key("u")
-    probe.text().matches("abc\n")
+    if not probe.text().matches("abc\n") return false
+    // Test the menu through a private provider. A refusal must leave
+    // both carets and the undo position intact.
+    probe.clip.remote = true
+    probe.clip.capabilities.acknowledge = true
+    let prior = probe.active().data.current
+    menu(probe, "cut")
+    if probe.clip.transfer.text() != string/join(["a", "c"], clipboard/SEPARATOR) return false
+    probe.hx-clipboard-reply(:err "fixture unavailable")
+    probe.active().data.current == prior and probe.text().matches("abc\n") and probe.hx-set().ranges.len == 2
   }
 
   fn smoke(a: *editor/app, path: string, cache: *screen/cache): i32 {
@@ -366,7 +386,7 @@
     a.key("u")
     if not a.text().matches(initial) return 1
     if not check-pointer() { eprintln("Native Alt-click check failed"); return 1 }
-    println("Alt-click, two-caret insertion and undo passed")
+    println("Alt-click, two-caret insertion, undo and rejected cut passed")
     if not check-composition() return 1
     if not check-composer() { eprintln("Draft focus check failed"); return 1 }
     println("Draft input, menu undo and late paste checks passed")

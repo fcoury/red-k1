@@ -374,22 +374,47 @@ int rk_gui_close_decision(void) {
     return result;
 }
 
-void rk_gui_copy(const void *text, size_t n) {
-    if (n > G_MAXINT) return;
-    GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
-    gtk_clipboard_set_text(clipboard, text, (int)n);
-    gtk_clipboard_set_can_store(clipboard, NULL, 0);
+static GtkClipboard *clipboard_for(int primary) {
+    return gtk_clipboard_get(primary ? GDK_SELECTION_PRIMARY : GDK_SELECTION_CLIPBOARD);
+}
+
+// GTK asks for the text later. Keep a native copy while we own the
+// selection, and acknowledge a cut only after GTK accepts ownership.
+static void provide_text(GtkClipboard *clip, GtkSelectionData *data, guint info, gpointer user) {
+    (void)clip; (void)info;
+    gtk_selection_data_set_text(data, user, -1);
+}
+
+static void release_text(GtkClipboard *clip, gpointer user) {
+    (void)clip;
+    g_free(user);
+}
+
+int rk_gui_copy(const void *text, size_t n, int primary) {
+    if (n > G_MAXINT || (n && memchr(text, 0, n))) return 0;
+    GtkClipboard *clipboard = clipboard_for(primary);
+    GtkTargetEntry formats[] = {
+        {"UTF8_STRING", 0, 0}, {"TEXT", 0, 0}, {"STRING", 0, 0},
+        {"COMPOUND_TEXT", 0, 0}, {"text/plain;charset=utf-8", 0, 0}, {"text/plain", 0, 0}
+    };
+    char *copy = n ? g_strndup(text, n) : g_strdup("");
+    if (!gtk_clipboard_set_with_data(clipboard, formats, G_N_ELEMENTS(formats),
+                                     provide_text, release_text, copy)) {
+        g_free(copy);
+        return 0;
+    }
+    if (!primary) gtk_clipboard_set_can_store(clipboard, NULL, 0);
+    return 1;
 }
 
 static void paste(GtkClipboard *clipboard, const char *text, gpointer user) {
     (void)clipboard;
-    enqueue((RKInput){.type = PASTE, .x = (int64_t)(intptr_t)user,
+    enqueue((RKInput){.type = PASTE, .x = (int64_t)(intptr_t)user, .y = text != NULL,
                       .text = text, .length = text ? (int64_t)strlen(text) : 0});
 }
 
-void rk_gui_paste(int64_t request) {
-    gtk_clipboard_request_text(gtk_clipboard_get(GDK_SELECTION_CLIPBOARD),
-                               paste, (gpointer)(intptr_t)request);
+void rk_gui_paste(int64_t request, int primary) {
+    gtk_clipboard_request_text(clipboard_for(primary), paste, (gpointer)(intptr_t)request);
 }
 
 static void clicked(GtkMenuItem *item, gpointer user) {

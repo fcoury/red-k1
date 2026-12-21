@@ -47,8 +47,8 @@ void rk_gui_access_row(int64_t y, const void *data, size_t n, const uint32_t *of
 void rk_gui_access_focus(const char *label, int64_t x, int64_t y, int64_t end_x, int64_t end_y);
 int rk_gui_test_access(void);
 #endif
-void rk_gui_copy(const void *data, size_t n);
-void rk_gui_paste(int64_t request);
+int rk_gui_copy(const void *data, size_t n, int primary);
+void rk_gui_paste(int64_t request, int primary);
 const char *rk_gui_destination(const char *suggested);
 int rk_gui_close_decision(void);
 int rk_gui_capture(const char *destination);

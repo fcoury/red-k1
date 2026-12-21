@@ -236,13 +236,13 @@ void rk_gui_cursor(int64_t x, int64_t y, int bar, int visible) {
     UpdateWindow(gui.hwnd);
 }
 
-void rk_gui_copy(const void *bytes, size_t n) {
-    rk_clipboard_set(gui.hwnd, bytes, n);
+int rk_gui_copy(const void *bytes, size_t n, int primary) {
+    return !primary && rk_clipboard_set(gui.hwnd, bytes, n);
 }
 
-void rk_gui_paste(int64_t request) {
-    char *text = rk_clipboard_get(gui.hwnd);
-    enqueue((RKInput){.type = PASTE, .x = request, .text = text,
+void rk_gui_paste(int64_t request, int primary) {
+    char *text = primary ? NULL : rk_clipboard_get(gui.hwnd);
+    enqueue((RKInput){.type = PASTE, .x = request, .y = text != NULL, .text = text,
                       .length = text ? (int64_t)strlen(text) : 0});
     free(text);
 }

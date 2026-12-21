@@ -63,6 +63,12 @@ fn run(a: *editor/app): i32 {
       a.refresh = false
     }
 
+    // A provider may need a few ticks to acknowledge a cut. Keep
+    // subsequent keystrokes in the decoder until its result sets the mode.
+    if a.clip.transfer.active() {
+      std/thread/sleep-ms(2)
+      continue
+    }
     if not queued {
       let delay: i32 = if decoder.escape-wait() 25 else a.wait-ms()
       let n = terminal/os/read(input.data-ptr(), 8192, delay)
@@ -88,7 +94,7 @@ fn run(a: *editor/app): i32 {
         redraw = true
       }
       if a.quit break
-      if i == 127 or a.suspend { queued = true; break }
+      if i == 127 or a.suspend or a.clip.transfer.active() { queued = true; break }
     }
   }
   0

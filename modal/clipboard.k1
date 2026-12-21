@@ -77,33 +77,24 @@ ns for app {
     if (not c.remote) and c.take() is :some text {
       #if params.desktop {
         if c.desktop {
-          desktop/os/copy(text.data-ptr(), text.len())
+          if desktop/os/copy(text.data-ptr(), text.len(), 0) == 0 self.warn("Native clipboard unavailable")
           return true
         }
       }
       if c.deliver(self.config, text) is :err msg { self.warn(msg); return true }
     }
-    if c.proc.pid == 0 return false
-    c.proc.pump()
-    if c.proc.failed or c.proc.incoming.view().len() > 1048576 or std/time/elapsed-ms(c.started) > 3000 {
+    if c.transfer.active() and (not c.remote) and std/time/elapsed-ms(c.transfer.started) > 3000 {
       c.proc.destroy()
-      self.warn("Clipboard timed out or exceeded 1 MiB")
+      c.reading = false
+      self.hx-clipboard-reply(:err "Clipboard timed out")
       return true
     }
-    if not c.proc.done() return false
-    defer c.proc.destroy()
-    if c.proc.status != 0 { self.warn("Native clipboard unavailable"); return true }
-    if c.reading {
-      if not self.paste-current() {
-        self.warn("Paste destination changed")
-        return true
-      }
-      let value = c.proc.incoming.view()
-      if not std/utf8/is-valid(value.span-bytes()) {
-        self.warn("Clipboard is not UTF-8")
-        return true
-      }
-      self.paste(value)
+    require c.poll(3000) is :some result else { return false }
+    if c.transfer.active() self.hx-clipboard-reply(result)
+    else if result is :err reason self.warn(reason)
+    else if result is :ok :some text {
+      if not self.paste-current() self.warn("Paste destination changed")
+      else self.paste(text)
     }
     true
   }

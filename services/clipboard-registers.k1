@@ -1,0 +1,64 @@
+// Clipboard capabilities describe the current frontend. In particular a
+// remote terminal may only be able to send text, never read it back.
+ns clipboard
+use std/json/json
+
+let LIMIT: size = 1048576
+let SEPARATOR: string = #if params.windows "\r\n" else "\n"
+
+type target = either(u8) { system, primary }
+type access = either(u8) { unavailable, read-write, write-only }
+type capabilities = { primary: access, system-write-only: bool, acknowledge: bool }
+
+fn local(config: json): capabilities {
+  let backend = backend(config)
+  let reads = value/yes(value/nested(config, "clipboard", "sync_on_paste"), true)
+  let primary = access:unavailable
+  if backend == "osc52" { primary = :write-only }
+  #if k1/platform-linux {
+    if backend == "native" { primary = if reads :read-write else :write-only }
+  }
+  .{ primary, system-write-only = backend == "osc52" or not reads, acknowledge = true }
+}
+
+type operation = either(u8) { idle, yank, yank-primary, delete, change, before, after, replace, insert }
+type transfer = {
+  operation,
+  target,
+  count: size,
+  owner: editor/hx-owner,
+  fragments: editor/slot,
+  started: u64
+}
+
+ns for transfer {
+  fn active(*self): bool { not self.operation is :idle }
+
+  fn writing(*self): bool {
+    self.operation is :yank or self.operation is :yank-primary or self.operation is :delete or self.operation is :change
+  }
+
+  fn text(*self): string { string/join(self.fragments.values.as-span(), SEPARATOR) }
+
+  fn clear(*self) {
+    self.fragments.memory.release()
+    self.* = .0
+  }
+}
+
+ns for state {
+  fn saved(*self, target): *editor/slot {
+    if (target is :primary) self.primary.& else self.system.&
+  }
+
+  // Keep the shape of an explicit multi-selection yank only as long
+  // as its joined text equals the actual clipboard. An external edit
+  // supplies one complete value, even when it contains line endings.
+  fn fragments(*self, target, value: ?string, write-only: bool): span[string] {
+    let saved = self.saved(target).values.as-span()
+    if value is :some text {
+      if saved.is-empty() or string/join(saved, SEPARATOR) != text return [text]
+    } else if not write-only return []
+    saved
+  }
+}

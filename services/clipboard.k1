@@ -3,6 +3,10 @@
 ns clipboard
 
 type state = {
+  capabilities,
+  transfer,
+  system: editor/slot,
+  primary: editor/slot,
   storage: lifetime/bytes,
   destination: lifetime/bytes,
   surface: string,
@@ -30,27 +34,35 @@ fn backend(config: std/json/json): string {
   else if std/sys/env("WAYLAND_DISPLAY").is-some() or std/sys/env("DISPLAY").is-some() "native" else "osc52"
 }
 
-fn osc(text: string): string {
+fn osc(text: string): string { osc-target(text, :system) }
+
+fn osc-target(text: string, target): string {
+  let selection = if (target is :primary) "p" else "c"
   let data = core/base64/encode(text.span-bytes(), core/base64/alpha-standard, true)
   let esc = terminal/ESC
-  "${esc}]52;c;${data}${esc}\\"
+  "${esc}]52;$selection;${data}${esc}\\"
 }
 
-fn args(read: bool): span[string] {
+fn args(read: bool): span[string] { target-args(read, :system) }
+
+fn target-args(read: bool, _target: target): span[string] {
   #if params.windows { [std/sys/exe-path(), if read "--win-clipboard-read" else "--win-clipboard-write"] }
   else #if k1/platform-macos { if read ["/usr/bin/pbpaste"] else ["/usr/bin/pbcopy"] }
   else if std/sys/env("WAYLAND_DISPLAY").is-some() {
-    if read ["wl-paste", "--no-newline"] else ["wl-copy"]
-  } else if read ["xclip", "-selection", "clipboard", "-out"] else [
-    "xclip",
-    "-selection",
-    "clipboard",
-    "-in"
-  ]
+    if _target is :primary {
+      if read ["wl-paste", "--primary", "--no-newline"] else ["wl-copy", "--primary"]
+    } else if read ["wl-paste", "--no-newline"] else ["wl-copy"]
+  } else {
+    let name = if (_target is :primary) "primary" else "clipboard"
+    ["xclip", "-selection", name, if read "-out" else "-in"]
+  }
 }
 
 ns for state {
   fn free(*self) {
+    self.transfer.clear()
+    self.system.memory.release()
+    self.primary.memory.release()
     self.proc.destroy()
     self.storage.release()
     self.destination.release()
@@ -65,24 +77,53 @@ ns for state {
     :some text
   }
 
-  fn start(*self, input: ?string): result[empty, string] {
+  fn start(*self, input: ?string): result[empty, string] { self.start-target(input, :system) }
+
+  fn start-target(*self, input: ?string, target): result[empty, string] {
     self.proc.destroy()
     self.reading = input.is-none()
-    self.proc = child/start(args(self.reading)).try
+    self.proc = child/start(target-args(self.reading, target)).try
     self.started = std/time/read-cpu-counter()
     self.proc.close-after-write = true
-    if input is :some value and not self.proc.send(value) return :err "Cannot queue clipboard write"
+    if input is :some value and not self.proc.send(value) {
+      self.proc.destroy()
+      return :err "Cannot queue clipboard write"
+    }
     :ok
   }
 
   fn deliver(*self, config: std/json/json, data: string): result[empty, string] {
+    self.deliver-target(config, data, :system)
+  }
+
+  fn deliver-target(*self, config: std/json/json, data: string, target): result[empty, string] {
     let cfg = value/field(config, "clipboard")
     let mode = backend(config)
     if mode == "none" return :err "System clipboard disabled"
-    if mode == "native" return self.start(:some data)
+    if mode == "native" return self.start-target(:some data, target)
     let limit = value/number(value/field(cfg, "max_bytes"), 65536).max(0).min(262144)
     if data.len() > limit return :err "OSC 52 write exceeds clipboard limit"
-    if not terminal/emit(osc(data)) return :err "Clipboard delivery failed"
+    if not terminal/emit(osc-target(data, target)) return :err "Clipboard delivery failed"
     :ok
+  }
+}
+
+ns for state {
+  // A successful copy has no body. A read borrows the helper's queue
+  // until teardown, so move it to this event's scratch before returning.
+  fn poll(*self, timeout: size): ?result[?string, string] {
+    if self.proc.pid == 0 return :none
+    self.proc.pump()
+    let text = self.proc.incoming.view()
+    if self.proc.failed or text.len() > LIMIT or std/time/elapsed-ms(self.started).i() > timeout {
+      self.proc.destroy()
+      return :some :err "Clipboard timed out or exceeded 1 MiB"
+    }
+    if not self.proc.done() return :none
+    defer self.proc.destroy()
+    if self.proc.status != 0 return :some :err "Native clipboard unavailable"
+    if not self.reading return :some :ok :none
+    if not std/utf8/is-valid(text.span-bytes()) return :some :err "Clipboard is not UTF-8"
+    :some :ok :some(text.copied())
   }
 }

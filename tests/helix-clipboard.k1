@@ -1,0 +1,79 @@
+#if k1/test ns test-helix-clipboard {
+  fn fixture(): *editor/app {
+    let a = editor/new()
+    a.config = config/BUILTIN
+    a.hx.enabled = true
+    // The test owns the provider. No native clipboard calls are allowed.
+    a.clip.remote = true
+    a.clip.capabilities = .{ primary = :read-write, system-write-only = false, acknowledge = true }
+    let _ = a.install("scratch.txt", "a bb ccc\n", :none)
+    a.layout()
+    test-editor/keys(a, ["%", "s", "a", "|", "b", "b", "<Enter>"])
+    a
+  }
+
+  fn(test-runtime) stale-or-denied-delivery-never-starts-a-transaction() {
+    let a = fixture()
+    defer editor/destroy(a)
+    let b = a.active()
+    let previous = b.data.revision
+    let before = a.hx-set().snapshot(mem/current-arena())
+    let joined = string/join(["a", "bb"], clipboard/SEPARATOR)
+    test-editor/keys(a, ["\"", "+", "d"])
+    assert(a.clip.transfer.operation is :delete)
+    assert-equals(a.clip.transfer.text(), joined)
+    assert(not b.data.recording)
+    test-editor/keys(a, ["l", "h"])
+    a.hx-clipboard-reply(:ok :none)
+    assert-equals(a.msg, "Paste destination changed")
+    assert(a.clip.system.values.is-empty())
+    a.hx-set().restore(before)
+    a.hx-cursor()
+    test-editor/keys(a, ["\"", "+", "c"])
+    a.hx-clipboard-reply(:err "fixture denied")
+    assert(a.mode is :normal)
+    assert-equals(a.msg, "Clipboard write failed: fixture denied")
+    assert(a.clip.system.values.is-empty())
+    test-editor/keys(a, [" ", "p"])
+    assert(a.split(true))
+    a.hx-clipboard-reply(:ok :some "never inserted")
+    assert-equals(a.msg, "Paste destination changed")
+    assert-equals(b.data.revision, previous)
+    assert(b.data.text.matches("a bb ccc\n"))
+    assert(not b.data.recording)
+    assert-equals(b.data.current, 0)
+  }
+
+  fn(test-runtime) fragments-survive-scratch-and-expire-at-the-next-successful-write() {
+    let baseline = lifetime/census/live
+    let a = fixture()
+    let live: size = 0
+    let joined = string/join(["a", "bb"], clipboard/SEPARATOR)
+    for pass in 0.until(64) {
+      let mark = mem/current-arena().mark()
+      a.key(" ")
+      a.key("y")
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(a.clip.transfer.text(), joined)
+      a.hx-clipboard-reply(:ok :none)
+      a.key(" ")
+      a.key("Y")
+      a.hx-clipboard-reply(:err "refused")
+      mem/current-arena().pop-to-mark(mark)
+      let saved = a.clip.fragments(:system, :some joined, false)
+      assert-equals(saved.len(), 2)
+      assert-equals(saved.[1], "bb")
+      assert-equals(a.clip.fragments(:system, :none, true).len(), 2)
+      assert(a.clip.fragments(:system, :none, false).is-empty())
+      let changed = a.clip.fragments(:system, :some "new\ntext", false)
+      assert-equals(changed.len(), 1)
+      assert-equals(changed.[0], "new\ntext")
+      assert(a.clip.fragments(:primary, :none, true).is-empty())
+      if pass == 0 { live = lifetime/census/live }
+      assert-equals(lifetime/census/live, live)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+}

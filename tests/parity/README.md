@@ -38,6 +38,8 @@ Use `python3 tests/parity/helix_views.py .cache/reference/target/release/red` fo
 
 Use `python3 tests/parity/helix_reload.py .cache/reference/target/release/red` for automatic and explicit reloads, changes around two selected words, line endings and split-specific ranges. The two isolated runs compare source colors, cursors, status and file notices, replacing only the variable temporary path. Both check the file bytes after each write and undo. [K1 tests](../helix-reload.k1) exercise the bounded fallback and reconstruct 500 random replacements.
 
+Run `python3 tests/parity/helix_clipboard.py .cache/reference/target/release/red` for multi-selection clipboard commands. In-memory clients supply system and primary text, reject writes, simulate external copies and exercise legacy attachments. A private PTY captures OSC 52 output from the K1 client against both owners. The test checks decoded fragments, ordering, terminal frames, saved bytes and undo without reading or writing a desktop clipboard.
+
 Run `python3 tests/parity/helix_filters.py .cache/reference/target/release/red` on Unix to test late filter results after the cursor moves away and back. Closing the originating split and keeping only a different split both stop the child process. The driver checks that a new filter can run and that undo restores the file.
 
 Use `python3 tests/parity/windows.py .cache/reference/target/release/red` to compare 29 entire text grids and both drawn and native cursor positions. The script includes dragging a divider with the mouse, terminal resize, window zoom, edge moves, balancing and focus changes.

@@ -50,8 +50,9 @@ class DetachTest(unittest.TestCase):
         self.assertEqual(len(self.token), 64)
         return proc
 
-    def connect(self, **options):
-        sock = socket.socket(socket.AF_UNIX)
+    def connect(self, sock=None, **options):
+        if sock is None:
+            sock = socket.socket(socket.AF_UNIX)
         self.addCleanup(sock.close)
         sock.settimeout(3)
         sock.connect(str(self.run / "test.sock"))
@@ -72,7 +73,7 @@ class DetachTest(unittest.TestCase):
         stream.flush()
         return json.loads(stream.readline())
 
-    def key(self, stream, key, n):
+    def key(self, stream, key, n, **options):
         code = {"character": key} if len(key) == 1 else key
         return self.exchange(
             stream,
@@ -80,8 +81,59 @@ class DetachTest(unittest.TestCase):
                 "type": "input",
                 "sequence": n,
                 "event": {"kind": "key", "code": code, "modifiers": []},
+                **options,
             },
         )
+
+    def pending_cut(self):
+        cfg = self.root / "config/red-k1/config.toml"
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text('editing_model="helix"\nclipboard.backend="osc52"\n')
+        self.owner()
+        client = socket.socket(socket.AF_UNIX)
+        stream, hello = self.connect(client)
+        self.assertEqual(hello["type"], "connected")
+        self.key(stream, '"', 1)
+        self.key(stream, "+", 2)
+        caps = {"primary": "unavailable", "system_write_only": True}
+        request = self.key(stream, "d", 3, clipboard=caps)
+        self.assertEqual(request, {"type": "register_write", "target": "system", "base64": "YQ=="})
+        return stream, client
+
+    def verify_unapplied_cut(self):
+        deadline = time.monotonic() + 4
+        while True:
+            stream, msg = self.connect()
+            if msg["type"] == "connected":
+                break
+            self.assertIn("attached", msg["message"])
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        rows = [row["text"] for row in msg["render"]["lines"]]
+        self.assertTrue(any("1 abc" in row for row in rows))
+        self.assertFalse(any("[+]" in row for row in rows))
+        answer = self.key(stream, "u", 4)
+        self.assertTrue(any("already at oldest change" in row["text"] for row in answer["delta"]["lines"]))
+        self.assertEqual(self.file.read_bytes(), b"abc\n")
+        self.assertEqual(self.exchange(stream, {"type": "stop"})["type"], "stopped")
+
+    def test_lost_client_cannot_finish_a_cut_after_reattach(self):
+        _, client = self.pending_cut()
+        client.shutdown(socket.SHUT_RDWR)
+        self.verify_unapplied_cut()
+
+    def test_unexpected_write_payload_does_not_confirm_a_cut(self):
+        stream, _ = self.pending_cut()
+        result = self.exchange(stream, {"type": "clipboard_read_result", "result": {"Ok": "unexpected"}})
+        self.assertEqual(result["type"], "error")
+        self.verify_unapplied_cut()
+
+    def test_timed_out_clipboard_write_does_not_edit(self):
+        stream, client = self.pending_cut()
+        # The owner permits up to three seconds for a provider response.
+        client.settimeout(6)
+        self.assertEqual(json.loads(stream.readline())["type"], "error")
+        self.verify_unapplied_cut()
 
     @contextmanager
     def reference_listener(self, owner_pid):
@@ -100,6 +152,25 @@ class DetachTest(unittest.TestCase):
             sock.listen()
             sock.settimeout(2)
             yield sock, token
+
+    def test_idle_client_rejects_clipboard_requests_outside_input(self):
+        with self.reference_listener(os.getpid()) as (listener, _):
+            editor = Editor(self.root, ["--attach", "ref.2"])
+            self.addCleanup(editor.close)
+            with listener.accept()[0] as peer, peer.makefile("rwb") as stream:
+                peer.settimeout(2)
+                self.assertEqual(json.loads(stream.readline())["type"], "connect")
+                # A private PTY using OSC 52 never touches a system clipboard.
+                stream.write(b'{"type":"connected","protocol_version":5,"clipboard":{"enabled":true,'
+                             b'"backend":"osc52"},"render":{"lines":[]}}\n')
+                stream.flush()
+                self.assertEqual(json.loads(stream.readline()), {"type": "heartbeat"})
+                stream.write(b'{"type":"clipboard_read"}\n')
+                stream.flush()
+                editor.wait(lambda: editor.proc.poll() is not None)
+                self.assertNotEqual(editor.proc.returncode, 0)
+                self.assertEqual(stream.readline(), b"")
+                self.assertNotIn(b"\x1b]52;", editor.raw)
 
     def test_idle_client_polls_rust_owner_for_background_changes(self):
         with self.reference_listener(os.getpid()) as (listener, _):
