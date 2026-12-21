@@ -148,17 +148,29 @@ ns for index {
   fn sync(*self, b: *editor/item) {
     if self.loaded and self.revision == b.data.revision return
     self.clear()
-    self.loaded = true
     self.revision = b.data.revision
     if b.syntax.lang != "markdown" or b.data.text.len() > LIMIT return
     b.syntax.sync(b.data.&)
-    if b.syntax.tree == ptr/null return
+    let tree = b.syntax.tree
+    // Highlighting can time out and cache a null tree. An explicit command
+    // gets an independent parse, without extending the per-frame budget.
+    let fallback = syntax/state.0
+    defer fallback.destroy()
+    if tree == ptr/null {
+      fallback = syntax/state/create("markdown")
+      if fallback.parser == ptr/null return
+      ts/timeout(fallback.parser, 1000000)
+      fallback.sync(b.data.&)
+      tree = fallback.tree
+      if tree == ptr/null return
+    }
+    self.loaded = true
     let t = b.data.text.&
     let used = map/new[string, size]()
     let headings: list[heading] = []
     let tasks: list[size] = []
     let literal: list[block] = []
-    let stack: list[node] = [ts/root(b.syntax.tree)]
+    let stack: list[node] = [ts/root(tree)]
     while stack.len > 0 {
       let n = stack.[stack.len - 1]
       stack.len = stack.len - 1

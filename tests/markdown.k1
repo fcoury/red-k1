@@ -113,3 +113,21 @@
     assert(data.link-at(source.index-of-string("missing").!) is :err "Undefined Markdown reference: undefined")
   }
 }
+
+#if k1/test ns tests-markdown {
+  fn(test-runtime) explicit-outline-after-highlight-timeout() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let b = a.install("notes.md", "# Title\n\n- [ ] task\n", :none)
+    // Reproduce the timeout state without depending on host CPU speed.
+    b.syntax.invalidate()
+    b.syntax.revision = b.data.revision
+    b.syntax.tracked = b.data.revision
+    a.markdown-outline()
+    assert-equals(a.chooser.current().!.title, "Title")
+    assert(b.syntax.tree == ptr/null)
+    assert-equals(b.markdown.tasks.len(), 1)
+    a.cancel-picker()
+  }
+}
