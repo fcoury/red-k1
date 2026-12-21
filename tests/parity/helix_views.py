@@ -1,11 +1,11 @@
-"""Compare Helix prompts, ranges, window keys and source colors with Rust Red."""
+"""Compare Helix prompts, ranges, window keys and notices with Rust Red."""
 
 import argparse
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from terminal_views import STYLE, capture, difference, grid
+from terminal_views import STYLE, capture, difference, grid, saved_grid
 from welcome import BINARY, first_launch
 
 TEXT = "foo 👋 foo\nsecond\nlast\n"
@@ -40,6 +40,19 @@ PATHS = {
     "selected": "  docs/with space.txt  \n",
     "empty": "     \n",
 }
+NOTICES = [":w!\r", ESC, "u", ESC, ":bogus\r", ESC, ":w!\r", ESC]
+FEEDBACK = {
+    "vim-notices": NOTICES,
+    "helix-notices": [*NOTICES, "Q", "Q", ESC, "G", (80, 20), ESC],
+    "empty-filter": ["%", "s", "z", "z", "\r", "K", "z", "\r", ESC, "S", "z", "\r"],
+    "no-ranges": ["%", "sfoo\r", "K", "x", "\r", "\x1bK", "foo", "\r", "l", "u", ESC],
+    "invalid-query": ["%", "s", "[", "\r", "l", "/", "(", "\r", ESC, "/?", "\r", ESC],
+    "empty-search": ["j", "/zz", "\r", "n", "N", "?", "zz", "\r", "n", "N", "u", "U"],
+    "filter-clear": ["%", "sfoo", "\x15", "\r", ESC, "%", "sfoo", "\x15", ESC],
+    "counted": ["G", "j", "2G", "v", "l", "G", "2G", "99G", ESC, "gg", "G", ESC],
+    "drop": ["\x1b,", "j", "gg", "%", "sfoo\r", "\x1b,", "\x1b,", "v", "l", "\x1b,", ESC],
+    "unbound": ["Y", ESC, "G", ESC, "\x1b[24~", "l", "v", "Y", ESC, "\x1b,", ESC],
+}
 CASES = {
     "history": HISTORY,
     "pages": ["".join(f"/qa{i:02d}\r" for i in range(35)), "/", "\t" * 30, "\t", "\t" * 4,
@@ -50,6 +63,7 @@ CASES = {
     "multiple": MULTIPLE,
     "light": MULTIPLE,
     "selection": ["v", "l", "l", "j", "k", ";", "v", "h", "h", "l", "g", "g", "i", "z", ESC],
+    **FEEDBACK,
     "pending": [" ", ESC, "g", ESC, "z", ESC, "]", ESC, "i", "F", ESC],
     "leader": [" w", ESC, " wv", WIN + "w", WIN + "q", " B", ESC, " o", ESC, " z", ESC],
     "vertical": [
@@ -135,13 +149,18 @@ def prepare_paths(root, _env):
 
 def trial(exe, reference, case):
     text = "abcdefghijklmnopqrstuvwxyz" * 6 + "\n" if case in ("wrap", "eof") else TEXT
-    options = ["editing_model=helix", "key_hints.delay_ms=0"]
+    options = ["key_hints.delay_ms=0"]
+    if case != "vim-notices":
+        options.append("editing_model=helix")
     if case == "wrap":
         options.append("wrap=true")
     if case in ("light", "history-light"):
         options.append("theme=red-light.json")
     prepare = prepare_paths if case in PATHS else None
-    with first_launch(exe, reference, options=options, content=PATHS.get(case, text), prepare=prepare) as (ed, _):
+    with first_launch(exe, reference, options=options, content=PATHS.get(case, text), prepare=prepare) as (ed, cfg):
+        if case in FEEDBACK:
+            source = cfg.parents[1] / "demo.txt"
+            return capture(ed, FEEDBACK[case], lambda editor: saved_grid(editor, source))
         prompts = case in ("history", "history-light", "registers", "pages")
         return capture(ed, CASES[case], lambda editor: painted(editor, prompts))
 
@@ -182,7 +201,7 @@ def compare(red, cases):
         assert saved_bytes(red, True) == expected
         assert saved_bytes(BINARY, False) == expected
         print("Both editors wrote matching bytes through four saves from two panes.")
-    print(f"{total - failed}/{total} Helix screens, cursors and styled source cells matched.")
+    print(f"{total - failed}/{total} editor screens, cursors and styled cells matched.")
     return failed == 0
 
 

@@ -65,6 +65,14 @@ ns for app {
     self.hx-cursor()
   }
 
+  fn hx-unbound(*self, key: string) {
+    let token = if key.starts-with("<C-") "<c-${key.drop(3)}"
+                else if key.starts-with("<A-") "<a-${key.drop(3)}"
+                else if key.starts-with("<F") and key.ends-with(">") "<f(${key.slice(2, key.len() - 1)})>"
+                else if key.len() > 1 key.to-ascii-lower() else key
+    self.notice("Unimplemented Helix key: $token")
+  }
+
   fn hx-dispatch(*self, key: string): bool {
     if self.hx.labels.len > 0 { self.hx-label-input(key); return true }
     if (self.mode is :select-query) { self.hx-query(key); return true }
@@ -204,7 +212,7 @@ ns for app {
           let out: list[directed] = []
           for r in s.ranges { if it-index != s.primary out.append(r) }
           s.set(out.as-span(), s.primary.min(out.len - 1))
-        }
+        } else self.notice("no selections remaining")
       },
       "(" or ")" -> {
         let shift = if (key == ")") count else (s.ranges.len - count).max(0)
@@ -217,7 +225,7 @@ ns for app {
           self.mode = :normal
           self.hx-move("gg", count)
           self.mode = mode
-        }
+        } else self.hx-unbound(key)
       },
       "f" or "F" or "t" or "T" or "r" -> self.hx-await(key, count),
       "<A-.>" -> {
@@ -268,11 +276,7 @@ ns for app {
           self.mapped-action(binding, 0)
           return true
         }
-        let token = if key.starts-with("<C-") "<c-${key.drop(3)}"
-                    else if key.starts-with("<A-") "<a-${key.drop(3)}"
-                    else if key.starts-with("<F") and key.ends-with(">") "<f(${key.slice(2, key.len() - 1)})>"
-                    else if key.len() > 1 key.to-ascii-lower() else key
-        self.say("Unimplemented Helix key: $token")
+        self.hx-unbound(key)
       }
     }
     self.hx-cursor()
