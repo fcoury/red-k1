@@ -1,9 +1,10 @@
-// Score-only port of SkimMatcherV2 from fuzzy-matcher 0.3.7.
-// See licenses/fuzzy-matcher.txt. The palette needs only the best score,
-// so retaining a backtracking path for each label would waste frame space.
+// SkimMatcherV2 from fuzzy-matcher 0.3.7. See licenses/fuzzy-matcher.txt.
+// Ranking keeps two rows of scores. Only the visible items need positions.
 ns skim
 
 type point = { matched: size, gap: size, consecutive: size }
+type path = { matched: u64, gap: u64 }
+type alignment = { score: size, marks: u64 }
 let NONE: point = .{ matched = -32768, gap = -32768, consecutive = 0 }
 
 fn upper(cp: i32): bool { cp >= 65 and cp <= 90 }
@@ -22,9 +23,19 @@ fn boundary(prev: i32, cp: i32): size {
 }
 
 fn score(text: string, query: string): ?size {
-  if query.is-empty() return :some 0
+  match-score(text, query, editor/has-uppercase(query))
+}
+
+fn match-score(text: string, query: string, sensitive: bool): ?size {
+  :some align(text, query, sensitive, -1).try.score
+}
+
+// Carry 64 visible character positions through the winning path at a time.
+// This keeps scratch linear in the candidate length even for very long
+// server labels. A negative offset omits the path entirely during ranking.
+fn align(text: string, query: string, sensitive: bool, offset: size): ?alignment {
+  if query.is-empty() return :some .0
   if text.len() < query.len() return :none
-  let sensitive = editor/has-uppercase(query)
   let width = text.len() + 1
   let chars = buffer/allocate[i32](width)
   let bonuses = buffer/allocate[size](width)
@@ -39,6 +50,8 @@ fn score(text: string, query: string): ?size {
   }
   let stride = n + 1
   let cells = buffer/filled(stride * 2, NONE)
+  let paths: buffer[path] = if offset < 0 .0 else buffer/filled(stride * 2, path.0)
+  let marks: u64 = 0
   for col in 0.until(stride) { cells.[col].gap = -1 }
   let from: size = 0
   let last: size = 0
@@ -48,6 +61,7 @@ fn score(text: string, query: string): ?size {
     let row = stride - last
     let next: size = -1
     cells.[row + from] = NONE
+    if offset >= 0 { paths.[row + from] = .0 }
     best = -32768
     for col in from.until(n) {
       let c = chars.[col]
@@ -63,18 +77,38 @@ fn score(text: string, query: string): ?size {
         let paired = diagonal.matched + left.consecutive
         let skipped = diagonal.gap + bonus
         here.matched = paired.max(skipped) + (if c == target 16 else 14)
+        if offset >= 0 {
+          let prior = paths.[last + col]
+          let mask = if paired >= skipped prior.matched else prior.gap
+          if col >= offset and col < offset + 64 { mask = mask | 1u64.shift-left(col - offset) }
+          paths.[row + col + 1].matched = mask
+          if here.matched >= best { marks = mask }
+        }
         best = best.max(here.matched)
       } else {
         here.matched = -32768
         here.consecutive = 0
       }
-      here.gap = (left.matched - 4).max(left.gap - 1)
+      let enter = left.matched - 4
+      let extend = left.gap - 1
+      here.gap = enter.max(extend)
+      if offset >= 0 {
+        let prior = paths.[row + col]
+        paths.[row + col + 1].gap = if enter >= extend prior.matched else prior.gap
+      }
     }
     if next < 0 return :none
     last = row
     from = next
   }
-  :some best
+  :some .{ score = best, marks }
+}
+
+fn marks(text: string, query: string, offset: size): u64 {
+  let scratch = mem/current-arena()
+  let mark = scratch.mark()
+  defer scratch.pop-to-mark(mark)
+  if align(text, query, false, offset) is :some result result.marks else 0
 }
 
 fn field(text: string, token: string, weight: size): ?size {
@@ -102,4 +136,13 @@ fn(test-runtime) prefix-score() {
   assert(score("λ → Snow", "λS").is-some())
   assert(field("command", "cmd", 5000).is-none())
   assert(field("Command", "command", 5000).! > field("Command bar", "command", 5000).!)
+}
+
+fn(test-runtime) visible-match-positions() {
+  assert-equals(marks("alpha", "aph", 0), 13u64)
+  assert-equals(marks("alpha", "ax", 0), 0u64)
+  assert-equals(marks("λ → Snow", "λS", 0), 17u64)
+  let text = "A${editor/spaces(63)}Z"
+  assert-equals(marks(text, "az", 0), 1u64)
+  assert-equals(marks(text, "az", 64), 1u64)
 }
