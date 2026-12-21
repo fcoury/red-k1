@@ -328,12 +328,18 @@ class WorkspaceTest(unittest.TestCase):
         e.wait(lambda: "Jobs · all" not in e.screen)
         e.send("iQ")
         e.sees("Filter target changed")
-        e.send("\x1b")
-        e.send(":jobs\r")
-        e.sees("HELLO")
-        e.send("\x1b")
+        # A late job reply can redraw the previous mode. Wait for each
+        # focus transition before sending the next command.
+        e.send("\x1b", frame=False)
+        e.wait(lambda: " NORMAL " in e.lines.get(e.rows - 1, "") and "Qhello" in e.screen)
+        e.send(":jobs\r", frame=False)
+        e.wait(lambda: "Jobs · all" in e.screen and "HELLO" in e.screen)
+        e.send("\x1b", frame=False)
+        e.wait(lambda: "Jobs · all" not in e.screen and " NORMAL " in e.lines.get(e.rows - 1, "")
+               and "Qhello" in e.screen)
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"hello\n")
         e.quit(":wq\r")
-        self.assertEqual((self.root / "a.txt").read_text(), "Qhello\n")
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"Qhello\n")
 
     def test_helix_cancels_stale_selection_on_reload(self):
         source = self.root / "a.txt"
