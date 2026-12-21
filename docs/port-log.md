@@ -8,13 +8,21 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Reviewing a native command or patch
+
+At `3ac8803`, the Agent approval dialog defaults to **Decline**. Use the arrow keys to read the request. To approve just that request, press `Right` to select **Allow once**, then `Enter`. If the patch changes, the editor withdraws the old question. The provider executes approved actions outside editor undo.
+
+On Apple Silicon, the [simulated provider](../tests/parity/agent_native.py) matched 49 replies and 53 terminal screens against Rust Red, including 35 styled dialogs. It executed no commands and applied no patches. The comparison checked that the original bytes stayed intact. [Process tests](../tests/agent_native_test.py) covered queued requests and revoked trust. The [lifetime test](../tests/agent-native.k1) repeated output and cancellation 32 times.
+
+Apple Silicon passed 233 tests per runtime configuration, 363 process tests, 22 keyboard cases and 63 terminal replays. The AppKit and Wine smoke tests passed.
+
 ### Starting an Agent conversation with explicit grants
 
 At `3350c36`, `[agent]` settings control the conversation process arguments and environment. The `enabled_mcp_servers` list grants access by exact server name. The `enabled_codex_features` list grants individual extensions. Both lists default to empty. Conversation web search follows the provider setting. The separate `:Ask` command keeps web search and external tools disabled.
 
 The [startup comparison](../tests/parity/agent_policy.py) used local fixtures in both native and editor-only modes. Apple Silicon matched Rust Red on ten launch screens, the arguments and test environment value, and eight complete `thread/start` requests after normalizing the project path. In two cases a required extension lacked a grant. Neither editor started a thread or sent a turn in those cases.
 
-The repeat comparisons matched 55 conversation screens, 30 model screens, 54 session browser screens and 53 lifecycle screens. Apple Silicon passed 231 tests per runtime configuration, 357 process tests, 22 keyboard cases and 63 terminal replays. AppKit and Windows under Wine passed their smoke checks.
+The repeat comparisons matched 55 conversation screens, 30 model screens, 54 session browser screens and 53 lifecycle screens. Apple Silicon and Debian x86-64 under QEMU each passed 231 tests per runtime configuration, 357 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package repeated all 63 successfully. AppKit and Windows under Wine passed their smoke checks.
 
 ### Previewing a rename across files
 
@@ -266,6 +274,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `07abb8b` | 6,172 | 1,268 | 4,900 | 4 |
 | `cdbbee6` | 6,172 | 1,262 | 4,906 | 4 |
 | `d7fb0f0` | 6,172 | 1,245 | 4,923 | 4 |
 | `0549c23` | 6,172 | 1,240 | 4,928 | 4 |
