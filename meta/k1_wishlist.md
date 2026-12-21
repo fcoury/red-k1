@@ -1,0 +1,31 @@
+# K1 wishlist
+
+When a workaround reveals a gap, check the pinned K1 release first. Add one
+request below, link the Red code it would replace and give a way to verify it.
+Update an existing request if it covers the same need. Revisit the list on
+toolchain upgrades and remove requests once Red can use the replacement.
+
+## Language Gaps
+
+- **Allow a type to opt into move-only ownership.** A [lifetime region](../document/lifetime.k1)
+  owns an arena. After assigning the region to a new owner, the compiler should
+  reject `release()` on the old value. Passing a pointer to a helper should
+  still allow the owner to release the region when the helper returns.
+
+## Std Gaps
+
+- **Expose the total bytes reserved by an arena.** [Our memory tests](../document/lifetime.k1)
+  walk `extra-chunks` because `used-bytes()` measures only the active chunk.
+  Count the first allocation and all chained regions, including headers.
+  The `release-chained-regions` test should see the original total after reset.
+- **Iterate over extended grapheme clusters in UTF-8.** Return start and end
+  byte offsets so [cursor motion](../document/unicode.k1) can reuse the iterator.
+  Treat each of `e\u{301}`, `🧑🏽‍💻` and `\r\n` as one cluster. Leave cell width
+  and tab expansion to the editor.
+
+## Library Needs
+
+- **Provide reusable Tree-sitter bindings.** Cover parser and tree lifetimes,
+  incremental edits and node traversal. [Red's syntax service](../services/syntax.k1)
+  should be able to edit and reparse a tree, query a node by byte range and
+  release both trees without declaring the C layouts itself.
