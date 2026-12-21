@@ -27,8 +27,10 @@ fn draw-header(a: *app, f: *frame, w: *window, b: *item, active: bool, id: size)
   let tone: role = if b.data.dirty :amber else if active :accent else :edge
   let _ = f.label(area.x, area.y, area.width, " ● ", tone, :active, true)
   let path = display-name(a.root, b.file.path)
-  let base = disk/basename(path)
-  let dir = path.drop-right(base.len())
+  let file = disk/basename(path)
+  let dir = path.drop-right(file.len())
+  // The shared status line describes only the focused pane.
+  let base = if b.data.dirty and not active "$file [+]" else file
   let room = (area.width - 4).max(0)
   let x = f.label(area.x + 3, area.y, (room - base.len()).max(0), dir, :dim, :active, false)
   let name-width = f.label(area.x + 3 + x, area.y, room - x, base, :bright, :active, active)
@@ -74,7 +76,7 @@ fn draw-source(
       }
     }
     let num = if a.options.relative and part.row != cursor-row (part.row - cursor-row).abs() else part.row + 1
-    let label = if part.column > 0 "·" else "$num"
+    let label = if part.column > 0 "" else "$num"
     let x = area.x + l.gutter - 1 - (if part.column > 0 1 else label.len())
     let _ = f.label(x, y, l.gutter - 2, label, if active :dim else :edge, paper, active)
   }
@@ -129,11 +131,6 @@ fn draw-pane(a: *app, f: *frame, id: size) {
   if pane.first != 0 {
     draw-pane(a, f, pane.first)
     draw-pane(a, f, pane.second)
-    if pane.vertical and area.width >= 3 {
-      for y in area.y.until(area.y + area.height) {
-        f.put(a.panes.[pane.second].view.area.x - 1, y, "│", 1, :edge, :paper, false)
-      }
-    }
     return
   }
   let b = a.lookup(w.buffer-id).!
@@ -141,12 +138,6 @@ fn draw-pane(a: *app, f: *frame, id: size) {
   let focus = id == a.focus
   let l = measure(a, id)
   if l.header draw-header(a, f, w, b, focus, id)
-  if l.status {
-    if id == 0 {
-      let status = w.* | .{ area = area | .{ x = 0, width = f.cols } }
-      draw-status(a, f, status.&, b, focus)
-    } else draw-status(a, f, w, b, focus)
-  }
   for part in l.lines { draw-source(a, f, w, b, l, part, l.y + it-index, focus) }
   for worker in a.workers {
     for layer in worker.views {
@@ -267,11 +258,12 @@ fn paint(a: *app): frame {
   let theme = a.displayed-theme()
   let f = frame/new(a.cols, a.rows, theme.light)
   if theme.colors.name.non-empty() { f.palette = :some theme.colors }
-  draw-pane(a, f.&, 0)
-  draw-tree(a, f.&)
+  if a.zoomed draw-pane(a, f.&, a.focus)
+  else { draw-pane(a, f.&, 0); draw-dividers(a, f.&); draw-tree(a, f.&) }
+  draw-status(a, f.&)
   footer(a, f.&)
   if a.splash { intro(a, f.&) }
-  draw-plugin-views(a, f.&)
+  if not a.zoomed draw-plugin-views(a, f.&)
   if (a.mode is :picker) draw-picker(a, f.&)
   if (a.mode is :help) draw-info(a, f.&)
   if (a.mode is :agent) draw-agent(a, f.&)

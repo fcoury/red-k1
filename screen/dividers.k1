@@ -1,0 +1,158 @@
+// Keep the split tree authoritative. Zoom changes only presentation, and
+// a drag retains its original divider until release or a structural edit.
+ns editor
+
+type divider = { node: size, positive: bool }
+type resizing = { active: bool, drag: ?size }
+
+ns for app {
+  fn unzoom(*self) {
+    if not self.zoomed return
+    self.zoomed = false
+    self.refresh = true
+    self.layout()
+  }
+
+  fn toggle-zoom(*self) {
+    if self.zoomed { self.unzoom(); return }
+    if self.focus == 0 and not self.tree.visible return
+    self.resize = .0
+    self.zoomed = true
+    self.refresh = true
+    self.layout()
+  }
+
+  // Prefer the right or lower edge. Along a path to the root the first
+  // divider on each side is the one actually touching this window.
+  fn edge(*self, vertical: bool): ?divider {
+    if self.zoomed return :none
+    let child = self.focus
+    let backup: ?divider = :none
+    while child != 0 {
+      let parent = self.panes.[child].parent
+      let node = self.panes.[parent].&
+      if node.vertical == vertical {
+        if child == node.first return :some .{ node = parent, positive = true }
+        if backup.is-none() { backup = :some .{ node = parent, positive = false } }
+      }
+      child = parent
+    }
+    backup
+  }
+
+  fn boundary(*self, index: size): size {
+    let parent = self.panes.[index].&
+    let next = self.panes.[parent.second].view.area
+    if parent.vertical next.x - 1 else next.y - 1
+  }
+
+  fn put-divider(*self, index: size, coordinate: size) {
+    let parent = self.panes.[index].&
+    let a = parent.view.area
+    let room = if parent.vertical a.width - 1 else a.height - 2
+    if room < 2 return
+    let requested = coordinate - (if parent.vertical a.x else a.y)
+    let minimum: size = if parent.vertical 10 else 3
+    if room < 2 * minimum { minimum = 1 }
+    let position = requested.max(minimum).min(room - minimum)
+    // Red serializes single-precision split ratios at the center of the
+    // cell, so restoring a snapshot cannot shift a divider by rounding down.
+    parent.ratio = ((position.to-f32() + 0.5) / room.to-f32()).to-f64()
+    self.layout()
+  }
+
+  fn move-divider(*self, vertical: bool, delta: size, grow: bool) {
+    require self.edge(vertical) is :some target else { return }
+    let distance = if grow and not target.positive 0 - delta else delta
+    self.put-divider(target.node, self.boundary(target.node) + distance)
+  }
+
+  fn divider-under(*self, x: size, y: size): ?size {
+    if self.zoomed return :none
+    for i in 0.until(self.panes.len) {
+      let p = self.panes.[i].&
+      if (not p.used) or p.first == 0 or not contains(p.view.area, x, y) continue
+      if self.boundary(i) == (if p.vertical x else y) return :some i
+    }
+    :none
+  }
+
+  fn resize-key(*self, key: string) {
+    if key is {
+      "h" or "<Left>" -> self.move-divider(true, -1, false),
+      "l" or "<Right>" -> self.move-divider(true, 1, false),
+      "k" or "<Up>" -> self.move-divider(false, -1, false),
+      "j" or "<Down>" -> self.move-divider(false, 1, false),
+      "<Enter>" or "<Esc>" -> { self.resize = .0 },
+      _ -> {}
+    }
+  }
+
+  fn maximize(*self) {
+    self.unzoom()
+    let child = self.focus
+    while child != 0 {
+      let parent = self.panes.[child].parent
+      let node = self.panes.[parent].&
+      let ratio: f32 = if node.first == child 0.9 else 0.1
+      node.ratio = ratio.to-f64()
+      child = parent
+    }
+    self.layout()
+  }
+
+  fn balance(*self) {
+    self.unzoom()
+    for i in 0.until(self.panes.len) {
+      if self.panes.[i].first != 0 { self.panes.[i].ratio = 0.5 }
+    }
+    self.layout()
+  }
+}
+
+// A horizontal split uses the upper pane's reserved last row. A vertical
+// line ends above the shared status line. Joining these spans in a second
+// pass keeps crossings independent of split-tree traversal order.
+fn draw-dividers(a: *app, f: *screen/frame) {
+  if a.panes.[0].first == 0 or f.rows < 3 return
+  let mask = buffer/filled(f.cols * f.rows, 0u8)
+  let active-v = if a.resize.active a.edge(true) else :none
+  let active-h = if a.resize.active a.edge(false) else :none
+  let ascii = value/yes(value/field(a.config, "window_borders_ascii"), false)
+  let vertical = if ascii "|" else "│"
+  let horizontal = if ascii "-" else "─"
+  let points: list[size] = []
+  for i in 0.until(a.panes.len) {
+    let p = a.panes.[i].&
+    if (not p.used) or p.first == 0 continue
+    let active = (active-v is :some v and v.node == i) or (active-h is :some h and h.node == i) or
+                 (a.resize.drag is :some capture and capture == i)
+    let box = p.view.area
+    let pos = a.boundary(i)
+    let length = if p.vertical box.height - 1 else box.width
+    if (p.vertical and box.width < 3) or ((not p.vertical) and box.height < 2) continue
+    for n in 0.until(length.max(0)) {
+      let x = if p.vertical pos else box.x + n
+      let y = if p.vertical box.y + n else pos
+      if x < 0 or x >= f.cols or y < 0 or y >= f.rows - 2 continue
+      let at = y * f.cols + x
+      if mask.[at] == 0 points.append(at)
+      let axis: u8 = if p.vertical 1 else 2
+      mask.[at] = mask.[at] | axis | (if active 4 else 0)
+    }
+  }
+  for at in points {
+    let x = at % f.cols
+    let y = at / f.cols
+    let above = y > 0 and mask.[at - f.cols] & 1 != 0
+    let below = mask.[at + f.cols] & 1 != 0
+    let left = x > 0 and mask.[at - 1] & 2 != 0
+    let right = x + 1 < f.cols and mask.[at + 1] & 2 != 0
+    let active = mask.[at] & 4 != 0
+    let glyph = if (above or below) and (left or right) {
+      if ascii "+" else if not above "┬" else if not below "┴"
+      else if not left "├" else if not right "┤" else "┼"
+    } else if mask.[at] & 1 != 0 vertical else horizontal
+    f.put(x, y, glyph, 1, if active :accent else :edge, :paper, active)
+  }
+}

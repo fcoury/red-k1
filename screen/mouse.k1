@@ -6,6 +6,16 @@ fn contains(r: rect, x: size, y: size): bool {
 
 ns for app {
   fn click(*self, m: terminal/mouse) {
+    if self.resize.active { self.resize = .0; return }
+    if self.resize.drag is :some target {
+      if m.release { self.resize.drag = :none; return }
+      if m.button & 32 != 0 and target < self.panes.len and self.panes.[target].first != 0 {
+        self.put-divider(target, if self.panes.[target].vertical m.x else m.y)
+        return
+      }
+      // Some terminals omit releases. A new press starts its own gesture.
+      self.resize.drag = :none
+    }
     if self.copilot.login.open() return
     if self.comparison.open {
       if m.button & 64 != 0 self.comparison.scroll(if (m.button & 1 == 0) -3 else 3)
@@ -66,7 +76,12 @@ ns for app {
       return
     }
     if self.mode is :command or self.mode is :search or self.mode is :confirm return
-    if m.x < self.tree.span(self.cols) and m.y < self.rows - 2 {
+    if (not drag) and (not scroll) and self.divider-under(m.x, m.y) is :some target {
+      self.drag = false
+      self.resize.drag = :some target
+      return
+    }
+    if (not self.zoomed) and m.x < self.tree.span(self.cols) and m.y < self.rows - 2 {
       if self.mode is :insert { self.finish-insert() }
       self.tree.focus = true
       self.normal()
@@ -78,6 +93,7 @@ ns for app {
       return
     }
     for id in self.windows() {
+      if self.zoomed and id != self.focus continue
       let window = self.panes.[id].view.&
       if not contains(window.area, m.x, m.y) continue
       if drag and self.focus != id return

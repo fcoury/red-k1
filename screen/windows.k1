@@ -27,6 +27,8 @@ ns for app {
   }
 
   fn split(*self, vertical: bool): bool {
+    self.unzoom()
+    self.resize = .0
     if self.windows().len >= 32 { self.warn("Too many splits"); return false }
     let id = self.focus
     let w = self.view().*
@@ -60,14 +62,14 @@ ns for app {
       // The second view gets the rounding remainder.
       let edge = if area.width >= 3 1 else 0
       let room = area.width - edge
-      let left = if p.ratio > 0.0 (room.to-f64() * p.ratio).trunc[size] else room / 2
+      let left = if p.ratio > 0.0 (room.to-f32() * p.ratio.to-f32()).trunc[size] else room / 2
       self.place(p.first, area | .{ width = left })
       self.place(p.second, area | .{ x = area.x + left + edge, width = area.width - left - edge })
     } else {
       // The upper status row doubles as the horizontal divider. Both
       // children include their own status row in the allocated area.
       let room = (area.height - 2).max(0)
-      let rows = if p.ratio > 0.0 (room.to-f64() * p.ratio).trunc[size] else room / 2
+      let rows = if p.ratio > 0.0 (room.to-f32() * p.ratio.to-f32()).trunc[size] else room / 2
       let top = if area.height >= 2 rows + 1 else 0
       self.place(p.first, area | .{ height = top })
       self.place(p.second, area | .{ y = area.y + top, height = area.height - top })
@@ -83,16 +85,22 @@ ns for app {
       width  = self.cols - sides.left - sides.right,
       height = (self.rows - 1).max(1)
     })
+    if self.zoomed {
+      self.view().area = .{ x = 0, y = 0, width = self.cols, height = (self.rows - 1).max(1) }
+    }
   }
 
   fn select-window(*self, index: size) {
     if self.focus == index return
+    self.unzoom()
     self.last-focus = self.focus
     self.focus = index
     self.normal()
   }
 
   fn close-view(*self, force: bool) {
+    self.unzoom()
+    self.resize = .0
     if self.focus == 0 {
       // :q! discards only the visible document. Only :qa! can discard
       // unsaved edits hidden in other buffers.
@@ -117,6 +125,7 @@ ns for app {
       if not shown { self.warn("Unsaved changes. Use :w or :q!"); return }
     }
     b.cursor = self.view().cursor
+    let index = self.windows().as-span().find-index(fn[self] i. i == self.focus) ? 0
     let p = self.panes.[self.focus].parent
     let parent = self.panes.[p]
     let sibling = if self.focus == parent.first parent.second else parent.first
@@ -131,14 +140,18 @@ ns for app {
       self.panes.[promoted.first].parent = p
       self.panes.[promoted.second].parent = p
     }
-    self.focus = p
-    while self.panes.[self.focus].first != 0 { self.focus = self.panes.[self.focus].first }
+    // Keep the same reading-order slot, or the last survivor when
+    // closing the final pane. A promoted sibling may itself be split.
+    let windows = self.windows()
+    self.focus = windows.[index.min(windows.len - 1)]
     self.last-focus = self.focus
-    self.layout()
+    self.balance()
     self.normal()
   }
 
   fn window-command(*self, key: string) {
+    if key == "z" { self.toggle-zoom(); return }
+    self.unzoom()
     let ids = self.windows()
     let n: size = 0
     while n < ids.len and ids.[n] != self.focus { n = n + 1 }
@@ -147,8 +160,13 @@ ns for app {
       "s" -> { let _ = self.split(false) },
       "n" -> { if self.split(false) { let _ = self.install("", "\n", :none) } },
       "w" or "<C-w>" -> self.select-window(ids.[(n + 1) % ids.len]),
-      "W" -> self.select-window(ids.[(n + ids.len - 1) % ids.len]),
-      "p" -> self.select-window(self.last-focus),
+      "W" or "p" -> self.select-window(ids.[(n + ids.len - 1) % ids.len]),
+      "H" or "J" or "K" or "L" -> self.to-edge(key),
+      ">" or "<" -> self.move-divider(true, if key == ">" 1 else -1, true),
+      "+" or "-" -> self.move-divider(false, if key == "+" 1 else -1, true),
+      "_" -> self.maximize(),
+      "=" -> self.balance(),
+      "r" -> { self.resize.active = true },
       "q" or "c" -> self.close-view(false),
       "o" -> {
         let v = self.view().*
@@ -162,23 +180,91 @@ ns for app {
         self.last-focus = 0
         self.layout()
       },
-      "h" or "j" or "k" or "l" -> {
-        let here = self.view().area
-        let best = self.focus
-        let distance: size = 10000000
-        for i in ids {
-          let there = self.panes.[i].view.area
-          let dx = (there.x * 2 + there.width) - (here.x * 2 + here.width)
-          let dy = (there.y * 2 + there.height) - (here.y * 2 + here.height)
-          let along = if key is { "h" -> 0 - dx, "l" -> dx, "k" -> 0 - dy, _ -> dy }
-          let across = if key == "h" or key == "l" dy else dx
-          let score = along + 2 * across.abs()
-          if along > 0 and score < distance { best = i; distance = score }
-        }
-        if best == self.focus and key == "h" and self.tree.visible { self.tree.focus = true }
-        else self.select-window(best)
-      },
+      "h" or "j" or "k" or "l" -> self.direction(key),
       _ -> {}
     }
+  }
+}
+
+ns for app {
+  // Moving a window to an outer edge keeps its leaf slot, cursor and
+  // navigation stacks. Only its old parent and sibling slots change jobs.
+  fn to-edge(*self, key: string) {
+    self.unzoom()
+    if self.focus == 0 return
+    let moving = self.focus
+    let vertical = key == "H" or key == "L"
+    let first = key == "H" or key == "K"
+    let parent = self.panes.[moving].parent
+    let old = self.panes.[parent]
+    if parent == 0 and old.vertical == vertical and (old.first == moving) == first return
+    let sibling = if old.first == moving old.second else old.first
+    if parent != 0 {
+      let remaining = self.panes.[sibling] | .{ parent = old.parent }
+      self.panes.[parent] = remaining
+      if remaining.first != 0 {
+        self.panes.[remaining.first].parent = parent
+        self.panes.[remaining.second].parent = parent
+      }
+      self.hx.trails.[parent] = self.hx.trails.[sibling]
+      self.hx.trails.[sibling] = .0
+      if self.last-focus == sibling { self.last-focus = parent }
+      let root = self.panes.[0]
+      self.panes.[sibling] = root | .{ parent = 0 }
+      self.panes.[root.first].parent = sibling
+      self.panes.[root.second].parent = sibling
+    }
+    self.panes.[moving].parent = 0
+    self.panes.[0].vertical = vertical
+    self.panes.[0].first = if first moving else sibling
+    self.panes.[0].second = if first sibling else moving
+    self.panes.[0].ratio = 0.5
+    self.layout()
+  }
+
+  fn direction(*self, key: string) {
+    self.unzoom()
+    let horizontal = key == "h" or key == "l"
+    let previous = key == "h" or key == "k"
+    let here = self.view().area
+    let nearest: size = -1
+    let best: size = -1
+    let across: size = -1
+    let edge: size = 0
+    let distance: size = 0
+    let offset: size = 0
+    for i in self.windows() {
+      if self.focus == i continue
+      let there = self.panes.[i].view.area
+      let before = if previous there else here
+      let after = if previous here else there
+      let sep = if horizontal after.x - before.x - before.width else after.y - before.y - before.height + 1
+      let alignment = if horizontal (here.y - there.y).abs() else (here.x - there.x).abs()
+      let score = sep + 10 * alignment
+      if sep >= 0 and (nearest < 0 or score < best) { best = score; nearest = i }
+      // Wrapping prioritizes the far edge, then overlap, then alignment.
+      let position = if horizontal {
+        if previous 0 - (there.x + there.width) else there.x
+      } else { if previous 0 - (there.y + there.height) else there.y }
+      let gap = if horizontal {
+        (here.y - there.y - there.height + 1).max(there.y - here.y - here.height + 1)
+      } else { (here.x - there.x - there.width).max(there.x - here.x - here.width) }
+      gap = gap.max(0)
+      if across < 0 or position < edge or
+         (position == edge and (gap < distance or (gap == distance and alignment < offset))) {
+        across = i
+        edge = position
+        distance = gap
+        offset = alignment
+      }
+    }
+    if nearest >= 0 { self.select-window(nearest); return }
+    if key == "h" and self.tree.visible { self.tree.focus = true; return }
+    if across >= 0 and value/yes(value/field(self.config, "wrap_window_navigation"), true) {
+      self.select-window(across)
+      return
+    }
+    let side = if key is { "h" -> "to the left", "l" -> "to the right", "j" -> "below", _ -> "above" }
+    self.warn("no window $side")
   }
 }

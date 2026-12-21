@@ -12,6 +12,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ROOT / "tests/reference.json"
 ADDITIONAL = Path(__file__).with_name("editing.json")
+WINDOWS = Path(__file__).with_name("windows.json")
 REGISTER_COMPAT = Path(__file__).with_name("register-compat.json")
 
 
@@ -150,7 +151,7 @@ def compare(oracle, report, *, strict_defaults=False):
     original = json.loads(CASES.read_bytes())
     if any("states" not in case for case in original):
         raise ValueError("Missing original key checkpoints")
-    defaults_cases = original + json.loads(ADDITIONAL.read_bytes())
+    defaults_cases = original + json.loads(ADDITIONAL.read_bytes()) + json.loads(WINDOWS.read_bytes())
     register_cases = json.loads(REGISTER_COMPAT.read_bytes())
     cases = defaults_cases + register_cases
     if len(set(case["id"] for case in cases)) != len(cases):
