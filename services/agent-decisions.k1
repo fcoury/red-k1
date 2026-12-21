@@ -12,11 +12,14 @@ let DECISION_MS: u64 = 600000
 
 fn now-ms(): u64 { std/time/counter-to-nanos(std/time/read-cpu-counter()) / 1000000 }
 
+// The focused button and scroll offset belong to the exact question.
+type controls = { shown: u64, index: size, scroll: size }
+
 type choice = either(u8) { keep, save, decline }
 type decision = { buffer: size, generation: size, save: size, answer: choice }
 type question = {
   memory: lifetime/region, id: json, params: json, name: string,
-  target: decision, revision: size, deadline: u64, shown: u64, index: size, scroll: size
+  target: decision, revision: size, deadline: u64, controls
 }
 
 ns for decision {
@@ -111,13 +114,17 @@ fn service-question(a: *app, session: *session): bool {
     if pending.reject(session, reason) is :err why session.fail(a, why)
     return true
   }
-  // Leave the user's current dialog or typing burst alone. The answer
-  // keys have a separate arming delay once the question is visible.
-  if pending.shown != 0 or a.shortcuts.open or a.comment-view.open or a.inline-form.open or
+  offer(a, pending.controls.&)
+}
+
+// Wait out the current typing burst. Once visible the dialog also
+// ignores acceptance keys for a short interval.
+fn offer(a: *app, controls: *controls): bool {
+  if a.chat.asking() or a.shortcuts.open or a.comment-view.open or a.inline-form.open or
      a.inline-browser.open or a.comparison.open or a.copilot.login.open() or a.browser.open or
      a.status.open or not (a.mode is :normal or a.visual() or a.mode is :insert) return false
   for w in a.workers { if (not w.failed) and w.dialog.non-empty() return false }
   if a.clock.last-input != 0 and std/time/elapsed-ms(a.clock.last-input) < 700 return false
-  pending.shown = std/time/read-cpu-counter()
+  controls.shown = std/time/read-cpu-counter()
   true
 }

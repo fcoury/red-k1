@@ -1,0 +1,137 @@
+// A turn can stream command output and replace a proposed patch many
+// times. Retain only the current text for each outstanding item.
+ns agent-native
+use std/json/json
+use agent-tools/display-label
+
+let OUTPUT_LIMIT: size = 2048
+type row = { memory: lifetime/region, id: string, text: string, output: lifetime/bytes, detail: string }
+type items = { rows: list[*row] }
+
+ns for row {
+  fn destroy(*self) {
+    self.output.release()
+    let memory = self.memory
+    memory.release()
+  }
+}
+
+ns for items {
+  fn find(*self, id: string): ?*row {
+    for entry in self.rows { if entry.id == id return :some entry }
+    :none
+  }
+
+  fn forget(*self, id: string) {
+    for entry in self.rows {
+      if entry.id == id {
+        self.rows.remove(it-index)
+        entry.destroy()
+        return
+      }
+    }
+  }
+
+  fn put(*self, owner: *lifetime/region, id: string, text: string) {
+    self.forget(id)
+    if self.rows.len >= ITEM_LIMIT return
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    let entry = alloc.new(row.0 | .{ memory, id = id.copied-in(alloc), text = text.copied-in(alloc) })
+    self.rows.append-in(owner.space(), entry)
+  }
+
+  fn clear(*self) {
+    for entry in self.rows { entry.destroy() }
+    self.rows.clear()
+  }
+}
+
+type activity = {
+  id: string, title: string, kind: string, status: string, detail: string
+}
+
+ns for activity {
+  fn publish(self, a: *editor/app) {
+    let started = self.status == "in_progress"
+    let update = .{
+      activity = "tool",
+      phase = if started "started" else "finished",
+      session_update = if started "tool_call" else "tool_call_update",
+      tool_call_id = self.id,
+      kind = self.kind,
+      title = display-label(self.title, 72),
+      full_title = self.title,
+      status = self.status,
+      detail = self.detail
+    }
+    conversation/emit(a, "agent:activity", std/json/to-value(.{
+      session_id = a.chat.thread, turn_id = a.chat.turn, update
+    }))
+  }
+}
+
+fn command-status(item: json): string {
+  let status = value/prop(item, "status")
+  if status == "declined" or status == "cancelled" return "cancelled"
+  if status == "completed" and value/number(value/field(item, "exitCode"), 0) == 0 return "completed"
+  "failed"
+}
+
+ns for turn {
+  fn output(*self, a: *editor/app, params: json) {
+    require self.commands.find(value/prop(params, "itemId")) is :some entry else { return }
+    require value/field(params, "delta") is :str delta else { return }
+    if entry.detail.len() >= OUTPUT_LIMIT return
+    let text = entry.detail.concat(display-label(delta, OUTPUT_LIMIT - entry.detail.len()))
+    entry.detail = entry.output.store(text)
+    let update: activity = .{
+      id = entry.id, title = entry.text, kind = "tool", status = "in_progress", detail = entry.detail
+    }
+    update.publish(a)
+  }
+
+  fn command(*self, a: *editor/app, id: string, item: json, complete: bool) {
+    require value/field(item, "command") is :str command else { return }
+    let title = "\$ ${display-label(command, 1024)}"
+    let update: activity = .{ id, title, kind = "tool", status = "in_progress", detail = "" }
+    if complete {
+      let code = value/field(item, "exitCode")
+      let status = if code is :int _ or code is :uint _ "Exit ${value/number(code, 0)}" else "Exit unknown"
+      let prior = if self.commands.find(id) is :some entry { entry.detail } else ""
+      let output = value/str(value/field(item, "aggregatedOutput"), prior)
+      update.title = "$status · $title"
+      update.detail = "$status · ${display-label(output, OUTPUT_LIMIT)}"
+      update.status = command-status(item)
+      self.commands.forget(id)
+    } else self.commands.put(self.memory.&, id, title)
+    update.publish(a)
+  }
+
+  fn notify(*self, a: *editor/app, method: string, params: json): result[empty, string] {
+    if method == "item/fileChange/patchUpdated" {
+      return self.replace-patch(a.chat.&, value/prop(params, "itemId"), value/field(params, "changes"))
+    }
+    if method == "item/commandExecution/outputDelta" { self.output(a, params); return :ok }
+    if method != "item/started" and method != "item/completed" return :ok
+    let item = value/field(params, "item")
+    let id = value/prop(item, "id")
+    if id.is-empty() or id.len() > 512 return :ok
+    let complete = method == "item/completed"
+    if value/prop(item, "type") is {
+      "commandExecution" -> self.command(a, id, item, complete),
+      "fileChange" -> {
+        let changes = value/field(item, "changes")
+        let _ = self.replace-patch(a.chat.&, id, if complete :null else changes).try
+        require changes is :array entries else { return :ok }
+        let path = value/str(value/field(value/arg(entries, 0), "path"), "files")
+        let title = "Disk patch · ${display-label(path, 512)} (${entries.len()} files)"
+        let status = if complete command-status(item) else "in_progress"
+        let update: activity = .{ id, title, kind = "edit", status, detail = "" }
+        update.publish(a)
+      },
+      _ -> {}
+    }
+    :ok
+  }
+}

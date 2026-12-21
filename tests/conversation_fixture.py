@@ -184,6 +184,24 @@ for line in sys.stdin:
         turn = f"turn-{counter}"
         send(id=ident, result={"turn": {"id": turn}})
         prompt = params["input"][0]["text"]
+        # Script wire events only. Native command strings and patch bodies
+        # are display data. The fixture never executes or applies them.
+        scenario = ROOT / "server-events.json"
+        if scenario.exists():
+            for event in json.loads(scenario.read_text()):
+                if "wait_for" in event:
+                    for wire in sys.stdin:
+                        reply = json.loads(wire)
+                        record(reply)
+                        if reply.get("id") == event["wait_for"]:
+                            break
+                elif "barrier" in event:
+                    deadline = time.monotonic() + 10
+                    while not (ROOT / event["barrier"]).is_file() and time.monotonic() < deadline:
+                        time.sleep(0.025)
+                else:
+                    event["params"] = dict({"threadId": thread, "turnId": turn}, **event.get("params", {}))
+                    send(**event)
         script = ROOT / "tool-calls.json"
         if script.is_file():
             results = {}

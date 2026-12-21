@@ -6,33 +6,42 @@ use std/json/json
 
 let TRUST_CHOICES: span[string] = ["[ n · Cancel ]", "[ Trust workspace ]"]
 let EDIT_CHOICES: span[string] = ["[ u · Apply, keep unsaved ]", "[ Apply and save ]", "[ n · Don't apply ]"]
+let EXECUTION_CHOICES: span[string] = ["[ n · Decline ]", "[ Allow once ]"]
 type agent-dialog-layout = {
   area: rect, title: string, lines: span[string], limit: size, buttons: size,
   choices: span[string], index: size, scroll: size
 }
 
-fn agent-dialog(a: *app): ?agent-dialog-layout {
-  let width = a.cols.min(78)
-  let choices = TRUST_CHOICES
-  let title = "Trust this workspace?"
-  let text = "Allow native Codex in ${value/quote(a.chat.root)}?\n\nCommands can run automatically and change files outside Red undo. Codex may remember trust for the whole Git repository, including other worktrees.\n\nFor editor-only tools, restart with -c agent.native_codex=false."
-  let index: size = if a.chat.allow 1 else 0
-  let scroll = a.chat.scroll
-  if a.chat.question is :some pending and pending.shown != 0 {
-    choices = EDIT_CHOICES
-    title = "Unsaved changes in ${pending.name}"
-    text = "The agent wants to edit ${pending.name}, which has changes you haven't saved. Your changes stay in the buffer either way.\n\nRed remembers your answer for this file until you save it."
-    index = pending.index
-    scroll = pending.scroll
+type decision-text = { title: string, text: string, choices: span[string] }
+
+fn agent-dialog(a: *app, subject: conversation/decision): ?agent-dialog-layout {
+  let body: decision-text = if subject is {
+    :workspace _ -> .{
+      title = "Trust this workspace?", choices = TRUST_CHOICES,
+      text = "Allow native Codex in ${value/quote(a.chat.root)}?\n\nCommands can run automatically and change files outside Red undo. Codex may remember trust for the whole Git repository, including other worktrees.\n\nFor editor-only tools, restart with -c agent.native_codex=false."
+    },
+    :unsaved pending -> .{
+      title = "Unsaved changes in ${pending.name}", choices = EDIT_CHOICES,
+      text = "The agent wants to edit ${pending.name}, which has changes you haven't saved. Your changes stay in the buffer either way.\n\nRed remembers your answer for this file until you save it."
+    },
+    :execution pending -> .{ title = "Agent approval", choices = EXECUTION_CHOICES, text = pending.message }
   }
+  let choices = body.choices
   let buttons = (choices.len() - 1) * 2
   for choice in choices { buttons = buttons + display-cells(choice) }
+  let width = buttons
+  for line in body.text.split("\n") { width = width.max(display-cells(line)) }
+  width = (width.min(76) + 2).min(a.cols)
   if width < buttons + 2 or a.rows < 6 return :none
   let wrapped: list[string] = []
-  for line in text.split("\n") {
+  for line in body.text.split("\n") {
     for row in cell-rows(line, width - 2) { wrapped.append(row) }
   }
+  if body.text.ends-with("\n") wrapped.append("")
   let lines = wrapped.as-span()
+  let title = body.title
+  let index = subject.controls().index
+  let scroll = subject.controls().scroll
   let height = (lines.len() + 3).min(a.rows - 2)
   let area: rect = .{ x = (a.cols - width) / 2, y = (a.rows - 2 - height) / 2, width, height }
   :some .{ area, title, lines, limit = lines.len() + 3 - height, buttons, choices, index, scroll }
@@ -40,21 +49,24 @@ fn agent-dialog(a: *app): ?agent-dialog-layout {
 
 fn draw-agent-dialog(a: *app, f: *frame) {
   f.hide = true
-  require agent-dialog(a) is :some dialog else {
+  require a.chat.visible-decision() is :some subject else { return }
+  require agent-dialog(a, subject) is :some dialog else {
     centered(f, 0, "Resize or Esc to cancel", :accent)
     return
   }
   let area = dialog.area
-  picker-box(f, area, dialog.title)
+  bordered-box(f, area, :dialog-text, :dialog, :dialog-edge, :square)
+  box-title(f, area, dialog.title, :dialog-text, :dialog)
   for line in dialog.lines.drop(dialog.scroll.min(dialog.limit)).take(area.height - 3) {
-    let _ = f.label(area.x + 1, area.y + it-index + 1, area.width - 2, line, :choice, :active, false)
+    let _ = f.label(area.x + 1, area.y + it-index + 1, area.width - 2, line, :dialog-text, :dialog, false)
   }
   let x = area.x + (area.width - dialog.buttons) / 2
   let y = area.y + area.height - 2
   for choice in dialog.choices {
     let selected = dialog.index == it-index
-    let bg: role = if selected :selection else :active
-    x = x + f.label(x, y, display-cells(choice), choice, :bright, bg, selected) + 2
+    let bg: role = if selected :dialog-selection else :dialog
+    let fg: role = if selected :dialog-selected-text else :dialog-text
+    x = x + f.label(x, y, display-cells(choice), choice, fg, bg, false) + 2
   }
 }
 
@@ -78,8 +90,10 @@ fn panel-lines(blocks: span[json], width: size, stream: bool): span[transcript-l
     if action {
       // Consecutive actions form one compact list. Preserve its
       // indentation and keep one hit target per transcript row.
-      let line = elide-right(text, width - 2)
-      output.append(.{ text = line, content = line, user = false })
+      for part in text.split("\n") {
+        let line = elide-right(part, width - 2)
+        output.append(.{ text = line, content = line, user = false })
+      }
       continue
     }
     let user = width >= 8 and (kind == "user" or kind == "queued")

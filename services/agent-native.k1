@@ -1,0 +1,130 @@
+// Provider requests can be withdrawn while the dialog is visible. Keep
+// each question alive independently of the packet and of list growth.
+ns agent-native
+use conversation/session
+use editor/app
+use std/json/json
+
+let ITEM_LIMIT: size = 32
+
+type approval = {
+  memory: lifetime/region, id: json, thread: string, turn: string, item: string,
+  message: string, deadline: u64, controls: agent-tools/controls
+}
+
+type turn = {
+  memory: lifetime/region,
+  commands: items,
+  patches: items,
+  pending: list[*approval]
+}
+
+fn answer(session: *session, id: json, accept: bool): result[empty, string] {
+  let decision = if accept "accept" else "decline"
+  let line = std/json/to-string(.{ id, result = .{ decision } })
+  if session.child.send("$line\n") :ok else :err "Agent transport full"
+}
+
+ns for approval {
+  fn new(id: json, session: *session, item: string, message: string): *approval {
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    alloc.new(approval.0 | .{
+      memory, id = value/retained(id, alloc), thread = session.thread.copied-in(alloc),
+      turn = session.turn.copied-in(alloc), item = item.copied-in(alloc),
+      message = message.copied-in(alloc), deadline = agent-tools/now-ms() + agent-tools/DECISION_MS
+    })
+  }
+
+  fn destroy(*self) {
+    let memory = self.memory
+    memory.release()
+  }
+
+  fn live(*self, a: *app): bool {
+    a.chat.native and agent-tools/now-ms() < self.deadline and
+      agent-tools/active-turn(a, a.chat.&, self.thread, self.turn).is-ok()
+  }
+}
+
+ns for turn {
+  fn clear(*self) {
+    for prompt in self.pending { prompt.destroy() }
+    self.commands.clear()
+    self.patches.clear()
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn first(*self): ?*approval {
+    if self.pending.is-empty() :none else :some self.pending.[0]
+  }
+
+  // A provider that resolved its own request no longer expects a reply.
+  fn resolved(*self, id: json) {
+    let key = std/json/to-string(id)
+    for prompt in self.pending {
+      if std/json/to-string(prompt.id) == key {
+        self.pending.remove(it-index)
+        prompt.destroy()
+        return
+      }
+    }
+  }
+
+  fn ask(*self, a: *app, id: json, method: string, params: json): result[empty, string] {
+    let session = a.chat.&
+    let item = value/prop(params, "itemId")
+    let thread = value/prop(params, "threadId")
+    let current = value/prop(params, "turnId")
+    let valid = (id is :int _ or id is :uint _ or id is :str _) and std/json/to-string(id).len() <= 512
+    if not valid return answer(session, id, false)
+    self.resolved(id)
+    if (not session.native) or item.is-empty() or item.len() > 512 or self.pending.len >= ITEM_LIMIT or
+       (agent-tools/active-turn(a, session, thread, current) is :err _) return answer(session, id, false)
+    let text: ?string = if self.patches.find(item) is :some row { :some row.text } else :none
+    require review-text(thread, method, params, text) is :some message else { return answer(session, id, false) }
+    self.pending.append-in(self.memory.space(), approval/new(id, session, item, message))
+    :ok
+  }
+
+  fn retire(*self, session: *session, index: size, accept: bool): result[empty, string] {
+    let prompt = self.pending.[index]
+    self.pending.remove(index)
+    defer prompt.destroy()
+    session.started = std/time/read-cpu-counter()
+    answer(session, prompt.id, accept)
+  }
+
+  fn decide(*self, a: *app, prompt: *approval, accept: bool) {
+    require self.first() is :some active and active.as[ptr] == prompt.as[ptr] and active.controls.shown != 0 else { return }
+    let allow = accept and prompt.live(a) and preferences/trusts-native(a.root)
+    if self.retire(a.chat.&, 0, allow) is :err why a.chat.fail(a, why)
+  }
+
+  fn service(*self, a: *app): bool {
+    require self.first() is :some prompt else { return false }
+    if not prompt.live(a) {
+      if self.retire(a.chat.&, 0, false) is :err why a.chat.fail(a, why)
+      return true
+    }
+    agent-tools/offer(a, prompt.controls.&)
+  }
+
+  fn replace-patch(*self, session: *session, item: string, changes: json): result[empty, string] {
+    // A decision applies to the bytes displayed. Withdraw the old
+    // question before installing even a valid replacement.
+    let index = self.pending.len
+    while index > 0 {
+      index = index - 1
+      if self.pending.[index].item == item {
+        let _ = self.retire(session, index, false).try
+      }
+    }
+    self.patches.forget(item)
+    if item.non-empty() and item.len() <= 512 and patch-text(changes) is :some text {
+      self.patches.put(self.memory.&, item, text)
+    }
+    :ok
+  }
+}

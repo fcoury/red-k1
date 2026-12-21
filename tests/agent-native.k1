@@ -1,0 +1,71 @@
+#if k1/test ns native-approval-tests {
+  use std/json/json
+  use agent-native/review-text
+
+  fn(test-runtime) command-and-patch-reviews-preserve-visible-details() {
+    let command = std/json/to-value(.{
+      command = "one\n\t${terminal/ESC}[2J\\two", cwd = "/work", reason = "demo"
+    })
+    let body = review-text("session", agent-native/COMMAND, command, :none).!
+    assert(body.contains-string("Command \"one\\n\\t\\u{1b}[2J\\\\two\""))
+    assert(body.ends-with("reason \"demo\""))
+    assert(not agent-tools/unsafe-text(body))
+    for key in ["command", "cwd"]: span[string] {
+      let missing = value/with-field(command, key, :null)
+      assert(review-text("session", agent-native/COMMAND, missing, :none).is-none())
+    }
+    let diffs: span[json] = [std/json/to-value(.{
+      path = "old", kind = .{ type = "update", move_path = "new" }, diff = "-\tremoved\n+雪\n"
+    })]
+    assert-equals(agent-native/patch-text(:array diffs).!, "update \"old\" → \"new\"\n│ -\\tremoved\n│ +雪\n│ \n")
+    assert(agent-native/patch-text(:array []).is-none())
+  }
+
+  fn(test-runtime) retain-questions-and-streamed-output-until-cancelled() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("one", "text", :none)
+    a.root = disk/canonical(".").!
+    a.config = config/BUILTIN
+    let chat = a.chat.&
+    chat.root = a.root
+    chat.root-id = disk/identify-root(a.root).!
+    chat.native = true
+    chat.thread = "session"
+    chat.turn = "turn"
+    chat.stage = :working
+    let turn = chat.execution.&
+    let idle = lifetime/census/live
+    for pass in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let params = std/json/to-value(.{
+        itemId = "check-$pass", threadId = chat.thread, turnId = chat.turn, command = "check $pass", cwd = "/work"
+      })
+      let _ = turn.ask(a, :str "request-$pass", agent-native/COMMAND, params).!
+      let _ = turn.ask(a, :int pass, agent-native/COMMAND, params).!
+      turn.command(a, "check-$pass", params, false)
+      for 0.until(8) {
+        turn.output(a, std/json/to-value(.{ itemId = "check-$pass", delta = "ok\n" }))
+      }
+      mem/current-arena().pop-to-mark(mark)
+      let prompt = turn.first().!
+      assert(prompt.live(a))
+      assert(prompt.message.contains-string("check $pass"))
+      assert-equals(turn.commands.find("check-$pass").!.detail, editor/repeated("ok ", 8))
+      assert(turn.service(a))
+      assert(chat.asking())
+      prompt.controls.index = 1
+      turn.resolved(:str "request-$pass")
+      assert(not chat.asking())
+      let next = turn.first().!
+      assert-equals(next.controls.index, 0)
+      next.deadline = 0
+      assert(not next.live(a))
+      chat.cancel-tools()
+      assert(turn.first().is-none())
+      assert-equals(lifetime/census/live, idle)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

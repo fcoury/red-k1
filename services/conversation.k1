@@ -13,8 +13,8 @@ type session = {
   native: bool,
   child: child/process,
   stage,
-  allow: bool,
-  scroll: size,
+  trust: agent-tools/controls,
+  execution: agent-native/turn,
   paused: bool,
   opening: bool,
   thread-memory: lifetime/region,
@@ -192,9 +192,8 @@ ns for session {
   }
 
   fn open-thread(*self, a: *app) {
-    self.allow = false
-    self.scroll = 0
     self.started = std/time/read-cpu-counter()
+    self.trust = .0 | .{ shown = self.started }
     self.stage = :trust
     self.publish(a)
     if self.native and not preferences/trusts-native(self.root) return
@@ -381,12 +380,24 @@ ns for session {
     let params = value/field(message, "params")
     if message.get("id") is :some id {
       if method == "item/tool/call" return agent-tools/handle(a, self, id, params)
-      // An unknown server request can never be acknowledged as an ordinary message.
-      let error = .{ code = -32601, message = "Unsupported Agent request" }
+      if method == agent-native/COMMAND or method == agent-native/PATCH {
+        return self.execution.ask(a, id, method, params)
+      }
+      if method == "item/permissions/requestApproval" {
+        // Never grant a standing permission through a one-time dialog.
+        let result = .{ permissions = json:object [], scope = "turn", strictAutoReview = true }
+        if not self.child.send(std/json/to-string(.{ id, result }).concat("\n")) return :err "Agent transport full"
+        return :ok
+      }
+      let error = .{ code = -32601, message = "unsupported Codex server request" }
       if not self.child.send(std/json/to-string(.{ id, error }).concat("\n")) return :err "Agent transport full"
       return :ok
     }
     if self.restoring.active() or self.thread.is-empty() or value/prop(params, "threadId") != self.thread return :ok
+    if method == "serverRequest/resolved" {
+      self.execution.resolved(value/field(params, "requestId"))
+      return :ok
+    }
     if method == "thread/settings/updated" {
       self.model-changed(a, value/field(params, "threadSettings"))
       return :ok
@@ -404,6 +415,7 @@ ns for session {
         if model.non-empty() emit(a, "agent:model_rerouted", std/json/to-value(.{ session_id = self.thread, model }))
         return :ok
       }
+      if self.native { let _ = self.execution.notify(a, method, params).try }
       let item = value/field(params, "item")
       let delta = method == "item/agentMessage/delta"
       let complete = method == "item/completed" and value/prop(item, "type") == "agentMessage"
@@ -445,6 +457,10 @@ ns for session {
       if self.child.pid == 0 return true
       changed = true
     }
+    if self.execution.service(a) {
+      if self.child.pid == 0 return true
+      changed = true
+    }
     agent-tools/expire-plans(a)
     if agent-tools/poll-language(a) {
       if self.child.pid == 0 return true
@@ -453,7 +469,7 @@ ns for session {
     if self.requests.expire(a) { changed = true }
     if self.poll-jobs(a) is :err why { self.fail(a, why); return true }
     if not (self.stage is :ready or self.stage is :trust or self.stage is :idle) {
-      if self.question.is-some() or std/time/elapsed-ms(self.started) <= 180000 return changed
+      if self.question.is-some() or self.execution.pending.non-empty() or std/time/elapsed-ms(self.started) <= 180000 return changed
       self.fail(a, "Agent request timed out")
       return true
     }
@@ -509,6 +525,7 @@ ns for session {
 
 ns for session {
   fn cancel-tools(*self) {
+    self.execution.clear()
     for plan in self.plans { plan.destroy() }
     self.plans.clear()
     for i in 0.until(self.language.len) { self.language.[i].&.destroy() }
@@ -521,9 +538,14 @@ ns for session {
     self.cancel-jobs()
   }
 
-  fn asking(*self): bool {
-    self.stage is :trust or (self.question is :some pending and pending.shown != 0)
+  fn visible-decision(*self): ?decision {
+    if self.stage is :trust return :some :workspace self.trust.&
+    if self.question is :some q and q.controls.shown != 0 return :some :unsaved q
+    if self.execution.first() is :some q and q.controls.shown != 0 return :some :execution q
+    :none
   }
+
+  fn asking(*self): bool { self.visible-decision().is-some() }
 
   fn cancel-jobs(*self) {
     for i in 0.until(self.tool-jobs.len) { self.tool-jobs.[i].&.close() }
@@ -547,5 +569,29 @@ ns for session {
       self.tool-jobs.remove(index)
     }
     :ok
+  }
+}
+
+// Resolve a visible choice again for each event. A provider may withdraw
+// it or request a different decision between a repaint and a keystroke.
+type decision = either(u8) {
+  workspace(*agent-tools/controls), unsaved(*agent-tools/question), execution(*agent-native/approval)
+}
+
+ns for decision {
+  fn controls(self): *agent-tools/controls {
+    if self is {
+      :workspace data -> data,
+      :unsaved q -> q.controls.&,
+      :execution q -> q.controls.&
+    }
+  }
+
+  fn select(self, a: *app, index: size) {
+    if self is {
+      :workspace _ -> a.chat.confirm(a, index == 1),
+      :unsaved _ -> agent-tools/answer(a, if index is { 0 -> :keep, 1 -> :save, _ -> :decline }),
+      :execution q -> a.chat.execution.decide(a, q, index == 1)
+    }
   }
 }

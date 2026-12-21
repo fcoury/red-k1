@@ -44,10 +44,21 @@ fn available(): json {
   :array result.as-span()
 }
 
-fn label(path: string): string {
+// These strings are presented as plain text, including inside decisions.
+fn unsafe-text(text: string): bool {
+  for cp in std/utf8/code-points(text) {
+    let c = cp.i()
+    if (unicode/is-control(c) and c != 10) or (c >= 0x202A and c <= 0x202E) or (c >= 0x2066 and c <= 0x2069) return true
+  }
+  false
+}
+
+fn label(path: string): string { display-label(path, 2048) }
+
+fn display-label(path: string, limit: size): string {
   let text = string-builder/new()
   for cp in std/utf8/code-points(path) {
-    if it-index >= 2048 { text.write("…"); break }
+    if it-index >= limit { text.write("…"); break }
     if unicode/is-control(cp.i()) text.write(" ")
     else std/utf8/write-codepoint(text.&, cp)
   }
@@ -97,19 +108,24 @@ fn respond(connection: *conversation/session, id: json, tool: string, args: json
   if connection.child.send("$message\n") :ok else :err "Agent transport full"
 }
 
-fn authorize(a: *app, connection: *conversation/session, params: json, name: string, args: json): result[operation, failure] {
-  if std/json/to-string(args).len() > LIMIT return :err limit("tool arguments exceed the limit")
-  if connection.thread.is-empty() or value/prop(params, "threadId") != connection.thread {
+fn active-turn(a: *app, connection: *conversation/session, thread: string, turn: string): result[empty, failure] {
+  if connection.thread.is-empty() or thread != connection.thread {
     return :err failed("unknown Codex session")
   }
   if connection.child.ended or connection.child.failed or (not connection.stage is :working) or connection.turn.is-empty() or
-     value/prop(params, "turnId") != connection.turn {
+     turn != connection.turn {
     return :err .{ code = "cancelled", message = "inactive Codex turn" }
   }
   if a.root != connection.root or (not connection.root-id.current(a.root)) or
      value/yes(value/field(a.config, "disable_ai"), false) or connection.native != conversation/native(a.config) {
     return :err failed("Agent workspace or permissions changed")
   }
+  :ok
+}
+
+fn authorize(a: *app, connection: *conversation/session, params: json, name: string, args: json): result[operation, failure] {
+  if std/json/to-string(args).len() > LIMIT return :err limit("tool arguments exceed the limit")
+  let _ = active-turn(a, connection, value/prop(params, "threadId"), value/prop(params, "turnId")).try
   require resolve(name) is :some op else {
     return :err .{ code = "unsupported", message = "unsupported editor tool" }
   }

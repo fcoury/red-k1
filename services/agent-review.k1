@@ -1,0 +1,106 @@
+// Only a complete, legible request can reach the one-time approval dialog.
+// The provider owns execution. The editor sends a decision, never a command.
+ns agent-native
+use std/json/json
+
+let REVIEW_LIMIT: size = 16 * 1024
+let COMMAND: string = "item/commandExecution/requestApproval"
+let PATCH: string = "item/fileChange/requestApproval"
+
+fn escape-code(out: *string-builder, n: size) {
+  if n >= 16 escape-code(out, n / 16)
+  out.write-byte("0123456789abcdef".[n % 16].as-u8())
+}
+
+fn escaped(text: string, quoted: bool): string {
+  let out = string-builder/new()
+  if quoted out.write("\"")
+  for cp in std/utf8/code-points(text) {
+    let c = cp.i()
+    if c is {
+      0 -> out.write("\\0"),
+      9 -> out.write("\\t"),
+      10 -> out.write("\\n"),
+      13 -> out.write("\\r"),
+      34 -> out.write("\\\""),
+      39 -> out.write(if quoted "'" else "\\'"),
+      92 -> out.write("\\\\"),
+      _ -> {
+        // Format characters can change the display order or obscure a
+        // command. Show their code points, just like terminal controls.
+        let group = unicode/proc/category(c)
+        if c != 32 and (group == 0 or group >= 23) {
+          out.write("\\u{")
+          escape-code(out.&, c.as[size])
+          out.write("}")
+        } else std/utf8/write-codepoint(out.&, cp)
+      }
+    }
+  }
+  if quoted out.write("\"")
+  out.build()
+}
+
+fn patch-text(changes: json): ?string {
+  let entries = value/elements(changes)
+  if entries.is-empty() return :none
+  let out = string-builder/new()
+  for change in entries {
+    require value/field(change, "path") is :str path else { return :none }
+    require value/field(change, "diff") is :str diff else { return :none }
+    let kind = value/field(change, "kind")
+    let action = value/prop(kind, "type")
+    if not (action == "update" or action == "delete" or action == "add") return :none
+    if path.len() > REVIEW_LIMIT or diff.len() > REVIEW_LIMIT return :none
+    out.write("$action ${escaped(path, true)}")
+    if value/field(kind, "move_path") is :str target {
+      if target.len() > REVIEW_LIMIT return :none
+      out.write(" → ${escaped(target, true)}")
+    }
+    // Preserve even an empty final line in the reviewed patch.
+    let remaining = diff
+    loop {
+      let line = remaining.split-once("\n")
+      out.write("\n│ ")
+      out.write(escaped(line.before, false))
+      if out.peek().len() > REVIEW_LIMIT return :none
+      require line.after is :some tail else { break }
+      remaining = tail
+    }
+    out.write("\n")
+    if out.peek().len() > REVIEW_LIMIT return :none
+  }
+  :some out.build()
+}
+
+fn can-accept(params: json): bool {
+  let options = value/field(params, "availableDecisions")
+  if options is :null return true
+  for option in value/elements(options) { if value/str(option, "") == "accept" return true }
+  false
+}
+
+fn command-text(params: json): ?string {
+  let kind = value/field(params, "kind")
+  if (not kind is :null) and value/str(kind, "") != "command" return :none
+  let command = value/prop(params, "command")
+  let cwd = value/prop(params, "cwd")
+  if command.is-empty() or cwd.is-empty() or command.len() + cwd.len() > REVIEW_LIMIT return :none
+  :some "Allow this native command once? It may run outside the sandbox and change files on disk.\nCommand ${escaped(command, true)}\nDirectory ${escaped(cwd, true)}"
+}
+
+fn review-text(thread: string, method: string, params: json, patch: ?string): ?string {
+  if not can-accept(params) return :none
+  let body = if method == COMMAND command-text(params).try
+    else if method == PATCH "Allow this native patch on disk? Editor undo does not cover it.\n${patch.try}"
+    else return :none
+  let out = string-builder/new()
+  out.write(body)
+  for key in ["environmentId", "grantRoot", "additionalPermissions", "networkApprovalContext", "reason"]: span[string] {
+    let entry = value/field(params, key)
+    if (not entry is :null) out.write("\n$key ${std/json/to-string(entry)}")
+  }
+  let message = out.build()
+  if message.len() > REVIEW_LIMIT or agent-tools/unsafe-text(message) return :none
+  :some "Codex session ${escaped(thread, true)} · ↑/↓ to scroll\n$message"
+}

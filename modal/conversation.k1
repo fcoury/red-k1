@@ -59,46 +59,25 @@ ns for app {
 
   fn confirm-agent(*self, s: stroke) {
     if s.paste or self.vim.depth > 0 or self.mapping.running return
-    let trust = self.chat.stage is :trust
-    let cancel = s.value == "<Esc>" or s.value == "<C-c>"
-    let opened = if trust self.chat.started else self.chat.question.!.shown
-    // These dialogs can appear between two strokes. Always accept
-    // cancellation, then arm confirmation after queued keys drain.
-    if cancel { self.decline-agent(); return }
-    if std/time/elapsed-ms(opened) < 350 return
-    require agent-dialog(self) is :some dialog else {
-      if s.value == "n" self.decline-agent()
-      return
-    }
-    let index = dialog.index
-    let scroll = dialog.scroll.min(dialog.limit)
+    require self.chat.visible-decision() is :some subject else { return }
+    let controls = subject.controls()
+    // The dialog can interrupt a typing burst. Always accept explicit
+    // cancellation, then arm the buttons after queued keys drain.
+    if s.value == "<Esc>" or s.value == "<C-c>" { subject.select(self, -1); return }
+    if std/time/elapsed-ms(controls.shown) < 350 return
+    if s.value == "n" { subject.select(self, -1); return }
+    require agent-dialog(self, subject) is :some dialog else { return }
+    let index = controls.index
+    let scroll = controls.scroll.min(dialog.limit)
     if s.value is {
-      "n" -> { self.decline-agent(); return },
-      "u" -> { if not trust agent-tools/answer(self, :keep); return },
-      "<Left>" or "<S-Tab>" or "h" or "k" -> { index = (index - 1).max(0) },
-      "<Right>" or "<Tab>" or "j" or "l" -> { index = (index + 1).min(dialog.choices.len() - 1) },
-      "<Up>" -> { scroll = (scroll - 1).max(0) },
-      "<Down>" -> { scroll = (scroll + 1).min(dialog.limit) },
-      "<Enter>" -> {
-        if trust self.chat.confirm(self, index == 1)
-        else agent-tools/answer(self, if index is { 0 -> :keep, 1 -> :save, _ -> :decline })
-        return
-      },
-      _ -> return
+      "u" -> { if subject is :unsaved _ subject.select(self, 0) },
+      "<Left>" or "<S-Tab>" or "h" or "k" -> { controls.index = (index - 1).max(0) },
+      "<Right>" or "<Tab>" or "j" or "l" -> { controls.index = (index + 1).min(dialog.choices.len() - 1) },
+      "<Up>" -> { controls.scroll = (scroll - 1).max(0) },
+      "<Down>" -> { controls.scroll = (scroll + 1).min(dialog.limit) },
+      "<Enter>" -> subject.select(self, index),
+      _ -> {}
     }
-    if trust {
-      self.chat.allow = index == 1
-      self.chat.scroll = scroll
-    } else {
-      let pending = self.chat.question.!
-      pending.index = index
-      pending.scroll = scroll
-    }
-  }
-
-  fn decline-agent(*self) {
-    if (self.chat.stage is :trust) self.chat.confirm(self, false)
-    else agent-tools/answer(self, :decline)
   }
 
   fn compose-panel(*self, w: *worker, layer: *view, key: string, paste: bool) {

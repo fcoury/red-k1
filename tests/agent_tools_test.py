@@ -256,6 +256,7 @@ def replies(root):
 
 class AgentFixture(unittest.TestCase):
     lsp = False
+    native = False
 
     def configure(self):
         pass
@@ -273,7 +274,7 @@ class AgentFixture(unittest.TestCase):
         shutil.copyfile(Path(__file__).with_name("conversation_fixture.py"), helper)
         helper.chmod(0o700)
         self.editor = Editor(self.root, [
-            "-c", f'agent.command="{helper}"', "-c", "agent.native_codex=false",
+            "-c", f'agent.command="{helper}"', "-c", f"agent.native_codex={str(self.native).lower()}",
             "-c", f"lsp.enabled={str(self.lsp).lower()}", "-c", "updates.mode=off",
             "-c", "clipboard.enabled=false", "demo.txt",
         ])

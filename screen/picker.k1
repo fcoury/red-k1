@@ -1,41 +1,42 @@
 ns editor
 
-fn picker-box(f: *screen/frame, area: rect, title: string) {
+type corners = either(u8) { square, rounded }
+
+fn bordered-box(f: *screen/frame, area: rect, fg: screen/role, bg: screen/role, edge: screen/role, corners) {
   let bottom = area.y + area.height - 1
   let last = area.x + area.width - 1
   for y in area.y.until(bottom + 1) {
-    f.fill(area.x, y, area.width, :active)
+    f.fill-styled(area.x, y, area.width, fg, bg)
     if y == area.y or y == bottom {
-      for x in (area.x + 1).until(last) { f.put(x, y, "─", 1, :edge, :active, false) }
-      f.put(area.x, y, if y == bottom "└" else "┌", 1, :edge, :active, false)
-      f.put(last, y, if y == bottom "┘" else "┐", 1, :edge, :active, false)
+      let left = if y == bottom "└" else "┌"
+      let right = if y == bottom "┘" else "┐"
+      if corners is :rounded {
+        left = if y == bottom "╰" else "╭"
+        right = if y == bottom "╯" else "╮"
+      }
+      for x in (area.x + 1).until(last) { f.put(x, y, "─", 1, edge, bg, false) }
+      f.put(area.x, y, left, 1, edge, bg, false)
+      f.put(last, y, right, 1, edge, bg, false)
     } else {
-      f.put(area.x, y, "│", 1, :edge, :active, false)
-      f.put(last, y, "│", 1, :edge, :active, false)
+      f.put(area.x, y, "│", 1, edge, bg, false)
+      f.put(last, y, "│", 1, edge, bg, false)
     }
   }
+}
+
+fn box-title(f: *screen/frame, area: rect, title: string, fg: screen/role, bg: screen/role) {
   let heading = " $title "
   let x = area.x + ((area.width - display-cells(heading)) / 2).max(1)
-  let _ = f.label(x, area.y, last - x, heading, :cyan, :active, true)
+  let _ = f.label(x, area.y, area.x + area.width - 1 - x, heading, fg, bg, true)
+}
+
+fn picker-box(f: *screen/frame, area: rect, title: string) {
+  bordered-box(f, area, :text, :active, :edge, :square)
+  box-title(f, area, title, :cyan, :active)
 }
 
 fn rounded-box(f: *screen/frame, rect, fg: screen/role, bg: screen/role, edge: screen/role) {
-  let x = rect.x
-  let y = rect.y
-  let w = rect.width
-  let h = rect.height
-  for row in 0.until(h) {
-    let line = y + row
-    f.fill-styled(x, line, w, fg, bg)
-    if row == 0 or row == h - 1 {
-      for i in 1.until(w - 1) { f.put(x + i, line, "─", 1, edge, bg, false) }
-      f.put(x, line, if row == 0 "╭" else "╰", 1, edge, bg, false)
-      f.put(x + w - 1, line, if row == 0 "╮" else "╯", 1, edge, bg, false)
-    } else {
-      f.put(x, line, "│", 1, edge, bg, false)
-      f.put(x + w - 1, line, "│", 1, edge, bg, false)
-    }
-  }
+  bordered-box(f, rect, fg, bg, edge, :rounded)
 }
 
 fn overlay(f: *screen/frame, rect, label: string, footer: string) {
