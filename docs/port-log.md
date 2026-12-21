@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Hover help and the Vim edit position
+
+At `dc2da51`, use `K` in Vim or `Space k` in Helix to open language-server help. The [hover comparison](../tests/parity/helix_language.py) matched Rust Red on 155 screens, 44 requests and six saves. It covered scrolling, links, delayed replies, narrow windows and splits.
+
+**Three additional frames checked a cursor correction.** After following a type link, [Rust Red could draw the block on the wrong character](https://github.com/codersauce/red/issues/535). In `bar()`, the block appeared over `(`, but `x` deleted `b`. K1 showed the block on `b`. Both editors wrote `ar()` and restored the same original bytes after undo.
+
+The focused run passed 29 process tests, six sanitizer checks and 24 [hover card lifetime cycles](../tests/hover.k1). Repeat comparisons matched 26 release controls, 30 command screens, 144 inline prompt and style checks and 96 annotation screens.
+
 ### Previewing Helix completions across panes
 
 At `cf2cb7c`, a multiline completion preview moves the Markdown table below it in both panes. Moving between candidates leaves the undo history alone. If a server’s extra edit overlaps a second cursor’s replacement, K1 rejects the conflicting batch. The [preview](../services/completion-preview.k1) limits the visible slice to 1 MiB.
@@ -21,6 +29,8 @@ The [comparison against Rust Red](../tests/parity/helix_completion.py) matched 2
 **Removing a cursor.** At `072bfa6`, clicking to remove a secondary cursor invalidates a pending preview even if the primary caret stays put. The [regression test](../tests/helix-completion.k1) pressed Enter and checked that the old suggestion changed neither text nor undo history. Thirteen sanitizer checks and 18 process tests passed.
 
 At each revision the four runs covered 43 completion cases. All 442 styled screens, 79 requests and 65 saves matched Rust Red. The screen count includes the earlier 289.
+
+At `072bfa6`, Apple Silicon and Debian x86-64 under QEMU each passed 276 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package passed all 63 again.
 
 ### Signature help in Vim and Helix
 
