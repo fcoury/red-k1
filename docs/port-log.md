@@ -8,9 +8,19 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Keeping Helix selections on the right words after a reload
+
+An external edit followed by `:e!` could move two selections onto surrounding text. At `cf45429`, the [reload comparison](../tests/parity/helix_reload.py) selected both occurrences of `foo`, inserted text around them on disk and replaced only those two words with `BAR`. Both editors matched on 32 styled screens and all ten saves, including undo, automatic reloads, separate panes and CRLF files.
+
+**After a large rewrite, check the selection count.** If comparing revisions exceeds the time, memory or edit budget, K1 drops ambiguous ranges before another edit can overwrite unrelated text. The [reload tests](../tests/helix-reload.k1) covered that fallback and 500 randomized replacements.
+
+The focused run passed 104 process tests and 22 sanitizer checks. The Agent language-server comparison matched 192 replies, 20 frames and 43 protocol messages. The write comparison matched 103 replies, 58 screens and 15 file checks.
+
+At `b3a03ac`, opening selected paths and moving panes preserve each pane’s selections and visit history. The expanded [Helix comparison](../tests/parity/helix_views.py) matched 253 screens and four saves. All 1,263 per-key states, 29 window screens and the reload comparison matched again. The focused run passed 34 process tests and 18 sanitizer checks.
+
 ### Key hints and Helix selections
 
-At `4a41a2c`, pausing after the first key of a shortcut shows choices from the active bindings. All 100 [key hint screens](../tests/parity/key_hints.py) matched Rust Red, including 54 styled popups. The tests exercised inherited and custom bindings, pointer movement, cancellation and disabled hints. The [reload test](../tests/key-hints.k1) repeated 48 cycles.
+At `4a41a2c`, pausing after the first key of a shortcut shows choices from the active bindings. All 100 [key hint screens](../tests/parity/key_hints.py) matched Rust Red, including 54 styled popups. The tests exercised inherited and custom bindings, pointer movement, cancellation and disabled hints. The [reload test](../tests/key-hints.k1) repeated 48 cycles. Debian x86-64 under QEMU passed 249 tests per runtime configuration, 374 process tests, 22 keyboard cases and 63 terminal replays. The installed package passed all 63 again.
 
 All 101 [Helix screens](../tests/parity/helix_views.py) matched, including source colors, prompts and cursor positions. The separate [Felix suite](../tests/felix.k1) passed 240 model cases, and all 1,263 per-key states matched.
 
@@ -20,7 +30,9 @@ All 101 [Helix screens](../tests/parity/helix_views.py) matched, including sourc
 
 **Mouse input.** At `cf9f34e`, the suite added Alt-click, reversed drags and insertion with three carets. All 152 styled Helix screens and four saves matched. The 100 key hint screens, including 54 styled popups, still matched. Both version 5 session clients passed.
 
-AppKit, the Windows console and desktop under Wine, and the Apple Silicon ZIP and mounted DMG passed their checks. Intel Mac coverage was limited to inspecting binaries and packages.
+AppKit, the Windows console and desktop under Wine, and the Apple Silicon ZIP and mounted DMG passed their checks. Intel Mac coverage was limited to inspecting binaries and packages. On Debian under Xvfb, both the built and unpacked GTK app passed Alt-click editing and undo, keyboard input, resizing, clipboard, save, redo and quit checks.
+
+**Explore double-click.** The full Mac run exposed a regression in how Explore identified the clicked window. At `bf76fe0`, [both clicks](../screen/explore.k1) use the same window identity. All 26 local Explore screens and the project comparison passed. Apple Silicon and Debian x86-64 under QEMU each passed 254 tests per runtime configuration, 375 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package repeated all 63 successfully.
 
 ### Reverting one edit from history
 
@@ -329,6 +341,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `97fd05f` | 6,172 | 1,338 | 4,830 | 4 |
 | `b2f5bef` | 6,172 | 1,301 | 4,867 | 4 |
 | `c6b8c2b` | 6,172 | 1,292 | 4,876 | 4 |
 | `1852fbf` | 6,172 | 1,285 | 4,883 | 4 |
