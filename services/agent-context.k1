@@ -90,15 +90,19 @@ fn ignored(root: string, relative: string): bool {
   rules("$info/exclude", relative, exclude, budget.&) ? true
 }
 
+fn sensitive-name(path: string): bool {
+  let leaf = disk/basename(path).to-ascii-lower()
+  agent/sensitive(path) or leaf.contains-string("secret") or leaf.contains-string("credential") or
+    leaf.ends-with(".p12") or leaf.ends-with(".pfx")
+}
+
 fn omit(root: string, path: string): ?string {
   if path.is-empty() return :none
   require provider-path/relative(root, path) is :some name and
           disk/canonical(path) is :ok physical and physical == path else {
     return :some "outside the workspace"
   }
-  let leaf = disk/basename(path).to-ascii-lower()
-  if agent/sensitive(path) or leaf.contains-string("secret") or leaf.contains-string("credential") or
-     leaf.ends-with(".p12") or leaf.ends-with(".pfx") return :some "a sensitive file"
+  if sensitive-name(path) return :some "a sensitive file"
   for part in name.to-ascii-lower().split("/") {
     if part == ".git" or part == ".hg" or part == ".jj" or part == ".svn" or part == ".ssh" or
        part == ".aws" or part == ".." return :some "a sensitive file"
@@ -111,17 +115,23 @@ fn omitted(reason: string): string {
   "Active editor context from red-buffer://omitted:\n\n```text\nEditor context omitted: the active file is $reason.\n```"
 }
 
-fn excerpt(a: *app): string {
+fn describe(a: *app): json {
   let b = a.active()
   let t = a.text()
   let path = b.file.path
-  if b.excluded-alias return omitted("a sensitive file")
-  if omit(a.root, path) is :some reason return omitted(reason)
   let uri = if path.is-empty() "red-buffer://active" else lsp/uri(path)
   let file = if path.is-empty() "[No Name]" else editor/display-name(a.root, path)
   let w = a.view()
   let line = t.row(w.cursor)
   let column = unicode/grapheme-index(t.line(line), w.cursor - t.start(line)) + 1
+  let cursor = .{ line = line + 1, column }
+  let withheld: ?string = if b.excluded-alias :some "a sensitive file" else omit(a.root, path)
+  if withheld is :some reason {
+    return std/json/to-value(.{
+      uri = "red-buffer://omitted", included = false, cursor, file = json:null,
+      summary = "context omitted ($reason)", text = "Editor context omitted: the active file is $reason."
+    })
+  }
   let first = (line - CONTEXT_LINES).max(0)
   let last = (line + CONTEXT_LINES).min(t.starts.len - 1)
   let kind = "excerpt"
@@ -146,28 +156,41 @@ fn excerpt(a: *app): string {
   }
   let body = text.take(index)
   if body.contains-string("\0") {
-    return "Active editor context from red-buffer://omitted:\n\n```text\nEditor context omitted: the active buffer contains binary data.\n```"
+    return std/json/to-value(.{
+      uri = "red-buffer://omitted", included = false, cursor, file = json:null,
+      summary = "context omitted (binary data)", text = "Editor context omitted: the active buffer contains binary data."
+    })
   }
   let dirty = if b.data.dirty " (unsaved)" else ""
   let out = string-builder/new()
-  out.write("Active editor context from $uri:\n\n```text\nActive file: $file\n")
+  out.write("Active file: $file\n")
   out.write("Cursor: line ${line + 1}, column $column\nContext: $kind lines ${first + 1}-${last + 1}$dirty\n")
-  let count: size = 0
+  let diagnostics: list[json] = []
   for note in b.language.diagnostics {
     if note.line < first or note.line > last continue
-    if count == 0 out.write("Diagnostics:\n")
+    if diagnostics.is-empty() out.write("Diagnostics:\n")
     let severity = if note.severity is {
       1 -> "Error", 2 -> "Warning", 3 -> "Information", 4 -> "Hint", _ -> "Diagnostic"
     }
-    out.write("- line ${note.line + 1} $severity: ${messages/bounded(note.message, 4096)}\n")
-    count = count + 1
-    if count == MAX_DIAGNOSTICS break
+    let message = messages/bounded(note.message, 4096)
+    diagnostics.append(std/json/to-value(.{ line = note.line + 1, severity, message }))
+    out.write("- line ${note.line + 1} $severity: $message\n")
+    if diagnostics.len == MAX_DIAGNOSTICS break
   }
   out.write("\n--- editor context ---\n")
   out.write(body)
   if from + index < to out.write("\n--- context truncated ---")
-  out.write("\n```")
-  out.build()
+  std/json/to-value(.{
+    uri, file, cursor, included = true, text = out.build(), dirty = b.data.dirty,
+    summary = "$file:${first + 1}-${last + 1} ($kind)",
+    range = .{ start_line = first + 1, end_line = last + 1 },
+    diagnostics = diagnostics.as-span(), truncated = from + index < to
+  })
+}
+
+fn excerpt(a: *app): string {
+  let info = describe(a)
+  "Active editor context from ${value/prop(info, "uri")}:\n\n```text\n${value/prop(info, "text")}\n```"
 }
 
 ns for prompt {

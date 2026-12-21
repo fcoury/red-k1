@@ -1,0 +1,75 @@
+// Descend from the workspace root one component at a time. On Unix the
+// descriptor pins the current directory even if its name is replaced.
+// The caller owns the returned handle, including on a partial read.
+ns disk
+
+let DIRECTORY: i32 = 4
+
+#if (not params.windows) ns os {
+  fn(extern("rk_open_at")) open-at(parent: i32, name: *u8, mode: i32): i32
+  fn(extern("fdopendir")) dir-stream(fd: i32): ptr
+}
+
+fn valid-relative(name: string): bool {
+  if name.is-empty() or name.starts-with("/") or name.contains-string("\0") or name.ends-with("/") return false
+  #if params.windows { if name.contains('\\') or name.contains(':') return false }
+  for segment in name.split("/") {
+    if segment.is-empty() or segment == "." or segment == ".." return false
+  }
+  true
+}
+
+#if (not params.windows) fn beneath(root: string, name: string, mode: i32): i32 {
+  if name.non-empty() and not valid-relative(name) return -22
+  let fd = os/open-at(-1, root.to-c(), DIRECTORY)
+  if fd < 0 or name.is-empty() return fd
+  let rest = name
+  loop {
+    let part = rest.split-once("/")
+    let next = os/open-at(fd, part.before.to-c(), if part.after.is-some() DIRECTORY else mode)
+    let _ = os/close(fd)
+    if next < 0 return next
+    require part.after is :some tail else { return next }
+    fd = next
+    rest = tail
+  }
+}
+
+fn read-beneath(root: string, name: string, limit: size): result[image, string] {
+  if not valid-relative(name) return :err "Expected a workspace-relative file"
+  #if params.windows {
+    let path = "$root/$name"
+    let fd = os/open(path.to-c(), 0)
+    if fd < 0 return :err message(fd)
+    defer { let _ = os/close(fd) }
+    let observed = stamp.0
+    let opened = disk/stamp.0
+    if canonical(path).try != path or os/stat(path.to-c(), observed.&) < 0 or
+       os/stat-fd(fd, opened.&) < 0 or not same(opened, observed) return :err "Workspace path changed"
+    read-handle(fd, limit)
+  } else {
+    let fd = beneath(root, name, 0)
+    if fd < 0 return :err message(fd)
+    defer { let _ = os/close(fd) }
+    read-handle(fd, limit)
+  }
+}
+
+fn directory-beneath(root: string, name: string): result[std/files/dir-handle, string] {
+  #if params.windows {
+    if name.non-empty() and not valid-relative(name) return :err "Expected a workspace directory"
+    let path = if name.is-empty() root else "$root/$name"
+    if canonical(path).try != path return :err "Workspace path changed"
+    if std/files/dir-open(path) is { :ok dir -> :ok dir, :err reason -> :err std/sys/error-string(reason) }
+  } else {
+    let fd = beneath(root, name, DIRECTORY)
+    if fd < 0 return :err message(fd)
+    let raw = os/dir-stream(fd)
+    if raw.is-null() {
+      let _ = os/close(fd)
+      return :err "Cannot open workspace directory"
+    }
+    // fdopendir transferred ownership to the stream. The caller closes it.
+    :ok .{ raw }
+  }
+}

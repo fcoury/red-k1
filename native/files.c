@@ -63,20 +63,23 @@ int rk_kind(const char *path) {
     return 2;
 }
 
-int rk_open(const char *path, int mode) {
+int rk_open_at(int parent, const char *path, int mode) {
     /* Opening must preserve the old bytes until K1 has locked and compared them. */
     int flags = O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
-    if (mode == 0) flags |= O_RDONLY;
+    if (mode == 4) flags |= O_DIRECTORY | O_RDONLY;
+    else if (mode == 0) flags |= O_RDONLY;
     else if (mode == 1) flags |= O_RDWR;
     else if (mode == 3) flags |= O_WRONLY | O_APPEND | O_CREAT;
     else flags |= O_RDWR | O_CREAT | O_EXCL;
-    int fd = open(path, flags, mode == 3 ? 0600 : 0666);
+    int fd = openat(parent == -1 ? AT_FDCWD : parent, path, flags, mode == 3 ? 0600 : 0666);
     if (fd < 0) return -errno;
+    if (mode == 4) return fd;
     struct rk_stamp info;
     int rc = rk_fstat(fd, &info);
     if (rc < 0) { close(fd); return rc; }
     return fd;
 }
+int rk_open(const char *path, int mode) { return rk_open_at(AT_FDCWD, path, mode); }
 int rk_lock(int fd) {
     return flock(fd, LOCK_EX | LOCK_NB) == 0 ? 0 : -errno;
 }

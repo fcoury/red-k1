@@ -1,0 +1,43 @@
+#if k1/test ns agent-tool-tests {
+  fn(test-runtime) relative-names-must-be-resolved-before-opening() {
+    for name in ["", ".", "..", "/tmp/x", "x//y", "y/", "./file", "dir/../file", "x\0y"]: span[string] {
+      assert(not disk/valid-relative(name))
+    }
+    assert(disk/valid-relative("src/東京 name.txt"))
+  }
+
+  #if (not params.windows) ns unix {
+    fn(extern("symlink")) make-link(source: *u8, target: *u8): i32
+
+    fn(test-runtime) component-replacement-cannot-redirect-an-agent-read() {
+      let temp = std/sys/env("TMPDIR") ? "/tmp"
+      let root = "$temp/red-k1-read-${doc/transaction-id()}"
+      let dir = "$root/sub"
+      let moved = "$root/old"
+      let _ = std/files/make-dir(root).!
+      defer { let _ = std/files/remove-dir(root) }
+      let _ = std/files/make-dir(dir).!
+      let _ = std/files/write-entire-file("$dir/notes", "original").!
+      let checked = disk/read-beneath(root, "sub/notes", 128).!
+      assert-equals(checked.content, "original")
+      // Move the original out of the way before substituting a symlink.
+      let _ = std/files/rename(dir, moved).!
+      defer { let _ = std/files/remove("$moved/notes"); let _ = std/files/remove-dir(moved) }
+      assert-equals(make-link(moved.to-c(), dir.to-c()), 0)
+      defer { let _ = std/files/remove(dir) }
+      assert(disk/read-beneath(root, "sub/notes", 128) is :err _)
+      assert(disk/directory-beneath(root, "sub") is :err _)
+      let link = "$root/alias"
+      assert-equals(make-link("$moved/notes".to-c(), link.to-c()), 0)
+      defer { let _ = std/files/remove(link) }
+      assert(disk/read-beneath(root, "alias", 128) is :err _)
+      let handle = disk/directory-beneath(root, "old").!
+      defer std/files/dir-close(handle)
+      let seen = false
+      while std/files/dir-next(handle) is :some name {
+        if name == "notes" { seen = true }
+      }
+      assert(seen)
+    }
+  }
+}
