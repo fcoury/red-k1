@@ -2,44 +2,11 @@
 // The provider owns execution. The editor sends a decision, never a command.
 ns agent-native
 use std/json/json
+use unicode/escaped
 
 let REVIEW_LIMIT: size = 16 * 1024
 let COMMAND: string = "item/commandExecution/requestApproval"
 let PATCH: string = "item/fileChange/requestApproval"
-
-fn escape-code(out: *string-builder, n: size) {
-  if n >= 16 escape-code(out, n / 16)
-  out.write-byte("0123456789abcdef".[n % 16].as-u8())
-}
-
-fn escaped(text: string, quoted: bool): string {
-  let out = string-builder/new()
-  if quoted out.write("\"")
-  for cp in std/utf8/code-points(text) {
-    let c = cp.i()
-    if c is {
-      0 -> out.write("\\0"),
-      9 -> out.write("\\t"),
-      10 -> out.write("\\n"),
-      13 -> out.write("\\r"),
-      34 -> out.write("\\\""),
-      39 -> out.write(if quoted "'" else "\\'"),
-      92 -> out.write("\\\\"),
-      _ -> {
-        // Format characters can change the display order or obscure a
-        // command. Show their code points, just like terminal controls.
-        let group = unicode/proc/category(c)
-        if c != 32 and (group == 0 or group >= 23) {
-          out.write("\\u{")
-          escape-code(out.&, c.as[size])
-          out.write("}")
-        } else std/utf8/write-codepoint(out.&, cp)
-      }
-    }
-  }
-  if quoted out.write("\"")
-  out.build()
-}
 
 fn patch-text(changes: json): ?string {
   let entries = value/elements(changes)

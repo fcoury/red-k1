@@ -1,0 +1,36 @@
+// Keep each displayed name on one line without altering its source bytes.
+ns unicode
+
+fn escape-code(out: *string-builder, n: size) {
+  if n >= 16 escape-code(out, n / 16)
+  out.write-byte("0123456789abcdef".[n % 16].as-u8())
+}
+
+fn escaped(text: string, quoted: bool): string {
+  let out = string-builder/new()
+  if quoted out.write("\"")
+  for cp in std/utf8/code-points(text) {
+    let c = cp.i()
+    if c is {
+      0 -> out.write("\\0"),
+      9 -> out.write("\\t"),
+      10 -> out.write("\\n"),
+      13 -> out.write("\\r"),
+      34 -> out.write("\\\""),
+      39 -> out.write(if quoted "'" else "\\'"),
+      92 -> out.write("\\\\"),
+      _ -> {
+        // Format characters can change the display order or obscure a
+        // file name or command. Show their code points as for controls.
+        let group = proc/category(c)
+        if c != 32 and (group == 0 or group >= 23) {
+          out.write("\\u{")
+          escape-code(out.&, c.as[size])
+          out.write("}")
+        } else std/utf8/write-codepoint(out.&, cp)
+      }
+    }
+  }
+  if quoted out.write("\"")
+  out.build()
+}
