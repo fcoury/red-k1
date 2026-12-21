@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Where Helix edits after wheel scrolling
+
+At `970cb6e`, wheel scrolling preserves an existing Helix selection. The cursor and status line identify the text that the next key will edit. When the target scrolls offscreen, K1 hides the cursor.
+
+In the [Rust #536 reproduction](https://github.com/codersauce/red/issues/536), `6j` selected line 7. After two wheel notches, Rust Red displayed a second cursor on line 10. Both editors edited line 7. In a fresh file with no selection, the same wheel input moved the edit target to line 10 in both editors.
+
+The [29 development cases](../tests/parity/helix_wheel.py) matched 193 screens and checked 57 intentional display corrections separately. All 60 saves matched byte for byte, including undo and redo. Twelve sanitizer checks and 37 Python tests passed.
+
 ### Vim scrolling in split windows
 
 At `6a2a677`, all 317 [styled Vim screens](../tests/parity/scrolling.py) matched Rust Red across 36 cases. The comparison covered line and page counts, margins, wrapping, wide characters, jump history and mouse-wheel input. It also checked that pressing an unbound Page key leaves a pending count intact.
@@ -15,6 +23,8 @@ At `6a2a677`, all 317 [styled Vim screens](../tests/parity/scrolling.py) matched
 Four focused sanitizer checks, 62 process tests, all 1,263 per-key states and version 5 session checks passed. A frozen Apple Silicon export passed 308 runtime tests per build mode, 389 process tests, 22 keyboard cases and 63 terminal replays, plus the desktop build and benchmarks.
 
 **Detached sessions.** At `e26c0e6`, the [reconnect check](../tests/parity/ssh_loss.py) waits for the provider’s reply and child process exit before attaching again. A [draft check](../tests/agent_prompt_test.py) waits for the complete prompt and draft in the same frame. Three focused tests passed six times each on Mac against `728b7c7`.
+
+**Debian retry at `728b7c7`.** After two stalls and nine Agent timeouts, the retry used the same guest binary and three updated test files from `e26c0e6`. All nine cases passed twice in isolation. With the original timeouts, the final run passed four repetitions of the early prompt and disconnect pair, 63 terminal replays, 389 process tests and 302 sanitized runtime tests. Package verification passed and the installed terminal passed all 63 replays.
 
 ### Cursor positions in queued Lua callbacks
 
