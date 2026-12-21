@@ -4,20 +4,20 @@ ns editor
 use screen/frame
 use std/json/json
 
-type window-bar = { owner: *plugins/worker, settings: json, content: *plugins/view }
+type window-bar = { settings: json, content: *plugins/view }
 type bar-piece = { x: size, width: size, text: string, style: json, source: json }
 type bar-colors = { ink: screen/override-color, face: screen/face }
 
 ns for app {
   fn reserve-bar(*self, id: size): bool {
     if self.plugin-bar(id).is-some() return true
-    // Reserve space during bootstrap so attaching a client cannot move
-    // the first line while the bundled worker sends its initial update.
+    // The bundled bar applies to all editor windows. Keep geometry stable
+    // until its first update arrives, including immediately after a split.
     if self.splash return false
     for w in self.workers {
-      if w.path == "builtin:barbecue" and w.automatic and not (w.ready or w.failed) {
-        return value/yes(value/field(value/nested(self.config, "plugin_config", "barbecue"), "enabled"), true)
-      }
+      if w.path != "builtin:barbecue" or (not w.automatic) or w.failed continue
+      if w.ready return w.lookup(:bar, "barbecue", -1).is-some()
+      return value/yes(value/field(value/nested(self.config, "plugin_config", "barbecue"), "enabled"), true)
     }
     false
   }
@@ -26,64 +26,86 @@ ns for app {
     let public = self.panes.[id].view.public-id()
     let best: ?window-bar = :none
     let priority: size = 0
+    let sequence: size = 0
     for worker in self.workers {
       if worker.failed continue
       for layer in worker.views {
         if not (layer.kind is :bar and layer.visible and layer.window == public) continue
-        let settings = if worker.lookup(:bar, layer.id, -1) is :some owner owner.options.data else json:null
+        require worker.lookup(:bar, layer.id, -1) is :some owner else { continue }
+        let settings = owner.options.data
         let rank = value/number(value/field(settings, "priority"), 0)
-        if best.is-some() and rank < priority continue
-        best = :some .{ owner = worker, settings, content = layer }
+        if best.is-some() and (rank < priority or (rank == priority and owner.bar-sequence <= sequence)) continue
+        best = :some .{ settings, content = layer }
         priority = rank
+        sequence = owner.bar-sequence
       }
     }
     best
   }
+
+  fn click-bar(*self, id: size, column: size) {
+    if self.visual() self.normal()
+    self.say("")
+    require self.plugin-bar(id) is :some bar else { return }
+    for part in bar.pieces(self.panes.[id].view.area.width) {
+      if column < part.x or column >= part.x + part.width continue
+      require value/field(part.source, "action") is :str action else { return }
+      self.plugin-event("window_bar:action:${bar.content.id}", std/json/to-string(.{
+        window_id = bar.content.window, segment_id = value/field(part.source, "id"), action
+      }))
+      return
+    }
+  }
+}
+
+// Clip one segment at a time. If a wide grapheme would straddle the
+// boundary, the next segment may still fit in the remaining cell.
+fn bar-text(text: string, width: size, suffix: bool): string {
+  if not suffix return text.take(unicode/at-column(text, width, 1))
+  let skip = display-cells(text) - width
+  let at: size = 0
+  let used: size = 0
+  while used < skip and at < text.len() {
+    let glyph = unicode/next(text, at, used, 1)
+    used = used + glyph.cells
+    at = glyph.end
+  }
+  text.drop(at)
 }
 
 ns for window-bar {
   fn pieces(self, width: size): list[bar-piece] {
     let parts = value/elements(self.content.content.data)
     let total: size = 0
-    for part in parts { total = total + display-cells(sdk/text-of(part)) }
-    let start = value/str(value/field(self.settings, "overflow"), "truncate_left") == "truncate_left"
+    for part in parts {
+      total = total + display-cells(sdk/text-of(part))
+      if total > width break
+    }
+    let suffix = total > width and value/str(value/field(self.settings, "overflow"), "truncate_left") == "truncate_left"
     let marker = if total > width value/str(value/field(self.settings, "truncate_marker"), "…") else ""
     marker = marker.take(unicode/at-column(marker, width, 1))
     let cells = display-cells(marker)
-    let limit = width - cells
-    let skip = if start (total - limit).max(0) else 0
+    let remaining = width - cells
     let out: list[bar-piece] = []
-    let x = if start cells else 0
-    for part in parts {
+    for i in 0.until(parts.len()) {
+      if remaining == 0 break
+      let part = parts.[if suffix parts.len() - i - 1 else i]
       let text = sdk/text-of(part)
+      if total > width { text = bar-text(text, remaining, suffix) }
+      if text.is-empty() continue
       let count = display-cells(text)
-      if skip >= count { skip = skip - count; continue }
-      if skip > 0 {
-        let at: size = 0
-        let used: size = 0
-        while used < skip and at < text.len() {
-          let glyph = unicode/next(text, at, used, 1)
-          used = used + glyph.cells
-          at = glyph.end
-        }
-        text = text.drop(at)
-        count = count - used
-        skip = 0
-      }
-      if (not start) and x + count > limit {
-        text = text.take(unicode/at-column(text, limit - x, 1))
-        count = display-cells(text)
-      }
-      if text.non-empty() {
-        out.append(.{ x, width = count, text, style = value/field(part, "style"), source = part })
-        x = x + count
-      }
-      if (not start) and x >= limit break
+      out.append(.{ x = 0, width = count, text, style = value/field(part, "style"), source = part })
+      remaining = remaining - count
     }
     if cells > 0 {
-      let edge = if start 0 else out.len - 1
-      let style = if out.is-empty() json:null else out.[edge].style
-      out.append(.{ x = if start 0 else x, width = cells, text = marker, style, source = :null })
+      let style = if out.is-empty() json:null else out.[out.len - 1].style
+      out.append(.{ x = 0, width = cells, text = marker, style, source = :null })
+    }
+    if suffix out.reverse()
+    let x: size = 0
+    for i in 0.until(out.len) {
+      out.[i].x = x
+      x = x + out.[i].width
     }
     out
   }

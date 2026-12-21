@@ -81,9 +81,17 @@ ns for app {
 
   fn vertical(*self, delta: size) {
     let w = self.view()
-    let target = self.text().row(w.cursor) + delta
+    let t = self.text()
+    let target = t.row(w.cursor) + delta
     w.cursor = self.at-row(self.skip-blocks(target, delta))
     self.clamp(self.mode is :insert)
+    // A history preview can leave blank rows below a short document.
+    // Resume the normal top margin on the next upward motion.
+    if delta < 0 and w.top > 0 and not self.hx.enabled {
+      let margin = self.options.scrolloff.min(((w.area.height - 1) / 2).max(0))
+      let top = t.start((t.row(w.cursor) - margin).max(0))
+      if w.top > top { w.top = top; w.skip = 0 }
+    }
   }
 
   fn sideways(*self, right: bool, count: size): size {

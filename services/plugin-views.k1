@@ -39,7 +39,8 @@ type view = {
   pulse: size,
   index: size,
   top: size,
-  window: size
+  window: size,
+  bar-sequence: size
 }
 
 ns for model {
@@ -109,13 +110,18 @@ ns for worker {
     :ok layer
   }
 
-  fn discard(*self, kind: surface, id: string) {
+  fn discard(*self, kind: surface, id: string) { self.discard-layers(kind, :some id, :none) }
+
+  fn close-window(*self, id: size) { self.discard-layers(:bar, :none, :some id) }
+
+  fn discard-layers(*self, kind: surface, id: ?string, window: ?size) {
     // The caller can pass the ID of a layer which this loop discards.
-    let key = id.copied()
+    let key = if id is :some name name.copied() else ""
     let keep: size = 0
     for view in self.views {
-      if view.kind == kind and view.id == key view.destroy()
-      else { self.views.[keep] = view; keep = keep + 1 }
+      let matches = view.kind == kind and (id.is-none() or view.id == key)
+      if window is :some target and view.window != target { matches = false }
+      if matches { view.destroy() } else { self.views.[keep] = view; keep = keep + 1 }
     }
     self.views.len = keep
   }
@@ -129,16 +135,5 @@ ns for worker {
     let bytes = std/json/to-string(data).len()
     if n - target.bytes + bytes > child/LIMIT return :err "Too many retained plugin rows"
     target.replace(data, bytes)
-  }
-}
-
-ns for worker {
-  fn close-window(*self, id: size) {
-    let keep: size = 0
-    for layer in self.views {
-      if layer.kind is :bar and layer.window == id { layer.destroy() }
-      else { self.views.[keep] = layer; keep = keep + 1 }
-    }
-    self.views.len = keep
   }
 }

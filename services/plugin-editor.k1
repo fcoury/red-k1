@@ -11,13 +11,14 @@ fn valid-command-result(data: json): bool {
 }
 
 ns for app {
-  fn load-plugin(*self, name: string, rpc: bool, launch: string) {
+  fn load-plugin(*self, name: string, rpc: bool, launch: string, announce: bool) {
     if self.workers.len >= 32 { self.warn("Plugin limit reached"); return }
     if plugins/start(name, rpc, launch, self.unchecked-husk) is {
       :ok w -> {
         if launch.non-empty() { w.launch-ticket = self.plugin-ticket() }
         self.workers.append-in(self.registry.space(), w)
-        if not w.automatic self.say("Loading ${w.name}…")
+        w.announce = announce and not w.automatic
+        if w.announce self.say("Loading ${w.name}…")
       },
       :err reason -> {
         self.failures.replace(name, disk/basename(name), reason)
@@ -64,7 +65,7 @@ ns for app {
     // runs. Explicit user replacements are loaded below.
     for name in ["barbecue", "git", "indent_guides"]: span[string] {
       if name == "git" and self.extra-git-commands() continue
-      if self.plugin-path(name) is :some path and path == "builtin:$name" self.load-plugin(path, false, "")
+      if self.plugin-path(name) is :some path and path == "builtin:$name" self.load-plugin(path, false, "", announce = false)
     }
     // This bundled plugin has no command to launch it. Defer its worker
     // until a successful search, respecting overrides and disabled plugins.
@@ -77,13 +78,13 @@ ns for app {
       for item in entries {
         require self.plugin-path(item.key) is :some path else { continue }
         if path.starts-with("builtin:") continue
-        self.load-plugin(path, false, "")
+        self.load-plugin(path, false, "", announce = false)
       }
     }
     for pkg in self.packages {
       if not (pkg.rpc or pkg.lua or pkg.husk) continue
       let events = value/elements(value/nested(pkg.manifest, "activation", "events"))
-      if pkg.commands().is-empty() or events.non-empty() self.load-plugin(pkg.root, pkg.rpc, "")
+      if pkg.commands().is-empty() or events.non-empty() self.load-plugin(pkg.root, pkg.rpc, "", announce = pkg.rpc)
     }
     // The client can attach while workers are still starting. They all
     // receive the same initial layout, before any window bars exist.
@@ -97,7 +98,7 @@ ns for app {
   fn plugin-event(*self, name: string, payload: string) {
     if self.deferred-search-plugin and name == "search:highlighted" {
       self.deferred-search-plugin = false
-      self.load-plugin("builtin:cool_search", false, "")
+      self.load-plugin("builtin:cool_search", false, "", announce = false)
     }
     for w in self.workers {
       if w.subscribed(name) {
@@ -172,7 +173,7 @@ ns for app {
       } else self.warn("Plugin still starting")
       return
     }
-    self.load-plugin(path, rpc, launch)
+    self.load-plugin(path, rpc, launch, announce = true)
   }
 
   fn invoke-plugin(*self, command: string, arg: string): bool {

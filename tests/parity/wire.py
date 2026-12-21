@@ -89,10 +89,17 @@ def verify(red, client):
             subprocess.run(
                 [client, endpoint], cwd=root, env=env, check=True, timeout=15
             )
-        with owner(BINARY, root, env, "mouse", endpoint, "-c", "editing_model=helix"):
-            subprocess.run(
-                [client, endpoint, "--mouse"], cwd=root, env=env, check=True, timeout=15
-            )
+        for header in (False, True):
+            options = ["-c", "editing_model=helix"]
+            arguments = [client, endpoint, "--mouse"]
+            if header:
+                arguments.append("--header")
+            else:
+                options.extend(["-c", 'disabled_plugins=["barbecue"]'])
+            with owner(BINARY, root, env, "mouse", endpoint, *options):
+                subprocess.run(arguments, cwd=root, env=env, check=True, timeout=15)
+            if file.read_bytes() != b"abc\n":
+                raise AssertionError("A two-caret session wrote without a save command")
         if file.read_text() != "abc\n":
             raise AssertionError("The K1 owner saved an unrequested edit")
         with owner(red, root, env, "ref.2", cfg / "run"):

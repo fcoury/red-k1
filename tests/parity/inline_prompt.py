@@ -12,6 +12,9 @@ ESC = "\x1b"
 CTRL_W = "\x17"
 TEXT = "first\nsecond\nthird\n"
 CASES = [
+    ("draft-scroll", "file.txt", "first\nsecond\n", [
+        "j irewrite later", ESC, "s", "ggOnew line", ESC, " H", "q", " H\r", ESC, "d", "k", "gg", "u",
+    ]),
     ("draft", "demo.txt", TEXT, [
         "j i", "\r", "update value", ESC, "\t", "\r", ESC + "[D", "s", "\x03",
         "e", ESC, ESC + "[Z", "\r", " H", "\r", ESC, "d", " H", "q",

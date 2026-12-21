@@ -20,14 +20,18 @@ class ProcessTest(unittest.TestCase):
 
     def start(self, body, *, grant=("python3",), name="sample"):
         plugin = self.root / f"{name}.lua"
-        plugin.write_text('local red = require("red")\n' + body)
+        plugin.write_text(
+            'local red = require("red")\n'
+            'red.on("editor:ready", function(ctx) ctx.ui.message("Process fixture ready") end)\n'
+            + body
+        )
         settings = "[plugins]\n" + f"{name}={json.dumps(str(plugin))}\n"
         if grant is not None:
             settings += f"[plugin_permissions.{name}]\nprocess={json.dumps(grant)}\n"
         (self.config / "config.toml").write_text(settings)
         ed = Editor(self.root, ["sample.txt"], {"PLUGIN_TEST_SECRET": "private"})
         self.addCleanup(ed.close)
-        ed.sees(f"Loaded {name}")
+        ed.sees("Process fixture ready")
         return ed
 
     def launch(self, source, extra="", *, grant=("python3",)):

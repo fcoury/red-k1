@@ -326,8 +326,13 @@ class WorkspaceTest(unittest.TestCase):
         e = self.start("a.txt")
         e.send(" texample\r")
         e.sees("example")
-        self.assertIn(b"19;23;36", e.raw)
-        self.assertIn(b"237;99;119", e.raw)
+        # Check the actual command-line accent and paper after the
+        # theme picker closes, independent of which bars are loaded.
+        e.send(":")
+        e.wait(lambda: e.lines.get(e.rows, "").startswith(":"))
+        self.assertIn(b"48;2;19;23;36", e.ansi_rows[e.rows])
+        self.assertIn(b"38;2;237;99;119", e.ansi_rows[e.rows])
+        e.send("\x1b")
         e.quit()
 
     def test_opt_in_named_register_survives_another_yank_and_cancel(self):

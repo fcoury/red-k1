@@ -229,6 +229,10 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       // from each window's replaceable content.
       let layer = w.surface-for(kind, text, if (kind is :bar) -1 else 0).try
       let _ = w.publish(layer.options.&, second).try
+      if kind is :bar {
+        a.bar-sequence = a.bar-sequence + 1
+        layer.bar-sequence = a.bar-sequence
+      }
       layer.visible = true
       if method == "CreateTextPanel" and value/field(second, "composer") is :object _ and layer.composer.area.is-none() {
         layer.composer.begin(a.allocate-buffer-id(), "", [])
@@ -253,7 +257,14 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
         "UpdateWorkspace" -> :workspace, "UpdateOverlay" -> :overlay, "UpdateWindowBar" -> :bar,
         "SetDecorations" -> :decorations, "SetGutterSigns" -> :gutter, _ -> :panel
       }
-      let window = if (kind is :bar) value/number(second, 0) else 0
+      let window = if (kind is :bar) value/number(second, -1) else 0
+      if kind is :bar {
+        if window < 0 or w.lookup(:bar, text, -1).is-none() return :ok :null
+        // Late worker output cannot recreate an already closed window.
+        if a.windows().as-span().find-index(fn[a, window] slot. a.panes.[slot].view.public-id() == window).is-none() {
+          return :ok :null
+        }
+      }
       if kind is :panel and w.lookup(kind, text, window).is-none() return :ok :null
       let layer = w.surface-for(kind, text, window).try
       if method == "UpdateTextPanel" and layer.filter.active() {
@@ -277,7 +288,12 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
     "CloseWorkspace" -> w.discard(:workspace, text),
     "ClosePanel" -> w.discard(:panel, text),
     "RemoveOverlay" -> w.discard(:overlay, text),
-    "CloseWindowBar" -> w.discard(:bar, text),
+    "CloseWindowBar" -> {
+      if second is :null { w.discard(:bar, text) } else {
+        let id = value/number(second, -1)
+        if id >= 0 w.discard-layers(:bar, :some text, :some id)
+      }
+    },
     "ClearDecorations" -> w.discard(:decorations, text),
     "ClearGutterSigns" -> w.discard(:gutter, text),
     "FocusEditor" -> {

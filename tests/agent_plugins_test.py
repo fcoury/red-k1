@@ -165,9 +165,11 @@ class AgentPluginTest(AgentFixture):
 class GrantedCommandTest(AgentFixture):
     def configure(self):
         command_plugin(self.root, self.root / "config/red-k1")
+        with (self.root / "sample.lua").open("a") as script:
+            script.write('red.on("editor:ready", function(ctx) ctx.ui.message("Sample ready") end)\n')
 
     def test_agent_uses_loaded_source_and_refuses_ungranted_effects(self):
-        self.editor.sees("Loaded sample")
+        self.editor.sees("Sample ready")
         (self.root / "sample.lua").write_text('error("must not re-read")')
         rows = self.ask(commands())
         self.assertEqual([r["command"] for r in rows[0]], ["CountBuffers", "Change", "Lineage"])
@@ -186,7 +188,7 @@ class GrantedCommandTest(AgentFixture):
         self.assertEqual(self.file.read_bytes(), self.original)
 
     def test_filtered_snapshot_hides_sensitive_and_ignored_buffers(self):
-        self.editor.sees("Loaded sample")
+        self.editor.sees("Sample ready")
         for name in ("hidden.txt", "notes.pem", "demo.txt"):
             self.editor.send(f":edit {name}\r")
             self.editor.sees(name)

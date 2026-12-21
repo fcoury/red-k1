@@ -61,7 +61,8 @@ class LanguageReloadTest(unittest.TestCase):
             ed.send(":languages reload\r")
             ed.sees("reloaded 1 configured language")
             ed.send(">>")
-            ed.sees("1    fn old")
+            # The guide occupies the first of the three indentation cells.
+            ed.sees("1 │  fn old")
             ed.send("u")
         ed.send("gcc")
         ed.sees("-- fn old")

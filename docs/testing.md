@@ -57,6 +57,8 @@ Copy [tools/wire-check.rs](../tools/wire-check.rs) to `examples/red_k1_wire.rs` 
 python3 tests/parity/wire.py .cache/reference/target/release/red .cache/reference/target/debug/examples/red_k1_wire
 ```
 
+The Rust client locates the first source row with and without the breadcrumb bar. Both runs check the two-caret edit after reconnect and verify the file on disk is unchanged.
+
 ## Reconnect after losing a terminal
 
 Run `python3 tests/parity/ssh_loss.py` to drop two local clients without sending the detach key. The same [test](../tests/parity/ssh_loss.py) runs under `make verify`. It starts an offline provider fixture and a shell filter, then waits for each to finish without a client. On reconnect it checks the owner PID, inline and undo IDs, selective revert, subsequent edits and a final explicit write. Shutdown must remove the session socket, PID and token.

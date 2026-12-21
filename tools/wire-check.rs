@@ -18,6 +18,17 @@ async fn main() -> anyhow::Result<()> {
         .is_some_and(|arg| arg == "--mouse")
     {
         let mut c = connect_session(&root, "mouse", None, (80, 24)).await?;
+        let source = c
+            .initial_render
+            .lines
+            .iter()
+            .find(|line| line.text.contains("abc"))
+            .expect("the first source line is visible");
+        let row = source.row;
+        let header = std::env::args_os()
+            .nth(3)
+            .is_some_and(|arg| arg == "--header");
+        assert_eq!(row, usize::from(header));
         for (column, modifiers) in [(4, KeyModifiers::empty()), (6, KeyModifiers::ALT)] {
             for kind in [
                 MouseEventKind::Down(MouseButton::Left),
@@ -27,7 +38,7 @@ async fn main() -> anyhow::Result<()> {
                     event: MouseEvent {
                         kind,
                         column,
-                        row: 0,
+                        row: row.try_into()?,
                         modifiers,
                     },
                 })
@@ -44,7 +55,7 @@ async fn main() -> anyhow::Result<()> {
         assert!(rows.iter().any(|line| line.text.contains("ZabZc")));
         assert!(rows.iter().any(|line| line.text.contains("NOR 2/2")));
         c.stop().await?;
-        println!("Rust Red v5 client verified Alt-click and a two-caret edit after reconnect");
+        println!("Rust Red v5 client verified Alt-click on row {row} and a two-caret edit after reconnect");
         return Ok(());
     }
     let mut c = connect_session(&root, "test", None, (80, 24)).await?;

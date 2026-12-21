@@ -656,3 +656,49 @@
     assert(a.text().matches(""))
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) window-bar-clicks-outlive-their-source-without-reviving-closed-splits() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("test.txt", "hello", :none)
+    let w = plugins/new-worker("fixture", "example")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    w.pending = 1
+    w.events.append-in(w.memory.space(), "window_bar:action:test")
+    let _ = sdk/host(a, w, "CreateWindowBar", [:str "test", :object []], 1).!
+    a.layout()
+    a.notify-views()
+    let high: size = 0
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      assert(a.split(true))
+      a.notify-views()
+      let number = a.view().public-id()
+      let value = std/json/to-value(.{ text = "雪 item", id = "id-$i", action = "action-$i" })
+      let _ = sdk/host(a, w, "UpdateWindowBar", [:str "test", :int number, :array [value]], 2).!
+      mem/current-arena().pop-to-mark(mark)
+      a.click-bar(a.focus, 1)
+      assert-equals(w.inbox.len, 1)
+      a.close-view(true)
+      a.notify-views()
+      assert-equals(w.views.len, 1)
+      let _ = sdk/host(a, w, "UpdateWindowBar", [:str "test", :int number, :array []], 3).!
+      assert-equals(w.views.len, 1)
+      mem/current-arena().pop-to-mark(mark)
+      let msg = std/json/parse[std/json/json](w.inbox.[0].data).!
+      let event = value/field(msg, "payload")
+      assert-equals(value/number(value/field(event, "window_id"), -1), number)
+      assert-equals(value/prop(event, "action"), "action-$i")
+      assert-equals(value/prop(event, "segment_id"), "id-$i")
+      w.inbox.[0].storage.release()
+      w.inbox.len = 0
+      if i == 0 { high = lifetime/census/live }
+      assert-equals(lifetime/census/live, high)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}
