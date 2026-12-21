@@ -3,29 +3,11 @@ ns editor
 // Capture points before an edit invalidates the old byte offsets. Editor
 // columns count graphemes. LSP positions count UTF-16 units.
 type event-point = { x: size, y: size }
-type event-state = { point: event-point, id: size, top: size, mode }
+type event-state = { point: event-point, id: size, top: size, mode, serial: size }
 
 fn event-mode(m: mode): string {
   let index = m.enum-value().as-size()
   if index < bindings/MODES.len() bindings/MODES.[index] else "Normal"
-}
-
-fn input-cause(a: *app, m: mode, key: string): string {
-  if a.search.cause.non-empty() return a.search.cause
-  if m is :search {
-    if key == "<Esc>" return "CancelSearch"
-    if key == "<C-g>" return "FindNext"
-    if key == "<C-t>" return "FindPrevious"
-    return "SearchInput"
-  }
-  let index = m.enum-value().as-size()
-  if index < commands/MODES.len() {
-    let bindings = value/nested(a.config, "keys", commands/MODES.[index])
-    let action = value/field(bindings, setting-key(key))
-    if action is :str name return name
-    if action is :object fields and fields.len() == 1 return fields.[0].key
-  }
-  if (m is :insert) "InsertChar" else "Action"
 }
 
 ns for app {
@@ -41,7 +23,13 @@ ns for app {
       byte = unicode/next(line, byte, x, 1).end
       x = x + 1
     }
-    .{ point = .{ x, y }, id = v.buffer-id, top = t.row(v.top), mode = self.mode }
+    .{
+      point  = .{ x, y },
+      id     = v.buffer-id,
+      top    = t.row(v.top),
+      mode   = self.mode,
+      serial = self.input-events
+    }
   }
 
   fn observe-input(*self): ?event-state {
@@ -52,14 +40,16 @@ ns for app {
     :none
   }
 
-  fn notify-input(*self, before: event-state, key: string) {
+  fn notify-input(*self, before: event-state, cause: string) {
+    // Macros and mappings publish their inner actions. Skip the outer key.
+    if before.serial != self.input-events return
     let after = self.input-state()
     let from = event-mode(before.mode)
     let to = event-mode(after.mode)
     let changed = before.point.x != after.point.x or before.point.y != after.point.y or
                   before.top != after.top or before.id != after.id
     if from == to and not changed return
-    let cause = input-cause(self, before.mode, key)
+    self.input-events = self.input-events + 1
     if from != to {
       self.plugin-event("mode:changed", std/json/to-string(.{
         from, to, old_mode = from, new_mode = to, cause

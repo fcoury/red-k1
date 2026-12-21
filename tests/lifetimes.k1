@@ -350,6 +350,29 @@
 }
 
 #if k1/test ns test-lifetimes {
+  fn(test-runtime) search-ranges-survive-scratch-and-reuse-the-document-cache() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let text = string-builder/new()
+    for 0.until(512) { text.writeln("one two") }
+    let b = a.install("", text.build(), :none)
+    let reserved: size = 0
+    for i in 0.until(24) {
+      let mark = mem/current-arena().mark()
+      let first = if i % 2 == 0 0 else 4
+      a.pattern = a.pattern-storage.store(if first == 0 "one" else "two")
+      let hits = a.search-hits(b)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(hits.len(), 512)
+      assert-equals(hits.[0].from, first)
+      assert-equals(hits.[511].to, 511 * 8 + first + 3)
+      if i == 0 { reserved = b.matches.memory.reserved() }
+      assert-equals(b.matches.memory.reserved(), reserved)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
   fn(test-runtime) queued-motion-cannot-clear-a-newer-search() {
     let a = editor/new()
     defer editor/destroy(a)

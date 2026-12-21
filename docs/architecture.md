@@ -51,6 +51,7 @@ For another migration, check both native implementations and test the failure pa
 
 ## Invariants
 
+- The key dispatcher reports each resolved action to plugin subscribers. [Event snapshots](../services/plugin-events.k1) contain coordinates and IDs, so they survive an edit without borrowing document text. A sequence number prevents a second notification for the outer key of a mapping or macro.
 - The document is a separate K1 submodule. It cannot import the editor, the renderer or services.
 - Every text change crosses `document.replace` in an active transaction. It records absolute byte and scalar offsets and owns the old and new bytes. Undo reverses the changes. Redo traverses the selected branch.
 - Content revisions increase even on undo. Dirty state means the current bytes differ from the saved baseline. Several windows can share the same document and history.
@@ -70,7 +71,7 @@ The event loop owns the editor. A retained allocation belongs to the shortest li
 | App | One editor invocation | Buffer IDs identify independently closed documents. The pane table holds views, so several windows can share a document. |
 | Picker | Open through selection, cancellation or restart | Search results belong to one query. Reuse hit storage. Replace the preview and status when their contents change. Copy a chosen action before closing. |
 | Theme browser | One open picker | The picker owns a separate preview palette. The original palette survives file removal and failed saves. A terminal reports appearance for one attachment, and reports received during a preview apply when it ends. |
-| Search | Pattern change or buffer edit | The app owns the compiled pattern. Each document caches byte offsets by pattern generation and revision, shared across its split windows. |
+| Search | Pattern change or buffer edit | The app owns the compiled pattern. Each document caches byte ranges by pattern generation and revision. Navigation and painting borrow the same ranges across wraps, Markdown projections and split windows. |
 | Document | Buffer installation through removal | Text and line capacity grow with the largest live edit. The saved baseline changes on successful writes. Selection storage belongs to its current holder. |
 | Pending edit | Transaction start through commit or cancellation | Coalesce typing without retaining obsolete prefixes. Transfer only finalized changes and selection snapshots. |
 | Undo tree | Until rollover or document close | Rollover preserves the newest complete transaction, including when that transaction exceeds the usual budget. |
@@ -80,7 +81,7 @@ The event loop owns the editor. A retained allocation belongs to the shortest li
 | Prompt history | Accepted commands and searches last through the session | Each list retains up to 100 entries. Completion candidates and the recalled draft live in a separate region released on the next edit. |
 | Modal commands | One prompt, recording, search, substitution or snippet | Replace register contents independently. Bound jump, selection and command histories. |
 | Language server | Start through shutdown or restart | Each document attachment owns its mirror and current diagnostics. Detach all clients before releasing a server. |
-| Plugin | One worker generation | A failed reload leaves the old worker running. Replace individual view contents and release consumed inbox entries while the worker is live. |
+| Plugin | One worker generation | A failed reload leaves the old worker running. Release consumed inbox entries and replaced views while the worker is live. A queued clear applies only to the search generation that sent it. |
 | Child process | Spawn through cancellation or exit | Reuse pipe capacity as bytes drain. Close descriptors and reap children before releasing their storage. |
 | Renderer | A terminal, desktop or attached client's display | Each retained row must survive scratch reset. Replace changed rows without accumulating old frames. |
 | Session | One core, client connection or imported snapshot | Disconnecting the client releases client queues. The core, documents and background jobs survive. |

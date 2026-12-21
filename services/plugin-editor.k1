@@ -21,7 +21,7 @@ ns for app {
     // This bundled plugin has no command to launch it. Defer its worker
     // until a successful search, respecting overrides and disabled plugins.
     if self.plugin-path("cool_search") is :some path {
-      self.search.activate-plugin = path == "builtin:cool_search"
+      self.deferred-search-plugin = path == "builtin:cool_search"
     }
     // A custom entry has no bundled command index. Load it at startup so
     // its declarations and editor:ready handler are available immediately.
@@ -40,6 +40,10 @@ ns for app {
   }
 
   fn plugin-event(*self, name: string, payload: string) {
+    if self.deferred-search-plugin and name == "search:highlighted" {
+      self.deferred-search-plugin = false
+      self.load-plugin("builtin:cool_search", false, "")
+    }
     for w in self.workers {
       if w.subscribed(name) {
         if w.rpc w.notify("event/notify", "{\"name\":${value/quote(name)},\"payload\":$payload}")

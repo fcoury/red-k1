@@ -41,6 +41,30 @@ fn action-command(name: string): string {
   }
 }
 
+// Built-in commands that run directly from the key handlers still use
+// Red's action names on the plugin wire. Remaps report each resolved action.
+fn default-cause(m: mode, s: stroke): string {
+  if s.paste return "Paste"
+  let key = s.value
+  if m is :search return if key is {
+    "<Esc>" or "<C-c>" or "<C-[>" -> "CancelSearch",
+    "<Enter>" or "<C-j>" or "<C-m>" -> "CommitSearch",
+    "<C-g>" -> "FindNext",
+    "<C-t>" -> "FindPrevious",
+    _ -> "SearchInput"
+  }
+  if m is :normal and key == "#" return "SearchWordUnderCursor"
+  let index = m.enum-value().as-size()
+  if index < commands/MODES.len() {
+    let table = value/nested(config/BUILTIN, "keys", commands/MODES.[index])
+    let action = value/field(table, setting-key(key))
+    if action is :array items and items.non-empty() { action = items.[0] }
+    if action is :str name return name
+    if action is :object fields and fields.len() == 1 return fields.[0].key
+  }
+  if (m is :insert) "InsertChar" else "Action"
+}
+
 ns for app {
   fn mapped-action(*self, val: json, depth: size) {
     // A repeating binding can itself contain another repeat. Share the
@@ -63,9 +87,14 @@ ns for app {
       return
     }
     let name = value/str(val, "")
+    let before = self.observe-input()
+    defer {
+      if before is :some state self.notify-input(state, name)
+    }
     let argument = json:null
     if val is :object members and members.len() == 1 {
       let item = members.[0]
+      name = item.key
       argument = item.value
       let arg = value/str(item.value, "")
       if item.key == "EnterMode" {
@@ -86,7 +115,6 @@ ns for app {
         self.command(arg)
         return
       }
-      name = item.key
     }
     if self.editor-action(name, argument) return
     if name == "MoveToTop" { self.moved(0); return }

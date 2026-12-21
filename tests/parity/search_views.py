@@ -22,6 +22,8 @@ CASES = [
      ["/helper\\nhelper\r", "n", "N", ":noh\r"]),
     ("wrapping.txt", "start\n" + "x" * 85 + "   helper helper\n",
      ["/helper\r", "n", "N", ":noh\r"]),
+    ("mapped.txt", "start\nhelper helper\nhelper\n",
+     ["/helper\r", "zn", "n", "zh", "N"]),
     ("persist.txt", "start\nhelper helper\nhelper\n",
      ["/helper\r", "l", "0", "i", "\x1b", "n", ":noh\r", "N"]),
     ("notes.md", "start\n**helper** and helper\n[helper](notes.md)\n",
@@ -51,6 +53,9 @@ def run(exe, reference, theme, name, content, steps):
     if name == "race.txt":
         # Isolate the underlying text from the completion popup over the next row.
         options.append("completion.enabled=false")
+    if name == "mapped.txt":
+        # A nested motion ending in n is not the ordinary repeat-search action.
+        options.extend(['keys.normal.z.n="MoveRight"', 'keys.normal.z.h="MoveLeft"'])
     if name == "persist.txt":
         options.append(
             'disabled_plugins=["git","session_restore","barbecue","fidget",'
