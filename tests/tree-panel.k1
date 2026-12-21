@@ -74,6 +74,41 @@
     assert-equals(lifetime/census/live, baseline)
   }
 
+  fn(test-runtime) queued-colon-owns-a-command-only-until-it-closes() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let source = a.install("a.txt", "untouched", :none)
+    let w = plugins/new-worker("fixture:tree", "tree")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    let layer = w.surface-for(:panel, "tree", 0).!
+    layer.focused = true
+    layer.visible = true
+    w.pending = 1
+    w.scope = :panel
+    a.key(":")
+    a.paste("set nu\nq!")
+    a.key("<Left>")
+    w.pending = 0
+    assert(a.drain-panel-input(w))
+    assert(a.mode is :command)
+    assert-equals(a.prompt, "set nu")
+    assert-equals(a.prompt-at, 5)
+    a.key("<Esc>")
+    w.pending = 2
+    a.key(":")
+    a.key("<Esc>")
+    a.key("q")
+    w.pending = 0
+    assert(a.drain-panel-input(w))
+    assert(a.mode is :normal and layer.focused and layer.visible)
+    assert(layer.queued.strokes.is-empty())
+    assert(source.data.text.matches("untouched"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
   fn(test-runtime) an-unfocused-panel-cannot-replay-its-queue-into-another-view() {
     let baseline = lifetime/census/live
     let a = editor/new()

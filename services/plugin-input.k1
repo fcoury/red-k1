@@ -123,6 +123,18 @@ ns for app {
     true
   }
 
+  // A queued colon opens the editor prompt synchronously. Give that
+  // prompt the rest of its command, stopping when it loses ownership.
+  fn queued-panel-key(*self, s: stroke, rest: span[stroke]): bool {
+    let _ = self.view-input(s.value, s.paste)
+    if not self.mode is :command return false
+    for key in rest {
+      if not self.mode is :command break
+      self.deliver(key)
+    }
+    true
+  }
+
   fn drain-panel-input(*self, w: *plugins/worker): bool {
     let changed = false
     for layer in w.views {
@@ -138,7 +150,7 @@ ns for app {
         let s = queue.strokes.[layer.next-key]
         layer.next-key = layer.next-key + 1
         if w.dialog.non-empty() self.dialog-input(w, s)
-        else { let _ = self.view-input(s.value, s.paste) }
+        else if self.queued-panel-key(s, queue.strokes.as-span().drop(layer.next-key)) break
       }
       layer.next-key = 0
       queue.release()
