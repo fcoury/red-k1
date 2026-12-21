@@ -17,6 +17,14 @@ At `c4e911b`, translucent diagnostic badges blend against their own section’s 
 - **At `fa13e21`**, Apple Silicon passed 287 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed.
 - **At `c4e911b`**, 55 process tests and four [status line tests](../tests/statusline.k1) under the sanitizer passed. The Windows x64 build passed its Wine checks, including the read-only attribute.
 
+### Editing the layout and showing plugin status
+
+Use `:statusline` to preview the layout. Press `s` to save or `Esc` to cancel. At `fbe2b63`, the [layout comparison](../tests/parity/settings_ui.py) matched 166 full styled screens and eight byte-identical TOML files on Apple Silicon. Cancelling wrote nothing. The checks covered scrolling, resizing, F1 and mouse actions. Both directions of the version 5 session protocol passed.
+
+At `31a462c`, two [local RPC plugins](../tests/parity/rpc_status.py) matched Rust Red on 42 replies and 50 styled status lines. A malformed request removed only the offending plugin’s text. The tests also checked ordering, narrow terminals, repeated clears and disconnects. Apple Silicon passed 54 process tests and five sanitizer checks, including 20,000 status replacements. The macro and layout comparisons passed again.
+
+**Packages at `fbe2b63`.** Apple Silicon passed 289 tests per runtime configuration, 380 process tests, 22 keyboard cases, 63 terminal replays, the desktop build and benchmarks. The CLI, ZIP and DMG passed local signature checks. The mounted app passed input and frame capture. Intel Mac packages were inspected without launching them. On Debian under Xvfb, the packaged GTK app passed its smoke test with a verified binary hash and captured frame.
+
 ### Jumping to diagnostics in another file
 
 At `e7e3e3d`, use `]d` and `[d` to move between diagnostics. In Vim, `Space d` opens workspace diagnostics, `Space D` filters to errors and `D` shows details for the current line. The details card is limited to 128 KiB.
@@ -25,7 +33,7 @@ On Apple Silicon, 22 [diagnostic scenarios](../tests/parity/helix_language.py) m
 
 The repeat runs matched 42 styled diagnostic screens, 324 Helix screens, 100 key hint screens and 1,263 per-key states. Ten sanitizer checks and 30 process tests passed.
 
-At `e7e3e3d`, Apple Silicon passed 285 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed. The Windows x64 cross-build passed file, private session, console and desktop input checks under Wine, including undo and a project tree capture.
+At `e7e3e3d`, Apple Silicon and Debian x86-64 under QEMU each passed 285 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package passed all 63 again. The Mac desktop build and benchmarks passed. The Windows x64 cross-build passed file, private session, console and desktop input checks under Wine, including undo and a project tree capture.
 
 ### Applying a code action across two buffers
 
@@ -464,6 +472,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `af10d69` | 6,172 | 1,535 | 4,633 | 4 |
 | `da1f9fd` | 6,172 | 1,502 | 4,666 | 4 |
 | `33705c0` | 6,172 | 1,473 | 4,695 | 4 |
 | `9ae9b13` | 6,172 | 1,431 | 4,737 | 4 |
