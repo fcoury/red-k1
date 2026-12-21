@@ -18,7 +18,7 @@ from terminal_test import BINARY
 SPECIAL = {
     "Enter", "Escape", "C-c", "C-s", "C-j", "C-w", "C-u", "C-a", "C-e", "C-z",
     "C-r", "C-p", "C-n", "F1", "BSpace", "Left", "Right", "Up", "Down",
-    "Home", "End", "Tab", "DC", "M-m", "M-n", "M-c", "M-s", "M-w",
+    "Home", "End", "Tab", "DC", "M-m", "M-n", "M-c", "M-s", "M-w", "M-f",
 }
 CASES = [
     ("leader", [" A", "type here", "C-s", "Escape", "i", "α", "Escape", "Escape"]),

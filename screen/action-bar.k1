@@ -3,7 +3,9 @@
 ns editor
 use screen/frame
 
-type bar-item = { label: string, priority: size }
+type bar-item = { label: string, compact: string, priority: size }
+
+fn bar-action(label: string, priority: size): bar-item { .{ label, compact = label, priority } }
 type dialog-action = { key: string, label: string, token: string, priority: size }
 type bar-layout = { text: string, shown: buffer[bool], suffix: string }
 
@@ -23,44 +25,84 @@ fn overflow-label(hidden: size, width: size): string {
 }
 
 fn pack-bar(width: size, mode: string, items: span[bar-item]): bar-layout {
-  let required: size = 0
+  status-bar(width, mode, mode, items, "")
+}
+
+// Preserve every essential shortcut in its shortest form before spending
+// room on a mode name, longer labels, secondary actions or help.
+fn status-bar(width: size, mode: string, short: string, items: span[bar-item], status: string): bar-layout {
+  let minimum: size = 0
   let preferred: size = 0
+  let full: size = 0
   for item in items {
-    let n = display-cells(item.label)
-    if item.priority <= 1 { preferred = preferred + n + (if preferred == 0 0 else 3) }
-    if item.priority == 0 { required = required + n + (if required == 0 0 else 3) }
+    if item.priority > 1 continue
+    let n = display-cells(item.compact)
+    preferred = preferred + n + (if preferred == 0 0 else 3)
+    if item.priority == 0 {
+      minimum = minimum + n + (if minimum == 0 0 else 3)
+      full = full + display-cells(item.label) + (if full == 0 0 else 3)
+    }
   }
-  let minimum = if preferred + 4 <= width preferred else required
-  let help = (width - minimum - 1).max(2).min(width)
+  let length = display-cells(status)
+  let need = if preferred + length + 4 <= width preferred else minimum
+  let help = if length > 0 and minimum + length + 4 > width 0
+             else (width - need - 1 - (if length > 0 length + 1 else 0)).max(2).min(width)
   let suffix = overflow-label(0, help)
   let text = ""
-  let visible = buffer/filled(items.len(), false)
+  let shown = buffer/filled(items.len(), false)
+  let labels = buffer/filled(items.len(), "")
   for 0.until(5) {
-    let room = (width - suffix.len() - 1).max(0)
-    let show-mode = mode.non-empty() and display-cells(mode) + required + 3 <= room
-    let used = if show-mode display-cells(mode) else 0
-    for i in 0.until(items.len()) { visible.[i] = false }
+    let limit = (width - suffix.len() - (if suffix.is-empty() 0 else 1)).max(0)
+    let gap = if minimum + length + 3 <= limit 3 else 1
+    let reserve = if length == 0 0 else (gap + length).min((limit - minimum).max(0))
+    let room = limit - reserve
+    let caption = ""
+    for bound in [full, minimum]: span[size] {
+      if display-cells(mode) + 3 + bound <= room { caption = mode; break }
+      if display-cells(short) + 3 + bound <= room { caption = short; break }
+    }
+    let used = display-cells(caption)
+    let remaining = minimum
+    let missing = false
     let count: size = 0
+    for i in 0.until(items.len()) { shown.[i] = false }
     for priority in 0.until(3) {
+      if missing break
       for item in items {
         if item.priority != priority continue
-        let cells = display-cells(item.label) + (if used == 0 0 else 3)
-        if used + cells > room continue
-        visible.[it-index] = true
-        used = used + cells
+        let free = room - used - (if used == 0 0 else 3)
+        let compact = display-cells(item.compact)
+        if priority == 0 { remaining = (remaining - compact - 3).max(0) }
+        let keep = if remaining > 0 remaining + 3 else 0
+        let label = item.label
+        if display-cells(label) + keep > free {
+          if compact > free {
+            if priority == 0 { missing = true }
+            continue
+          }
+          label = item.compact
+        }
+        used = used + display-cells(label) + (if used == 0 0 else 3)
+        labels.[it-index] = label
+        shown.[it-index] = true
         count = count + 1
       }
     }
-    let labels: list[string] = []
-    if show-mode labels.append(mode)
-    for item in items { if visible.[it-index] labels.append(item.label) }
-    text = string/join(labels.as-span(), " · ")
+    let parts: list[string] = []
+    if caption.non-empty() parts.append(caption)
+    for label in labels { if shown.[it-index] parts.append(label) }
+    text = string/join(parts.as-span(), " · ")
+    if length > 0 {
+      let sep = if used == 0 "" else if used + length + 3 <= limit " · " else " "
+      let end = unicode/at-column(status, (limit - used - display-cells(sep)).max(0), 1)
+      if end > 0 { text = text.concat(sep).concat(status.take(end)) }
+    }
     let next = overflow-label(items.len() - count, help)
     if next == suffix break
     suffix = next
   }
   let padding = (width - display-cells(text) - suffix.len()).max(0)
-  .{ text = "$text${spaces(padding)}$suffix", shown = visible, suffix }
+  .{ text = "$text${spaces(padding)}$suffix", shown, suffix }
 }
 
 fn bar-label(width: size, mode: string, items: span[bar-item]): string {
@@ -70,7 +112,7 @@ fn bar-label(width: size, mode: string, items: span[bar-item]): string {
 fn draw-dialog-bar(f: *frame, x: size, y: size, width: size, choices: span[dialog-action]) {
   let items: list[bar-item] = []
   for item in choices {
-    items.append(.{ label = "${item.key} ${item.label}", priority = item.priority })
+    items.append(bar-action("${item.key} ${item.label}", item.priority))
   }
   let layout = pack-bar(width, "", items.as-span())
   let _ = f.label(x, y, width, layout.text, :dialog-hint, :dialog, false)

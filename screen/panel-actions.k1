@@ -98,12 +98,15 @@ fn panel-footer(layer: *view, bounds: editor/transcript-geometry, width: size): 
   let items: list[bar-item] = []
   for key in panel-hints(mode) {
     let priority: size = if it-index == 0 or key.key == "Esc" 0 else 2
-    items.append(.{ label = "${key.key} ${key.short}", priority })
+    let label = "${key.key} ${key.short}"
+    let compact = if (key.key == "Enter") "↵ ${key.short}" else label
+    items.append(.{ label, compact, priority })
   }
   if (not layer.navigating) and bounds.lines.len() > bounds.visible {
     let label = if layer.top == 0 "↑ history" else if bounds.offset == 0 "↓ more" else "↑↓ more"
-    items.append(.{ label, priority = 2 })
+    items.append(editor/bar-action(label, 2))
   }
-  for binding in references(mode) { items.append(.{ label = binding.key, priority = 3 }) }
-  editor/bar-label(width.max(0), mode, items.as-span())
+  for binding in references(mode) { items.append(editor/bar-action(binding.key, 3)) }
+  let status = if layer.composer.status.non-empty() layer.composer.status else layer.hint
+  editor/status-bar(width.max(0), mode, mode, items.as-span(), status).text
 }

@@ -146,3 +146,54 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns conversation-tests {
+  fn(test-runtime) reset-releases-the-old-thread-and-reuses-a-pending-start() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("", "project", :none)
+    let s = a.chat.&
+    s.root = a.root.copied-in(s.memory.space())
+    s.child = child/start(["cat"]).!
+    s.native = conversation/native(a.config)
+    s.opening = true
+    s.stage = :start
+    s.expected = 19
+    s.sequence = 19
+    s.current = :some conversation/prompt/capture(a, "old")
+    s.reset(a, true)
+    assert(s.current.is-none() and s.opening and s.stage is :start)
+    assert-equals(s.expected, 19)
+    assert(s.child.outgoing.view().is-empty())
+    let kept: size = 0
+    for pass in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let thread = "thread-$pass"
+      let id = "red-${s.expected}"
+      let reply = std/json/to-value(.{ id, result = .{ thread = .{ id = thread } } })
+      let _ = s.receive(a, reply).!
+      mem/current-arena().pop-to-mark(mark)
+      assert(s.stage is :ready and not s.opening)
+      assert-equals(s.thread, "thread-$pass")
+      s.current = :some conversation/prompt/capture(a, "current")
+      s.turn = s.turn-memory.store("turn-$pass")
+      s.stage = :working
+      s.queue.append-in(s.memory.space(), conversation/prompt/capture(a, "queued"))
+      s.reset(a, false)
+      assert(s.thread.is-empty() and s.queue.is-empty() and s.current.is-none())
+      assert(s.turn.is-empty() and s.stage is :idle)
+      assert-equals(s.thread-memory.reserved(), 0)
+      assert(s.child.outgoing.view().contains-string("turn/interrupt"))
+      s.child.outgoing.consume(s.child.outgoing.view().len())
+      if pass == 0 { kept = lifetime/census/live }
+      assert-equals(lifetime/census/live, kept)
+      s.opening = true
+      s.stage = :start
+      s.sequence = s.sequence + 1
+      s.expected = s.sequence
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

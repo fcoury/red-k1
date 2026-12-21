@@ -66,64 +66,16 @@ ns for state {
     let a = self.area.!
     let normal = a.mode is :normal
     let mode = if normal "NORMAL" else if a.visual() "VISUAL" else "INSERT"
-    let cancel = if normal "Esc cancel" else "Esc normal"
+    let items: list[editor/bar-item] = []
     let error = self.status.non-empty()
-    let minimal = display-cells(cancel) + (if error 0 else 9)
-    let preferred = minimal + (if normal or error 0 else 18)
-    let reserved = display-cells(self.status)
-    let need = if preferred + reserved + 4 <= width preferred else minimal
-    let help = if error and minimal + reserved + 4 > width 0
-               else (width - need - 1 - (if error reserved + 1 else 0)).max(2).min(width)
-    let extra = COMMON.len() + (if (a.mode is :insert) INSERT.len() else NORMAL.len())
-    let total = extra + (if error 2 else if normal 3 else 4)
-    let suffix = editor/overflow-label(0, help)
-    let content = ""
-    for 0.until(5) {
-      let limit = (width - (if suffix.non-empty() suffix.len() + 1 else 0)).max(0)
-      let gap = if minimal + reserved + 3 <= limit 3 else 1
-      let room = if error (limit - reserved - gap).max(minimal.min(limit)) else limit
-      let full = minimal + (if error 0 else 4)
-      let segments: list[string] = []
-      for needed in [full, minimal]: span[size] {
-        if needed + 3 + mode.len() <= room { segments.append(mode); break }
-        if needed + 4 <= room { segments.append(mode.take(1)); break }
-      }
-      let shown: size = 0
-      let left = room - (if segments.len > 0 segments.[0].len() + 3 else 0)
-      if (not error) and left >= 6 {
-        let label = if left >= full "Enter send" else "↵ send"
-        segments.append(label)
-        shown = shown + 1
-        left = left - display-cells(label) - 3
-      }
-      if left >= cancel.len() {
-        segments.append(cancel)
-        shown = shown + 1
-        left = left - cancel.len() - 3
-      }
-      if error {
-        if left >= 6 {
-          segments.append(if left >= 10 "Enter send" else "↵ send")
-          shown = shown + 1
-        }
-      } else {
-        if (not normal) and left >= 15 { segments.append("Ctrl+J new line"); shown = shown + 1; left = left - 18 }
-        if left >= 12 {
-          segments.append(if left >= 16 "Ctrl+P/N history" else "^P/N history")
-          shown = shown + 1
-        }
-      }
-      content = string/join(segments.as-span(), " · ")
-      if error {
-        let sep = if content.is-empty() "" else if gap == 3 " · " else " "
-        content = content.concat(sep).concat(self.status)
-      }
-      let next = editor/overflow-label(total - shown, help)
-      if next == suffix break
-      suffix = next
+    items.append(.{ label = "Enter send", compact = "↵ send", priority = if error 2 else 0 })
+    items.append(editor/bar-action(if normal "Esc cancel" else "Esc normal", 0))
+    if not error {
+      if not normal items.append(editor/bar-action("Ctrl+J new line", 1))
+      items.append(.{ label = "Ctrl+P/N history", compact = "^P/N history", priority = 2 })
     }
-    let pad = (width - display-cells(content) - suffix.len()).max(0)
-    "$content${editor/spaces(pad)}$suffix"
+    for binding in references(mode) { items.append(editor/bar-action(binding.key, 3)) }
+    editor/status-bar(width, mode, mode.take(1), items.as-span(), self.status).text
   }
 
   fn draw(*self, f: *frame, title: string) {

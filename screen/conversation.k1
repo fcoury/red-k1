@@ -48,7 +48,7 @@ fn panel-lines(blocks: span[json], width: size, stream: bool): span[transcript-l
   let output: list[transcript-line] = []
   let last: size = -1
   if stream {
-    for block in blocks { if value/prop(block, "kind") == "agent" { last = it-index } }
+    if blocks.non-empty() and value/prop(blocks.[blocks.len() - 1], "kind") == "agent" { last = blocks.len() - 1 }
   }
   for block in blocks {
     let text = sdk/text-of(block)
@@ -82,22 +82,9 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
   let end = y + box.height
   if width < 4 or box.height < 6 return
   for row in y.until(end) { f.fill(x, row, width, :paper) }
-  let agent = layer.id == "agent-conversation"
-  let title = value/prop(layer.options.data, "title")
-  if agent and conversation/native(a.config) { title = "$title · Native" }
-  let base = title
-  let detail = value/prop(layer.header.data, "text")
-  let secondary = value/prop(layer.header.data, "secondary")
-  if detail.non-empty() { title = "$title · $detail" }
-  let actions = panel-buttons(layer, true, width)
-  let right = width - display-cells(actions) - 2
-  if secondary.non-empty() and display-cells("$title · $secondary") <= right - 2 {
-    title = "$title · $secondary"
-  } else if value/field(layer.header.data, "compact_text") is :str compact and compact.non-empty() {
-    title = "$base · $compact"
-  }
-  let _ = f.label(x + 1, y, right - 1, title, :bright, :paper, true)
-  let _ = f.label(x + right, y, width - right, actions, :choice, :paper, false)
+  let controls = panel-controls(a, layer)
+  let _ = f.label(x + 1, y, controls.available, controls.title, :bright, :paper, true)
+  let _ = f.label(controls.actions.x, y, width - 2, controls.actions.text, :choice, :paper, false)
   let input = layer.composer.&
   let draft = input.area.!
   let label = value/field(layer.options.data, "composer")
@@ -126,19 +113,20 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
     }
     let _ = f.label(x + 1, top - 1, width - 2, status, :dim, :paper, false)
   }
-  let lead = if draft.text().len() > 0 and (layer.navigating or not layer.focused) "│" else "›"
-  let _ = f.label(x + 1, top + 1, 2, lead, :cyan, :paper, true)
+  let editing = a.mode is :normal or a.visual()
+  let focused = layer.focused and (not layer.navigating) and editing
   let scroll = (layout.row + 1 - rows).max(0)
   if draft.text().len() == 0 {
-    let hint = if layer.hint.non-empty() layer.hint else value/prop(label, "placeholder")
+    let _ = f.label(x + 1, top + 1, 2, "›", :cyan, :paper, true)
+    let hint = value/prop(label, "placeholder")
     let _ = f.label(x + 3, top + 1, line-width, hint, :hint, :paper, false)
   } else {
     for row in layout.lines.drop(scroll).take(rows) {
+      let active = layer.focused and (not layer.navigating) and scroll + it-index == layout.row
+      let _ = f.label(x + 1, top + 1 + it-index, 2, if active "›" else "│", :cyan, :paper, true)
       let _ = f.label(x + 3, top + 1 + it-index, line-width, row.text, :choice, :paper, false)
     }
   }
-  let editing = a.mode is :normal or a.visual()
-  let focused = layer.focused and (not layer.navigating) and editing
   if focused {
     f.bar = draft.mode is :insert
     f.hide = false
@@ -160,8 +148,7 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
   }
   let label-row = composer/panel-footer(layer, bounds, width - 2)
   let _ = f.label(x + 1, end - 2, width - 2, label-row, :choice, :paper, false)
-  let buttons = panel-buttons(layer, false, width - 2)
-  let _ = f.label(x + 1, end - 1, width - 2, buttons, :dim, :paper, false)
+  let _ = f.label(controls.footer.x, end - 1, width - 2, controls.footer.text, :dim, :paper, false)
 }
 
 type transcript-geometry = {
@@ -183,18 +170,71 @@ fn transcript-layout(layer: *view): transcript-geometry {
   .{ lines, prompt, width, rows, top, visible, offset }
 }
 
-fn panel-buttons(layer: *view, header: bool, width: size): string {
+
+// Button hit boxes use the same cell widths as the rendered labels. The
+// returned strings and spans live for this input event or frame only.
+type panel-button = { start: size, end: size, action: string }
+type panel-strip = { text: string, x: size, buttons: span[panel-button] }
+type panel-chrome = { title: string, available: size, detail: panel-button, actions: panel-strip, footer: panel-strip }
+
+fn panel-buttons(a: *app, layer: *view, header: bool): panel-strip {
   let labels: list[string] = []
+  let buttons: list[panel-button] = []
+  let box = layer.dock.box
   let used: size = 0
-  for action in value/elements(value/field(layer.options.data, "header_actions")) {
-    if value/yes(value/field(action, "show_in_header"), true) != header continue
-    let key = value/prop(action, "key")
-    let name = value/prop(action, "label")
+  for entry in value/elements(value/field(layer.options.data, "header_actions")) {
+    if value/yes(value/field(entry, "show_in_header"), true) != header continue
+    let key = value/prop(entry, "key")
+    let name = value/prop(entry, "label")
+    let action = value/prop(entry, "id")
+    if action == "agent_follow" and value/yes(value/nested(a.config, "agent", "follow_tool_calls"), false) {
+      name = "Detach"
+    }
     let label = if header name else "$key $name"
-    let length = display-cells(label) + (if labels.non-empty() 3 else 0)
-    if used + length > width break
-    used = used + length
+    let start = used + (if labels.non-empty() 3 else 0)
+    let end = start + display-cells(label)
+    if end > box.width - 2 break
+    used = end
+    let padding: size = if header 1 else 0
+    if value/yes(value/field(entry, "enabled"), true) {
+      buttons.append(.{ start = start - padding, end = end + padding, action })
+    }
     labels.append(label)
   }
-  string/join(labels.as-span(), if header "   " else " · ")
+  let x = box.x + (if header (box.width - used - 2).max(1) else 1)
+  .{ x, text = string/join(labels.as-span(), if header "   " else " · "), buttons = buttons.as-span() }
+}
+
+ns for panel-strip {
+  fn hit(self, x: size): ?string {
+    for button in self.buttons {
+      if x >= self.x + button.start and x < self.x + button.end return :some button.action
+    }
+    :none
+  }
+}
+
+fn panel-controls(a: *app, layer: *view): panel-chrome {
+  let actions = panel-buttons(a, layer, true)
+  let footer = panel-buttons(a, layer, false)
+  let x = layer.dock.box.x + 1
+  let available = (actions.x - x).max(0)
+  let base = value/prop(layer.options.data, "title")
+  if layer.id == "agent-conversation" and conversation/native(a.config) { base = "$base · Native" }
+  let title = base
+  let header = layer.header.data
+  let primary = value/prop(header, "text")
+  let secondary = value/prop(header, "secondary")
+  if primary.non-empty() { title = "$base · $primary" }
+  if secondary.non-empty() and display-cells("$title · $secondary") < available {
+    title = "$title · $secondary"
+  } else if value/field(header, "compact_text") is :str compact and compact.non-empty() {
+    title = "$base · $compact"
+  }
+  let detail: panel-button = .{
+    start = x + display-cells(base) + 3,
+    end = x + display-cells(title).min(available),
+    action = value/prop(header, "action")
+  }
+  .{ title, available, detail, actions, footer }
 }

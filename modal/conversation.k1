@@ -89,25 +89,19 @@ ns for app {
         return
       }
       if key == "<C-w>" { self.pending = "window"; return }
-      if key == "<A-m>" and value/prop(layer.header.data, "action") == "model" {
-        self.send-step(w, std/json/to-string(.{
-          event = "panel:event:${layer.id}", payload = .{ id = layer.id, action = "model" }
-        }), false)
-        return
+      if key.starts-with("<A-") {
+        if panel-binding(layer, key) is :some action {
+          self.text-panel-action(w, layer, action)
+          return
+        }
       }
       if key == ":" and (layer.navigating or draft.mode is :normal) { self.start-prompt(:command, ""); return }
       if key == "<Tab>" or key == "<S-Tab>" {
         if layer.navigating { layer.navigating = false } else focus-transcript(layer, true)
         return
       }
-      if key == "<A-w>" or (layer.navigating and key == "q") {
-        self.send-step(w, std/json/to-string(.{
-          event = "panel:event:${layer.id}", payload = .{ id = layer.id, action = "close" }
-        }), false)
-        self.unzoom()
-        layer.focused = false
-        layer.visible = false
-        self.layout()
+      if layer.navigating and key == "q" {
+        self.text-panel-action(w, layer, "close")
         return
       }
       if layer.navigating {
@@ -259,6 +253,41 @@ ns for app {
         if cmd == "cut" and self.clip.pending draft.key("d")
       },
       _ -> {}
+    }
+  }
+}
+
+fn panel-binding(layer: *view, key: string): ?string {
+  let shortcut = value/prop(layer.header.data, "shortcut")
+  if shortcut.starts-with("Alt-") and key == "<A-${shortcut.drop(4)}>" {
+    return :some value/prop(layer.header.data, "action")
+  }
+  for action in value/elements(value/field(layer.options.data, "header_actions")) {
+    if not value/yes(value/field(action, "enabled"), true) continue
+    let label = value/prop(action, "key")
+    if label.starts-with("Alt-") and key == "<A-${label.drop(4)}>" return :some value/prop(action, "id")
+  }
+  :none
+}
+
+ns for app {
+  fn text-panel-action(*self, w: *worker, layer: *view, action: string) {
+    if action.is-empty() return
+    self.say("")
+    if w.path == "builtin:agent" and action == "agent_follow" {
+      let enabled = not value/yes(value/nested(self.config, "agent", "follow_tool_calls"), false)
+      let update = std/json/to-value(.{ agent = .{ follow_tool_calls = enabled } })
+      self.config = self.overrides.apply(self.config, update)
+      return
+    }
+    self.send-step(w, std/json/to-string(.{
+      event = "panel:event:${layer.id}", payload = .{ id = layer.id, action }
+    }), false)
+    if action == "close" {
+      self.unzoom()
+      layer.focused = false
+      layer.visible = false
+      self.layout()
     }
   }
 }

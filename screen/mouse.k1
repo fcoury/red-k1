@@ -49,7 +49,9 @@ ns for app {
     }
     if self.guide.practice.is-some() return
     self.snippet.close()
-    if (self.mode is :normal or self.mode is :insert) and self.dock-mouse(m) return
+    if self.mode is :normal or self.mode is :insert or self.visual() {
+      if self.dock-mouse(m) or self.text-panel-mouse(m) return
+    }
     if m.x >= self.cols or m.y >= self.rows return
     if m.release { self.drag = false; return }
     let scroll = m.button & 64 != 0
@@ -109,6 +111,11 @@ ns for app {
       self.splash = false
       if (self.mode is :insert) and (id != self.focus or drag) self.finish-insert()
       if id == self.focus and (not scroll) and self.explore-click(m) return
+      if (not scroll) and not drag {
+        for worker in self.workers {
+          for layer in worker.views { if layer.kind is :panel { layer.focused = false } }
+        }
+      }
       self.select-window(id)
       if scroll { self.vertical(steps); return }
       let layout = measure(self, id)
@@ -136,5 +143,67 @@ ns for app {
       if not drag { self.drag = true; self.drag-at = window.cursor }
       return
     }
+  }
+}
+
+ns for app {
+  fn text-panel-mouse(*self, m: terminal/mouse): bool {
+    for w in self.workers {
+      if w.failed continue
+      for layer in w.views {
+        if (not layer.visible) or layer.composer.area.is-none() continue
+        let box = layer.dock.box
+        if not contains(box, m.x, m.y) continue
+        if m.release return true
+        if m.button & 64 != 0 {
+          let bounds = transcript-layout(layer)
+          let delta: size = if m.button & 1 == 0 3 else -3
+          layer.top = (layer.top + delta).min(bounds.lines.len() - bounds.visible).max(0)
+          layer.transcript-start = (bounds.lines.len() - bounds.visible - layer.top).max(0)
+          return true
+        }
+        if m.button != 0 return true
+        if self.mode is :insert { self.finish-insert() }
+        self.focus-panel(layer.id)
+        self.reset-keys()
+        self.say("")
+        let controls = panel-controls(self, layer)
+        if m.y == box.y {
+          let detail = controls.detail
+          if m.x >= detail.start and m.x < detail.end {
+            self.text-panel-action(w, layer, detail.action)
+          } else if controls.actions.hit(m.x) is :some action {
+            self.text-panel-action(w, layer, action)
+          }
+          return true
+        }
+        if m.y == box.y + box.height - 1 {
+          if controls.footer.hit(m.x) is :some action self.text-panel-action(w, layer, action)
+          return true
+        }
+        let bounds = transcript-layout(layer)
+        if m.y >= bounds.top and not layer.disabled {
+          let draft = layer.composer.area.!
+          let layout = bounds.prompt
+          let first = (layout.row + 1 - bounds.rows).max(0)
+          let row = (first + (m.y - bounds.top - 1).max(0)).min(layout.lines.len() - 1)
+          let line = layout.lines.[row]
+          let x = (m.x - box.x - 3).max(0)
+          let at = line.start + unicode/at-column(line.text, x, 1)
+          layer.navigating = false
+          layer.composer.goal = :none
+          if draft.mode is :insert { draft.moved(at) } else draft.start-insert(at)
+          return true
+        }
+        focus-transcript(layer, true)
+        let pos = bounds.offset + m.y - box.y - 2
+        if pos >= 0 and pos < bounds.lines.len() and bounds.lines.[pos].content.non-empty() {
+          layer.transcript-row = :some pos
+          layer.transcript-column = (m.x - box.x).max(0)
+        }
+        return true
+      }
+    }
+    false
   }
 }

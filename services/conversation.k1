@@ -15,6 +15,8 @@ type session = {
   allow: bool,
   scroll: size,
   paused: bool,
+  opening: bool,
+  thread-memory: lifetime/region,
   current: ?*prompt,
   queue: list[*prompt],
   thread: string,
@@ -50,6 +52,7 @@ ns for session {
     if self.current is :some p p.destroy()
     for p in self.queue { p.destroy() }
     self.turn-memory.release()
+    self.thread-memory.release()
     self.memory.release()
     self.* = .0
   }
@@ -86,7 +89,7 @@ ns for session {
   fn fail(*self, a: *app, reason: string) {
     let message = reason.copied()
     self.models.cancel(a, message)
-    if self.current.is-none() and self.thread.is-empty() {
+    if self.current.is-none() and self.thread.is-empty() and not self.opening {
       self.destroy()
       return
     }
@@ -162,12 +165,14 @@ ns for session {
       return
     }
     self.current = :some item
+    if self.opening { self.publish(a); return }
     if self.stage is :ready {
       if self.send-turn(a) is :err why self.fail(a, why)
       return
     }
     if self.root.is-empty() { self.root = item.root.copied-in(self.memory.space()) }
     self.native = native(a.config)
+    self.opening = true
     if self.stage is :initialize or self.stage is :account { self.publish(a); return }
     self.open-thread(a)
   }
@@ -274,12 +279,12 @@ ns for session {
         }
         self.stage = :idle
         self.start-model-queries(a)
-        if self.current.is-some() self.open-thread(a)
+        if self.opening self.open-thread(a)
         return :ok
       },
       :config -> {
         require agent/restricted(message) is :some settings else { return :err "Cannot disable external tools" }
-        self.settings = settings.copied-in(self.memory.space())
+        self.settings = settings.copied-in(self.thread-memory.space())
         return self.request("configRequirements/read", :object [], :requirements)
       },
       :requirements -> {
@@ -302,10 +307,14 @@ ns for session {
       :start -> {
         let thread = value/str(value/nested(result, "thread", "id"), "")
         if thread.is-empty() or thread.len() > 512 return :err "Missing agent thread"
-        self.thread = thread.copied-in(self.memory.space())
+        self.thread = thread.copied-in(self.thread-memory.space())
+        self.opening = false
+        self.stage = :ready
+        if self.current.is-none() self.publish(a)
         emit(a, "agent:session_created", std/json/to-value(.{ session_id = thread }))
         self.model-changed(a, result)
-        return self.send-turn(a)
+        if self.current.is-some() return self.send-turn(a)
+        return :ok
       },
       :sending -> {
         let turn = value/str(value/nested(result, "turn", "id"), "")
@@ -392,5 +401,48 @@ ns for session {
       return true
     }
     changed
+  }
+}
+
+ns for session {
+  // Close and Clear are view operations. Only an explicit reset retires the
+  // provider thread. Keep request IDs monotonic on a reused connection.
+  fn reset(*self, a: *app, start: bool) {
+    if self.stage is :working {
+      let args = std/json/to-value(.{ threadId = self.thread, turnId = self.turn })
+      if self.dispatch("turn/interrupt", args) is :err _ self.destroy()
+    } else if self.stage is :sending {
+      // No turn ID exists yet to interrupt. A late acknowledgement on
+      // this connection must never be mistaken for the new conversation.
+      self.destroy()
+    }
+    if self.current is :some current current.destroy()
+    self.current = :none
+    for item in self.queue { item.destroy() }
+    self.queue.clear()
+    self.paused = false
+    // A provider thread already being created can serve the new empty
+    // pane. A second start here would leave one unclaimed thread.
+    if start and self.opening and self.root == a.root {
+      self.publish(a)
+      return
+    }
+    if self.thread.non-empty() self.models.selected.clear()
+    self.models.current.clear()
+    self.thread = ""
+    self.turn = ""
+    self.turn-memory.release()
+    self.thread-memory.release()
+    self.settings = ""
+    self.opening = start
+    if self.stage is :initialize or self.stage is :account { self.publish(a); return }
+    self.expected = 0
+    self.stage = :idle
+    if not start { self.publish(a); return }
+    if self.root.non-empty() and self.root != a.root self.destroy()
+    if self.root.is-empty() { self.root = a.root.copied-in(self.memory.space()) }
+    self.native = native(a.config)
+    self.opening = true
+    self.open-thread(a)
   }
 }

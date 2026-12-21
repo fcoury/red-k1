@@ -23,7 +23,8 @@ def send(**fields):
 
 
 record(dict(pid=os.getpid(), args=sys.argv[1:]))
-thread = "local-session"
+threads = 0
+thread = ""
 counter = 0
 models = (ROOT / "models").exists()
 for line in sys.stdin:
@@ -73,6 +74,8 @@ for line in sys.stdin:
                     {"model": "rejected", "displayName": "Rejected", "supportedReasoningEfforts": []},
                 ]
     elif method == "thread/start":
+        threads += 1
+        thread = "local-session" if threads == 1 else f"local-{threads}"
         result = {"thread": {"id": thread}}
         if models:
             result.update(model=params.get("model", "first"), modelProvider="demo",
