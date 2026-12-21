@@ -1,0 +1,89 @@
+ns picker
+use std/json/json
+
+type diagnostic-scope = either { document, workspace, errors }
+type diagnostic = { level: size, revision: size, generation: size, from: size, to: size }
+
+fn code(data: json): string {
+  let value = value/field(data, "code")
+  if value is { :str s -> s, :int _ or :uint _ -> std/json/to-string(value), _ -> "" }
+}
+
+fn diagnostic-source(data: json): string {
+  let source = value/prop(data, "source")
+  let id = code(data)
+  if source.is-empty() id else if id.is-empty() source else "$source ($id)"
+}
+
+fn severity(rank: size): string {
+  if rank is { 1 -> "Error", 2 -> "Warning", 3 -> "Info", 4 -> "Hint", _ -> "Diagnostic" }
+}
+
+fn diagnostic-score(text: string, words: span[string]): ?size {
+  let total: size = 0
+  let mark = mem/current-arena().mark()
+  defer mem/current-arena().pop-to-mark(mark)
+  for word in words { total = total + skim/score(text, word).try }
+  :some total
+}
+
+ns for state {
+  fn diagnostics(*self, a: *editor/app, scope: diagnostic-scope) {
+    let errors = scope is :errors
+    self.diagnostic-scope = scope
+    self.title = if errors "Errors" else "Diagnostics"
+    self.history-key = if errors "diagnostic-errors" else "diagnostics"
+    for report in a.reports.entries {
+      if scope is :document and report.uri != a.active().language.uri continue
+      require lsp/path(report.uri) is :some path else { continue }
+      let b = a.lookup(report.document)
+      let display = editor/display-name(a.root, path)
+      for item in report.items {
+        if item.removed continue
+        let mark = mem/current-arena().mark()
+        defer mem/current-arena().pop-to-mark(mark)
+        let data = item.data(b)
+        let rank = value/number(value/field(data, "severity"), 5)
+        if errors and rank != 1 continue
+        require lsp/position/read(value/nested(data, "range", "start")) is :some start else { continue }
+        if start.line >= disk/LIMIT continue
+        let place = diagnostic.0 | .{ level = rank }
+        let column = start.character
+        // Only an open buffer can supply the exact grapheme column and
+        // highlighted byte range. The jump itself always keeps UTF-16.
+        if b is :some open and item.start >= 0 {
+          place.revision = open.data.revision
+          place.generation = open.generation
+          let t = open.data.text.&
+          let line = t.line(start.line)
+          if line.len() <= 131072 {
+            let base = t.start(start.line)
+            place.from = (item.start - base).min(line.len())
+            place.to = (item.end - base).min(line.len())
+            column = unicode/grapheme-index(line, place.from)
+          }
+        }
+        let title = value/replace(value/replace(value/prop(data, "message"), "\n", " "), "\r", " ")
+        let origin = diagnostic-source(data)
+        let location = "$display:${start.line + 1}:${column + 1}"
+        let category = severity(rank)
+        self.add(.0 | .{
+          path, id = report.document, row = start.line + 1, column = start.character, utf16 = true,
+          title, category, diagnostic = place, detail = location,
+          annotation = if origin.is-empty() location else "$origin  $location",
+          payload = "$title $display $origin $category"
+        })
+        if self.entries.len == MAX_ENTRIES break
+      }
+      if self.entries.len == MAX_ENTRIES break
+    }
+    self.entries.as-buffer().sort-with(fn (x, y) {
+      if x.diagnostic.level != y.diagnostic.level x.diagnostic.level.compare(y.diagnostic.level)
+      else if x.path != y.path x.path.compare(y.path)
+      else if x.row != y.row x.row.compare(y.row)
+      else if x.column != y.column x.column.compare(y.column)
+      else x.title.compare(y.title)
+    })
+    self.rank("", true)
+  }
+}

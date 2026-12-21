@@ -1,0 +1,66 @@
+ns editor
+
+// Ranges in an open report have already been converted from UTF-16
+// and rebased over local edits. Never jump to a deleted annotation.
+fn diagnostic-target(r: *lsp/report, at: size, forward: bool, edge: bool): ?doc/directed {
+  let result: ?doc/directed = :none
+  let last = forward == edge
+  for note in r.items {
+    if note.removed or note.start < 0 continue
+    if (not edge) and (if forward note.start <= at else note.start >= at) continue
+    if result is :some previous {
+      if (if last note.start < previous.anchor else note.start >= previous.anchor) continue
+    }
+    result = :some .{ anchor = note.start, head = note.end }
+  }
+  result
+}
+
+ns for app {
+  fn move-diagnostic(*self, forward: bool, edge: bool) {
+    let b = self.active()
+    if self.reports.find(b.language.uri) is :some r and r.document == b.data.id and
+       diagnostic-target(r, self.view().cursor, forward, edge) is :some target {
+      if self.hx.enabled {
+        let selection = self.hx-set()
+        self.hx-save-jump(selection)
+        let range = hx-aligned(b.data.text.&, target)
+        if (not edge) and not forward { range = range.flip() }
+        selection.set([range], 0)
+        self.hx-cursor()
+      } else self.jump(target.anchor)
+      return
+    }
+    if not self.hx.enabled self.routine-warning("No more valid diagnostics to move to")
+  }
+
+  fn diagnostic-picker(*self, scope: picker/diagnostic-scope) {
+    self.begin-picker(:diagnostics, "")
+    self.chooser.diagnostics(self, scope)
+  }
+
+  fn line-diagnostics(*self) {
+    let b = self.active()
+    let line = self.text().row(self.view().cursor)
+    let h = self.hover.&
+    h.close()
+    let number: size = 0
+    if self.reports.find(b.language.uri) is :some report and report.document == b.data.id {
+      for note in report.items {
+        if h.detail-bytes >= hover/CARD_LIMIT break
+        if note.removed continue
+        let data = note.data(:some b)
+        let start = value/number(value/nested(value/field(data, "range"), "start", "line"), -1)
+        let end = value/nested(data, "range", "end")
+        let last = value/number(value/field(end, "line"), start)
+        if line < start or line > last continue
+        if start != last and line == last and value/number(value/field(end, "character"), 0) == 0 continue
+        number = number + 1
+        h.describe(data, number)
+      }
+    }
+    if number == 0 { self.routine-warning("No diagnostics on the current line"); return }
+    h.phase = :focused
+    h.origin = lsp/anchor/capture(self)
+  }
+}

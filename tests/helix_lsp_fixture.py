@@ -160,6 +160,25 @@ def main(case):
         if method == "exit":
             break
         if method == "textDocument/didOpen":
+            if case == "many-notes":
+                uri = params["textDocument"]["uri"]
+                notes = [
+                    dict(message="unused name", severity=2, code="unused", source="local", range=span(0, 5, 8)),
+                    dict(message="unknown symbol\nexpected a declaration", severity=1, code=42, source="demo",
+                         range=span(0, 11, 14), relatedInformation=[dict(
+                             message="other usage", location=dict(uri=uri, range=span(1, 2, 5))
+                         )]),
+                    dict(message="unknown severity", range=span(2, 0, 5)),
+                    dict(message="missing fix", severity=4, range=span(1, 2, 5)),
+                    dict(message="zero", severity=3, range=span(0, 0, 0)),
+                ]
+                send(dict(method="textDocument/publishDiagnostics", params=dict(uri=uri, diagnostics=notes)))
+            if case == "unopened" and params["textDocument"]["uri"].endswith("/sample.rs"):
+                other = root / "other.rs"
+                other.write_text("fn main() {}\n")
+                send(dict(method="textDocument/publishDiagnostics", params=dict(
+                    uri=other.as_uri(), diagnostics=[dict(message="other file", severity=1, range=span(0, 3, 7))]
+                )))
             if case == "diagnostics":
                 send(dict(jsonrpc="2.0", method="textDocument/publishDiagnostics",
                           params=dict(uri=params["textDocument"]["uri"], diagnostics=[

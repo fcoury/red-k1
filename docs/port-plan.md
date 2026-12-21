@@ -86,7 +86,7 @@ Start with [editor.k1](../editor.k1) and [build.k1](../build.k1). Give the long 
 
 - Match Rust defaults. Keep K1-specific behavior opt-in. In Vim mode the double quote is unbound unless `vim_register_prefix = true`.
 - Stop migrating the Husk toolchain and legacy Husk plugins. Keep earlier implementations and their regression tests, including the import fix that preserves unrelated code. Exclude dedicated Husk work from acceptance. Shared behavior such as opening files, editing Markdown, language packs, Lua and RPC remains in scope.
-- Keep the Vim block cursor on the character that a command will edit after following a hover link. [Rust issue #535](https://github.com/codersauce/red/issues/535) tracks the stale display column. Check those frames separately and compare all edits, saved bytes and undo against Rust.
+- Keep the Vim block cursor on the character that a command will edit after following a hover link or choosing a diagnostic. [Rust issue #535](https://github.com/codersauce/red/issues/535) tracks the stale display column. Check those frames separately and compare all edits, saved bytes and undo against Rust.
 - Require side-by-side automated comparisons, native platform checks and real workflow trials before sign-off. Record untested hardware or integrations as blocked. A passing Linux run or Windows emulation alone cannot establish native behavior on another platform.
 - Integrate tested changes in the primary K1 checkout on `main`. Keep the local issue monitor responsible for issues opened by `kolemannix` and their author’s follow-ups. The fleet delivers patches. Keep Git pushes and pull requests outside this workflow.
 

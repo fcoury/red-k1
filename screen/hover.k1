@@ -6,6 +6,7 @@ use screen/role
 
 type row = {
   text: text-panel/row,
+  detail: ?detail,
   action: ?size,
   rule: bool,
   code: bool,
@@ -22,7 +23,7 @@ ns for layout {
       let width = line.indent
       for c in line.cells { width = width + c.width }
       self.width = self.width.max(width)
-      self.lines.append(.{ text = line, action, rule = false, code, spans })
+      self.lines.append(.{ text = line, action, rule = false, code, spans, detail = :none })
     }
   }
 
@@ -43,6 +44,7 @@ ns for layout {
   }
 
   fn build(h: *state, width: size): layout {
+    if h.details.non-empty() return diagnostic-lines(h, width)
     let view = layout.0 | .{ phase = h.phase, limit = width, width = width.min(5) }
     if not h.phase is :preview {
       for choice in h.choices {
@@ -127,7 +129,8 @@ ns for state {
 
   fn paint(*self, f: *frame, view: rect) {
     if view.width < 5 or view.height < 4 return
-    let limit = (view.width - 2).min(if self.markup and
+    let diagnostics = self.details.non-empty()
+    let limit = if diagnostics view.width - 2 else (view.width - 2).min(if self.markup and
       (self.source.contains-string("```") or self.source.contains-string("~~~")) 120 else 80)
     if self.layout.limit != limit or self.layout.phase != self.phase {
       self.flow.reset()
@@ -136,15 +139,16 @@ ns for state {
     let l = self.layout.&
     let at = if self.prompt-column.is-some() view.height - 1 else f.cursor-y - view.y
     let x = self.prompt-column ? f.cursor-x
-    let box = editor/fit-popup(view, l.width, l.lines.len + 1, x - view.x, at, at)
+    let footer: size = if diagnostics 0 else 1
+    let box = editor/fit-popup(view, l.width, l.lines.len + footer, x - view.x, at, at)
     if box.height < 3 return
     l.box = box
-    l.height = box.height - 3
+    l.height = box.height - 2 - footer
     self.shift(0)
     let max = l.lines.len - l.height
     let title = if max > 0 "Hover · ${self.scroll + 1}/${max + 1}" else "Hover"
-    editor/bordered-box(f, box, :dialog-text, :dialog, :dialog-edge, :square)
-    editor/box-title(f, box, title, :dialog-text, :dialog)
+    editor/bordered-box(f, box, :dialog-text, :dialog, :dialog-edge, if diagnostics :rounded else :square)
+    if not diagnostics editor/box-title(f, box, title, :dialog-text, :dialog)
     if self.phase is :loading {
       let _ = f.label(box.x + box.width - 17, box.y, 16, " Finding types… ", :hint, :dialog, false)
     }
@@ -152,11 +156,12 @@ ns for state {
       let chosen = if line.action is :some index index == self.selected else false
       draw-line(f, box.x + 1, box.y + 1 + it-index, if line.rule l.rule-width else l.width, line, chosen)
     }
-    editor/draw-dialog-bar(f, box.x + 1, box.y + box.height - 2, l.width, self.actions().as-span())
+    if not diagnostics editor/draw-dialog-bar(f, box.x + 1, box.y + box.height - 2, l.width, self.actions().as-span())
   }
 }
 
 fn draw-line(f: *frame, x: size, y: size, width: size, line: row, chosen: bool) {
+  if line.detail is :some item { draw-detail(f, x, y, width, item); return }
   if line.rule {
     for i in 0.until(width) { f.put(x + i, y, "─", 1, :hint, :dialog, false) }
     return

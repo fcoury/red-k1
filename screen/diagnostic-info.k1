@@ -1,0 +1,84 @@
+ns hover
+use std/json/json
+use editor/display-cells
+use screen/frame
+
+// Diagnostic reports can be replaced by the server while the user is
+// reading. Keep just the displayed lines in the card's arena.
+type detail = { prefix: string, text: string, code: string, level: size }
+
+ns for state {
+  // Apply the card limit to the whole report, including empty lines
+  // and related locations. A single notification can fill many cards.
+  fn add-detail(*self, prefix: string, text: string, code: string, level: size): bool {
+    let room = CARD_LIMIT - self.detail-bytes - prefix.len() - 1
+    if room < 3 return false
+    let complete = text.len() + code.len() <= room
+    let body = if complete text else messages/bounded(text.concat(code), room)
+    let suffix = if complete code else ""
+    let a = self.memory.space()
+    self.details.append-in(a, .{
+      prefix = prefix.copied-in(a), text = body.copied-in(a), code = suffix.copied-in(a), level
+    })
+    self.detail-bytes = if complete CARD_LIMIT - room + body.len() + suffix.len() else CARD_LIMIT
+    complete
+  }
+
+  fn describe(*self, note: json, number: size) {
+    let prefix = "$number. "
+    let continuation = editor/spaces(prefix.len())
+    let raw = value/prop(note, "message")
+    let code = picker/code(note)
+    let suffix = if code.is-empty() "" else " [$code]"
+    let level = value/number(value/field(note, "severity"), 0)
+    let rest = raw
+    let first = true
+    loop {
+      let split = rest.split-once("\n")
+      let line = split.before.drop-right-while(fn c. c == '\r')
+      let label = if first prefix else continuation
+      if not self.add-detail(label, line, if split.after.is-none() suffix else "", level) return
+      require split.after is :some more else { break }
+      rest = more
+      first = false
+    }
+    for link in value/elements(value/field(note, "relatedInformation")) {
+      let place = value/field(link, "location")
+      let uri = value/prop(place, "uri")
+      let file = if lsp/path(uri) is :some path disk/basename(path) else uri
+      require lsp/position/read(value/nested(place, "range", "start")) is :some at else { continue }
+      let text = "$file:${at.line + 1}:${at.character + 1}: ${value/prop(link, "message")}"
+      if not self.add-detail(continuation, text, "", -1) return
+    }
+  }
+}
+
+ns for layout {
+  fn diagnostic-lines(h: *state, limit: size): layout {
+    let view = layout.0 | .{ phase = h.phase, limit, width = "Diagnostics:".len() }
+    for d in h.details {
+      view.width = view.width.max(d.prefix.len() + display-cells(d.text) + display-cells(d.code))
+    }
+    view.width = view.width.min(limit)
+    view.lines.append(.0 | .{ detail = :some .{ prefix = "", text = "Diagnostics:", code = "", level = -2 } })
+    for d in h.details {
+      let parts = editor/prompt-rows(d.text.concat(d.code), (view.width - d.prefix.len()).max(1))
+      for part in parts {
+        let text = part.text.drop-right-while(fn c. c.is-ascii-space())
+        let suffix = if text.ends-with(d.code) d.code else ""
+        let prefix = if it-index == 0 d.prefix else editor/spaces(d.prefix.len())
+        view.lines.append(.0 | .{ detail = :some .{
+          prefix, text = text.take(text.len() - suffix.len()), code = suffix, level = d.level
+        } })
+      }
+    }
+    view
+  }
+}
+
+fn draw-detail(f: *frame, x: size, y: size, width: size, item: detail) {
+  let tone = if item.level < 0 screen/role:dialog-text else editor/diagnostic-tone(item.level)
+  let left = f.label(x, y, width, item.prefix, :dialog-text, :dialog, false)
+  let n = f.label(x + left, y, width - left, item.text, tone, :dialog, item.level == -2)
+  let _ = f.label(x + left + n, y, width - left - n, item.code, :dialog-text, :dialog, false)
+}

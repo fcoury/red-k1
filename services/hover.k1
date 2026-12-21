@@ -3,6 +3,8 @@
 ns hover
 use std/json/json
 
+let CARD_LIMIT: size = 128 * 1024
+
 type phase = either { closed, waiting, preview, loading, focused }
 type target = { path: string, line: size, column: size }
 type action = either { visit(target), command(json) }
@@ -20,6 +22,8 @@ type state = {
   source: string,
   markup: bool,
   choices: list[choice],
+  details: list[detail],
+  detail-bytes: size,
   selected: size,
   scroll: size,
   layout
@@ -103,9 +107,7 @@ ns for state {
     let a = self.memory.space()
     // Keep the same input bound as the editor's other information
     // panels. A remote server can return a much larger JSON envelope.
-    let max: size = 131072
-    let text = if doc.text.len() > max doc.text.take(unicode/floor(doc.text, max - 3)).concat("…") else doc.text
-    self.source = text.copied-in(a)
+    self.source = messages/bounded(doc.text, CARD_LIMIT).copied-in(a)
     self.markup = doc.markup
     for group in value/elements(value/field(data, "actions")) {
       let title = value/prop(group, "title").trim-ascii-space()

@@ -92,6 +92,14 @@ ns for app {
       self.execute-discovered(action, colon)
       return
     }
+    if kind is :diagnostics and entry.id > 0 {
+      require self.lookup(entry.id) is :some b and b.data.revision == entry.diagnostic.revision and
+        b.generation == entry.diagnostic.generation else {
+        self.cancel-picker()
+        self.warn("diagnostic is no longer available")
+        return
+      }
+    }
     let path = entry.path.copied()
     let title = entry.title.copied()
     p.close()
@@ -106,7 +114,7 @@ ns for app {
         else if self.open(path) is :err err { self.warn(err); return }
         if entry.row > 0 {
           // Switching files already recorded the departing selection.
-          let record = kind is :destinations and from == self.view().buffer-id
+          let record = (kind is :destinations or kind is :diagnostics) and from == self.view().buffer-id
           self.land-at(entry.row - 1, entry.column, entry.utf16, record)
         }
       }
@@ -224,7 +232,8 @@ ns for app {
       "G" -> self.git("status", ""),
       "P" -> self.list-plugins(),
       "n" -> self.switch-relative(1),
-      "d" or "D" -> self.show-diagnostics(false),
+      "d" -> self.diagnostic-picker(:workspace),
+      "D" -> self.diagnostic-picker(:errors),
       "f" -> self.request-language(:format, ""),
       "r" -> self.start-rename(),
       "k" -> self.request-language(:references, ""),

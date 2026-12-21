@@ -2,6 +2,11 @@ ns editor
 use std/json/json
 
 ns for app {
+  fn link-language(*self, b: *item, server: *lsp/server, language: string) {
+    b.language.attach(server, language)
+    self.reports.bind(b, server.started)
+  }
+
   fn attach-language(*self, b: *item, explicit: bool) {
     if b.file.path.is-empty() or b.readonly return
     let route = lsp/resolve(self, b)
@@ -17,7 +22,7 @@ ns for app {
     }
     for s in self.servers {
       if s.lang == lang and s.root == route.root and not s.failed {
-        b.language.attach(s, route.language)
+        self.link-language(b, s, route.language)
         if explicit self.say("${s.command} already running")
         return
       }
@@ -38,7 +43,7 @@ ns for app {
           let other = lsp/resolve(self, open)
           if other.server == lang and other.root == route.root {
             open.language.close()
-            open.language.attach(server, other.language)
+            self.link-language(open, server, other.language)
           }
         }
         self.say("Starting ${server.command}")
@@ -370,28 +375,5 @@ ns for app {
     } else if provider.is-empty() and (not action is :completion) and self.extra-language-commands() {
       self.say("Requesting $method…")
     }
-  }
-
-  fn show-diagnostics(*self, local: bool) {
-    let row = self.text().row(self.view().cursor)
-    let id = self.view().buffer-id
-    self.begin-picker(:locations, "")
-    self.chooser.history-key = "diagnostics"
-    for b in self.buffers {
-      if b.language.diagnostics-revision != b.data.revision continue
-      for d in b.language.diagnostics {
-        if local and (b.data.id != id or d.line != row) continue
-        self.chooser.add(.0 | .{
-          id     = b.data.id,
-          row    = d.line + 1,
-          column = d.column,
-          title  = d.message,
-          detail = "${disk/basename(b.file.path)}:${d.line + 1}"
-        })
-      }
-    }
-    if self.chooser.entries.len == 0 {
-      self.chooser.close(); self.normal(); self.say(if local "No diagnostics on this line" else "No diagnostics")
-    } else self.chooser.rank("", true)
   }
 }

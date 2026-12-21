@@ -33,6 +33,14 @@ ns for annotation {
     self.moved = true
   }
 
+  fn locate-in(*self, t: *doc/text) {
+    let range = value/field(self.original, "range")
+    if offset(t, value/field(range, "start")) is :some start {
+      self.start = start
+      self.end = (offset(t, value/field(range, "end")) ? start).max(start)
+    }
+  }
+
   fn data(self, buffer: ?*item): json {
     if not self.moved return self.original
     require buffer is :some b else { return self.original }
@@ -61,14 +69,7 @@ ns for report {
   fn add(*self, data: json, source: channel, buffer: ?*item) {
     let memory = self.memory.space()
     let note = annotation.0 | .{ original = value/retained(data, memory), source, start = -1, end = -1 }
-    if buffer is :some b {
-      let range = value/field(data, "range")
-      let t = b.data.text.&
-      if offset(t, value/field(range, "start")) is :some start {
-        note.start = start
-        note.end = (offset(t, value/field(range, "end")) ? start).max(start)
-      }
-    }
+    if buffer is :some b note.locate-in(b.data.text.&)
     self.items.append-in(memory, note)
   }
 
@@ -76,6 +77,7 @@ ns for report {
     let att = b.language.&
     att.clear-diagnostics()
     att.diagnostics-revision = b.data.revision
+    att.before-open = self.revision.is-none()
     for note in self.items {
       if note.removed or note.start < 0 continue
       let row = b.data.text.row(note.start)
@@ -101,6 +103,19 @@ ns for reports {
     self.bytes = self.bytes - entry.bytes
     self.entries.remove(index)
     entry.destroy()
+  }
+
+  // Bind an unversioned disk report only to the same server and an
+  // unmodified buffer. Preserve its reception time and lack of a revision.
+  // It can now be painted and rebased but is not a fresh server response.
+  fn bind(*self, b: *item, producer: u64) {
+    if self.entries.is-empty() or b.data.dirty return
+    require self.find(uri(b.file.path)) is :some entry and entry.producer == producer and
+      entry.document == 0 and entry.version.is-none() else { return }
+    entry.document = b.data.id
+    for i in 0.until(entry.items.len) { entry.items.[i].&.locate-in(b.data.text.&) }
+    entry.index(b)
+    self.generation = self.generation + 1
   }
 
   fn forget(*self, b: *item) {

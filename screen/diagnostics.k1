@@ -64,7 +64,7 @@ fn draw-diagnostic(
   require b.language.by-line.get(part.row) is :some note else { return }
   let d = b.language.diagnostics.[note.primary]
   let tone = diagnostic-tone(d.severity)
-  if l.gutter > 1 and part.column == 0 and not part.continuation {
+  if (not b.language.before-open) and l.gutter > 1 and part.column == 0 and not part.continuation {
     let cfg = value/field(a.config, "diagnostics")
     if value/yes(value/field(cfg, "gutter_signs"), true) {
       let style = value/str(value/field(cfg, "icon_style"), "nerd_font")
@@ -85,5 +85,25 @@ fn draw-diagnostic(
     cell.fg = tone
     cell.bg = :diagnostic-bg
     cell.italic = true
+  }
+}
+
+fn diagnostic-icon(level: size, style: string): string {
+  let choices: array[string, 3] = if level is {
+    1 -> ["", "●", "E"],
+    2 -> ["", "▲", "W"],
+    3 -> ["", "?", "?"],
+    4 -> ["", "ⓘ", "I"],
+    _ -> ["", "i", "i"]
+  }
+  choices.[if style == "ascii" 2 else if style == "unicode" 1 else 0]
+}
+
+fn diagnostic-icon-color(level: size, base: screen/role): screen/role {
+  if level is {
+    1 -> :diagnostic-error,
+    2 -> :diagnostic-warning,
+    3 or 4 -> :diagnostic-info,
+    _ -> base
   }
 }

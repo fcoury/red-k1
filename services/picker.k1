@@ -10,6 +10,7 @@ type kind = either(u8) {
   grep,
   locations,
   destinations,
+  diagnostics,
   actions,
   copilot,
   plugin,
@@ -20,6 +21,7 @@ type kind = either(u8) {
 }
 type inspection = either(u8) { view, syntax, config, plugins }
 type choice = {
+  diagnostic,
   payload: string,
   glyph: string,
   category: string,
@@ -46,6 +48,7 @@ type state = {
   doc-id: size,
   revision: size,
   actions: lsp/code-menu,
+  diagnostic-scope,
   insert: bool,
   kind,
   results: lifetime/region,
@@ -80,7 +83,7 @@ fn title(k: kind): string {
     :files -> "Find files", :buffers -> "Open buffers", :commands -> "Commands",
     :outline -> "Markdown outline", :copilot -> "GitHub Copilot", :themes -> "Themes", :recovery -> "Recover edits", :grep -> "Search project",
     :annotations -> "Inline items here",
-    :destinations -> "LSP destinations",
+    :destinations -> "LSP destinations", :diagnostics -> "Diagnostics",
     :locations -> "Locations", :actions -> "Code actions", :plugin -> "Plugin", :packs -> "Language packs", :inspect -> "Inspect", :git -> "Git changes"
   }
 }
@@ -110,7 +113,7 @@ fn score(text: string, query: string): ?size {
 }
 
 ns for state {
-  fn language(*self): bool { self.kind is :destinations or self.kind is :actions }
+  fn language(*self): bool { self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics }
 
   fn compact(*self): bool {
     self.kind is :plugin and value/prop(self.options.data, "presentation") == "compact"
@@ -168,10 +171,14 @@ ns for state {
     self.hits.clear()
     self.total = 0
     if self.kind is :outline { self.rank-headings(query); return }
+    let words: span[string] = if self.kind is :diagnostics { query.split-by-ascii-space().as-span() } else []
     for i in 0.until(self.entries.len) {
       let c = self.entries.[i]
       let s: size = if self.kind is :grep or self.external-filter { 0 }
-        else if self.kind is :themes {
+        else if self.kind is :diagnostics {
+          require diagnostic-score(c.payload, words) is :some n else { continue }
+          n
+        } else if self.kind is :themes {
           if not self.themes.includes(c.id) continue
           if theme-score(c, query) is :some n n else continue
         } else if self.commands.non-empty() {

@@ -165,3 +165,75 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns language-tool-tests {
+  fn(test-runtime) opening-a-file-indexes-only-the-report-from-its-own-server() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    let root = disk/temporary-directory("red-report").!
+    defer { let _ = std/files/remove-dir(root) }
+    a.root = a.project-root.store(root)
+    let path = "$root/demo.txt"
+    let uri = lsp/uri(path)
+    let payload = publication(uri, [diagnostic("old message", 2, 6)])
+    a.reports.record(42, uri, :none, payload, :push)
+    let report = a.reports.find(uri).!
+    let when = report.received
+    let b = a.install(path, "👋name\n", :none)
+    b.language.uri = uri
+    a.reports.bind(b, 41)
+    assert(b.language.diagnostics.is-empty())
+    a.reports.bind(b, 42)
+    assert-equals(b.language.diagnostics.len, 1)
+    assert-equals(b.language.diagnostics.[0].column, 4)
+    assert-equals(report.received, when)
+    assert(not report.current(b))
+    assert(b.language.before-open)
+    a.reports.record(42, uri, :some b, payload, :push)
+    assert(a.reports.find(uri).!.current(b))
+    assert(not b.language.before-open)
+    a.diagnostic-picker(:document)
+    let mark = mem/current-arena().mark()
+    a.reports.record(42, uri, :some b, publication(uri, [diagnostic("new message", 2, 6)]), :push)
+    mem/current-arena().pop-to-mark(mark)
+    assert-equals(a.chooser.current().!.title, "old message")
+    assert(a.chooser.current().!.detail.ends-with(":1:2"))
+    a.cancel-picker()
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) line-popup-bounds-all-messages-at-a-character-boundary() {
+    let h = hover/state.0
+    defer h.close()
+    h.describe(diagnostic("short", 0, 1), 1)
+    h.describe(diagnostic(editor/repeated("👋", 33000), 0, 1), 2)
+    h.describe(diagnostic("omitted", 0, 1), 3)
+    assert-equals(h.details.len, 2)
+    assert-equals(h.details.[0].text, "short")
+    assert(h.details.[1].text.ends-with("👋…"))
+    assert(h.details.[1].text.len() < hover/CARD_LIMIT - 5)
+  }
+
+  fn(test-runtime) line-popup-keeps-its-message-through-a-refresh-and-releases-it-on-escape() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("test.txt", "important\n", :none)
+    let uri = "file:///test.txt"
+    b.language.uri = uri
+    for n in 0.until(24) {
+      let mark = mem/current-arena().mark()
+      a.reports.record(1, uri, :some b, publication(uri, [diagnostic("detail $n", 0, 5)]), :push)
+      a.line-diagnostics()
+      a.reports.record(1, uri, :some b, publication(uri, []), :push)
+      mem/current-arena().pop-to-mark(mark)
+      let frame = editor/paint(a)
+      assert(frame.row-text(frame.cursor-y + 3).contains-string("detail $n"))
+      a.key("<Esc>")
+      assert(a.hover.memory.memory.is-none() and a.hover.flow.memory.is-none())
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+}

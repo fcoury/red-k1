@@ -14,6 +14,28 @@ from welcome import BINARY, first_launch
 SERVER = Path(__file__).resolve().parents[1] / "helix_lsp_fixture.py"
 SOURCE = "👋ab foo = foo\n  bar();\nfinal\n"
 CASES = {
+    "diag-list": ("diagnostics", ["4l", " d", "\x1b[B", "\r", ESC, "\x0f"]),
+    "diag-list-vim": ("diagnostics", ["4l", " d", "\x1b[B", "\r", ESC, "\x0f"]),
+    "diag-workspace": ("diagnostics", ["4l", " D", "miss", "\r", ESC, "\x0f"]),
+    "diag-errors-vim": ("diagnostics", ["4l", " D", "\x1b[B", "\r", ESC]),
+    "diag-pick": ("diagnostics", ["4l", " d", "unused", "\r", ESC, "\x0f"]),
+    "diag-filter": ("diagnostics", ["4l", " d", "rust", "\x7f", "\x7f", "\x7f", "\x7f", "local", "\r", ESC]),
+    "diag-nav": ("diagnostics", ["4l", "]d", "]d", "]d", "[d", "[d", "[d", "\x0f"]),
+    "diag-nav-vim": ("diagnostics", ["4l", "]d", "]d", "]d", "[d", "[d", "[d", "\x0f"]),
+    "diag-edges": ("diagnostics", ["4l", "[D", "]D", "[D", "\x0f", "\t"]),
+    "diag-none": ("disabled", ["4l", " d", ESC, " D", ESC, "]d", "[d"]),
+    "diag-none-vim": ("disabled", ["4l", " d", ESC, " D", ESC, "D", ESC, "]d", "[d"]),
+    "diag-line-vim": ("diagnostics", ["4l", "D", "j", "g", ESC, "j", "D", ESC]),
+    "diag-more-vim": ("diagnostics", ["4l", "j", "D", ESC, "j", "D", ESC]),
+    "diag-rich-vim": ("many-notes", ["4l", "D", "j", ESC, "]d", "D", ESC]),
+    "diag-rich": ("many-notes", ["4l", " d", "\x1b[B", "\x1b[B", "\x1b[B", "\x1b[B", ESC]),
+    "diag-wide": ("diagnostics", ["4l", " d", "\x1b[B", "\x1b[B", "\r", "\x0f"]),
+    "diag-narrow": ("diagnostics", ["4l", " d", "\x1b[B", "\x1b[B", "\r", "\x0f"]),
+    "diag-light": ("diagnostics", ["4l", " d", "\x1b[B", ESC, "]d", "[d"]),
+    "diag-unsaved": ("diagnostics", ["4l", "j", "iZ", ESC, " d", ESC, "u"]),
+    "diag-unopened": ("unopened", ["4l", " d", "oth", ESC, " D", ESC]),
+    "diag-unopened-vim": ("unopened", ["4l", " d", "oth", "\r", "x", "write", "u", "write"]),
+    "diag-erase-vim": ("diagnostics", ["4l", " D", "\r", "x", "write", "u", "write"]),
     "action-visual": ("ready", ["4l", "vll", " a", "\r", ESC, "write", "u", "write"]),
     "action-preferred": ("preferred", ["4l", " a", "\x1b[B", "\r", "write", "u", "write"]),
     "action-hidden": ("unavailable", ["4l", " a", ESC, "u"]),
@@ -35,24 +57,42 @@ CASES = {
     "rename-help": ("ready", ["4l", " r", "\x1bOP", ESC, ESC]),
     "rename-narrow": ("ready", ["4l", " r", "verylongName_1234567890abcdefghijklmnop", ESC]),
     "rename-light": ("ready", ["4l", " r", "x", ESC]),
-    "rename-long": ("ready", ["4l", " r", "\x1b[200~"+"veryLong"*11+"\nsecond\x1b[201~", "\x01", "\x05", ESC]),
+    "rename-long": ("ready", ["4l", " r", "\x1b[200~" + "veryLong" * 11 + "\nsecond\x1b[201~", "\x01", "\x05", ESC]),
     "rename-before-space": ("ready", ["4l", "h", " r", "x", ESC]),
     "rename-empty": ("ready", ["4l", " r", "\r", ESC]),
     "rename-no-server": ("unsupported", ["4l", " r", "abc", "\r", ESC]),
     "rename-error": ("reject", ["4l", " r", "xx", "\r", ESC]),
     "format-no-server": ("unsupported", ["4l", " =", ESC]),
     "format-error": ("reject", ["4l", " =", ESC]),
-    "lsp-commands": ("ready", [f":{cmd}\r" for cmd in (
-        "rename x", "Rename x", "CodeAction", "format", "Format", "references", "symbols", "diagnostics",
-        "Diagnostics", "LspInfo", "LspStart", "LspStop", "LspRestart", "lsp-restart",
-    )]),
+    "lsp-commands": (
+        "ready",
+        [
+            f":{cmd}\r"
+            for cmd in (
+                "rename x",
+                "Rename x",
+                "CodeAction",
+                "format",
+                "Format",
+                "references",
+                "symbols",
+                "diagnostics",
+                "Diagnostics",
+                "LspInfo",
+                "LspStart",
+                "LspStop",
+                "LspRestart",
+                "lsp-restart",
+            )
+        ],
+    ),
     "hover-action": ("hover-links", ["4l", " k", "K", "\r", "\x0f"]),
     "hover-number": ("hover-links", ["4l", " k", "1", "\x0f"]),
     "hover-shortcuts": ("ready", ["4l", " k", "\x1bOP", ESC, ESC]),
     "hover-type-shortcuts": ("hover-types", ["4l", " k", "K", "\x1bOP", ESC, ESC]),
-    "hover-click": ("hover-types", ["4l", " k", "K", click(13,4), "\r", ESC]),
+    "hover-click": ("hover-types", ["4l", " k", "K", click(13, 4), "\r", ESC]),
     "hover-outside": ("ready", ["4l", " k", click(2, 8), "l"]),
-    "hover-wheel": ("hover-scroll", ["4l", " k", pointer(12,5,65), pointer(12,5,64), ESC]),
+    "hover-wheel": ("hover-scroll", ["4l", " k", pointer(12, 5, 65), pointer(12, 5, 64), ESC]),
     "hover": ("ready", ["4l", " k", ESC]),
     "hover-vim": ("ready", ["4l", "K", ESC]),
     "hover-pass": ("ready", ["4l", " k", "l", " k", "j", " k", "q", ESC]),
@@ -193,8 +233,11 @@ def trial(exe, reference, case):
     with first_launch(exe, reference, content=content, options=options, name="sample.rs") as (ed, folder):
         root = folder.parents[1]
         source = root / "sample.rs"
-        if case in ("hover-narrow", "rename-narrow", "action-narrow"):
+        written = root / "other.rs" if case == "diag-unopened-vim" else source
+        if case in ("hover-narrow", "rename-narrow", "action-narrow", "diag-narrow"):
             ed.resize(31, 10)
+        if case == "diag-wide":
+            ed.resize(137, 31)
         if case == "choices-wide":
             ed.resize(130, 32)
         ed.send("q")
@@ -211,7 +254,7 @@ def trial(exe, reference, case):
             elif step == "write":
                 ed.send(":w!\r", frame=False)
                 ed.sees("written")
-                saved.append(source.read_bytes())
+                saved.append(written.read_bytes())
             else:
                 ed.send(step, frame=False)
                 if behavior in ("hold", "reordered") and step in (" h", "=", "gd", "gi", "gy", ALT_K, " =", " f"):
@@ -227,7 +270,7 @@ def trial(exe, reference, case):
                 else:
                     settle(ed, 0.4 if request else 0.15)
             lines, cursor, native, styles = painted(ed)
-            lines[-1] = lines[-1].replace(str(source), "<file>")
+            lines[-1] = lines[-1].replace(str(written), "<file>")
             if case.startswith("hover"):
                 lines = [line.replace(root.name, "<session>") for line in lines]
             frames.append((step, (lines, cursor, native, styles)))
@@ -237,7 +280,7 @@ def trial(exe, reference, case):
             params["textDocument"]["uri"] = "<source>"
         silent = case in {"multiple", "lsp-commands", "rename-nav", "rename-abort", "rename-help",
                           "rename-narrow", "rename-light", "rename-long", "rename-before-space"}
-        assert bool(actual) == (behavior not in ("disabled", "unsupported") and not silent), case
+        assert bool(actual) == (behavior not in ("disabled", "unsupported") and not silent and not case.startswith("diag-")), case
         if case.startswith("action"):
             commands = [("workspace/executeCommand", msg["params"]) for msg in records(root)
                         if msg.get("method") == "workspace/executeCommand"]
@@ -251,11 +294,15 @@ def trial(exe, reference, case):
         if signature:
             assert all(method == "textDocument/signatureHelp" for method, _ in actual), (case, actual)
         if saved:
-            assert saved[-1] == content.encode()
+            if case == "diag-unopened-vim":
+                assert saved == [b"fn ain() {}\n", b"fn main() {}\n"]
+                assert source.read_bytes() == content.encode()
+            else:
+                assert saved[-1] == content.encode()
             assert saved[0] != saved[-1]
             if case.startswith("rename-paste"):
                 assert saved[0] == content.replace("foo", "new👋名").encode()
-            if case == "hover-erase-vim":
+            if case in ("hover-erase-vim", "diag-erase-vim"):
                 assert saved[0] == content.replace("bar()", "ar()").encode()
             if case == "hover-target-vim":
                 assert saved[0] == content.replace("bar()", "Xbar()").encode()
@@ -267,7 +314,10 @@ def trial(exe, reference, case):
 # https://github.com/codersauce/red/issues/535
 # Rust paints the old Vim goal column until the next movement. Check the
 # exact two cells that switch styles, then compare the actual edits too.
-HOVER_CURSOR = {
+LOCATION_CURSOR = {
+    "diag-unopened-vim": ((5, 1), (8, 1), 4, 7),
+    "diag-errors-vim": ((10, 2), (7, 2), 9, 6),
+    "diag-erase-vim": ((10, 2), (7, 2), 9, 6),
     "hover-target-vim": ((10, 2), (7, 2), 9, 6),
     "hover-erase-vim": ((10, 2), (7, 2), 9, 6),
     "hover-same-row-vim": ((10, 1), (16, 1), 8, 14),
@@ -275,7 +325,7 @@ HOVER_CURSOR = {
 
 
 def check_hover_cursor(case, old, new):
-    previous, target, old_cell, new_cell = HOVER_CURSOR[case]
+    previous, target, old_cell, new_cell = LOCATION_CURSOR[case]
     assert old[0] == new[0] and old[1:3] == (previous, None) and new[1:3] == (target, None)
     changes = {(y, x): (a, b) for (y, x, a), (v, u, b) in zip(old[3], new[3], strict=True)
                if a != b or (y, x) != (v, u)}
@@ -283,7 +333,8 @@ def check_hover_cursor(case, old, new):
     assert set(changes) == {(row, old_cell), (row, new_cell)}, changes
     caret = b"", b"16;16;20", b"229;72;77"
     assert changes[row, old_cell][0] == changes[row, new_cell][1] == caret
-    assert old[0][row - 1][new_cell] == ("f" if row == 1 else "b")
+    expected = "m" if case == "diag-unopened-vim" else "f" if row == 1 else "b"
+    assert old[0][row - 1][new_cell] == expected
 
 
 def compare(red, cases):
@@ -296,7 +347,7 @@ def compare(red, cases):
         writes += len(old)
         protocol += len(requested)
         for (key, a), (_, b) in zip(expected, actual, strict=True):
-            if case in HOVER_CURSOR and key == "\r":
+            if case in LOCATION_CURSOR and key == "\r":
                 check_hover_cursor(case, a, b)
                 corrected += 1
                 continue
@@ -306,7 +357,7 @@ def compare(red, cases):
                 print(f"{case} {key!r} {diff}")
     print(f"{count-failed}/{count} language-server screens, {protocol} requests and {writes} saves matched.")
     if corrected:
-        print(f"Verified {corrected} intentional Vim cursor corrections separately (#535).")
+        print(f"Verified {corrected} intentional Vim cursor correction{'s' if corrected > 1 else ''} separately (#535).")
     return failed == 0
 
 
