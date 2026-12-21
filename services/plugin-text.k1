@@ -1,0 +1,81 @@
+// The Lua SDK counts Unicode scalars. These helpers must not round a byte
+// into a display grapheme or use the editor's one-letter case operation.
+ns sdk
+
+fn scalar-start(text: string, end: size): size {
+  let at = end - 1
+  while at > 0 and text.[at].as-u8() & 0xC0 == 0x80 { at = at - 1 }
+  at
+}
+
+fn trim-text(text: string): string {
+  let first: size = 0
+  let end = text.len()
+  while first < end {
+    let ch = unicode/decode(text, first)
+    if not unicode/whitespace(ch.value) break
+    first = ch.end
+  }
+  while end > first {
+    let at = scalar-start(text, end)
+    if not unicode/whitespace(unicode/decode(text, at).value) break
+    end = at
+  }
+  text.slice(first, end)
+}
+
+// Red counts each scalar whose first byte precedes the offset, including
+// the scalar that contains the offset if it falls inside a UTF-8 sequence.
+fn byte-to-char(text: string, offset: size): size {
+  let end = offset.min(text.len()).max(0)
+  while end < text.len() and text.[end].as-u8() & 0xC0 == 0x80 { end = end + 1 }
+  std/utf8/count-code-points(text.take(end))
+}
+
+// Final sigma looks past case-ignorable marks on either side. Use the
+// same Unicode property tables as searches and release them with this call.
+fn adjacent-cased(properties: *pattern/matcher, text: string, edge: size, forward: bool): bool {
+  let at = edge
+  while (if forward at < text.len() else at > 0) {
+    let next = if forward unicode/decode(text, at).end else scalar-start(text, at)
+    let ch = text.slice(at.min(next), at.max(next))
+    if properties.find(ch, 0).is-none() return false
+    if properties.group(ch, 1).is-none() return true
+    at = next
+  }
+  false
+}
+
+fn lowercase(text: string): string {
+  if (not text.contains-string("Σ")) and not text.contains-string("İ") return editor/transformed(text, "gu")
+  let properties = pattern/matcher.0
+  defer properties.destroy()
+  let out = string-builder/with-capacity(text.len())
+  let at: size = 0
+  while at < text.len() {
+    let ch = unicode/decode(text, at)
+    if ch.value == 0x130 {
+      out.write("i̇")
+    } else if ch.value == 0x3A3 {
+      if properties.code == ptr/null {
+        properties = pattern/compile("(\\p{Case_Ignorable})|\\p{Cased}", false).!
+      }
+      let final = adjacent-cased(properties.&, text, at, false) and
+                  not adjacent-cased(properties.&, text, ch.end, true)
+      out.write(if final "ς" else "σ")
+    } else std/utf8/write-codepoint(out.&, editor/casing/lower(ch.value).u())
+    at = ch.end
+  }
+  out.build()
+}
+
+fn(test-runtime) text-helpers-distinguish-scalars-from-graphemes() {
+  let text = "a🌊́β"
+  let indices: span[size] = [0, 1, 2, 2, 2, 2, 3, 3, 4, 4]
+  for expected in indices { assert-equals(byte-to-char(text, it-index), expected) }
+  assert-equals(byte-to-char(text, -2), 0)
+  assert-equals(byte-to-char(text, 500), 4)
+  assert-equals(trim-text("　 one two　"), "one two")
+  assert(trim-text("\t 　\r\n").is-empty())
+  assert-equals(lowercase("İΣ ΑΣ́Α ΆΣ́ ΣΣ"), "i̇ς ασ́α άς́ σς")
+}
