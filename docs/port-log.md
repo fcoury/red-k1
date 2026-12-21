@@ -8,6 +8,16 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Workspace scans, directories and checked saves
+
+At `4992b5d`, workspace scans skip ignored directories before reading any rules inside them. This removed seven extra paths from the [scan fixture](../tests/agent_tools_test.py). An explicitly named read can still use a matching exception inside that directory. Across seven alternating runs listing the same 1,422 files, median time fell from 237.02 ms at `b04f471` to 10.91 ms.
+
+At `b01a2dd`, Agent editor tools can create directories on Unix without changing the active buffer. The [comparison](../tests/parity/agent_tools.py) included 21 directory checks and matched 221 replies and 14 final screens in total. The checks cover existing directories, invalid paths and requests from a previous turn.
+
+At `1b6c155`, the workspace save path checks the file and parent directory before replacing the file atomically. The [save tests](../tests/agent-tools.k1) cover stale snapshots, hard links and a parent replaced by a symlink. These checks exercise the file operation in isolation.
+
+The first Debian run caught a cursor update before the theme picker repainted the editor. At `0d38544`, the [theme test](../tests/plugin_test.py) waits for the editor frame before checking its color.
+
 ### Agent navigation and inline comments
 
 At `b04f471`, setting `native_codex = false` under `[agent]` restricts Codex to editor tools. These can still read eligible files and unsaved text, open a split, change the selection and annotate source. Comments stay in memory for the current session. Adding or removing one leaves the source and its undo history unchanged.
@@ -16,7 +26,7 @@ Use `Space ] c` and `Space [ c` to move between comments, `Space v` to inspect o
 
 On Apple Silicon, the expanded [tool comparison](../tests/parity/agent_tools.py) matched 194 replies and 12 final screens in total. That includes 43 annotation replies. A [separate comparison](../tests/parity/annotations.py) matched 96 screens across navigation, dialogs, edits, undo and redo. The [ownership test](../tests/annotations.k1) ran 270 cycles. Restoring comments after restart and linking them from the transcript remain open.
 
-Apple Silicon passed 213 runtime tests per configuration, 333 process tests, 22 keyboard cases and 63 terminal replays. Benchmarks and AppKit input and frame capture checks also passed.
+Apple Silicon passed 213 runtime tests per configuration, 333 process tests, 22 keyboard cases and 63 terminal replays. Benchmarks and AppKit input and frame capture checks also passed. The extracted GTK package and Windows smoke test under Wine passed at `b04f471`.
 
 ### Reading the workspace from an Agent conversation
 
