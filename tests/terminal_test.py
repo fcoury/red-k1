@@ -156,6 +156,13 @@ class Editor:
     def sees(self, s):
         self.wait(lambda: s in self.screen)
 
+    def dismiss_panel(self, title):
+        # Publishing rows and focusing the panel are separate Lua calls.
+        # Wait for both focus changes so Escape cannot combine with ':'.
+        self.wait(lambda: title in self.screen and self.cursor is None)
+        self.send("\x1b", frame=False)
+        self.wait(lambda: title not in self.screen and self.cursor is not None)
+
     def quit(self, command=":qa!\r"):
         self.send(command, frame=False)
         self.wait(lambda: self.proc.poll() is not None)

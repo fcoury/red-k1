@@ -104,12 +104,7 @@ red.command {
         e.send(f":PluginLoad {HERE / 'panel.lua'}\r")
         e.sees("Loaded panel")
         e.send(":HelloPanel\r")
-        e.sees("Hello from a package")
-        # Publishing content and focusing the panel are separate Lua calls.
-        # Wait for both focus changes so Escape cannot combine with ':'.
-        e.wait(lambda: e.cursor is None)
-        e.send("\x1b", frame=False)
-        e.wait(lambda: "Hello from a package" not in e.screen and e.cursor is not None)
+        e.dismiss_panel("Hello from a package")
         e.quit()
         self.assertEqual(self.file.read_text(), "a👨‍👩‍👧‍👦b\n")
 
