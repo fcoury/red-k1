@@ -1,7 +1,6 @@
 ns editor
 
-type rename-field = { open: bool, selected: bool, origin: lsp/anchor }
-let FIELD_LIMIT: size = 128 * 1024
+type rename-field = { open: bool, selected: bool, skip: bool, origin: lsp/anchor }
 
 fn symbol-under(t: *doc/text, at: size): string {
   let row = t.row(at)
@@ -20,14 +19,14 @@ ns for app {
   fn start-rename(*self) {
     if self.active().file.path.is-empty() return
     let symbol = symbol-under(self.text(), self.view().cursor)
-    let initial = symbol.take(unicode/floor(symbol, symbol.len().min(FIELD_LIMIT)))
-    self.start-prompt(self.mode, initial)
-    self.rename = .{ open = true, selected = initial.non-empty(), origin = lsp/anchor/capture(self) }
+    let field = text-field/new(symbol)
+    self.start-prompt(self.mode, field.text)
+    self.rename = .{ open = true, selected = field.selected, skip = false, origin = lsp/anchor/capture(self) }
   }
 
   fn finish-rename(*self, submit: bool) {
     let current = self.rename.origin.current(self)
-    let name = self.prompt.trim-ascii-space().copied()
+    let name = unicode/trim-text(self.prompt).copied()
     self.rename = .0
     self.prompt = ""
     self.prompt-at = 0
@@ -38,33 +37,18 @@ ns for app {
   }
 
   fn rename-input(*self, s: stroke) {
-    let key = if s.paste "" else s.value
-    if key == "<Esc>" or key == "<C-c>" { self.finish-rename(false); return }
-    if key == "<Enter>" or key == "<C-j>" or key == "<C-m>" { self.finish-rename(true); return }
-    let text = if s.paste s.value.take-while(fn c. c != '\r' and c != '\n')
-               else if literal(key) key else ""
-    let erase = key == "<BS>" or key == "<C-h>" or key == "<Delete>" or key == "<C-w>" or key == "<A-BS>"
-    if self.rename.selected and (text.non-empty() or erase) {
-      if text.len() <= FIELD_LIMIT {
-        self.prompt-edit(0, self.prompt.len(), text)
-        self.rename.selected = false
+    let field = text-field.{
+      text = self.prompt, at = self.prompt-at, selected = self.rename.selected, skip = self.rename.skip
+    }
+    if field.handle(s) is {
+      :submitted -> self.finish-rename(true),
+      :cancelled -> self.finish-rename(false),
+      :editing -> {
+        if field.text != self.prompt self.prompt-edit(0, self.prompt.len(), field.text)
+        self.prompt-at = field.at
+        self.rename.selected = field.selected
+        self.rename.skip = field.skip
       }
-      return
     }
-    let at = self.prompt-at
-    if text.non-empty() {
-      self.prompt-edit(at, at, text)
-    } else if key is {
-      "<C-a>" or "<Home>" -> { self.prompt-at = 0 },
-      "<C-e>" or "<End>" -> { self.prompt-at = self.prompt.len() },
-      "<C-b>" or "<Left>" -> self.prompt-key("<Left>"),
-      "<C-f>" or "<Right>" -> self.prompt-key("<Right>"),
-      "<A-BS>" or "<C-w>" -> self.prompt-key("<C-w>"),
-      "<BS>" or "<C-h>" -> { if at > 0 self.prompt-key("<BS>") },
-      "<Delete>" or "<C-d>" -> { if at < self.prompt.len() self.prompt-key("<Delete>") },
-      "<C-u>" -> self.prompt-key(key),
-      _ -> { return }
-    }
-    self.rename.selected = false
   }
 }

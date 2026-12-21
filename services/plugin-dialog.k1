@@ -1,0 +1,78 @@
+ns plugins
+use std/json/json
+
+type prompt-choice = { options: model, accept: bool, scroll: size }
+
+ns for worker {
+  // Confirmations share the picker's callback space. Single-line fields
+  // and composers have an independent sequence in this plugin instance.
+  fn next-dialog(*self, picker: bool): size {
+    let id = if picker self.picker-id.& else self.composer-id.&
+    id.* = if id.* == 2147483647 1 else id.* + 1
+    id.*
+  }
+
+  fn update-field(*self, field: editor/text-field) {
+    if self.input.text != field.text { self.input-revision = self.input-revision + 1 }
+    self.set-text(self.input.text.&, field.text)
+    self.input.at = field.at
+    self.input.selected = field.selected
+    self.input.skip = field.skip
+  }
+}
+
+ns for prompt-choice {
+  fn clear(*self) {
+    self.options.clear()
+    self.* = .0
+  }
+
+  fn open(*self, options: json): result[empty, string] {
+    if options is :null return :ok
+    require options is :object fields else { return :err "expected confirmation options" }
+    for field in fields {
+      if field.key == "rows" {
+        if not field.value is :array _ return :err "expected confirmation rows"
+      } else if field.key == "accept_label" or field.key == "cancel_label" {
+        if not (field.value is :str _ or field.value is :null) return :err "expected a confirmation label"
+      } else return :err "unknown field `${field.key}`"
+    }
+    for row in value/elements(value/field(options, "rows")) {
+      require row is :array items else { return :err "expected confirmation row segments" }
+      for item in items {
+        require item.get("text") is :some :str _ else { return :err "missing field `text`" }
+        if item.get("style") is :some style {
+          for key in ["bold", "italic"]: span[string] {
+            if style.get(key).is-none() return :err "missing field `$key`"
+          }
+        }
+      }
+    }
+    self.options.set(options)
+  }
+
+  fn labels(*self): span[string] {
+    let yes = value/str(value/field(self.options.data, "accept_label"), "Accept")
+    let no = value/str(value/field(self.options.data, "cancel_label"), "Cancel")
+    ["[ $yes ]", "[ $no ]"]
+  }
+
+  // Cancellation is the initial choice, including when the user just
+  // presses Enter. The selected item sent to Lua has a stable accept ID.
+  fn key(*self, a: *editor/app, w: *worker, token: string): ?bool {
+    if token is {
+      "<Esc>" or "<C-c>" or "n" or "N" -> return :some false,
+      "y" or "Y" -> return :some true,
+      "<Enter>" -> return :some self.accept,
+      "h" or "k" or "<Left>" or "<S-Tab>" -> { self.accept = true },
+      "j" or "l" or "<Right>" or "<Tab>" -> { self.accept = false },
+      "<Up>" -> { self.scroll = (self.scroll - 1).max(0) },
+      "<Down>" -> {
+        let layout = editor/confirmation-layout(w, a.cols, a.rows)
+        self.scroll = (self.scroll + 1).min(layout.limit)
+      },
+      _ -> {}
+    }
+    :none
+  }
+}

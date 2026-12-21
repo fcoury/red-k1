@@ -67,6 +67,8 @@ type worker = {
   inbox: list[packet],
   failed: bool,
   serial: size,
+  picker-id: size,
+  composer-id: size,
   pending: size,
   ticket: size,
   launch-ticket: size,
@@ -98,8 +100,9 @@ type worker = {
   submitted: ?*conversation/prompt,
   early-input: editor/tape,
   confirm: bool,
-  input: string,
-  input-at: size,
+  input: editor/text-field,
+  input-revision: size,
+  choice: prompt-choice,
   views: list[*view]
 }
 
@@ -171,6 +174,7 @@ ns for worker {
     for i in 0.until(self.watches.len) { self.watches.[i].&.destroy() }
     for i in 0.until(self.processes.len) { self.processes.[i].&.destroy() }
     self.early-input.release()
+    self.choice.clear()
     self.composer.close()
     self.child.destroy()
     self.search.close()
@@ -197,7 +201,7 @@ ns for worker {
     let fields: span[*string] = [
       self.staged.&, self.launch.&, self.statusline.&,
       self.panel-id.&, self.panel-title.&, self.panel-text.&,
-      self.dialog.&, self.dialog-title.&, self.input.&
+      self.dialog.&, self.dialog-title.&, self.input.text.&
     ]
     let live: size = 0
     for field in fields { live = live + field.len() }

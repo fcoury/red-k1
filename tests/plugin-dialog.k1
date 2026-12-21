@@ -1,0 +1,88 @@
+#if k1/test ns test-plugin-dialog {
+  use std/json/json
+
+  fn(test-runtime) redraw-and-replace-a-confirmation-without-retaining-the-last-answer() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let file = a.install("", "source", :none)
+    let w = plugins/new-worker("fixture:confirmation", "ask")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    let ceiling: size = 0
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let part = std/json/to-value(.{ text = "Check $i", style = .{ bold = true, italic = false } })
+      let rows: json = :array [:array [part]]
+      let opts = std/json/to-value(.{ accept_label = "Accept $i", rows })
+      let args: span[json] = [:str "Question $i", :str "Confirm?", opts]
+      let handle = sdk/host(a, w, "OpenConfirm", args, i + 100).!
+      assert-equals(value/number(handle, 0), i + 1)
+      mem/current-arena().pop-to-mark(mark)
+      assert(not w.choice.accept)
+      let frame = editor/paint(a)
+      let box = editor/confirmation-layout(w, a.cols, a.rows).box
+      assert(frame.row-text(box.y + box.height - 3).contains-string("Check $i"))
+      assert(frame.row-text(box.y + box.height - 2).contains-string("[ Accept $i ]"))
+      assert(sdk/input-key(a, w, "y", true).is-empty())
+      if i % 2 == 1 { let _ = sdk/input-key(a, w, "<Left>", false) }
+      let data = std/json/parse[json](sdk/input-key(a, w, "<Enter>", false)).!
+      if i % 2 == 0 assert-equals(value/prop(data, "dialog"), "cancelled")
+      else assert-equals(value/str(value/nested(data, "value", "id"), ""), "accept")
+      assert(w.dialog.is-empty() and w.choice.options.memory.is-none())
+      assert(file.data.text.matches("source") and not file.data.dirty)
+      if i == 0 { ceiling = lifetime/census/live }
+      assert-equals(lifetime/census/live, ceiling)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) a-late-paste-cannot-overwrite-a-retyped-field-at-the-same-caret() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("", "source", :none)
+    let w = plugins/new-worker("fixture:input", "edit")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    let _ = sdk/host(a, w, "OpenInput", [:str "Title", :str ""], 8).!
+    a.key("a")
+    assert(a.remember-paste() and a.paste-current())
+    a.key("<BS>")
+    a.key("b")
+    assert-equals(w.input.at, 1)
+    assert-equals(w.input.text, "b")
+    assert(not a.paste-current())
+  }
+
+  fn(test-runtime) a-new-picker-owner-cannot-use-an-old-handle-at-the-same-path() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("", "original", :none)
+    let prior = plugins/new-worker("shared.lua", "shared")
+    let current = plugins/new-worker("shared.lua", "shared")
+    let items: json = :array [std/json/to-value(.{ id = "one", label = "first", kind = "Action" })]
+    let id = sdk/host(a, prior, "OpenPicker", [:str "Old", items], 7).!
+    assert-equals(value/number(id, 0), 1)
+    prior.destroy()
+    current.ready = true
+    current.pending = 1
+    a.workers.append-in(a.registry.space(), current)
+    let _ = sdk/host(a, current, "ClosePicker", [id], 8).!
+    assert(a.mode is :picker)
+    a.plugin-choice("selected", "")
+    assert(current.inbox.is-empty() and a.mode is :normal)
+    let own = sdk/host(a, current, "OpenPicker", [:str "New", items], 9).!
+    assert-equals(value/number(own, 0), 1)
+    let _ = sdk/host(a, current, "UpdatePickerStatus", [own, :str "ready"], 10).!
+    assert-equals(a.chooser.status, "ready")
+    a.plugin-choice("selected", "")
+    assert-equals(current.inbox.len, 1)
+    assert-equals(current.next-dialog(false), 1)
+    assert-equals(current.next-dialog(true), 2)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

@@ -1,0 +1,64 @@
+// Single-line fields share their edit rules. The caller owns retained
+// text and decides what accepting a nonempty value does.
+ns editor
+
+let FIELD_LIMIT: size = 128 * 1024
+type field-outcome = either { editing, submitted, cancelled }
+type text-field = { text: string, at: size, selected: bool, skip: bool }
+
+fn first-line(value: string): string { value.take-while(fn c. c != '\r' and c != '\n') }
+
+ns for text-field {
+  fn new(value: string): text-field {
+    let line = first-line(value)
+    let text = line.take(unicode/floor(line, line.len().min(FIELD_LIMIT)))
+    .{ text, at = text.len(), selected = text.non-empty(), skip = false }
+  }
+
+  fn replace(*self, start: size, end: size, value: string) {
+    if self.text.len() - end + start + value.len() > FIELD_LIMIT return
+    self.text = "${self.text.take(start)}$value${self.text.drop(end)}"
+    self.at = start + value.len()
+    if self.at < self.text.len() and self.at > 0 {
+      let prev = unicode/previous(self.text, self.at)
+      self.at = unicode/next(self.text, prev, 0, 1).end
+    }
+    self.selected = false
+  }
+
+  fn handle(*self, s: stroke): field-outcome {
+    let key = if s.paste "" else s.value
+    if self.skip { self.skip = false; return :editing }
+    if key == "<Esc>" or key == "<C-c>" or key == "<C-[>" return :cancelled
+    if key == "<Enter>" or key == "<C-j>" or key == "<C-m>" {
+      return if unicode/trim-text(self.text).is-empty() :cancelled else :submitted
+    }
+    let text = if s.paste first-line(s.value) else if literal(key) key else ""
+    if text.contains-string("\0") return :editing
+    let erase = if key is {
+      "<BS>" or "<C-h>" or "<Delete>" or "<C-w>" or "<A-BS>" or "<C-BS>" -> true,
+      _ -> false
+    }
+    let at = self.at
+    if self.selected and (text.non-empty() or erase) self.replace(0, self.text.len(), text)
+    else if text.non-empty() self.replace(at, at, text)
+    else {
+      let prev = unicode/previous(self.text, at)
+      let next = if at < self.text.len() unicode/next(self.text, at, 0, 1).end else at
+      if key is {
+        "<C-b>" or "<C-a>" or "<Home>" -> { self.at = 0 },
+        "<C-e>" or "<End>" -> { self.at = self.text.len() },
+        "<Left>" -> { self.at = prev },
+        "<Right>" -> { self.at = next },
+        "<A-BS>" or "<C-w>" or "<C-BS>" -> self.replace(previous-word(self.text, at), at, ""),
+        "<BS>" or "<C-h>" -> self.replace(prev, at, ""),
+        "<Delete>" -> { if at == next self.replace(prev, at, "") else self.replace(at, next, "") },
+        "<C-u>" -> self.replace(0, at, ""),
+        "<C-q>" or "<C-v>" or "<C-r>" -> { self.skip = true },
+        _ -> { return :editing }
+      }
+      self.selected = false
+    }
+    :editing
+  }
+}

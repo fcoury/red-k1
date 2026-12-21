@@ -234,7 +234,9 @@ ns for app {
     self.begin-picker(:plugin, "")
     let p = self.chooser.&
     let results = p.results.space()
-    p.owner = w.path.copied-in(results)
+    // Reloading the same path creates a new callback table. A late
+    // selection must never be delivered to its replacement.
+    p.owner = w.instance.copied-in(results)
     p.title = value/prop(params, "title").copied-in(results)
     if p.title.trim-ascii-space().non-empty() {
       p.history-key = "picker:${p.title}".copied-in(results)
@@ -291,7 +293,7 @@ ns for app {
     let message = "{\"dialog\":${value/quote(event)},\"id\":${value/quote(tag)},\"value\":$data}"
     if close { picker.close(); self.normal(); self.sync-plugin-cursor() }
     for w in self.workers {
-      if w.path == owner and w.ready and not (w.failed or w.rpc) {
+      if w.instance == owner and w.ready and not (w.failed or w.rpc) {
         // Multiple keystrokes can arrive in one terminal read. A queued
         // query can be superseded until a selection or other event follows.
         let n = w.inbox.len
@@ -312,7 +314,7 @@ ns for app {
     let p = self.chooser.&
     let item = if p.current() is :some c c.payload else "null"
     for w in self.workers {
-      if w.path != p.owner or w.failed or not w.ready continue
+      if w.instance != p.owner or w.failed or not w.ready continue
       if w.rpc {
         let params = "{\"event\":${value/quote(event)},\"id\":${value/quote(p.tag)},\"item\":$item,\"action\":${value/quote(action)}}"
         w.notify("picker/event", params)

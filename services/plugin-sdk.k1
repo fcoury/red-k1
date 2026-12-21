@@ -83,6 +83,20 @@ fn lines(items: json, separator: string): string {
   string/join(text, separator)
 }
 
+// The worker uses distinct string keys for routing. A plugin receives
+// only the numeric handle returned by its public API.
+fn answer(w: *worker, method: string, data: json): string {
+  if method == "OpenPicker" return std/json/to-string(.{ id = "picker-${w.picker-id}", value = data })
+  if method == "OpenInput" or method == "OpenConfirm" or method == "OpenComposer" {
+    return std/json/to-string(.{ id = w.dialog, value = data })
+  }
+  std/json/to-string(.{ value = data })
+}
+
+fn picker-tag(id: json): string {
+  if id is :str old old else "picker-${value/number(id, 0)}"
+}
+
 fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result[json, string] {
   let first = value/arg(args, 0)
   let second = value/arg(args, 1)
@@ -153,7 +167,7 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
     },
     "OpenThemeBrowser" -> a.begin-picker(:themes, ""),
     "OpenPicker" -> {
-      let handle = "picker-$id"
+      let handle = w.next-dialog(true)
       for item in value/elements(second) {
         let path = value/str(value/nested(item, "preview", "path"), "")
         if path.non-empty() and w.path.starts-with("fixture:") {
@@ -163,18 +177,18 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
           }
         }
       }
-      a.plugin-picker(w, value/record(.{ id = handle, title = text, items = second, options = third }))
-      return :ok :str handle
+      a.plugin-picker(w, value/record(.{ id = "picker-$handle", title = text, items = second, options = third }))
+      return :ok :int handle
     },
     "ClosePicker" -> {
-      if a.mode is :picker and a.chooser.tag == text and a.chooser.owner == w.path {
+      if a.mode is :picker and a.chooser.tag == picker-tag(first) and a.chooser.owner == w.instance {
         a.chooser.close()
         a.normal()
       }
     },
     "UpdatePickerStatus" or "UpdatePickerBusy" or "UpdatePickerBadges" -> {
       let p = a.chooser.&
-      if a.mode is :picker and p.tag == text and p.owner == w.path {
+      if a.mode is :picker and p.tag == picker-tag(first) and p.owner == w.instance {
         if method == "UpdatePickerStatus" p.set-footer(value/str(second, ""), p.badges)
         else if method == "UpdatePickerBadges" p.set-footer(p.status, lines(second, " "))
         else {
@@ -184,14 +198,14 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       }
     },
     "UpdatePickerQuery" or "UpdatePickerItems" or "UpdatePickerSelection" -> {
-      if a.mode is :picker and a.chooser.tag == text and a.chooser.owner == w.path {
+      if a.mode is :picker and a.chooser.tag == picker-tag(first) and a.chooser.owner == w.instance {
         if method == "UpdatePickerItems" {
           let update = std/json/to-value(.{
             status = a.chooser.status,
             busy   = a.chooser.busy
           })
           let options = a.chooser.options.data.merge(update)
-          let params = value/record(.{ id = text, title = a.chooser.title, items = second, options })
+          let params = value/record(.{ id = a.chooser.tag, title = a.chooser.title, items = second, options })
           let before = a.prompt.copied()
           a.plugin-picker(w, params)
           a.start-prompt(:picker, before)
@@ -211,6 +225,8 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       }
     },
     "OpenInput" or "OpenConfirm" or "OpenComposer" -> {
+      w.choice.clear()
+      if method == "OpenConfirm" { let _ = w.choice.open(third).try }
       w.set-text(w.dialog.&, "input-$id")
       w.set-text(w.dialog-title.&, text)
       w.confirm = method == "OpenConfirm"
@@ -218,11 +234,12 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
         w.composer.begin(a.allocate-buffer-id(), value/str(second, ""), value/elements(third))
       } else {
         w.composer.close()
-        w.set-text(w.input.&, value/str(second, ""))
-        w.input-at = w.input.len()
+        let initial = value/str(second, "")
+        if w.confirm w.set-text(w.input.text.&, initial)
+        else w.update-field(editor/text-field/new(initial))
       }
       a.say("")
-      return :ok :str w.dialog
+      return :ok :int w.next-dialog(w.confirm)
     },
     "OpenWorkspace" or "CreatePanel" or "CreateTextPanel" or "CreateOverlay" or "CreateWindowBar" -> {
       let kind: plugins/surface = if method is {
@@ -406,13 +423,16 @@ fn diff-preview(patch: string): json {
 
 fn finish-input(w: *worker, cancel: bool, text: string): string {
   let dialog = if cancel "cancelled" else if w.confirm "selected" else "submitted"
-  let result: json = if cancel :null else if w.confirm :bool true else :str text
+  let result: json = if cancel :null else if w.confirm {
+    std/json/to-value(.{ id = "accept", label = "Accept", kind = "Proceed", data = json:null })
+  } else :str text
   let reply = std/json/to-string(.{ dialog, id = w.dialog, value = result })
   w.composer.close()
   w.set-text(w.dialog.&, "")
   w.set-text(w.dialog-title.&, "")
-  w.set-text(w.input.&, "")
-  w.input-at = 0
+  w.update-field(.0)
+  w.choice.clear()
+  w.confirm = false
   reply
 }
 
@@ -425,32 +445,15 @@ fn input-key(owner: *app, w: *worker, token: string, paste: bool): string {
       :editing -> ""
     }
   }
-  let accept = token == "<Enter>" or (w.confirm and (token == "y" or token == "Y"))
-  let cancel = token == "<Esc>" or token == "<C-c>" or (w.confirm and (token == "n" or token == "N"))
-  if (accept or cancel) and not paste return finish-input(w, cancel, w.input)
-  if w.confirm return ""
-  let start = w.input-at
-  let end = start
-  let replacement = ""
-  if paste or editor/literal(token) {
-    if token.contains('\r') or token.contains('\n') or token.contains-string("\0") return ""
-    if token.len() + w.input.len() > 65536 return ""
-    replacement = token
-  } else if token is {
-    "<BS>" -> { start = unicode/previous(w.input, start) },
-    "<Del>" -> { if end < w.input.len() { end = unicode/next(w.input, end, 0, 1).end } },
-    "<Left>" -> { w.input-at = unicode/previous(w.input, start); return "" },
-    "<Right>" -> {
-      if end < w.input.len() { w.input-at = unicode/next(w.input, end, 0, 1).end }
-      return ""
-    },
-    "<Home>" or "<C-a>" -> { w.input-at = 0; return "" },
-    "<End>" or "<C-e>" -> { w.input-at = w.input.len(); return "" },
-    "<C-u>" -> { start = 0 },
-    _ -> { return "" }
+  if w.confirm {
+    if paste return ""
+    require w.choice.key(owner, w, token) is :some accept else { return "" }
+    return finish-input(w, not accept, "")
   }
-  let data = w.input.take(start).concat(replacement).concat(w.input.drop(end))
-  w.set-text(w.input.&, data)
-  w.input-at = start + replacement.len()
-  ""
+  let field = w.input
+  if field.handle(.{ value = token, paste }) is {
+    :submitted -> finish-input(w, false, unicode/trim-text(field.text)),
+    :cancelled -> finish-input(w, true, ""),
+    :editing -> { w.update-field(field); "" }
+  }
 }

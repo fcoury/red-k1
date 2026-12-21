@@ -1,0 +1,72 @@
+ns editor
+use screen/frame
+use screen/role
+use std/json/json
+
+type confirmation-layout = {
+  box: rect, message: span[string], details: span[json], labels: span[string], buttons: size, limit: size
+}
+
+fn confirmation-layout(w: *plugins/worker, cols: size, rows: size): confirmation-layout {
+  let details = value/elements(value/field(w.choice.options.data, "rows"))
+  let labels = w.choice.labels()
+  let buttons = display-cells(labels.[0]) + display-cells(labels.[1]) + 2
+  let width = buttons
+  for line in w.input.text.split("\n") { width = width.max(display-cells(line)) }
+  for row in details { width = width.max(display-cells(sdk/lines(row, ""))) }
+  let cap: size = if details.is-empty() 60 else 76
+  width = width.min(cap.max(buttons)).min(cols - 2).max(1)
+  let lines: list[string] = []
+  if details.is-empty() lines.append(w.input.text)
+  else {
+    for part in composer/rows(w.input.text, width) { lines.append(part.text) }
+  }
+  let height = (lines.len + details.len() + 3).min(rows - 2).max(0)
+  let box: rect = .{ x = ((cols - width - 2) / 2).max(0), y = ((rows - 2 - height) / 2).max(0),
+                     width = width + 2, height }
+  .{ box, message = lines.as-span(), details, labels, buttons, limit = lines.len + details.len() + 3 - height }
+}
+
+fn draw-choices(f: *frame, area: rect, labels: span[string], buttons: size, index: size) {
+  let x = area.x + 1 + ((area.width - 2 - buttons) / 2).max(0)
+  let y = area.y + area.height - 2
+  for choice in labels {
+    let selected = index == it-index
+    let bg: role = if selected :dialog-selection else :dialog
+    let fg: role = if selected :dialog-selected-text else :dialog-text
+    let room = area.x + area.width - x - 1
+    if room <= 0 break
+    x = x + f.label(x, y, room, choice, fg, bg, false) + 2
+  }
+}
+
+fn draw-confirmation(f: *frame, w: *plugins/worker) {
+  f.hide = true
+  let layout = confirmation-layout(w, f.cols, f.rows)
+  let box = layout.box
+  if f.cols < 3 or box.height < 3 return
+  let width = box.width - 2
+  bordered-box(f, box, :dialog-text, :dialog, :dialog-edge, :square)
+  box-title(f, box, w.dialog-title, :dialog-text, :dialog)
+  let first = w.choice.scroll.min(layout.limit)
+  let ink: screen/override-color = .{ fg = f.rgb(:dialog-text), bg = f.rgb(:dialog) }
+  for i in 0.until(box.height - 3) {
+    let y = box.y + 1 + i
+    let row = first + i
+    if row < layout.message.len() {
+      let _ = f.label(box.x + 1, y, width, layout.message.[row], :dialog-text, :dialog, false)
+    } else {
+      let x = box.x + 1
+      for segment in value/elements(layout.details.[row - layout.message.len()]) {
+        let style = plugin-style(f, segment, ink)
+        style.ink.bg = ink.bg
+        let text = value/prop(segment, "text")
+        let room = box.x + width + 1 - x
+        if room <= 0 break
+        plugin-span(f, x, y, room, text, style)
+        x = x + display-cells(text)
+      }
+    }
+  }
+  draw-choices(f, box, layout.labels, layout.buttons, if w.choice.accept 0 else 1)
+}

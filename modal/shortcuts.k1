@@ -21,6 +21,7 @@ type shortcut-browser = {
   open: bool,
   surface: string,
   composer-id: string,
+  dialog-id: string,
   workspace-id: string,
   workspace-version: size,
   mode: mode,
@@ -103,9 +104,10 @@ ns for app {
     if self.rename.open {
       index = -1
       help.surface = "Rename symbol"
-      help.add(.0 | .{ group = "Editing", key = "Backspace / Delete", label = "Delete previous / next character", here = true })
-      help.add(.0 | .{ group = "Editing", key = "Ctrl+w / Alt+Backspace", label = "Delete previous word", here = true })
-      help.add(.0 | .{ group = "Editing", key = "← / → / Home / End", label = "Move the text cursor", here = true })
+      help.field-actions()
+    } else if self.field-dialog() is :some w {
+      index = -1
+      help.plugin-actions(w)
     } else if self.status.open {
       index = -1
       help.surface = "Dialog"
@@ -179,7 +181,7 @@ ns for app {
         action      = row.action
       })
     }
-    if help.composer-id.is-empty() and help.workspace-id.is-empty() help.add(.0 | .{
+    if help.composer-id.is-empty() and help.workspace-id.is-empty() and help.dialog-id.is-empty() help.add(.0 | .{
       group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true
     })
     if self.rename.open {
@@ -203,6 +205,13 @@ ns for app {
     if item.workspace is :some selected {
       self.choose-workspace-action(selected, item.token)
       return
+    }
+    if help.dialog-id.non-empty() {
+      require self.field-dialog() is :some w and "${w.instance}/${w.dialog}" == help.dialog-id else {
+        help.close()
+        self.warn("The prompt changed")
+        return
+      }
     }
     if help.composer-id.non-empty() {
       require self.focused-composer() is :some target and target.input.identity == help.composer-id else {
@@ -289,6 +298,35 @@ ns for app {
 }
 
 ns for shortcut-browser {
+  fn field-actions(*self) {
+    self.add(.0 | .{ group = "Editing", key = "Backspace / Delete", label = "Delete previous / next character", here = true })
+    self.add(.0 | .{ group = "Editing", key = "Ctrl+w / Alt+Backspace", label = "Delete previous word", here = true })
+    self.add(.0 | .{ group = "Editing", key = "← / → / Home / End", label = "Move the text cursor", here = true })
+  }
+
+  fn plugin-actions(*self, w: *plugins/worker) {
+    let alloc = self.memory.space()
+    self.dialog-id = "${w.instance}/${w.dialog}".copied-in(alloc)
+    self.surface = w.dialog-title.copied-in(alloc)
+    if w.confirm {
+      let labels = w.choice.labels()
+      self.local("← / → / Tab / Shift+Tab", "Choose an option", "")
+      self.local("Enter", "Choose selected option", "<Enter>")
+      self.local("Esc", labels.[1].copied-in(alloc), "<Esc>")
+      self.local("y", labels.[0].copied-in(alloc), "y")
+      self.local("n", labels.[1].copied-in(alloc), "n")
+      if value/elements(value/field(w.choice.options.data, "rows")).non-empty() {
+        self.local("↑ / ↓", "Scroll the message", "")
+      }
+    } else {
+      self.field-actions()
+      self.local("Esc", "Cancel", "<Esc>")
+      self.local("Enter", "Submit", "<Enter>")
+    }
+    self.add(.0 | .{ group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true })
+    self.rows.sort-by(fn item. "${item.group}\0${item.label}\0${item.key}")
+  }
+
   fn composer-actions(*self, target: composer-target) {
     let a = self.memory.space()
     self.composer-id = target.input.identity.copied-in(a)
