@@ -8,9 +8,25 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Find in Files backend
+
+At `928293e`, a worker searches file contents and sends the first match before the full result. Both messages carry the same request ID. The earlier [workspace path index](#searching-workspace-paths-from-lua) ranks filenames. These checks covered the content scanner and Lua API. The interactive search interface remained open.
+
+On Apple Silicon, the [scanner comparison](../tests/parity/workspace_content.py) matched **150 of 162 cases** against Rust Red’s search engine. All 12 differences involved symlinks outside the workspace. K1 kept the search inside the project.
+
+| Test set | Matches |
+| --- | ---: |
+| Pinned Rust cases | 63 of 75, up from 24 |
+| Additional queries | 76 of 76 |
+| Limits | 11 of 11 |
+
+The worker caps results at 500 matching lines, 256 spans per line and 2 MiB of serialized items. At `05254e0`, delivery to Lua also accounts for free memory while retaining the original count. In the dense fixture, both editors delivered 161 rows with previews and 240 without after the test driver released unused objects.
+
+The [live Lua comparison](../tests/parity/content_requests.py) matched 24 styled screens, 28 replies and 25 first-match events. Eleven focused sanitizer checks and 44 plugin, workspace and session process tests passed.
+
 ### Filtering files for content searches
 
-At `9750c1f`, content search and the project tree share directory traversal but apply different ignore rules. In the [regression test](../tests/path-search.k1), a root `.rgignore` and a nested `.ignore` disagreed. Content search returned `kept.txt` and the tree still listed `hidden.txt`. Across 32 iterations, including early stops, live arena counts returned to baseline. Fifteen live test groups passed. The complete search interface remained a separate check.
+At `9750c1f`, content search and the project tree share directory traversal but apply different ignore rules. In the [regression test](../tests/path-search.k1), a root `.rgignore` and a nested `.ignore` disagreed. Content search returned `kept.txt` and the tree still listed `hidden.txt`. Across 32 iterations, including early stops, live arena counts returned to baseline. Fifteen live test groups passed.
 
 ### Scrolling a selection beyond a window
 
