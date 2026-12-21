@@ -5,6 +5,7 @@ type kind = either(u8) {
   buffers,
   commands,
   themes,
+  outline,
   recovery,
   grep,
   locations,
@@ -70,7 +71,7 @@ let MAX_HITS: size = 500
 fn title(k: kind): string {
   if k is {
     :files -> "Find files", :buffers -> "Open buffers", :commands -> "Commands",
-    :copilot -> "GitHub Copilot", :themes -> "Themes", :recovery -> "Recover edits", :grep -> "Search project",
+    :outline -> "Markdown outline", :copilot -> "GitHub Copilot", :themes -> "Themes", :recovery -> "Recover edits", :grep -> "Search project",
     :locations -> "Locations", :completion -> "Completion", :actions -> "Code actions", :plugin -> "Plugin", :inspect -> "Inspect", :git -> "Git changes"
   }
 }
@@ -147,6 +148,7 @@ ns for state {
   fn rank(*self, query: string, reset: bool) {
     self.hits.clear()
     self.total = 0
+    if self.kind is :outline { self.rank-headings(query); return }
     for i in 0.until(self.entries.len) {
       let c = self.entries.[i]
       let s: size = if self.kind is :grep or self.external-filter { 0 }
@@ -351,4 +353,26 @@ fn(test) filename-ranking() {
   assert(score("src/main.k1", "mk").is-some())
   assert(score("src/parse.k1", "ms") is :none)
   assert(score("src/map.k1", "map").! > score("map/code.k1", "map").!)
+}
+
+ns for state {
+  fn rank-headings(*self, query: string) {
+    let tokens = query.trim-ascii-space().split(" ").to-list()
+    for item in self.entries {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let score: size = 0
+      let found = true
+      for token in tokens {
+        if token.is-empty() continue
+        require skim/score(item.payload, token) is :some n else { found = false; break }
+        score = score + n
+      }
+      if found self.hits.append-in(self.results.space(), .{ index = it-index, score })
+    }
+    if query.non-empty() { self.hits.sort-by(fn entry. entry.index - entry.score * (MAX_ENTRIES + 1)) }
+    self.total = self.hits.len
+    self.first = 0
+    self.index = 0
+  }
 }

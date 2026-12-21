@@ -1,0 +1,119 @@
+ns editor
+
+// Red allows fence yanks from any file type, even when highlighting is
+// disabled. A fence cannot be closed by a shorter run embedded in its code.
+fn fenced-text(t: *doc/text, row: size): ?string {
+  let first: size = -1
+  let marker: char = '`'
+  let size: size = 0
+  let last = t.rows()
+  if row < 0 or row >= last return :none
+  for line in 0.until(last) {
+    let text = t.line(line)
+    let indent = text.take-while(fn c. c == ' ').len()
+    if indent > 3 or indent == text.len() continue
+    text = text.drop(indent)
+    let ch = text.[0]
+    if ch != '`' and ch != '~' continue
+    let n = text.take-while(fn[ch] c. c == ch).len()
+    let info = text.drop(n)
+    if first < 0 {
+      if line > row return :none
+      if n < 3 or (ch == '`' and info.contains('`')) continue
+      first = line
+      marker = ch
+      size = n
+    } else if ch == marker and n >= size and info.take-while(fn c. c == ' ' or c == '\t').len() == info.len() {
+      if line >= row { last = line; break }
+      first = -1
+    }
+  }
+  if first < 0 return :none
+  let out = string-builder/new()
+  for i in (first + 1).until(last) { out.writeln(t.line(i)) }
+  :some out.build()
+}
+
+ns for app {
+  fn yank-fence(*self) {
+    let t = self.text()
+    require fenced-text(t, t.row(self.view().cursor)) is :some content else {
+      self.warn("Cursor is not inside a fenced code block")
+      return
+    }
+    self.set-register(0, content, true, false)
+    let cfg = value/field(self.config, "clipboard")
+    if value/yes(value/field(cfg, "enabled"), false) and value/yes(value/field(cfg, "sync_on_yank"), false) {
+      self.copy-text(content)
+    }
+  }
+
+  fn toggle-task(*self) {
+    let b = self.active()
+    if not self.mode is :normal { self.warn("Toggle task is available in Normal mode"); return }
+    if b.syntax.lang != "markdown" { self.warn("Toggle task is available in Markdown buffers"); return }
+    if b.readonly { self.warn("Read-only buffer"); return }
+    let cursor = self.view().cursor
+    let t = b.data.text.&
+    if t.len() > markdown/LIMIT {
+      self.warn("Toggle task is available for Markdown documents up to 2 MiB")
+      return
+    }
+    b.markdown.sync(b)
+    let row = t.row(cursor)
+    let i = match-index(b.markdown.tasks, t.start(row))
+    if i >= b.markdown.tasks.len() or b.markdown.tasks.[i] >= t.end(row) {
+      self.warn("No Markdown task on this line")
+      return
+    }
+    let at = b.markdown.tasks.[i]
+    let state = t.slice(at, at + 1)
+    if state != "x" and state != "X" and state != " " return
+    self.begin-labeled(:user, "toggle task")
+    let _ = self.edit(at, at + 1, if (state == " ") "x" else " ")
+    self.moved(cursor)
+    let _ = self.commit()
+  }
+
+  fn markdown-outline(*self) {
+    let b = self.active()
+    if b.syntax.lang != "markdown" { self.warn("Markdown outline works in Markdown buffers"); return }
+    if self.text().len() > markdown/LIMIT {
+      self.warn("Markdown outline supports documents up to 2 MiB")
+      return
+    }
+    b.markdown.sync(b)
+    let row = b.data.text.row(self.view().cursor)
+    let p = self.chooser.&
+    p.begin(:outline)
+    p.history-key = "markdown-outline"
+    p.doc-id = b.data.id
+    p.revision = b.data.revision
+    p.issue = "No headings"
+    let active: size = 0
+    for h in b.markdown.headings {
+      let indent = spaces((h.level - 1) * 2)
+      let label = if h.title.is-empty() "(empty)" else h.title
+      p.add(.0 | .{
+        id = b.data.id,
+        row = h.row + 1,
+        title = "$indent$label",
+        detail = "${h.row + 1}",
+        payload = h.title
+      })
+      if h.row <= row { active = it-index }
+    }
+    self.start-prompt(:picker, "")
+    p.rank("", true)
+    p.index = active.min((p.hits.len - 1).max(0))
+  }
+
+  fn select-heading(*self, row: size) {
+    let p = self.chooser.&
+    let b = self.active()
+    let valid = b.data.id == p.doc-id and b.data.revision == p.revision
+    self.cancel-picker()
+    if not valid { self.warn("heading is no longer in this buffer"); return }
+    self.jump(b.data.text.start(row))
+  }
+}

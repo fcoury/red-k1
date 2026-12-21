@@ -1,0 +1,65 @@
+#if k1/test ns tests-markdown {
+  fn(test-runtime) fence-markers-whitespace-and-open-end() {
+    let t = doc/text/new("before\r\n ````rs\r\n ```\r\n   ```` extra\r\nfn hello() {}\r\n ```` \t\r\n~~~\n~~~\n~~~\nlast")
+    defer t.destroy()
+    assert(editor/fenced-text(t.&, 0).is-none())
+    for row in 1.until(6) {
+      assert-equals(editor/fenced-text(t.&, row).!, " ```\n   ```` extra\nfn hello() {}\n")
+    }
+    assert-equals(editor/fenced-text(t.&, 6).!, "")
+    assert-equals(editor/fenced-text(t.&, 7).!, "")
+    assert-equals(editor/fenced-text(t.&, 9).!, "last\n")
+  }
+
+  fn(test-runtime) headings-preserve-structure-duplicates-and-unicode() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let first = "# **Hello** `code` &amp; World!\n\n# Hello code & World!\n\n# hello-code--world-1\n\n# Hello code & World!\n\n"
+    let second = "Café é 中文\n---\n\n    # Indented\n\n~~~md\n# Hidden\n~~~\n\n> ### Quoted\n\n- # Listed\n"
+    let b = a.install("test.md", first.concat(second), :none)
+    let mark = mem/current-arena().mark()
+    b.markdown.sync(b)
+    mem/current-arena().pop-to-mark(mark)
+    let items = b.markdown.headings
+    assert-equals(items.len(), 7)
+    for slug in ["hello-code--world", "hello-code--world-1", "hello-code--world-1-1",
+                 "hello-code--world-2", "café-é-中文", "quoted", "listed"]: span[string] {
+      assert-equals(items.[it-index].slug, slug)
+    }
+    assert-equals(items.[0].title, "Hello code & World!")
+    assert-equals(items.[4].level, 2)
+    assert-equals(items.[4].row, 8)
+    assert-equals(items.[5].level, 3)
+    a.markdown-outline()
+    a.prompt-edit(0, 0, "world hello")
+    a.filter-picker()
+    assert-equals(a.chooser.hits.len, 4)
+    a.cancel-picker()
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) task-markers-use-grammar-and-reject-literal-code() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let text = "- parent\r\n  * [X] child\r\n\r\n> 1. [ ] quoted\r\n\r\n```\r\n- [x] literal\r\n```\r\n"
+    let b = a.install("test.md", text, :none)
+    a.key("j")
+    a.key("g")
+    a.key("T")
+    assert-equals(a.text().line(1), "  * [ ] child")
+    a.key("u")
+    assert(b.data.text.matches(text))
+    a.moved(a.text().start(3))
+    a.toggle-task()
+    assert-equals(a.text().line(3), "> 1. [x] quoted")
+    a.moved(a.text().start(6))
+    a.toggle-task()
+    assert-equals(a.msg, "No Markdown task on this line")
+    assert-equals(a.text().line(6), "- [x] literal")
+    a.key("u")
+    assert(b.data.text.matches(text))
+  }
+}

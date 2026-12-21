@@ -1,0 +1,199 @@
+// Index live Markdown bytes. Keep only offsets and owned strings across
+// revisions. Tree-sitter nodes may disappear as soon as the user types.
+ns markdown
+use std/map
+use syntax/node
+use syntax/ts
+
+let LIMIT: size = 2 * 1024 * 1024
+type heading = { row: size, offset: size, level: size, title: string, slug: string }
+type block = { first: size, last: size }
+type index = {
+  memory: lifetime/region,
+  loaded: bool,
+  revision: size,
+  headings: span[heading],
+  tasks: span[size],
+  literal: span[block]
+}
+
+fn slug(title: string): string {
+  let out = string-builder/new()
+  for value in std/utf8/code-points(title) {
+    let cp = editor/casing/lower(value.i())
+    let category = unicode/proc/category(cp)
+    if (cp >= 9 and cp <= 13) or cp == 133 or (category >= 23 and category <= 25) out.write("-")
+    else if cp == 45 or cp == 95 or (category >= 1 and category <= 12) or cp == 183 {
+      std/utf8/write-codepoint(out.&, cp.u())
+    }
+  }
+  out.build()
+}
+
+fn unique(used: *map[string, size], title: string): string {
+  let base = slug(title)
+  let number = used.get(base) ? 0
+  let candidate = base
+  while used.contains(candidate) {
+    number = number + 1
+    candidate = "$base-$number"
+  }
+  used.insert(base, number)
+  if number > 0 used.insert(candidate, 0)
+  candidate
+}
+
+fn decode-entity(text: string): ?string {
+  if text is {
+    "amp" -> :some "&", "lt" -> :some "<", "gt" -> :some ">",
+    "quot" -> :some "\"", "apos" -> :some "'", "nbsp" -> :some " ",
+    _ -> {
+      if not text.starts-with("#") return :none
+      let hex = text.starts-with("#x") or text.starts-with("#X")
+      let number = text.drop(if hex 2 else 1)
+      if number.is-empty() or number.len() > 7 return :none
+      let value: size = 0
+      for c in number {
+        let n = screen/hex-digit(c.as-u8())
+        if n < 0 or ((not hex) and n >= 10) return :none
+        value = value * (if hex 16 else 10) + n
+      }
+      if value < 32 or value > 1114111 return :none
+      :some terminal/codepoint(value)
+    }
+  }
+}
+
+// Remove paired inline markup from outline labels while retaining code
+// and link text. An unmatched marker belongs to the title itself.
+fn plain-title(source: string): string {
+  let result = string-builder/new()
+  let links = source.contains-string("](")
+  let i: size = 0
+  let depth: size = 0
+  while i < source.len() {
+    let c = source.[i]
+    i = i + 1
+    if c == '\\' and i < source.len() {
+      result.write-char(source.[i])
+      i = i + 1
+      continue
+    }
+    if c == '&' {
+      let part = source.drop(i).take((source.len() - i).min(12))
+      if part.index-of-string(";") is :some stop and decode-entity(part.take(stop)) is :some decoded {
+        result.write(decoded)
+        i = i + stop + 1
+        continue
+      }
+    }
+    if c == '`' {
+      let n = source.drop(i).take-while(fn ch. ch == '`').len()
+      let marker = source.slice(i - 1, i + n)
+      i = i + n
+      if source.drop(i).index-of-string(marker) is :some end {
+        result.write(source.slice(i, i + end))
+        i = i + end + marker.len()
+      } else { result.write(marker) }
+      continue
+    }
+    if c == '!' and source.drop(i).starts-with("[") continue
+    if c == '[' and links { depth = depth + 1; continue }
+    if c == ']' and depth > 0 and source.drop(i).starts-with("(") {
+      if source.drop(i).index-of-string(")") is :some stop {
+        i = i + stop + 1
+        depth = depth - 1
+        continue
+      }
+    }
+    if c == '*' or c == '_' or c == '~' {
+      let marker = source.slice(i - 1, i)
+      let before = i == 1 or source.[i - 2].is-ascii-space()
+      let after = i == source.len() or source.[i].is-ascii-space()
+      if (c != '_' or before or after or source.drop(i).starts-with("_")) and
+         (source.drop(i).contains-string(marker) or source.take(i - 1).contains-string(marker)) continue
+    }
+    if c == '\r' continue
+    if c == '\n' result.write(" ") else result.write-char(c)
+  }
+  result.build().trim-ascii-space()
+}
+
+fn title-of(t: *doc/text, n: node): { title: string, level: size } {
+  let title = ""
+  let level: size = 1
+  for i in 0.until(ts/count(n).as-size()) {
+    let child = ts/child(n, i.low[u32])
+    let kind = syntax/kind(child)
+    if kind.starts-with("atx_h") { level = (syntax/end(child) - syntax/start(child)).min(6).max(1) }
+    else if kind == "setext_h2_underline" { level = 2 }
+    else if kind == "inline" or kind == "paragraph" { title = syntax/node-text(t, child).trim-ascii-space() }
+  }
+  if syntax/kind(n) == "atx_heading" and title.ends-with("#") {
+    let stop = title.len()
+    while stop > 0 and title.[stop - 1] == '#' { stop = stop - 1 }
+    if stop == 0 or title.[stop - 1].is-ascii-space() { title = title.take(stop).trim-ascii-space() }
+  }
+  .{ title = plain-title(title), level }
+}
+
+ns for index {
+  fn clear(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn sync(*self, b: *editor/item) {
+    if self.loaded and self.revision == b.data.revision return
+    self.clear()
+    self.loaded = true
+    self.revision = b.data.revision
+    if b.syntax.lang != "markdown" or b.data.text.len() > LIMIT return
+    b.syntax.sync(b.data.&)
+    if b.syntax.tree == ptr/null return
+    let t = b.data.text.&
+    let used = map/new[string, size]()
+    let headings: list[heading] = []
+    let tasks: list[size] = []
+    let literal: list[block] = []
+    let stack: list[node] = [ts/root(b.syntax.tree)]
+    while stack.len > 0 {
+      let n = stack.[stack.len - 1]
+      stack.len = stack.len - 1
+      if syntax/kind(n) is {
+        "atx_heading" or "setext_heading" -> {
+          let text = title-of(t, n)
+          let mark = unique(used.&, text.title)
+          let memory = self.memory.space()
+          headings.append-in(memory, .{
+            offset = syntax/start(n),
+            row    = t.row(syntax/start(n)),
+            level  = text.level,
+            title  = text.title.copied-in(memory),
+            slug   = mark.copied-in(memory)
+          })
+        },
+        "task_list_marker_checked" or "task_list_marker_unchecked" -> {
+          tasks.append-in(self.memory.space(), syntax/start(n) + 1)
+        },
+        "indented_code_block" or "fenced_code_block" or "html_block" -> {
+          literal.append-in(self.memory.space(), .{
+            first = t.row(syntax/start(n)),
+            last  = t.row((syntax/end(n) - 1).max(syntax/start(n)))
+          })
+        },
+        "inline" -> {},
+        _ -> {
+          let i = ts/count(n).as-size()
+          while i > 0 {
+            i = i - 1
+            stack.append(ts/child(n, i.low[u32]))
+          }
+        }
+      }
+    }
+    self.headings = headings.as-span()
+    self.tasks = tasks.as-span()
+    self.literal = literal.as-span()
+  }
+}

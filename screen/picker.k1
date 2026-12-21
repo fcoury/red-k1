@@ -47,6 +47,20 @@ fn preview-for(a: *app, entry: picker/choice): string {
 }
 
 fn draw-preview(a: *app, f: *screen/frame, rect, item: picker/choice) {
+  if a.chooser.kind is :outline and a.lookup(item.id) is :some b {
+    let t = b.data.text.&
+    let first = (item.row - rect.height / 2 - 1).max(0)
+    for line in first.until((first + rect.height).min(t.rows())) {
+      let n = "${line + 1}"
+      let y = rect.y + line - first
+      let bg: screen/role = if line + 1 == item.row :selection else :active
+      f.fill(rect.x, y, rect.width, bg)
+      let _ = f.label(rect.x, y, rect.width, n, :dim, bg, false)
+      let width = n.len().max(3) + 1
+      let _ = f.label(rect.x + width, y, rect.width - width, t.line(line), :text, bg, false)
+    }
+    return
+  }
   let source = preview-for(a, item)
   let first = (item.row - rect.height / 2).max(1)
   for raw in source.split("\n") {
@@ -80,7 +94,7 @@ fn draw-picker(a: *app, f: *screen/frame) {
   let h = (f.rows * 3 / 4).min(36).max(6)
   let x = (f.cols - w) / 2
   let y = (f.rows - h) / 2
-  let preview = w >= 80 and (p.kind is :files or p.kind is :buffers or p.kind is :grep or p.kind is :locations or p.kind is :plugin or p.kind is :git or
+  let preview = w >= 80 and (p.kind is :outline or p.kind is :files or p.kind is :buffers or p.kind is :grep or p.kind is :locations or p.kind is :plugin or p.kind is :git or
     (p.kind is :inspect and (p.inspection is :config or p.inspection is :plugins)))
   let area: rect = .{ x, y, width = w, height = h }
   let hint = if (p.kind is :git) "↵ open   Ctrl-D diff   Esc close" else if preview "↑↓ select   ↵ open   Ctrl-V split   Esc close" else "↑↓ select   ↵ confirm   Esc close"
@@ -92,7 +106,11 @@ fn draw-picker(a: *app, f: *screen/frame) {
   f.put(x + 2, y + 1, "›", 1, :accent, :active, true)
   let col = unicode/column(a.prompt, a.prompt-at, 1)
   let start = unicode/at-column(a.prompt, (col + 2 - room).max(0), 1)
-  let _ = f.label(x + 4, y + 1, room, a.prompt.drop(start), :bright, :active, false)
+  if p.kind is :outline and a.prompt.is-empty() {
+    let _ = f.label(x + 4, y + 1, room, "Filter headings", :dim, :active, false)
+  } else {
+    let _ = f.label(x + 4, y + 1, room, a.prompt.drop(start), :bright, :active, false)
+  }
   let _ = f.label(x + w - counter.len() - 2, y + 1, counter.len(), counter, :dim, :active, false)
   for i in 1.until(w - 1) { f.put(x + i, y + 2, "─", 1, :edge, :active, false) }
   f.cursor-x = x + 4 + col - unicode/column(a.prompt, start, 1)
