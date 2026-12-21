@@ -19,6 +19,10 @@ BOUNDS = [SIZE, DOWN, "4" + DOWN, "3" + UP, "20" + UP, "31G", "60" + DOWN, "3" +
 SCREEN = [SIZE, "24G", "H", "3H", "L", "3L", "M", "\x0f", "\t"]
 WRAP = [(28, 12), DOWN, DOWN, "3" + DOWN, "2" + UP, "4" + UP, "6" + DOWN]
 CASES = {
+    "short-middle": [(62, 8), "\x06", "\x06", "\x02", "\x02", "20G", "\x06", "\x02"],
+    "short-wrapped": [(62, 8), "\x06", "\x02", "20G", (62, 6), "\x06", "\x02", "12G", (62, 12), "j"],
+    "fit-height": [(62, 18), "32G", (62, 11), (62, 9), (62, 6), (62, 14), "j", "4k"],
+    "short-even": [(52, 6), "\x06", "\x02", (52, 4), "\x06", "\x02", (52, 10), "\x06"],
     "line": WALK,
     "gutter": [SIZE, "G", "gg", "4j", "7l", DOWN, UP, "G"],
     "gutter-no-newline": [SIZE, "G", "gg", "4j", "7l", DOWN, UP, "G"],
@@ -81,7 +85,7 @@ CASES.update(EXTRA)
 
 def configuration(name):
     options = ["key_hints.enabled=false", "scrolloff=" + str(0 if name == "no-margin" else 3)]
-    wrapped = name in ("wrap", "bounds-wrap", "bar", "soft", "tab", "view-wrap")
+    wrapped = name in ("wrap", "bounds-wrap", "bar", "soft", "tab", "view-wrap", "short-wrapped")
     if name.startswith("wheel") and name != "wheel-off":
         wrapped = True
     options.append("wrap=" + str(wrapped).lower())

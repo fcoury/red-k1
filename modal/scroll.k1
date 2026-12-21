@@ -20,6 +20,24 @@ ns for app {
     true
   }
 
+  // On a short screen the two scrolloff margins can overlap. Red
+  // resolves that conflict once per command, before the next redraw.
+  fn place-page(*self, row: size, first: size, height: size) {
+    let w = self.view()
+    let t = self.text()
+    let last = t.rows() - 1
+    let margin = self.options.scrolloff.min(height - 1)
+    let top = first
+    let above = margin.min(row)
+    let below = margin.min(last - row)
+    if row < first + above { top = row - above }
+    else if row >= first + height - below { top = row + below + 1 - height }
+    if not (w.wrap ? self.options.wrap) { top = top.min((t.rows() - height).max(0)) }
+    w.top = t.start(top)
+    w.skip = 0
+    w.keep-page(height)
+  }
+
   // A direct location jump centers the destination, even near the
   // end of the file where ordinary scrolling stops at the last page.
   fn center-destination(*self) {
@@ -27,7 +45,12 @@ ns for app {
     let height = measure(self, self.focus).height.max(1)
     let t = self.text()
     let w = self.view()
-    let first = (t.row(w.cursor) - height / 2).max(0)
+    let row = t.row(w.cursor)
+    let first = (row - height / 2).max(0)
+    if self.options.scrolloff >= height / 2 and not (w.wrap ? self.options.wrap) {
+      self.place-page(row, first, height)
+      return
+    }
     if not (w.wrap ? self.options.wrap) { first = first.min((t.rows() - height).max(0)) }
     w.top = t.start(first)
     w.skip = 0
@@ -44,7 +67,12 @@ ns for app {
     let target = (t.row(w.cursor) + (if down distance else 0 - distance)).max(0).min(t.rows() - 1)
     w.cursor = self.at-row(target)
     self.clamp(self.mode is :insert)
-    w.top = t.start((target + 1 - height).max(0))
+    let first = (target + 1 - height).max(0)
+    if self.options.scrolloff >= height / 2 {
+      self.place-page(target, first, height)
+      return
+    }
+    w.top = t.start(first)
     w.skip = 0
     w.page-locked = false
   }
