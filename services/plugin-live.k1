@@ -6,18 +6,23 @@ use plugins/worker
 
 ns for app {
   fn send-step(*self, w: *worker, data: string, guarded: bool) {
-    if w.failed return
+    self.issue-step(w, data, guarded, 0)
+  }
+
+  fn issue-step(*self, w: *worker, data: string, guarded: bool, ticket: size) {
+    if w.failed { self.cancel-playback(ticket); return }
     if w.pending > 0 {
       let bytes = data.len()
       for item in w.inbox { bytes = bytes + item.data.len() }
       if w.inbox.len >= 128 or bytes > plugins/FRAME_LIMIT {
+        self.cancel-playback(ticket)
         if guarded self.warn("Plugin queue full")
         return
       }
       let storage = lifetime/bytes.0
       let copy = storage.store(data)
       w.inbox.append-in(w.memory.space(), .{
-        storage,
+        storage, ticket,
         data       = copy,
         query      = false,
         document   = if guarded self.view().buffer-id else 0,
@@ -26,6 +31,7 @@ ns for app {
       })
       return
     }
+    w.ticket = ticket
     w.from-id = self.view().buffer-id
     w.from-revision = self.active().data.revision
     w.from-search = self.search.generation
@@ -51,11 +57,16 @@ ns for app {
       let item = w.inbox.[0]
       for i in 1.until(w.inbox.len) { w.inbox.[i - 1] = w.inbox.[i] }
       w.inbox.len = w.inbox.len - 1
-      if item.document == 0 or
-         (item.document == self.view().buffer-id and item.revision == self.active().data.revision) {
-        self.send-step(w, item.data, true)
-        w.from-search = item.generation
-      } else self.warn("Document changed. Cancelled queued plugin command")
+      if self.playback-current(item.ticket) {
+        if item.document == 0 or
+           (item.document == self.view().buffer-id and item.revision == self.active().data.revision) {
+          self.issue-step(w, item.data, true, item.ticket)
+          w.from-search = item.generation
+        } else {
+          self.cancel-playback(item.ticket)
+          self.warn("Document changed. Cancelled queued plugin command")
+        }
+      }
       item.storage.release()
     }
   }
@@ -76,9 +87,13 @@ ns for app {
     }
     if w.launch.non-empty() {
       let call = w.launch.split-once(" ")
-      if not self.run-plugin(call.before, call.after ? "") {
+      if plugins/matches(w.commands, call.before) {
+        self.plugin-command(w, call.before, call.after ? "", w.launch-ticket)
+      } else {
+        self.cancel-playback(w.launch-ticket)
         self.warn("${w.name} does not declare ${call.before}")
       }
+      w.launch-ticket = 0
       w.set-text(w.launch.&, "")
     }
   }
@@ -152,6 +167,9 @@ ns for app {
     let method = value/prop(result, "method")
     let unchanged = self.view().buffer-id == w.from-id and self.active().data.revision == w.from-revision
     if method.is-empty() {
+      if unchanged and value/yes(value/field(result, "finished"), false) self.plugin-complete(w.ticket)
+      else self.cancel-playback(w.ticket)
+      w.ticket = 0
       w.pending = 0
       if w.activating self.publish-plugin(w)
       if w.staged.non-empty() and unchanged {
@@ -172,12 +190,14 @@ ns for app {
       // An edit can overtake a yielded handler, e.g. Undo right after the
       // history view closes. Retire that event and keep the worker and queue.
       w.set-text(w.staged.&, "")
+      self.cancel-playback(w.ticket)
       w.resume-step("{\"abandon\":true}")
       return
     } else :err "Plugin command context changed"
     let message = if reply is {
       :ok data -> std/json/to-string(.{ value = data }),
       :err reason -> {
+        self.cancel-playback(w.ticket)
         let kind = value/prop(result, "kind")
         if kind != "request" and kind != "start" {
           w.fatal = reason.copied-in(w.memory.space())

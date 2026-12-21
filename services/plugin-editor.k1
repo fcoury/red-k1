@@ -2,11 +2,20 @@ ns editor
 use std/json/json
 use plugins/worker
 
+fn valid-command-result(data: json): bool {
+  if data is :null return true
+  require data is :object fields else { return false }
+  if fields.is-empty() return true
+  if fields.len() != 1 or fields.[0].key != "message" return false
+  fields.[0].value is :null or fields.[0].value is :str _
+}
+
 ns for app {
   fn load-plugin(*self, name: string, rpc: bool, launch: string) {
     if self.workers.len >= 32 { self.warn("Plugin limit reached"); return }
     if plugins/start(name, rpc, launch, self.unchecked-husk) is {
       :ok w -> {
+        if launch.non-empty() { w.launch-ticket = self.plugin-ticket() }
         self.workers.append-in(self.registry.space(), w)
         if not w.automatic self.say("Loading ${w.name}…")
       },
@@ -52,23 +61,39 @@ ns for app {
     }
   }
 
+  fn plugin-command(*self, w: *worker, cmd: string, arg: string, ticket: size) {
+    if not self.playback-current(ticket) return
+    let params = app/plugin-input(w, cmd, arg)
+    if not w.rpc { self.issue-step(w, params, true, ticket); return }
+    // A complete reply can already be waiting in the pipe when the next
+    // input batch starts. Read it without blocking before reporting busy.
+    if w.pending > 0 {
+      let _ = self.drain-plugin(w)
+      if w.failed or w.child.failed or w.child.ended {
+        self.cancel-playback(ticket)
+        self.warn("RPC plugin stopped")
+        return
+      }
+    }
+    if w.pending > 0 {
+      self.cancel-playback(ticket)
+      self.warn("! RPC plugin `${w.name}` is busy")
+      return
+    }
+    if not w.request("command/execute", params) {
+      self.cancel-playback(ticket)
+      self.warn("Plugin busy or command too large")
+      return
+    }
+    w.ticket = ticket
+    w.from-id = self.active().data.id
+    w.from-revision = self.active().data.revision
+  }
+
   fn run-plugin(*self, cmd: string, arg: string): bool {
     for w in self.workers {
       if w.ready and (not w.failed) and plugins/matches(w.commands, cmd) {
-        let params = app/plugin-input(w, cmd, arg)
-        if not w.rpc { self.send-step(w, params, true); return true }
-        if w.pending > 0 and w.queued.is-empty() and params.len() < plugins/FRAME_LIMIT {
-          w.set-text(w.queued.&, params)
-          w.queued-id = self.active().data.id
-          w.queued-revision = self.active().data.revision
-          return true
-        }
-        if not w.request("command/execute", params) {
-          self.warn("Plugin busy or command too large")
-          return true
-        }
-        w.from-id = self.active().data.id
-        w.from-revision = self.active().data.revision
+        self.plugin-command(w, cmd, arg, self.plugin-ticket())
         return true
       }
     }
@@ -98,7 +123,10 @@ ns for app {
         let launch = if arg.is-empty() command else "$command $arg"
         for w in self.workers {
           if w.path == pkg.root and not (w.ready or w.failed) {
-            if w.launch.is-empty() w.set-text(w.launch.&, launch) else self.warn("Plugin still starting")
+            if w.launch.is-empty() {
+              w.set-text(w.launch.&, launch)
+              w.launch-ticket = self.plugin-ticket()
+            } else self.warn("Plugin still starting")
             return true
           }
         }
@@ -209,6 +237,7 @@ ns for app {
     if name.non-empty() {
       if w.rpc and msg.get("id") is :some id {
         let result = self.plugin-host(w, name, value/field(msg, "params"))
+        if result is :err _ self.cancel-playback(w.ticket)
         w.respond(id, result)
       }
       return
@@ -216,6 +245,8 @@ ns for app {
     let id = value/number(value/field(msg, "id"), -1)
     if id != w.pending or id < 1 { w.failed = true; return }
     if msg.get("error") is :some error {
+      self.cancel-playback(w.ticket)
+      w.ticket = 0
       self.warn("${w.name}: ${value/prop(error, "message")}")
       w.pending = 0
       w.set-text(w.staged.&, "")
@@ -247,41 +278,49 @@ ns for app {
       return
     }
     if w.rpc {
-      let msg = value/prop(result, "message")
-      if msg.non-empty() self.say(msg)
+      require msg.get("result") is :some payload and valid-command-result(payload) else {
+        w.fatal = "RPC command returned an invalid result"
+        w.failed = true
+        return
+      }
+      let text = value/prop(result, "message")
+      if text.non-empty() self.say(text)
+      self.plugin-complete(w.ticket)
+      w.ticket = 0
       w.pending = 0
     } else self.runtime-step(w, result)
+  }
+
+  fn drain-plugin(*self, w: *worker): bool {
+    let changed = false
+    w.child.pump()
+    for 0.until(32) {
+      let mark = mem/current-arena().mark()
+      require w.child.incoming.take-line("\n") is :some line else { break }
+      if line.len() > plugins/FRAME_LIMIT or not std/utf8/is-valid(line.span-bytes()) {
+        w.failed = true
+        break
+      }
+      if std/json/parse[json](line) is :ok msg self.plugin-message(w, msg)
+      else { w.failed = true }
+      mem/current-arena().pop-to-mark(mark)
+      changed = true
+      if w.failed break
+    }
+    // Hand host replies to the child before drawing a picker that may
+    // immediately trigger its next command.
+    if w.rpc and w.child.outgoing.view().non-empty() w.child.pump()
+    changed
   }
 
   fn poll-plugins(*self): bool {
     let changed = false
     for w in self.workers {
       if w.child.pid == 0 continue
-      w.child.pump()
-      for 0.until(32) {
-        let mark = mem/current-arena().mark()
-        require w.child.incoming.take-line("\n") is :some line else { break }
-        if line.len() > plugins/FRAME_LIMIT or not std/utf8/is-valid(line.span-bytes()) {
-          w.failed = true
-          break
-        }
-        if std/json/parse[json](line) is :ok msg self.plugin-message(w, msg)
-        else { w.failed = true }
-        mem/current-arena().pop-to-mark(mark)
-        changed = true
-        if w.failed break
-      }
+      if self.drain-plugin(w) { changed = true }
       if (not w.failed) and w.search.poll(self, w) { changed = true }
       self.dispatch-next(w)
-      if w.rpc and w.ready and (not w.failed) and w.pending == 0 and w.queued.non-empty() {
-        if self.active().data.id == w.queued-id and self.active().data.revision == w.queued-revision {
-          if not w.request("command/execute", w.queued) self.warn("Cannot enqueue plugin command")
-          w.from-id = w.queued-id
-          w.from-revision = w.queued-revision
-        } else self.warn("Document changed. Cancelled queued plugin command")
-        w.set-text(w.queued.&, "")
-      }
-      let timeout = w.pending > 0 and std/time/elapsed-ms(w.started) > 5000
+      let timeout = w.pending > 0 and std/time/elapsed-ms(w.started) > (if w.rpc and w.ready 30000 else 5000)
       if w.failed or w.child.ended or w.child.failed or timeout or w.child.incoming.view().len() > plugins/FRAME_LIMIT {
         let err = if timeout "Timed out" else w.child.stderr().split-once("\n").before
         if w.fatal.non-empty() { err = w.fatal }
@@ -295,8 +334,12 @@ ns for app {
     }
     let keep: size = 0
     for w in self.workers {
-      if w.failed w.destroy()
-      else { self.workers.[keep] = w; keep = keep + 1 }
+      if w.failed {
+        self.cancel-playback(w.ticket)
+        self.cancel-playback(w.launch-ticket)
+        for entry in w.inbox { self.cancel-playback(entry.ticket) }
+        w.destroy()
+      } else { self.workers.[keep] = w; keep = keep + 1 }
     }
     self.workers.len = keep
     changed

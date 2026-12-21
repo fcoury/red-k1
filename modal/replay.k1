@@ -62,6 +62,8 @@ type vim = {
   draft: tape,
   macro-depth: size,
   macro-id: string,
+  serial: size,
+  waiting: pending-play,
   macro-memory: lifetime/bytes,
   registers: array[register, 40],
   target: size,
@@ -121,6 +123,7 @@ fn free-vim(v: *vim) {
   v.last.release()
   v.draft.release()
   v.macro-memory.release()
+  v.waiting.clear()
   for i in 0.until(40) { v.registers.[i].release() }
   v.find-storage.release()
 }
@@ -205,6 +208,11 @@ ns for app {
     if seq.len() == 0 { self.say("Nothing to replay"); return }
     // Nested macros share the outer call’s limit so recursion cannot reset it.
     if v.depth == 0 { v.budget = 10000 }
+    self.play-from(seq, 0, count)
+  }
+
+  fn play-from(*self, seq: span[stroke], start: size, count: size) {
+    let v = self.vim.&
     if v.depth >= 20 {
       self.warn("Recursive macro stopped")
       v.budget = 0
@@ -212,14 +220,14 @@ ns for app {
     }
     v.depth = v.depth + 1
     defer { v.depth = v.depth - 1 }
-    for 0.until(count) {
-      for s in seq {
+    for i in 0.until(count) {
+      for j in (if i == 0 start else 0).until(seq.len()) {
         if v.budget <= 0 { self.warn("Replay limit reached"); return }
         v.budget = v.budget - 1
         let mark = mem/current-arena().mark()
-        self.deliver(s)
+        self.deliver(seq.[j])
         mem/current-arena().pop-to-mark(mark)
-        if self.quit or self.error return
+        if self.pause-playback(:keys seq, j + 1, count - i) return
       }
     }
   }
@@ -297,6 +305,7 @@ ns for app {
   }
 
   fn deliver(*self, s: stroke) {
+    if self.vim.depth == 0 and self.vim.waiting.ticket != 0 self.vim.waiting.clear()
     if self.resize.active {
       if not s.paste self.resize-key(s.value)
       return

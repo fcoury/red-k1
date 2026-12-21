@@ -1,0 +1,173 @@
+// A plugin command may suspend a counted macro inside another macro.
+// Unwind the call stack and keep just the unplayed strokes, innermost first.
+// A ticket belongs to one command, including lazy activation and queueing.
+ns editor
+use std/json/json
+
+type instructions = either {
+  keys(span[stroke]),
+  binding({ actions: span[json], level: size })
+}
+
+type play-frame = {
+  input: instructions, next: size, rounds: size,
+  depth: size, macro-depth: size, repeating: bool
+}
+
+type pending-play = {
+  memory: lifetime/region, ticket: size, ready: bool,
+  buffer-id: size, revision: size, window: size, path: string, macro: bool,
+  frames: list[play-frame], group: string, bytes: size
+}
+
+ns for pending-play {
+  fn clear(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn reserve(*self, amount: size): bool {
+    self.bytes = self.bytes + amount
+    self.bytes <= 16 * 1024 * 1024
+  }
+
+  fn retain(*self, frame: play-frame): bool {
+    let a = self.memory.space()
+    let skip = if frame.rounds == 1 frame.next else 0
+    let input: instructions = if frame.input is {
+      :keys all -> {
+        let keys = all.drop(skip)
+        if keys.is-empty() return true
+        if not self.reserve(types/size[stroke] * keys.len()) return false
+        let copy: list[stroke] = list/new-in(a, keys.len())
+        for key in keys {
+          if not self.reserve(key.value.len()) return false
+          copy.append-in(a, key | .{ value = key.value.copied-in(a) })
+        }
+        :keys copy.as-span()
+      },
+      :binding list -> {
+        let remaining = list.actions.drop(skip)
+        if remaining.is-empty() return true
+        // A shortcut can come from a transient palette. Parsed strings
+        // borrow their input, so retain the bytes and the tree together.
+        let encoded = std/json/to-string(remaining)
+        if not self.reserve(encoded.len()) return false
+        let owned = mem/with-arena(a, std/json/parse[json](encoded.copied-in(a))).!
+        :binding .{ actions = value/elements(owned), level = list.level }
+      }
+    }
+    self.frames.append-in(a, frame | .{ input, next = frame.next - skip })
+    true
+  }
+}
+
+ns for app {
+  fn plugin-ticket(*self): size {
+    let v = self.vim.&
+    if v.depth == 0 and not self.mapping.running return 0
+    let b = self.active()
+    let p = v.waiting.&
+    if p.ticket != 0 {
+      p.clear()
+      self.warn("Overlapping plugin commands stopped playback")
+      return 0
+    }
+    v.serial = v.serial + 1
+    p.ticket = v.serial
+    p.macro = v.macro-depth != 0
+    p.window = self.window-identity()
+    p.buffer-id = b.data.id
+    p.revision = b.data.revision
+    p.path = b.file.path.copied-in(p.memory.space())
+    p.group = v.macro-id.copied-in(p.memory.space())
+    p.ticket
+  }
+
+  fn pause-playback(*self, input: instructions, next: size, rounds: size): bool {
+    let v = self.vim.&
+    if self.quit or self.error { v.waiting.clear(); return true }
+    if v.waiting.ticket == 0 return false
+    let kept = v.waiting.retain(.{
+      input, next, rounds, depth = v.depth, macro-depth = v.macro-depth, repeating = v.repeating
+    })
+    if not kept { v.waiting.clear(); self.warn("Macro continuation too large") }
+    true
+  }
+
+  fn cancel-playback(*self, ticket: size) {
+    let p = self.vim.waiting.&
+    if ticket != 0 and p.ticket == ticket p.clear()
+  }
+
+  fn playback-current(*self, ticket: size): bool {
+    if ticket == 0 return true
+    let p = self.vim.waiting.&
+    if ticket != p.ticket return false
+    let b = self.active()
+    if p.window == self.view().identity and p.buffer-id == b.data.id and
+       p.revision == b.data.revision and p.path == b.file.path return true
+    if p.macro self.say("macro stopped because the document changed during RPC")
+    p.clear()
+    false
+  }
+
+  // A mapped sequence may explicitly save a plugin's edit. Recorded
+  // keystrokes instead depend on the exact source the macro saw.
+  fn follow-plugin-edit(*self, ticket: size, d: *doc/document) {
+    let p = self.vim.waiting.&
+    if ticket != 0 and p.ticket == ticket and p.buffer-id == d.id and (not p.macro) {
+      p.revision = d.revision
+    }
+  }
+
+  fn plugin-complete(*self, ticket: size) {
+    if ticket != 0 and self.playback-current(ticket) { self.vim.waiting.ready = true }
+  }
+
+  // Re-enter only after polling all workers. A resumed command can load a
+  // plugin, grow the worker list or suspend again on a different request.
+  fn resume-playback(*self): bool {
+    let v = self.vim.&
+    if not v.waiting.ready return false
+    if not self.playback-current(v.waiting.ticket) return false
+    let live = v.waiting
+    v.waiting = .0
+    defer {
+      live.clear()
+      v.depth = 0
+      v.macro-depth = 0
+      v.repeating = false
+      v.macro-id = ""
+      v.macro-memory.release()
+    }
+    if self.quit or self.error or (not self.mode is :normal) return false
+    v.macro-id = v.macro-memory.store(live.group)
+    for frame in live.frames {
+      if v.waiting.ticket != 0 {
+        if not v.waiting.retain(frame) {
+          v.waiting.clear()
+          self.warn("Macro continuation too large")
+          break
+        }
+        continue
+      }
+      v.macro-depth = frame.macro-depth
+      v.repeating = frame.repeating
+      if frame.input is {
+        :keys seq -> {
+          v.depth = frame.depth - 1
+          self.play-from(seq, frame.next, frame.rounds)
+        },
+        :binding batch -> {
+          v.depth = frame.depth
+          self.mapping.running = true
+          self.mapped-list(batch.actions, batch.level, frame.next, frame.rounds)
+          self.mapping.running = false
+        }
+      }
+      if self.quit or self.error break
+    }
+    true
+  }
+}

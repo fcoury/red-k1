@@ -66,6 +66,15 @@ fn default-cause(m: mode, s: stroke): string {
 }
 
 ns for app {
+  fn mapped-list(*self, actions: span[json], level: size, start: size, count: size) {
+    for i in 0.until(count) {
+      for j in (if i == 0 start else 0).until(actions.len()) {
+        self.mapped-action(actions.[j], level)
+        if self.pause-playback(:binding .{ actions, level }, j + 1, count - i) return
+      }
+    }
+  }
+
   fn mapped-action(*self, val: json, depth: size) {
     // A repeating binding can itself contain another repeat. Share the
     // macro replay limit across the entire expansion.
@@ -74,16 +83,8 @@ ns for app {
     self.mapping.budget = self.mapping.budget - 1
     if val is :array actions {
       if bindings/repeated(actions) {
-        for 0.until(value/number(actions.[0], 0)) {
-          self.mapped-action(actions.[1], depth + 1)
-          if self.error or self.quit break
-        }
-        return
-      }
-      for action in actions {
-        self.mapped-action(action, depth + 1)
-        if self.error or self.quit break
-      }
+        self.mapped-list(actions.drop(1), depth + 1, 0, value/number(actions.[0], 0))
+      } else self.mapped-list(actions, depth + 1, 0, 1)
       return
     }
     let name = value/str(val, "")

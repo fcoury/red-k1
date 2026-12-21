@@ -1,0 +1,69 @@
+#if k1/test ns test-playback {
+  fn(test-runtime) pending-keys-own-bytes-and-keep-the-original-instruction-limit() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("", "abc", :none)
+    let v = a.vim.&
+    let scratch = mem/current-arena().mark()
+    v.depth = 1
+    v.macro-depth = 1
+    v.budget = 3
+    let ticket = a.plugin-ticket()
+    let input: span[editor/stroke] = [
+      .{ value = "i", paste = false },
+      .{ value = "雪".concat("λ"), paste = true },
+      .{ value = "<Esc>", paste = false },
+      .{ value = "x", paste = false }
+    ]
+    assert(a.pause-playback(:keys input, 0, 1))
+    v.depth = 0
+    v.macro-depth = 0
+    mem/current-arena().pop-to-mark(scratch)
+    a.plugin-complete(ticket + 1)
+    assert(not a.resume-playback())
+    assert(b.data.text.matches("abc"))
+    a.plugin-complete(ticket)
+    assert(a.resume-playback())
+    assert(b.data.text.matches("雪λabc"))
+    assert-equals(a.msg, "Replay limit reached")
+    assert-equals(v.waiting.ticket, 0)
+    assert-equals(v.depth, 0)
+    a.key("u")
+    assert(b.data.text.matches("abc"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) pending-bindings-ignore-superseded-and-stale-replies() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("", "sample", :none)
+    let held: size = 0
+    let previous: size = 0
+    for i in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let actions = std/json/to-value(.{ Command = "bn".copied() })
+      a.mapping.running = true
+      let ticket = a.plugin-ticket()
+      assert(a.pause-playback(:binding .{ actions = [actions], level = 1 }, 0, 1))
+      a.mapping.running = false
+      mem/current-arena().pop-to-mark(mark)
+      a.plugin-complete(previous)
+      assert(not a.resume-playback())
+      if i == 0 { held = lifetime/census/live } else assert-equals(lifetime/census/live, held)
+      a.cancel-playback(ticket)
+      previous = ticket
+    }
+    a.vim.depth = 1
+    let id = a.plugin-ticket()
+    a.vim.depth = 0
+    b.data.begin(0, :user)
+    let _ = b.data.replace(b.data.revision, 0, 0, "x").!
+    assert(b.data.commit(0))
+    a.plugin-complete(id)
+    assert(not a.resume-playback())
+    assert-equals(a.vim.waiting.ticket, 0)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}
