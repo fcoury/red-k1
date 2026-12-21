@@ -8,11 +8,23 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Rust colors during typing and paste
+
+At `61b2ce2`, K1 reuses colors for some edits inside a Rust token. Structural commands still request an up-to-date parse. A [regression check](../tests/project.k1) inserted `界` into a function name, verified the parser returned `de界mo`, then undid the edit and verified `demo`.
+
+The [source comparison](../tests/parity/syntax_views.py) resolved seven differences and matched all 115 styled screens. It tested individual keystrokes, a burst of text and bracketed paste with automatic completion disabled so the popup could not hide the source. Seven pinned Rust tests passed.
+
 ### Listing and watching directories in Lua
 
 At `03dc752`, directory listings and nonrecursive watches share filtering, ordering and file types. When a plugin watches a directory through a symlink, callbacks keep the path the plugin used. Each worker starts at most four scans at a time.
 
 On Apple Silicon, 25 [directory cases](../tests/parity/plugin_directory.py) matched Rust Red on 26 Lua replies. One reply summarized 12 simultaneous requests. Thirteen focused sanitizer checks and 57 process tests passed. The [invalid filename test](../tests/plugin_directory_test.py) was skipped on Mac because the APFS volume rejected the invalid UTF-8 name at creation.
+
+The Apple Silicon archive at `03dc752` passed 330 tests per runtime configuration, 22 keyboard cases, 63 terminal replays, the desktop build and benchmarks. Of 397 process tests, 396 passed and the Linux-only test was skipped.
+
+**Debian x86-64 under QEMU.** The invalid filename case passed. Both ordinary and optimized builds passed 330 runtime tests. All 63 terminal replays passed. The first process run passed 395 of 397 tests. Two timed out at “Loading agent” before any provider activity.
+
+Six traced runs of the same binary (SHA-256 prefix `94b0c0c5`) measured startup between 1.216 and 3.217 seconds. At `91dbda4`, only the [activity test](../tests/agent_activity_test.py) changed. It now waits for the first prompt or an explicit worker failure. All three focused tests passed four times each on Mac and Debian. The full Debian retry was still pending.
 
 ### Git status in Lua plugins
 
@@ -744,7 +756,7 @@ After a one-line version change, the K1 terminal at `03dc752` took **0.21 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. At `03dc752`, the optimized builds took 7.66, 4.13 and 3.54 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `03dc752`, checking took 0.22 seconds, building took 0.62 seconds and an optimized build took 2.44 seconds. After a version change, the three optimized builds took 7.66, 4.13 and 3.54 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
 **Full checks used a separate method.** The [uncached K1 checks](../tools/check_time.py) below exclude native setup. Each time is the median of five runs. Physical line counts include tests, comments and blank lines.
 
