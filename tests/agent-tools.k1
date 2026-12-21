@@ -96,3 +96,33 @@
     assert-equals(value/number(value/field(frames.[1], "window_id"), -1), 2)
   }
 }
+
+#if k1/test ns agent-tool-tests {
+  #if (not params.windows) ns unix {
+    fn(test-runtime) directory-creation-refuses-a-replaced-workspace() {
+      let temp = std/sys/env("TMPDIR") ? "/tmp"
+      let root = "$temp/red-k1-parent-${doc/transaction-id()}"
+      let saved = "${root}-old"
+      let _ = std/files/make-dir(root).!
+      let id = disk/identify-root(root).!
+      let _ = std/files/rename(root, saved).!
+      defer { let _ = std/files/remove-dir(saved) }
+      let _ = std/files/make-dir(root).!
+      defer { let _ = std/files/remove-dir(root) }
+      assert(not id.current(root))
+      assert(disk/create-directories(root, id, "inner/nested") is :err _)
+      assert-equals(disk/os/kind("$root/inner".to-c()), -2)
+      assert-equals(disk/os/kind("$saved/inner".to-c()), -2)
+    }
+  }
+
+  fn(test-runtime) writable-paths-exclude-control-files-even-with-context-consent() {
+    for path in [
+      "rules/.Git/hooks", "sub/.ssh/config", ".ENV.local", ".Red/plugins",
+      "red.toml", "hidden/red.TOML/child", "test/.vscode/Launch.json", ".vscode/tasks.json"
+    ]: span[string] {
+      assert(agent-tools/writable(.0 | .{ relative = path }) is :err _)
+    }
+    assert(agent-tools/writable(.0 | .{ relative = "src/red.toml.sample" }).is-ok())
+  }
+}

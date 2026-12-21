@@ -84,6 +84,24 @@ def reads():
     ]
 
 
+def directories(root):
+    with (root / ".gitignore").open("a") as ignore:
+        ignore.write("excluded/\n")
+    paths = (
+        "one/two/three", "one/two/three", "one/four", "dir", ".", "",
+        "red.toml", "notes.pem", "hidden.txt", "link/blocked", "demo.txt/sub",
+        "demo.txt", "excluded", "../escape", ".git/objects", "one/./two/../five",
+        "synthetic/" + "s/" * 64 + "z",
+    )
+    return [
+        request("get_editor_state"),
+        *(request("create_directory", path=path) for path in paths),
+        request("create_directory"),
+        {**request("create_directory", path="old-call"), "turnId": "retired"},
+        request("get_editor_state"),
+    ]
+
+
 def pages(root):
     calls = []
     for count in range(24):
@@ -314,6 +332,22 @@ class AgentToolsTest(unittest.TestCase):
         self.assertEqual(results[19], results[-1])
         self.assertFalse((self.root / "new.txt").exists())
         self.assertFalse((self.root / "retired.txt").exists())
+        self.assertEqual(self.file.read_bytes(), self.original)
+
+    def test_create_directories_without_switching_buffers_or_following_links(self):
+        results = self.ask(directories(self.root))
+        self.assertEqual(results[0], results[-1])
+        self.assertEqual(results[1]["created"], ["one", "one/two", "one/two/three"])
+        self.assertTrue(results[2]["already_exists"])
+        self.assertEqual(results[2]["created"], [])
+        self.assertEqual(results[3]["created"], ["one/four"])
+        self.assertEqual(results[16]["created"], ["one/five"])
+        self.assertEqual(results[17]["error"]["code"], "limit_exceeded")
+        self.assertEqual(results[19]["error"]["code"], "cancelled")
+        for path in ("one/two/three", "one/four", "one/five"):
+            self.assertTrue((self.root / path).is_dir(), path)
+        for path in ("synthetic", "dir/blocked", "red.toml", ".git/objects", "excluded", "old-call"):
+            self.assertFalse((self.root / path).exists(), path)
         self.assertEqual(self.file.read_bytes(), self.original)
 
     def test_scans_prune_ignored_directories_before_child_whitelists(self):

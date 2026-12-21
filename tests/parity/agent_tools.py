@@ -10,7 +10,7 @@ from uuid import UUID
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from conversation import BINARY, messages, setup, terminal, wait
 from agent_tools_test import (
-    boundaries, filtered, guards, navigation, notes, overlapping, pages, reads, replies, request, workspace,
+    boundaries, directories, filtered, guards, navigation, notes, overlapping, pages, reads, replies, request, workspace,
 )
 
 
@@ -63,6 +63,8 @@ def trial(exe, reference, case):
             wait(view, "NORMAL", "雪first")
             send("vll")
             wait(view, "VISUAL")
+        elif case == "directories":
+            calls = directories(root)
         elif case == "filtered":
             calls = filtered(root)
         elif case in SEQUENCES:
@@ -89,7 +91,11 @@ def trial(exe, reference, case):
                      absent=("agent working", "Thinking…", "Writing…", "Working…"), timeout=30)
         data = replies(root)
         assert len(data) == len(calls)
-        if case == "navigation":
+        if case == "directories":
+            assert data[0]["result"] == data[-1]["result"]
+            assert all((root / p).is_dir() for p in ("one/two/three", "one/four", "one/five"))
+            assert not any((root / p).exists() for p in ("synthetic", "dir/blocked", "red.toml", "old-call"))
+        elif case == "navigation":
             assert not (root / "new.txt").exists() and not (root / "retired.txt").exists()
             assert data[19]["result"] == data[-1]["result"]
         elif case not in ("pages", "filtered") and case not in SEQUENCES:
@@ -136,4 +142,4 @@ if __name__ == "__main__":
     parser.add_argument("red", type=Path)
     parser.add_argument("cases", nargs="*")
     options = parser.parse_args()
-    compare(options.red.resolve(), options.cases or ("clean", "unsaved", "pages", "split", "vsplit", "replace", "nested", "filtered", *SEQUENCES))
+    compare(options.red.resolve(), options.cases or ("clean", "unsaved", "pages", "split", "vsplit", "replace", "nested", "filtered", "directories", *SEQUENCES))

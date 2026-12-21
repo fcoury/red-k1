@@ -13,12 +13,12 @@ type prompt = {
   file: string, buffer-id: size, revision: size, snapshot: string
 }
 
-fn apply-ignore(source: string, name: string, prior: bool, budget: *size): ?bool {
+fn apply-ignore(source: string, name: string, directory: bool, prior: bool, budget: *size): ?bool {
   if source.is-empty() return :some prior
   let rules = agent-ignore/file.0
   defer rules.destroy()
   if not rules.compile(source, budget) return :none
-  if rules.match(name, false) is :some hidden return :some hidden
+  if rules.match(name, directory) is :some hidden return :some hidden
   let i = name.len()
   let depth: size = 0
   while i > 0 {
@@ -31,21 +31,21 @@ fn apply-ignore(source: string, name: string, prior: bool, budget: *size): ?bool
   :some prior
 }
 
-fn rules(root: string, file: string, name: string, prior: bool, budget: *size): ?bool {
+fn rules(root: string, file: string, name: string, directory: bool, prior: bool, budget: *size): ?bool {
   let mark = mem/current-arena().mark()
   defer mem/current-arena().pop-to-mark(mark)
   let source = agent-ignore/read(root, file).try
-  apply-ignore(source, name, prior, budget)
+  apply-ignore(source, name, directory, prior, budget)
 }
 
-fn ignored(root: string, relative: string): bool {
+fn ignored(root: string, relative: string, directory: bool): bool {
   let budget = agent-ignore/RULE_LIMIT
   let dir = ""
   let name = relative
   let exclude = false
   for 0.until(65) {
     for file in [".gitignore", ".ignore"]: span[string] {
-      require rules(root, "$dir$file", name, exclude, budget.&) is :some next else { return true }
+      require rules(root, "$dir$file", name, directory, exclude, budget.&) is :some next else { return true }
       exclude = next
     }
     let parts = name.split-once("/")
@@ -62,7 +62,7 @@ fn ignored(root: string, relative: string): bool {
   let metadata = disk/os/kind(info.to-c())
   if metadata == -2 return exclude
   if metadata != 1 return true
-  rules(root, ".git/info/exclude", relative, exclude, budget.&) ? true
+  rules(root, ".git/info/exclude", relative, directory, exclude, budget.&) ? true
 }
 
 fn sensitive-name(path: string): bool {
@@ -82,7 +82,7 @@ fn omit(root: string, path: string): ?string {
     if part == ".git" or part == ".hg" or part == ".jj" or part == ".svn" or part == ".ssh" or
        part == ".aws" or part == ".." return :some "a sensitive file"
   }
-  if ignored(root, name) return :some "an ignored file"
+  if ignored(root, name, false) return :some "an ignored file"
   :none
 }
 

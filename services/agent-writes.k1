@@ -1,0 +1,36 @@
+ns agent-tools
+use editor/app
+use std/json/json
+
+// Reading a sensitive file and editing a control file are different
+// grants. Even an opted-in provider cannot change editor configuration.
+fn writable(file: file-target): result[empty, failure] {
+  let vscode = false
+  for piece in file.relative.split("/") {
+    let name = piece.to-ascii-lower()
+    if metadata(name) or name == ".ssh" or name == ".red" or name == "red.toml" or
+       name.starts-with(".env") or (vscode and (name == "tasks.json" or name == "launch.json")) {
+      return :err failed("editor tool cannot write protected control or secret path ${file.relative}")
+    }
+    vscode = name == ".vscode"
+  }
+  :ok
+}
+
+fn create-directory(a: *app, root: disk/identity, args: json): result[json, failure] {
+  let tool = "create_directory"
+  let _ = keys(tool, args, ["path"]).try
+  require args.get("path") is :some data else { return :err missing(tool, "path") }
+  let file = check-path(a.root, value/str(data, ""), allow-sensitive(a), true).try
+  let _ = writable(file).try
+  if disk/create-directories(a.root, root, file.relative) is {
+    :ok paths -> :ok std/json/to-value(.{
+      ok = true, path = file.relative, already_exists = paths.is-empty(), created = paths
+    }),
+    :err why -> {
+      if why.contains-string("exceeds") return :err limit(why)
+      if why.contains-string("requires") return :err invalid(why)
+      :err failed(why)
+    }
+  }
+}

@@ -39,6 +39,15 @@ static int stamp(struct rk_stamp *out, const struct stat *st) {
                              m.tv_sec, m.tv_nsec, c.tv_sec, c.tv_nsec};
     return 0;
 }
+/* Directory handles and regular files use the host's struct stat layout. */
+int rk_handle_identity(int fd, uint64_t *device, uint64_t *inode) {
+    struct stat st;
+    if (fstat(fd, &st) != 0) return -errno;
+    *device = st.st_dev;
+    *inode = st.st_ino;
+    return st.st_mode & 0777;
+}
+
 int rk_fstat(int fd, struct rk_stamp *out) {
     struct stat st;
     return fstat(fd, &st) ? -errno : stamp(out, &st);

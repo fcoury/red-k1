@@ -7,7 +7,7 @@ use editor/app
 let LIMIT: size = 960 * 1024
 let CATALOG: span[json] = std/json/parse[span[json]](catalog/read("agent-tools.json")).!
 
-type operation = either(u8) { read, state, files, search, navigate, annotate, dismiss }
+type operation = either(u8) { read, state, files, search, navigate, annotate, dismiss, mkdir }
 type failure = { code: string, message: string }
 
 fn invalid(message: string): failure { .{ code = "invalid_argument", message } }
@@ -17,6 +17,7 @@ fn limit(message: string): failure { .{ code = "limit_exceeded", message } }
 
 fn resolve(name: string): ?operation {
   if name is {
+    "create_directory" -> :some :mkdir,
     "add_annotations" -> :some :annotate,
     "dismiss_annotations" -> :some :dismiss,
     "list_files" -> :some :files,
@@ -95,7 +96,8 @@ fn authorize(a: *app, connection: *conversation/session, params: json, name: str
      value/prop(params, "turnId") != connection.turn {
     return :err .{ code = "cancelled", message = "inactive Codex turn" }
   }
-  if a.root != connection.root or value/yes(value/field(a.config, "disable_ai"), false) {
+  if a.root != connection.root or (not connection.root-id.current(a.root)) or
+     value/yes(value/field(a.config, "disable_ai"), false) or connection.native != conversation/native(a.config) {
     return :err failed("Agent workspace or permissions changed")
   }
   require resolve(name) is :some op else {
@@ -111,6 +113,7 @@ fn handle(a: *app, connection: *conversation/session, id: json, params: json): r
     :err why -> :err why,
     :ok :read -> read-file(a, args),
     :ok :state -> editor-state(a, args),
+    :ok :mkdir -> create-directory(a, connection.root-id, args),
     :ok :annotate -> annotate(a, connection, args),
     :ok :dismiss -> dismiss(a, args),
     :ok :navigate -> navigate(a, name, args),

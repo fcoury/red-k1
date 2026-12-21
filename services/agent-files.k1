@@ -36,9 +36,16 @@ fn metadata(part: string): bool {
 }
 
 fn check-file(root: string, path: string, sensitive: bool): result[file-target, failure] {
+  check-path(root, path, sensitive, false)
+}
+
+fn check-path(root: string, path: string, sensitive: bool, directory: bool): result[file-target, failure] {
   let full = normalize(root, path).try
   let name = provider-path/relative(root, full) ? ""
   if name.non-empty() and not disk/valid-relative(name) return :err invalid("invalid file path")
+  if directory and name.split("/").to-list().len > 64 {
+    return :err limit("LSP protocol error: workspace directory exceeds 64 components")
+  }
   let current = root
   let kind: i32 = 1
   for part in name.split("/") {
@@ -47,7 +54,7 @@ fn check-file(root: string, path: string, sensitive: bool): result[file-target, 
     current = if current.ends-with("/") "$current$part" else "$current/$part"
     kind = disk/os/kind(current.to-c())
     if kind == 2 return :err failed("agent path contains symlink component: $current")
-    if kind < 0 and kind != -2 return :err failed(disk/message(kind))
+    if kind < 0 and kind != -2 return :err failed(disk/os-error(kind))
   }
   if (not sensitive) and conversation/sensitive-name(full) {
     return :err .{
@@ -55,7 +62,7 @@ fn check-file(root: string, path: string, sensitive: bool): result[file-target, 
       message = "editor tool path is a sensitive file; set [agent] allow_sensitive_paths = true to opt in"
     }
   }
-  if name.non-empty() and conversation/ignored(root, name) return :err failed("editor tool path is ignored by the workspace")
+  if name.non-empty() and conversation/ignored(root, name, directory) return :err failed("editor tool path is ignored by the workspace")
   :ok .{ absolute = full, relative = name, exists = kind != -2, directory = kind == 1 }
 }
 
