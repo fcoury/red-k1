@@ -47,6 +47,16 @@ CASES = {
     "denied-search": ['"+/', ESC, '"+*', "n", '"*/', ESC, '"**'],
     "denied-history": ["=", '"+/', "bb", "\r", "n", "N", '"+*', ESC],
     "selection": [" y", '"+s', "a", "\r", "n", ESC, '"*/', "bb", "\r", "N"],
+    "record-macro": ['"+Q', "l", "Q", "h", '"', "+", "q"],
+    "refused-macro": ['"+Q', "l", "Q", "h", '"+q', ESC],
+    "replay": ["=l", '"+q', '="+p', '"+q', ESC, "=rX<invalid>", '"+q'],
+    "resume": ['=l"+pI!<esc>', '"+q', "u", "u"],
+    "nested": ["=l", '"aQ', '"+p', "l", "Q", "h", "=bb", '"aq', "u"],
+    "invalid-macro": ["=rX<invalid>", '"+q', "u", ESC],
+    "self-reference": ['="+q', '"+q', ESC],
+    "typing": ["i", "\x12", "+", "z", ESC, "u", "u"],
+    "normal-control-r": [" y", "\x12", '"', "+", "p", "u"],
+    "function-key": ["<F12>", ESC],
     "visual": [*SELECT, "v", " p", "u", "v", '"+d', "u", "v", '"+c', "X", ESC, "u"],
 }
 
@@ -93,7 +103,8 @@ def attached(exe, reference, enabled):
 
 
 def input_event(key, sequence, case):
-    code = {"\r": "enter", ESC: "escape", "\x12": {"character": "r"}}.get(key, {"character": key})
+    codes = {"\r": "enter", ESC: "escape", "\x12": {"character": "r"}, "<F12>": {"function": 12}}
+    code = codes.get(key, {"character": key})
     event = dict(kind="key", code=code, modifiers=["control"] if key == "\x12" else [])
     msg = dict(type="input", sequence=sequence, event=event)
     if case != "legacy":
@@ -134,7 +145,7 @@ def trial(exe, reference, case):
                 values["system"] = command[1:]
                 continue
             effects = []
-            for key in command:
+            for key in ([command] if command == '<F12>' else command):
                 seq += 1
                 send(stream, input_event(key, seq, case))
                 while True:
@@ -146,7 +157,7 @@ def trial(exe, reference, case):
                             break
                     else:
                         effects.append((seq, msg))
-                        refused = case in ("refused", "denied-search") or (
+                        refused = case in ("refused", "denied-search", "refused-macro") or (
                             case == "denied-history" and msg["type"] == "register_write"
                         )
                         respond(stream, msg, values, refused)

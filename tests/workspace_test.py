@@ -196,6 +196,20 @@ class WorkspaceTest(unittest.TestCase):
         e.quit(":wq\r")
         self.assertEqual((self.root / "a.txt").read_bytes(), b"hello\n")
 
+    def test_helix_register_copy_requires_an_explicit_binding(self):
+        configured = self.start("-c", "editing_model=helix", "-c", "clipboard.enabled=false",
+                                "-c", 'keys.normal.F12="FelixCopyBetweenRegisters"', "a.txt")
+        configured.send('"ay')
+        configured.send("\x1b[24~")
+        configured.sees("Copy from register:")
+        configured.send("a")
+        configured.sees("Copy into register:")
+        configured.send('bl"bp')
+        configured.sees("hehllo")
+        configured.send("u")
+        configured.quit(":wq\r")
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"hello\n")
+
     def test_helix_multiple_cursors_through_real_keys(self):
         source = self.root / "a.txt"
         source.write_bytes("foo 👋 foo\r\n".encode())

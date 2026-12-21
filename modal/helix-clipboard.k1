@@ -36,6 +36,7 @@ ns for app {
     self.hx.slot = ""
     self.reset-keys()
     if not value/yes(value/nested(self.config, "clipboard", "enabled"), true) {
+      self.hx.playback.cancel()
       self.say("Clipboard is disabled")
       return
     }
@@ -96,21 +97,29 @@ ns for app {
     let t = c.transfer
     c.transfer = .0
     defer t.clear()
-    if not t.owner.current(self) { self.say("Paste destination changed"); return }
+    if not t.owner.current(self) {
+      self.hx.playback.cancel()
+      self.say("Paste destination changed")
+      return
+    }
     require result is :ok value else {
+      self.hx.playback.cancel()
       let action = if t.writing() {
         if (t.target is :primary) "Primary clipboard write" else "Clipboard write"
       } else "Clipboard read"
       if result is :err why self.say("$action failed: $why")
       return
     }
+    defer self.hx-drain()
     let name = if (t.target is :primary) "*" else "+"
     if t.writing() {
       let saved = c.saved(t.target)
       saved.memory.release()
       saved.* = t.fragments
       t.fragments = .0
-      if t.operation is :write-history selected {
+      if t.operation is :record-macro {
+        self.say("Recorded to register [$name]")
+      } else if t.operation is :write-history selected {
         if selected { self.hx.last-search = self.hx.search-storage.store(name) }
       } else if (t.operation is :delete or t.operation is :change) self.hx-cut(t.operation is :change, false)
       else { self.mode = :normal }
@@ -119,6 +128,10 @@ ns for app {
     let write-only = if (t.target is :primary) c.capabilities.primary is :write-only
                      else c.capabilities.system-write-only
     let fragments = c.fragments(t.target, value, write-only)
+    if t.operation is :play-macro {
+      self.hx-start-macro(name, fragments, t.count)
+      return
+    }
     if t.operation is :query {
       self.hx-open-query(t.fragments.values.[0], name, fragments)
       return

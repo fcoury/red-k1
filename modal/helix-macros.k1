@@ -98,45 +98,94 @@ ns for app {
     for i in 0.until(h.tape.strokes.len - 1) {
       out.write(hx-notation(h.tape.strokes.[i].value))
     }
-    h.store(target, [out.build()])
     h.tape.clear()
-    self.say("Recorded to register [$target]")
+    if target == "+" or target == "*" {
+      self.hx-transfer(target, :record-macro, 1, [out.build()])
+    } else {
+      h.store(target, [out.build()])
+      self.say("Recorded to register [$target]")
+    }
   }
 
   fn hx-play(*self, count: size) {
-    let h = self.hx.&
-    let name = h.current-slot("@").copied()
-    h.slot = ""
+    let name = self.hx.current-slot("@").copied()
+    self.hx.slot = ""
     self.reset-keys()
-    if self.vim.depth == 0 { self.vim.budget = 10000 }
-    if self.vim.depth >= 32 { self.warn("Macro nesting limit reached"); return }
-    for i in 0.until(self.vim.depth) {
-      if h.playing.[i] == name {
+    if name == "+" or name == "*" {
+      self.hx-clipboard(name, :play-macro, count)
+    } else self.hx-start-macro(name, self.hx.stored(name), count)
+  }
+
+  fn hx-start-macro(*self, name: string, values: span[string], count: size) {
+    let p = self.hx.playback.&
+    if p.depth == 0 { p.budget = 10000 }
+    if p.depth >= 32 { self.warn("Macro nesting limit reached"); return }
+    for i in 0.until(p.depth) {
+      if p.frames.[i].keys.name == name {
         self.warn("Cannot replay from register [$name] because already replaying from same register")
         return
       }
     }
-    let values = h.stored(name)
     if values.len() != 1 { self.warn("Register [$name] empty"); return }
-    let keys = if hx-parse-macro(values.[0].copied()) is {
+    let keys = if hx-parse-macro(values.[0]) is {
       :ok keys -> keys,
       :err reason -> { self.warn("Invalid macro: $reason"); return }
     }
     if keys.is-empty() return
-    // Reuse the replay depth gate so recorded keys cannot invoke shell or
-    // provider actions that require a physical, explicit user input.
-    h.playing.[self.vim.depth] = name
+    let frame = p.frames.[p.depth].&
+    frame.keys.replace(keys)
+    frame.keys.name = name.copied-in(frame.keys.memory.space())
+    frame.rounds = count
+    p.depth = p.depth + 1
+    self.hx-drain()
+  }
+
+  fn hx-drain(*self) {
+    let p = self.hx.playback.&
+    if p.running or p.depth == 0 return
+    p.running = true
+    // Keep the same input restrictions on both sides of a clipboard
+    // reply. No deferred key becomes a direct user command.
     self.vim.depth = self.vim.depth + 1
     defer {
       self.vim.depth = self.vim.depth - 1
-      h.playing.[self.vim.depth] = ""
+      p.running = false
     }
-    for 0.until(count) {
-      for key in keys {
-        if self.vim.budget == 0 { self.warn("Macro instruction limit reached"); return }
-        self.vim.budget = self.vim.budget - 1
-        let _ = self.hx-key(key)
+    while p.depth > 0 and not self.clip.transfer.active() {
+      let frame = p.frames.[p.depth - 1].&
+      if frame.index == frame.keys.values.len {
+        frame.rounds = frame.rounds - 1
+        frame.index = 0
+        if frame.rounds == 0 p.pop()
+        continue
       }
+      if p.budget == 0 {
+        p.cancel()
+        self.warn("Macro instruction limit reached")
+        return
+      }
+      p.budget = p.budget - 1
+      // Input can cancel the entire stack. The current stroke must
+      // remain valid until its handler returns.
+      let key = frame.keys.values.[frame.index].copied()
+      frame.index = frame.index + 1
+      let _ = self.hx-key(key)
     }
   }
+}
+
+// A frame owns a validated sequence until its last repeat. Retaining
+// the stack lets a nested read finish before the following key executes.
+type hx-macro-frame = { keys: slot, index: size, rounds: size }
+type hx-playback = { frames: array[hx-macro-frame, 32], depth: size, budget: size, running: bool }
+
+ns for hx-playback {
+  fn pop(*self) {
+    self.depth = self.depth - 1
+    let frame = self.frames.[self.depth].&
+    frame.keys.memory.release()
+    frame.* = .0
+  }
+
+  fn cancel(*self) { while self.depth > 0 { self.pop() } }
 }

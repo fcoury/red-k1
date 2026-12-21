@@ -110,3 +110,41 @@
     assert(a.text().matches("a bb ccc\n"))
   }
 }
+
+#if k1/test ns test-helix-clipboard {
+  fn(test-runtime) suspended-macro-owns-the-remaining-keys-and-aborts-on-denial() {
+    let before = lifetime/census/live
+    let a = fixture()
+    a.key(",")
+    let baseline: size = 0
+    for i in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      a.hx.store("b", ["\"+p"])
+      a.hx.store("a", ["\"bql"])
+      test-editor/keys(a, ["\"", "a", "q"])
+      assert(a.clip.transfer.active())
+      assert-equals(a.hx.playback.depth, 2)
+      a.hx.store("a", ["x"])
+      mem/current-arena().pop-to-mark(mark)
+      a.hx-clipboard-reply(:err "denied")
+      assert-equals(a.hx.playback.depth, 0)
+      assert-equals(a.view().cursor, 0)
+      assert(a.text().matches("a bb ccc\n"))
+      if i == 0 { baseline = lifetime/census/live }
+      assert-equals(lifetime/census/live, baseline)
+    }
+    let mark = mem/current-arena().mark()
+    a.hx.store("a", ["\"bql"])
+    test-editor/keys(a, ["\"", "a", "q"])
+    a.hx.store("a", ["x"])
+    mem/current-arena().pop-to-mark(mark)
+    a.hx-clipboard-reply(:ok :some "👋")
+    assert-equals(a.hx.playback.depth, 0)
+    assert(a.text().matches("a👋 bb ccc\n"))
+    assert-equals(a.view().cursor, 5)
+    a.key("u")
+    assert(a.text().matches("a bb ccc\n"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}
