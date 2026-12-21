@@ -8,6 +8,17 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Changing the Agent model and starting a new thread
+
+At `0eb40b5`, use `:AgentModel` before a question or `Alt-M` inside the pane to choose a model and reasoning effort. Opening the picker can query provider metadata. Changing models during a response leaves that turn running.
+
+At `3314db4`, closing and reopening the pane preserves the draft. `Alt-C` clears the visible transcript while keeping the current thread and queued input. `Alt-N` starts a new thread and interrupts an active turn on the old one. The next prompt goes to the new thread.
+
+- **Model selection.** On Apple Silicon, all 30 [model screens and cursor positions](../tests/parity/agent_models.py) matched Rust before, during and after a turn. The local fixture received four matching settings updates, including one it rejected.
+- **Conversation controls.** All 53 [lifecycle screens](../tests/parity/agent_lifecycle.py) matched, including mouse targets, focus and the Follow toggle. The test checked which prompts and interrupts reached each thread. Full tool previews remain unverified.
+- **Regression checks.** At `3314db4`, 16 conversation tests and 48 [reset cycles](../tests/conversation.k1) passed. The comparison also matched 77 Agent draft frames, 144 inline prompt and style checkpoints, 25 history screens, 19 restored screens and 26 release controls.
+- **Platform checks.** At `0eb40b5`, Apple Silicon and Debian x86-64 under QEMU each passed 198 tests per runtime configuration, 321 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package passed all 63 again.
+
 ### Agent conversations and workspace trust
 
 At `624b99c`, press `Space A` to draft a Codex question. **Enter submits the prompt and eligible editor context, which can include unsaved text.** Native Codex asks for trust in the current workspace first. It can change files outside Red’s undo history. Set `native_codex = false` under `[agent]` for read-only conversations.
@@ -20,7 +31,13 @@ On Apple Silicon, the draft tests ran offline and the conversation tests used a 
 - **At the server**, eight `turn/start` requests matched after normalizing the temporary project path. The selection case sent only the selected text as source context. The unsaved case included the edited text.
 - **Coverage limits.** Live accounts and the full tool protocol remain unverified.
 
-The run also passed 49 Rust reference tests. On Apple Silicon, each K1 runtime configuration passed 195 tests, alongside 317 process tests, 63 terminal replays and 22 keyboard cases. A hidden AppKit window exercised a Japanese draft, menu undo and redo, and a simulated late paste.
+The run also passed 49 Rust reference tests. At `624b99c`, Apple Silicon and Debian x86-64 under QEMU each passed 195 tests per K1 runtime configuration, 317 process tests, 63 terminal replays and 22 keyboard cases. The installed Linux terminal repeated all 63 replays. The packaged GTK binary matched the build and passed draft isolation, paste and menu checks under Xvfb.
+
+A hidden AppKit window exercised a Japanese draft, menu undo and redo, and a simulated late paste. The Intel Mac cross-build passed signature checks. Wine covered the Windows console, private sessions and desktop capture.
+
+### Completion data and build directories
+
+At `fe3fa21`, K1 began copying decoded completion data [directly into its destination arena](../services/value.k1). Apple Silicon passed 50 focused process tests, 117 completion frames and the status checks. With the pinned compiler, a dot in the checkout directory name could break generated JSON decoders. The [reproduction](../meta/k1_wishlist.md#language-gaps) at `2875a37` compares the same inputs in three directory names.
 
 ### Plugin pickers and clipboard warnings
 
@@ -159,6 +176,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `ad7ad8b` | 6,172 | 1,130 | 5,038 | 4 |
 | `f6923b1` | 6,172 | 1,111 | 5,057 | 4 |
 | `7898ca6` | 6,172 | 1,061 | 5,107 | 4 |
 | `9483b28` | 6,172 | 1,054 | 5,114 | 4 |
