@@ -88,3 +88,37 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-helix-views {
+  fn(test-runtime) drag-cannot-cross-an-edit-or-a-reused-window() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let b = a.install("first.txt", "one\ntwo\n", :none)
+    let _ = editor/paint(a)
+    let down = terminal/mouse.{ button = 0, x = 5, y = 0, release = false }
+    let move = down | .{ button = 32, y = 1 }
+    a.event(:mouse down)
+    assert(a.drag.is-some())
+    a.begin(:user)
+    assert(a.edit(0, 0, "✅"))
+    assert(a.commit())
+    let pos = a.view().cursor
+    a.event(:mouse move)
+    assert(a.drag.is-none())
+    assert-equals(a.view().cursor, pos)
+    assert(a.split(false))
+    let _ = editor/paint(a)
+    a.event(:mouse (down | .{ y = a.view().area.y }))
+    let old = a.window-identity()
+    assert(a.drag.is-some())
+    a.close-view(true)
+    assert(a.split(false))
+    let _ = editor/paint(a)
+    assert(a.window-identity() != old)
+    a.event(:mouse (move | .{ y = a.view().area.y + 1 }))
+    assert(a.drag.is-none())
+    assert(b.hx-selection(old).is-none())
+    assert(b.data.text.matches("✅one\ntwo\n"))
+  }
+}

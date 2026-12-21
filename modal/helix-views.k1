@@ -116,3 +116,35 @@ ns for hx-owner {
     not (a.tree.focus or a.status.open or a.comparison.open or a.shortcuts.open or a.browser.open)
   }
 }
+
+ns for app {
+  // Dragging extends the primary range without entering Select mode.
+  // Alt-click adds a new primary, and the first click starts a fresh set.
+  fn hx-pointer(*self, at: size, add: bool, drag: bool) {
+    let t = self.text()
+    let first = self.active().hx-selection(self.view().identity).is-none()
+    let s = self.hx-set()
+    self.hx.input-version = self.hx.input-version + 1
+    let insert = self.mode is :insert
+    if insert self.hx-commit()
+    if first {
+      s.set([point(t, at)], 0)
+    } else if add {
+      let ranges = s.ranges.copied()
+      ranges.append(point(t, at))
+      s.set(ranges.as-span(), ranges.len - 1)
+    } else if drag {
+      let ranges = s.ranges.copied()
+      ranges.[s.primary] = extension(t, s.active(), at)
+      s.set(ranges.as-span(), s.primary)
+    } else {
+      let next = if self.visual() extension(t, s.active(), at) else point(t, at)
+      s.set([next], 0)
+    }
+    self.hx.goals.clear()
+    self.hx.waiting = ""
+    self.reset-keys()
+    self.hx-cursor()
+    if insert self.hx-begin()
+  }
+}

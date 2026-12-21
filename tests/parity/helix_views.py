@@ -11,6 +11,18 @@ from welcome import BINARY, first_launch
 TEXT = "foo 👋 foo\nsecond\nlast\n"
 ESC = "\x1b"
 WIN = "\x17"
+
+
+def pointer(x, y, button=0, *, release=False):
+    end = "m" if release else "M"
+    return f"\x1b[<{button};{x};{y}{end}"
+
+
+def click(x, y, *, alt=False):
+    button = 8 if alt else 0
+    return pointer(x, y, button) + pointer(x, y, button, release=True)
+
+
 MULTIPLE = ["%", "sfoo\r", "cbar", ESC, "u", "U", ";", "v", "l", ESC]
 CASES = {
     "multiple": MULTIPLE,
@@ -21,6 +33,21 @@ CASES = {
     "shared": ["%", "sfoo\r", WIN + "v", "j", WIN + "w", "cbar", ESC,
                WIN + "w", "u", WIN + "w", "U", WIN + "o"],
     "split": [WIN + "n", "v", WIN + "h", WIN + "e", "l", WIN + "t", WIN + "o"],
+    "mouse": [
+        pointer(6, 1), pointer(6, 1, release=True),
+        pointer(13, 1, 8), pointer(13, 1, 8, release=True),
+        pointer(7, 2), pointer(10, 2, 32), pointer(10, 2, release=True), "y",
+        pointer(11, 1), pointer(5, 1, 32), pointer(5, 1, release=True), "v", click(8, 2), ESC,
+    ],
+    "extra-carets": [
+        click(10, 1), click(5, 2, alt=True), click(8, 3, alt=True),
+        "i", "Z", ESC, "u", "U", ",", click(25, 1), "h",
+    ],
+    "release": [
+        click(7, 1, alt=True), pointer(8, 2) + pointer(11, 2, release=True),
+        "cQ", ESC, "u", "i", click(8, 3), "♥", ESC, "u",
+        click(6, 1), pointer(8, 3, 8), pointer(5, 3, 40), pointer(5, 3, 8, release=True),
+    ],
     "query": [":", "w", ESC, "/", "foo", "\r", "n", "v", "l", ESC],
     "filter": ["s", "fo", ESC, "S", ESC, "?", ESC, "K", ESC],
     "eof": [(24, 17), "4l", "j", "j", "k", "k", "v", "j", ESC],

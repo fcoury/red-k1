@@ -13,9 +13,9 @@ from terminal_test import BINARY, Editor, existing_user
 
 
 @contextmanager
-def owner(binary, root, env, name, endpoint):
+def owner(binary, root, env, name, endpoint, *options):
     proc = subprocess.Popen(
-        [binary, "--core-session", name, "demo.txt"],
+        [binary, "--core-session", name, *options, "demo.txt"],
         cwd=root,
         env=env,
         stdin=subprocess.DEVNULL,
@@ -88,6 +88,10 @@ def verify(red, client):
         with owner(BINARY, root, env, "test", endpoint):
             subprocess.run(
                 [client, endpoint], cwd=root, env=env, check=True, timeout=15
+            )
+        with owner(BINARY, root, env, "mouse", endpoint, "-c", "editing_model=helix"):
+            subprocess.run(
+                [client, endpoint, "--mouse"], cwd=root, env=env, check=True, timeout=15
             )
         if file.read_text() != "abc\n":
             raise AssertionError("The K1 owner saved an unrequested edit")

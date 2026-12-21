@@ -385,6 +385,11 @@ static int key_down(WPARAM code, LPARAM message) {
     return 1;
 }
 
+static int mouse_modifiers(void) {
+    return rk_mouse_modifiers(GetKeyState(VK_SHIFT) < 0, GetKeyState(VK_MENU) < 0,
+                              GetKeyState(VK_CONTROL) < 0);
+}
+
 static void mouse(int x, int y, int button, int release) {
     if (gui.pitch <= 0 || gui.line <= 0) return;
     enqueue((RKInput){
@@ -460,12 +465,13 @@ static LRESULT CALLBACK window_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
         if (msg == WM_MOUSEMOVE && !(wp & MK_LBUTTON)) return 0;
         if (msg == WM_LBUTTONDOWN) SetCapture(window);
         if (msg == WM_LBUTTONUP) ReleaseCapture();
-        mouse(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), msg == WM_MOUSEMOVE ? 32 : 0, msg == WM_LBUTTONUP);
+        mouse(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), mouse_modifiers() | (msg == WM_MOUSEMOVE ? 32 : 0),
+              msg == WM_LBUTTONUP);
         return 0;
     case WM_MOUSEWHEEL: {
         POINT point = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(window, &point);
-        mouse(point.x, point.y, GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 64 : 65, 0);
+        mouse(point.x, point.y, mouse_modifiers() | (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 64 : 65), 0);
         return 0;
     }
     }
@@ -521,6 +527,12 @@ int rk_gui_test_commit(const char *text) {
     push_text(RK_IME_COMMIT, wide);
     free(wide);
     return gui.count == count + 1;
+}
+
+void rk_gui_test_alt_click(int column, int row) {
+    int x = INSET + column * gui.pitch, y = INSET + row * gui.line;
+    for (int up = 0; up <= 1; up++)
+        mouse(x, y, rk_mouse_modifiers(0, 1, 0), up);
 }
 
 void rk_gui_test_key(const char *text) {

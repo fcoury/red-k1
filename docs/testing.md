@@ -19,8 +19,8 @@ Run `make verify` to build the optimized terminal binary and run both K1 test co
 | [Filetype detection](../tests/filetypes.k1) | 2,751 cases and 601 supplemental probes from Red. The CLI and interactive editor share one detector. |
 | [Husk](../tests/parity/husk.py) | 31 complete language-server messages and Rust Red’s unmodified HuskBuffers example with live buffer selection |
 | [Lua scenarios](../tests/parity/plugins.json) | 39 tests in the 13 shipped plugins and 13 scripted 80×24 editor sessions, including every returned row |
-| [Two-way session check](../tests/parity/wire.py) | Each version 5 client attaches, edits, pastes, resizes, detaches, reconnects and stops the other editor’s owner |
-| [Desktop test](../desktop/bridge.k1) | Native keyboard handling, committed text, undo, project tree and a frame capture |
+| [Two-way session check](../tests/parity/wire.py) | Both version 5 clients attach, edit, paste, resize, detach, reconnect and stop the other editor’s owner. The Rust client also sends an Alt-click and checks both edited positions after reconnecting. |
+| [Desktop test](../desktop/bridge.k1) | Native keyboard handling, committed text, Alt-click, two-caret insertion, undo, project tree and a frame capture |
 
 Both native test fixtures and terminal inputs reach the production mutation path. A passing subset does not cover every mapping or every provider response.
 

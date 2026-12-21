@@ -291,6 +291,9 @@ static Canvas *canvas;
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
     int64_t x = fmax(0, floor((p.x - inset) / _pitch));
     int64_t y = fmax(0, floor((p.y - inset) / _line));
+    NSEventModifierFlags flags = e.modifierFlags;
+    b |= rk_mouse_modifiers(flags & NSEventModifierFlagShift, flags & NSEventModifierFlagOption,
+                            flags & NSEventModifierFlagControl);
     queue((RKInput){.type=4, .x=x, .y=y, .button=b, .release=release}, nil);
 }
 - (void)mouseDown:(NSEvent *)e { [self point:e button:0 release:NO]; }
@@ -567,6 +570,20 @@ int rk_gui_capture(const char *destination) {
         return [png writeToFile:[NSString stringWithUTF8String:destination] options:NSDataWritingWithoutOverwriting error:nil];
     }
 }
+void rk_gui_test_alt_click(int column, int row) {
+    @autoreleasepool {
+        NSRect r = [canvas cell:column row:row count:1];
+        NSPoint p = [canvas convertPoint:NSMakePoint(NSMidX(r), NSMidY(r)) toView:nil];
+        for (int up = 0; up <= 1; up++) {
+            NSEventType type = up ? NSEventTypeLeftMouseUp : NSEventTypeLeftMouseDown;
+            NSEvent *e = [NSEvent mouseEventWithType:type location:p modifierFlags:NSEventModifierFlagOption
+                timestamp:0 windowNumber:window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+            if (up) [canvas mouseUp:e];
+            else [canvas mouseDown:e];
+        }
+    }
+}
+
 void rk_gui_test_key(const char *text) {
     @autoreleasepool {
         NSString *s = [NSString stringWithUTF8String:text];

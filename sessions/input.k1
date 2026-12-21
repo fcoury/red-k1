@@ -57,17 +57,33 @@ fn decode-key(item: json): ?string {
   :some terminal/modified(ch, false, mods)
 }
 
+// The v5 key protocol sends lowercase name lists, but its mouse event
+// uses Crossterm's bitflag string. Terminal input keeps the SGR bits.
+let MOUSE_MODS: span[{ bit: size, name: string }] = [
+  .{ bit = 4, name = "SHIFT" }, .{ bit = 16, name = "CONTROL" }, .{ bit = 8, name = "ALT" }
+]
+
 fn encode-mouse(m: terminal/mouse): string {
-  let op: json = if m.button & 64 != 0 {
-    :str(if m.button & 1 == 0 "ScrollUp" else "ScrollDown")
-  } else {
-    let action = if m.release "Up" else if m.button & 32 != 0 "Drag" else "Down"
-    let button = if m.button & 3 == 0 "Left" else if m.button & 3 == 1 "Middle" else "Right"
-    :object [.{ key = action, value = :str button }]
+  let kind = m.button & (3 | 32 | 64)
+  let op: json = if kind is {
+    35 -> :str "Moved",
+    64 -> :str "ScrollUp",
+    65 -> :str "ScrollDown",
+    66 -> :str "ScrollLeft",
+    67 -> :str "ScrollRight",
+    _ -> {
+      let action = if m.release or kind == 3 "Up" else if kind & 32 != 0 "Drag" else "Down"
+      let button = if (kind & 3) is { 1 -> "Middle", 2 -> "Right", _ -> "Left" }
+      :object [.{ key = action, value = :str button }]
+    }
+  }
+  let mods: list[string] = []
+  for flag in MOUSE_MODS {
+    if m.button & flag.bit != 0 mods.append(flag.name)
   }
   std/json/to-string(.{
     kind  = "mouse",
-    event = .{ kind = op, column = m.x, row = m.y, modifiers = "" }
+    event = .{ kind = op, column = m.x, row = m.y, modifiers = string/join(mods.as-span(), " | ") }
   })
 }
 
@@ -77,13 +93,40 @@ fn decode-mouse(j: json): terminal/event {
   if x < 0 or y < 0 return :ignore
   let op = value/field(j, "kind")
   let button = if value/str(op, "") is {
-    "ScrollUp" -> 64, "ScrollDown" -> 65, _ -> {
+    "Moved" -> 35,
+    "ScrollUp" -> 64, "ScrollDown" -> 65,
+    "ScrollLeft" -> 66, "ScrollRight" -> 67,
+    _ -> {
       if value/prop(op, "Down") == "Left" 0
       else if value/prop(op, "Drag") == "Left" 32
-      else if op.get("Up").is-some() 0 else return :ignore
+      else if value/prop(op, "Up") == "Left" 0 else return :ignore
+    }
+  }
+  for part in value/prop(j, "modifiers").split("|") {
+    for flag in MOUSE_MODS {
+      if part.trim-ascii-space() == flag.name { button = button | flag.bit }
     }
   }
   :mouse .{ x, y, button, release = op.get("Up").is-some() }
+}
+
+fn(test-runtime) mouse-modifiers-use-crossterm-names-on-the-session-wire() {
+  let names: span[string] = [
+    "", "SHIFT", "ALT", "SHIFT | ALT",
+    "CONTROL", "SHIFT | CONTROL", "CONTROL | ALT", "SHIFT | CONTROL | ALT"
+  ]
+  for name in names {
+    let mask = it-index * 4
+    for action in [0, 32, 35, 64, 65, 66, 67]: span[size] {
+      let button = mask | action
+      let data = encode-mouse(.{ button, x = 9, y = 3, release = false })
+      let event = value/field(std/json/parse[json](data).!, "event")
+      assert-equals(value/prop(event, "modifiers"), name)
+      require decode-mouse(event) is :mouse m else { crash("expected a mouse event") }
+      assert-equals(m.button, button)
+      assert(m.x == 9 and m.y == 3 and not m.release)
+    }
+  }
 }
 
 fn(test-runtime) key-roundtrip() {

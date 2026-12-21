@@ -1,11 +1,18 @@
 ns editor
 
+// A press can outlive a split, a document switch or an external change.
+// Never extend a gesture onto a replacement view or a different revision.
+type text-drag = { window: size, document: size, revision: size, at: size, x: size, y: size, started: bool }
+
 fn contains(r: rect, x: size, y: size): bool {
   x >= r.x and y >= r.y and x < r.x + r.width and y < r.y + r.height
 }
 
 ns for app {
   fn click(*self, m: terminal/mouse) {
+    defer { if m.release { self.drag = :none } }
+    if m.button & (64 | 2) == 66 return
+    if m.button & (64 | 32 | 3) == 0 and not m.release { self.drag = :none }
     if self.vim.waiting.ticket != 0 and (m.button & 35 != 35 or m.release) self.vim.waiting.clear()
     if self.chat.asking() return
     if self.resize.active { self.resize = .0; return }
@@ -61,12 +68,21 @@ ns for app {
       if self.dock-mouse(m) or self.text-panel-mouse(m) return
     }
     if m.x >= self.cols or m.y >= self.rows return
-    if m.release { self.drag = false; return }
+    if m.release and not self.hx.enabled return
     let scroll = m.button & 64 != 0
-    let drag = m.button & 32 != 0
+    let drag = m.button & 32 != 0 or m.release
     let up = m.button & 1 == 0
     let steps: size = if up -3 else 3
-    if (not scroll) and (m.button & 3 != 0 or (drag and not self.drag)) return
+    if (not scroll) and m.button & 3 != 0 return
+    if drag {
+      require self.drag is :some down else { return }
+      let w = self.view()
+      if w.identity != down.window or w.buffer-id != down.document or self.active().data.revision != down.revision {
+        self.drag = :none
+        return
+      }
+      if (not down.started) and down.x == m.x and down.y == m.y return
+    }
     if self.mode is :picker {
       let p = self.chooser.&
       let offset = m.y - p.row-start
@@ -94,7 +110,7 @@ ns for app {
     }
     if self.mode is :command or self.mode is :search or self.mode is :confirm return
     if (not drag) and (not scroll) and self.divider-under(m.x, m.y) is :some target {
-      self.drag = false
+      self.drag = :none
       self.resize.drag = :some target
       return
     }
@@ -117,7 +133,9 @@ ns for app {
       if drag and self.focus != id return
       self.tree.focus = false
       self.splash = false
-      if (self.mode is :insert) and (id != self.focus or drag) self.finish-insert()
+      if (self.mode is :insert) and (id != self.focus or (drag and not self.hx.enabled)) {
+        if self.hx.enabled self.hx-commit() else self.finish-insert()
+      }
       if id == self.focus and (not scroll) and self.explore-click(m) return
       if (not scroll) and not drag {
         for worker in self.workers {
@@ -144,16 +162,32 @@ ns for app {
       let col = part.source-column(m.x - window.area.x - layout.gutter, window.left)
       let t = self.text()
       let at = screen-byte(t, part, col, self.indent-options().tabs(), self.hx.enabled)
+      if self.hx.enabled {
+        self.hx-pointer(at, m.button & (4 | 8 | 16) == 8 and not drag, drag)
+      } else {
+        if drag {
+          self.mode = :visual
+          window.anchor = self.drag.!.at
+        } else if self.visual() self.normal()
+        let insert = self.mode is :insert
+        if insert { let _ = self.active().data.commit(window.cursor) }
+        self.moved(at)
+        if insert self.begin(:user)
+      }
+      if (not drag) and self.explore-double-click(m) { self.drag = :none; return }
       if drag {
-        self.mode = :visual
-        window.anchor = self.drag-at
-      } else if self.visual() self.normal()
-      let insert = self.mode is :insert
-      if insert { let _ = self.active().data.commit(window.cursor) }
-      self.moved(at)
-      if insert self.begin(:user)
-      if (not drag) and self.explore-double-click(m) { self.drag = false; return }
-      if not drag { self.drag = true; self.drag-at = window.cursor }
+        self.drag = :some(self.drag.! | .{ started = true })
+      } else {
+        self.drag = :some .{
+          window   = self.window-identity(),
+          document = window.buffer-id,
+          revision = self.active().data.revision,
+          at       = window.cursor,
+          x        = m.x,
+          y        = m.y,
+          started  = false
+        }
+      }
       return
     }
   }
@@ -245,7 +279,7 @@ ns for app {
     if m.release { layer.workspace.dragging = false; return }
     let layout = workspace-bounds(layer, self.cols, self.rows)
     let scroll = m.button & 64 != 0
-    let drag = m.button & 32 != 0
+    let drag = m.button & 32 != 0 or m.release
     if drag and layer.workspace.dragging {
       layer.workspace.width = :some m.x.max(20).min((self.cols - 21).max(20))
       return

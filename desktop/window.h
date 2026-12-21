@@ -11,6 +11,11 @@ typedef struct {
     int64_t length;
 } RKInput;
 
+// Match SGR mouse reports so native and terminal input share one decoder.
+static inline int rk_mouse_modifiers(int shift, int alt, int control) {
+    return (shift ? 4 : 0) | (alt ? 8 : 0) | (control ? 16 : 0);
+}
+
 _Static_assert(sizeof(RKInput) == 56 && offsetof(RKInput, text) == 40, "K1 input layout");
 
 // Powerline separators occupy exactly one cell. Classify U+E0B0 through
@@ -48,4 +53,5 @@ const char *rk_gui_destination(const char *suggested);
 int rk_gui_close_decision(void);
 int rk_gui_capture(const char *destination);
 void rk_gui_test_key(const char *text);
+void rk_gui_test_alt_click(int column, int row);
 int rk_gui_test_commit(const char *text);

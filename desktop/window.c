@@ -289,7 +289,8 @@ static gboolean keyboard(GtkWidget *widget, GdkEventKey *e, gpointer user) {
     return TRUE;
 }
 
-static void mouse(double x, double y, int button, int released) {
+static void mouse(double x, double y, int button, int released, guint state) {
+    button |= rk_mouse_modifiers(state & GDK_SHIFT_MASK, state & GDK_MOD1_MASK, state & GDK_CONTROL_MASK);
     int col = MAX(0, ((int)x - INSET) / view.pitch);
     int row = MAX(0, ((int)y - INSET) / view.line);
     enqueue((RKInput){.type = MOUSE, .x = col, .y = row, .button = button, .release = released});
@@ -300,10 +301,10 @@ static gboolean pointer(GtkWidget *w, GdkEvent *e, gpointer user) {
     switch (e->type) {
     case GDK_BUTTON_PRESS: case GDK_BUTTON_RELEASE:
         gtk_widget_grab_focus(w);
-        mouse(e->button.x, e->button.y, (int)e->button.button - 1, e->type == GDK_BUTTON_RELEASE);
+        mouse(e->button.x, e->button.y, (int)e->button.button - 1, e->type == GDK_BUTTON_RELEASE, e->button.state);
         return TRUE;
     case GDK_MOTION_NOTIFY:
-        if (e->motion.state & GDK_BUTTON1_MASK) mouse(e->motion.x, e->motion.y, 32, 0);
+        if (e->motion.state & GDK_BUTTON1_MASK) mouse(e->motion.x, e->motion.y, 32, 0, e->motion.state);
         return TRUE;
     case GDK_SCROLL:
         if (e->scroll.direction == GDK_SCROLL_SMOOTH) view.scroll += e->scroll.delta_y;
@@ -311,7 +312,7 @@ static gboolean pointer(GtkWidget *w, GdkEvent *e, gpointer user) {
         else if (e->scroll.direction == GDK_SCROLL_DOWN) view.scroll += 1;
         view.scroll = CLAMP(view.scroll, -32, 32);
         while (view.scroll <= -1 || view.scroll >= 1) {
-            mouse(e->scroll.x, e->scroll.y, view.scroll < 0 ? 64 : 65, 0);
+            mouse(e->scroll.x, e->scroll.y, view.scroll < 0 ? 64 : 65, 0, e->scroll.state);
             view.scroll += view.scroll < 0 ? 1 : -1;
         }
         return TRUE;
@@ -557,6 +558,18 @@ int rk_gui_test_commit(const char *text) {
     if (text) g_signal_emit_by_name(view.ime, "commit", text);
     g_signal_emit_by_name(view.ime, "preedit-end");
     return !view.composing && view.pending.length == count + (text ? 1U : 0U);
+}
+
+void rk_gui_test_alt_click(int column, int row) {
+    GdkEvent event = {0};
+    event.button.button = 1;
+    event.button.x = INSET + (column + 0.5) * view.pitch;
+    event.button.y = INSET + (row + 0.5) * view.line;
+    event.button.state = GDK_MOD1_MASK;
+    event.type = GDK_BUTTON_PRESS;
+    pointer(view.canvas, &event, NULL);
+    event.type = GDK_BUTTON_RELEASE;
+    pointer(view.canvas, &event, NULL);
 }
 
 void rk_gui_test_key(const char *text) {

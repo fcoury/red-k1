@@ -116,6 +116,9 @@ static int mouse(MOUSE_EVENT_RECORD e, char *out, size_t room) {
         buttons = now;
     }
     CONSOLE_SCREEN_BUFFER_INFO info;
+    if (e.dwControlKeyState & SHIFT_PRESSED) code |= 4;
+    if (e.dwControlKeyState & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) code |= 8;
+    if (e.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) code |= 16;
     COORD at = e.dwMousePosition;
     if (GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &info)) {
         at.X -= info.srWindow.Left;

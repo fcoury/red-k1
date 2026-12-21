@@ -34,6 +34,7 @@
     fn(extern("rk_gui_close_decision")) decision(): i32
     fn(extern("rk_gui_capture")) capture(dest: *u8): i32
     fn(extern("rk_gui_test_key")) test-key(text: *u8)
+    fn(extern("rk_gui_test_alt_click")) test-alt-click(column: i32, row: i32)
     fn(extern("rk_gui_test_commit")) test-commit(text: ?*u8): i32
     #if k1/platform-macos fn(extern("rk_gui_access_row")) access-row(
       y: size, data: ptr, n: size, offsets: *u32, count: size
@@ -322,6 +323,29 @@
     file.data.text.matches("source") and (not file.data.dirty) and probe.msg == "Paste destination changed"
   }
 
+  fn check-pointer(): bool {
+    let probe = editor/new()
+    defer editor/destroy(probe)
+    probe.config = config/BUILTIN
+    probe.hx.enabled = true
+    let _ = probe.install("sample.txt", "abc\n", :none)
+    let _ = probe.hx-set()
+    let _ = editor/paint(probe)
+    os/test-alt-click(6, 0)
+    let e = input.0
+    for 0.until(2) {
+      if os/event(e.&, 0) == 0 or e.kind != 4 return false
+      handle(probe, e)
+    }
+    if probe.drag.is-some() or probe.hx-set().ranges.len != 2 return false
+    probe.key("i")
+    probe.key("Z")
+    probe.key("<Esc>")
+    if not probe.text().matches("ZabZc\n") return false
+    probe.key("u")
+    probe.text().matches("abc\n")
+  }
+
   fn smoke(a: *editor/app, path: string, cache: *screen/cache): i32 {
     let e = input.0
     let initial = a.text().contents().copied()
@@ -341,6 +365,8 @@
     a.key("<Esc>")
     a.key("u")
     if not a.text().matches(initial) return 1
+    if not check-pointer() { eprintln("Native Alt-click check failed"); return 1 }
+    println("Alt-click, two-caret insertion and undo passed")
     if not check-composition() return 1
     if not check-composer() { eprintln("Draft focus check failed"); return 1 }
     println("Draft input, menu undo and late paste checks passed")
