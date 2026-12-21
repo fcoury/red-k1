@@ -324,6 +324,23 @@ class WorkspaceTest(unittest.TestCase):
                 e.quit(":wq\r")
                 self.assertEqual(file.read_bytes(), b"hpello\n")
 
+    def test_disabled_clipboard_is_silent_for_local_yanks_only(self):
+        e = self.start(
+            "-c", "vim_register_prefix=true", "-c", "clipboard.enabled=false",
+            "-c", "clipboard.sync_on_yank=true", "a.txt",
+        )
+        e.send("vly")
+        self.assertNotIn("Clipboard disabled", e.screen)
+        self.assertNotIn("Yanked", e.screen)
+        e.send("p")
+        e.sees("hheello")
+        e.send("u")
+        e.send('"+yy')
+        e.sees("Clipboard disabled")
+        self.assertNotIn(b"\x1b]52;", e.raw)
+        e.quit(":q\r")
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"hello\n")
+
     def test_explicit_osc52_clipboard(self):
         e = self.start(
             "-c",
