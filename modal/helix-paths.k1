@@ -1,0 +1,74 @@
+// A one-scalar selection asks for the filename under the caret. Larger
+// selections already name their destinations and can contain spaces.
+ns editor
+use doc/directed
+
+fn path-under(t: *doc/text, at: size): ?string {
+  let row = t.row(at)
+  let left = t.start(row)
+  let right = t.end(row)
+  let first = at
+  let last = at
+  for 0.until(1000) {
+    if first > left { first = scalar-before(t, first) }
+    if last < right { last = next-scalar(t, last) }
+    if first == left and last == right break
+  }
+  let text = t.slice(first, last)
+  let cursor = at - first
+  let path = pattern/compile("(?:\\\\[ \\t]|[\\w@./:+#\$%?!,;~&=\\\\-])+", false).!
+  defer path.destroy()
+  let i: size = 0
+  while path.find(text, i) is :some token {
+    if token.from > cursor + 1 break
+    if token.to >= cursor return :some value/replace(text.slice(token.from, token.to), "\\ ", " ")
+    i = token.to
+  }
+  :none
+}
+
+fn selected-paths(t: *doc/text, ranges: span[directed]): span[string] {
+  if ranges.len() == 1 {
+    let r = ranges.[0]
+    if r.lo() < r.hi() and next-scalar(t, r.lo()) == r.hi() {
+      if path-under(t, r.lo()) is :some path return [path]
+      return []
+    }
+  }
+  let names: list[string] = []
+  for r in ranges {
+    let start = r.lo()
+    let end = r.hi()
+    while start < end and unicode/whitespace(code-at(t, start)) { start = next-scalar(t, start) }
+    while start < end and unicode/whitespace(code-at(t, scalar-before(t, end))) { end = scalar-before(t, end) }
+    if start < end names.append(t.slice(start, end))
+  }
+  names.as-span()
+}
+
+ns for app {
+  fn hx-open-paths(*self, split: ?bool) {
+    let b = self.active()
+    let w = self.view()
+    let t = b.data.text.&
+    let ranges = b.hx-ranges(w.identity)
+    if ranges.is-empty() { ranges = [point(t, w.cursor)] }
+    // Every relative path refers to the original document, including
+    // those opened after the first split takes focus.
+    let root = if b.file.path.is-empty() self.root else std/files/dir-of(b.file.path)
+    for name in selected-paths(t, ranges) {
+      if markdown/web-url(name) {
+        if self.open-url(name) is :err why self.warn(why)
+        continue
+      }
+      let path = name
+      if name.starts-with("file://") {
+        require lsp/path(name) is :some decoded else { self.warn("Invalid file URI"); continue }
+        path = decoded
+      } else if not (name.starts-with("/") or name.starts-with("~/")) {
+        path = "$root/$name"
+      }
+      if self.open-in(path, split) is :err why self.warn("Failed to open file: $why")
+    }
+  }
+}

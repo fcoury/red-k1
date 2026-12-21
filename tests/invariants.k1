@@ -67,16 +67,20 @@
       ";",
       "C"
     ]
+    // A generated gf can open a sibling. Keep those paths isolated and
+    // check each cursor against the document owned by its current pane.
+    let dir = disk/temporary-directory("input").!
+    defer { let _ = std/files/remove-dir(dir) }
     let seed: size = 777
     for group in 0.until(256) {
       let a = editor/new()
       a.hx.enabled = hx
-      let b = a.install("test.txt", "a\r\nβ\n👨‍👩‍👧‍👦é\n", :none)
+      let _ = a.install("$dir/test.txt", "a\r\nβ\n👨‍👩‍👧‍👦é\n", :none)
       let _ = a.split(true)
       for i in 0.until(400) {
         let mark = mem/current-arena().mark()
         let key = keys.[test-text/random(seed.&, keys.len())]
-        if b.data.text.len() > 32768 break
+        if a.text().len() > 32768 break
         // Random keystrokes can spell shell redirection. Exercise editing
         // and cancellation here. The shell fixtures use controlled commands.
         if key == "<Enter>" and a.mode is :select-query and editor/shell-query(a.hx.op) {
@@ -87,21 +91,27 @@
           a.rows = 1 + test-text/random(seed.&, 30)
           let _ = editor/paint(a)
         }
-        let t = b.data.text.&
-        assert(std/utf8/is-valid(t.contents().span-bytes()))
-        assert-equals(b.data.dirty, not t.matches(b.data.saved))
-        for id in a.windows() { assert(t.is-boundary(a.panes.[id].view.cursor)) }
-        for view in b.hx-views {
-          let s = view.selected
-          assert(s.primary >= 0 and s.primary < s.ranges.len)
-          for r in s.ranges {
+        for id in a.windows() {
+          let w = a.panes.[id].view
+          let target = a.lookup(w.buffer-id).!
+          assert(target.data.text.is-boundary(w.cursor))
+        }
+        for b in a.buffers {
+          let t = b.data.text.&
+          assert(std/utf8/is-valid(t.contents().span-bytes()))
+          assert-equals(b.data.dirty, not t.matches(b.data.saved))
+          for view in b.hx-views {
+            let s = view.selected
+            assert(s.primary >= 0 and s.primary < s.ranges.len)
+            for r in s.ranges {
+              assert(t.is-boundary(r.lo()))
+              assert(t.is-boundary(r.hi()))
+            }
+          }
+          for r in b.selected.ranges {
             assert(t.is-boundary(r.lo()))
             assert(t.is-boundary(r.hi()))
           }
-        }
-        for r in b.selected.ranges {
-          assert(t.is-boundary(r.lo()))
-          assert(t.is-boundary(r.hi()))
         }
         mem/current-arena().pop-to-mark(mark)
       }

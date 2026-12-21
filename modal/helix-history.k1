@@ -5,6 +5,8 @@ type visit = { id: size, ranges: doc/selection-snapshot }
 type trail = {
   memory: lifetime/region,
   entries: list[visit],
+  modified: size,
+  previous-modified: size,
   cursor: size,
   retained: size,
   discarded: size
@@ -112,7 +114,7 @@ ns for app {
     let path = self.hx.trails.[self.focus].&
     require path.navigate(self.view().buffer-id, self.hx-set(), forward, count) is :some dest else { return }
     require self.lookup(dest.id) is :some b else { self.warn("Jump buffer was closed"); return }
-    self.switch-to(b)
+    self.switch-document(b, false)
     let ranges: list[doc/directed] = []
     for r in dest.ranges.ranges { ranges.append(hx-aligned(self.text(), r)) }
     self.hx-set().set(ranges.as-span(), dest.ranges.primary)
@@ -137,6 +139,55 @@ ns for app {
     while path.pop() is :some node {
       d.nodes.[d.current].selected = node
       self.hx-undo(true)
+    }
+  }
+}
+
+ns for app {
+  // A split begins with a copy of the selection but no visits. Store
+  // recency on the window's existing document entry and keep only the
+  // two modified IDs needed to skip the current document.
+  fn hx-depart(*self, b: *item, record: bool) {
+    let id = self.view().identity
+    for i in 0.until(b.hx-views.len) {
+      let view = b.hx-views.[i].&
+      if view.identity != id continue
+      self.hx.input-version = self.hx.input-version + 1
+      view.departed = self.hx.input-version
+      let path = self.hx.trails.[self.focus].&
+      if record path.save(b.data.id, view.selected.&)
+      if b.hx-modified {
+        if path.modified != b.data.id {
+          path.previous-modified = path.modified
+          path.modified = b.data.id
+        }
+        b.hx-modified = false
+      }
+      break
+    }
+  }
+
+  fn hx-recent(*self, modified: bool) {
+    let w = self.view()
+    let latest: u64 = 0
+    let id: size = 0
+    if modified {
+      let path = self.hx.trails.[self.focus].&
+      id = if path.modified == w.buffer-id path.previous-modified else path.modified
+    } else {
+      for b in self.buffers {
+        if b.data.id == w.buffer-id continue
+        for view in b.hx-views {
+          if view.identity == w.identity and view.departed > latest {
+            id = b.data.id
+            latest = view.departed
+          }
+        }
+      }
+    }
+    if id != 0 and self.lookup(id) is :some b {
+      self.switch-to(b)
+      self.hx-cursor()
     }
   }
 }

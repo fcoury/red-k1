@@ -23,25 +23,36 @@ ns for app {
     :none
   }
 
-  fn open(*self, name: string): result[*item, string] {
+  fn open(*self, name: string): result[*item, string] { self.open-in(name, :none) }
+
+  // Validate the destination before allocating a split. A failed read
+  // leaves the active pane, its selection and the buffer list intact.
+  fn open-in(*self, name: string, split: ?bool): result[*item, string] {
     let path = disk/canonical(name).try
     let alias = name != path and "${self.root}/$name" != path
     let excluded = alias and not provider-path/original(self.root, name, self.config)
-    if self.existing(path) is :some b {
-      if excluded { b.excluded-alias = true }
-      self.switch-to(b)
-      return :ok b
-    }
-    let b = if disk/os/kind(path.to-c()) == -2 {
-      // Rust Red starts a new path with one line ending. An existing
-      // zero-byte file goes through read below and stays empty.
-      self.install(path, "\n", :none)
-    } else {
+    let existing = self.existing(path)
+    let visiting = split.is-none() and self.view().buffer-id != 0
+    // Rust Red starts a new path with one line ending. A zero-byte file
+    // that already exists is opened with no bytes.
+    let contents = "\n"
+    let stamp: ?disk/stamp = :none
+    if existing.is-none() and disk/os/kind(path.to-c()) != -2 {
       let img = disk/read(path, disk/LIMIT).try
       if not std/utf8/is-valid(img.content.span-bytes()) return :err "File is not valid UTF-8"
-      self.install(path, img.content, :some img.info)
+      contents = img.content
+      stamp = :some img.info
     }
-    b.excluded-alias = excluded
+    if split is :some vertical {
+      let same = existing is :some live and live.data.id == self.view().buffer-id
+      if not self.split-window(vertical, same) return :err "Too many splits"
+    }
+    let b = if existing is :some loaded {
+      self.switch-to(loaded)
+      loaded
+    } else self.install(path, contents, stamp)
+    if excluded { b.excluded-alias = true }
+    if self.hx.enabled and visiting self.hx-cursor()
     :ok b
   }
 

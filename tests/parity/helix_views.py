@@ -24,12 +24,55 @@ def click(x, y, *, alt=False):
 
 
 MULTIPLE = ["%", "sfoo\r", "cbar", ESC, "u", "U", ";", "v", "l", ESC]
+PATHS = {
+    "path": "docs/about.txt\n",
+    "escaped": "docs/with\\ space.txt\n",
+    "many": "docs/about.txt\nfile.txt\n",
+    "open": "docs/about.txt\n",
+    "alternate": "docs/about.txt\n",
+    "recent": "docs/about.txt\n",
+    "views": "docs/about.txt\n",
+    "home": "~/docs/about.txt\n",
+    "untitled": "new.txt\n",
+    "unicode": "docs/猫.txt\n",
+    "selected": "  docs/with space.txt  \n",
+    "empty": "     \n",
+}
 CASES = {
     "multiple": MULTIPLE,
     "light": MULTIPLE,
     "selection": ["v", "l", "l", "j", "k", ";", "v", "h", "h", "l", "g", "g", "i", "z", ESC],
     "pending": [" ", ESC, "g", ESC, "z", ESC, "]", ESC, "i", "F", ESC],
     "leader": [" w", ESC, " wv", WIN + "w", WIN + "q", " B", ESC, " o", ESC, " z", ESC],
+    "vertical": [
+        WIN + "\x16", WIN + "\x1b[D", WIN + "\x1b[C", WIN + "\x08", WIN + "\x0c",
+        WIN + "h", WIN + "l", WIN + WIN, WIN + "eh", WIN + "el", WIN + "\x11",
+    ],
+    "horizontal": [
+        WIN + "\x13", WIN + "\x1b[A", WIN + "\x1b[B", WIN + "\x0b", WIN + "\x0a",
+        WIN + "k", WIN + "j", WIN + "ek", WIN + "ej", WIN + "\x0f",
+    ],
+    "new": [
+        WIN + "ns", WIN + "n\x16", WIN + "n\x13", WIN + "\x0f",
+        WIN + "s", WIN + "q", WIN + "v", WIN + "o",
+    ],
+    "swap": [
+        WIN + "nv", "iZ", ESC, WIN + "H", WIN + "L", WIN + "H", WIN + "H",
+        WIN + "t", WIN + "J", WIN + "K", WIN + "v", WIN + "h", WIN + "L",
+        WIN + "K", WIN + "w", WIN + "t", WIN + "o", WIN + "K",
+    ],
+    "path": [WIN + "f", WIN + "\x14", WIN + "H", WIN + "w", WIN + "o"],
+    "escaped": ["5l", WIN + "F", WIN + "q"],
+    "many": ["%", "s[^\\n]+\r", WIN + "F", WIN + "w", WIN + "w", WIN + "o"],
+    "open": ["gf", "\x0f", "\t"],
+    "alternate": ["gf", "ga", "ga", "gm", "\x0f", "\t"],
+    "recent": ["iX", ESC, ":e docs/about.txt\r", "gm", WIN + "v", "ga", "gn", WIN + "h", "ga"],
+    "views": ["gf", "l", "gp", "gn", "\x0f", "\t", "ga", "\x0f", "\t"],
+    "home": [" wF", " ww", " wo"],
+    "untitled": [WIN + "f", WIN + "w", WIN + "o"],
+    "unicode": [WIN + "F", WIN + "q"],
+    "selected": ["x", WIN + "f", WIN + "o"],
+    "empty": [WIN + "F", WIN + "f"],
     "shared": ["%", "sfoo\r", WIN + "v", "j", WIN + "w", "cbar", ESC,
                WIN + "w", "u", WIN + "w", "U", WIN + "o"],
     "split": [WIN + "n", "v", WIN + "h", WIN + "e", "l", WIN + "t", WIN + "o"],
@@ -71,6 +114,15 @@ def painted(ed):
     return *grid(ed), colors
 
 
+def prepare_paths(root, _env):
+    docs = root / "docs"
+    docs.mkdir()
+    (docs / "about.txt").write_text("About the project\n")
+    (docs / "with space.txt").write_text("escaped space\n")
+    (docs / "猫.txt").write_text("Unicode path\n")
+    (root / "file.txt").write_text("second target\n")
+
+
 def trial(exe, reference, case):
     text = "abcdefghijklmnopqrstuvwxyz" * 6 + "\n" if case in ("wrap", "eof") else TEXT
     options = ["editing_model=helix", "key_hints.delay_ms=0"]
@@ -78,7 +130,8 @@ def trial(exe, reference, case):
         options.append("wrap=true")
     if case == "light":
         options.append("theme=red-light.json")
-    with first_launch(exe, reference, options=options, content=text) as (ed, _):
+    prepare = prepare_paths if case in PATHS else None
+    with first_launch(exe, reference, options=options, content=PATHS.get(case, text), prepare=prepare) as (ed, _):
         return capture(ed, CASES[case], painted)
 
 

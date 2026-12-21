@@ -29,6 +29,7 @@ type item = {
   indentation,
   selected: doc/selections,
   hx-views: list[view-selection],
+  hx-modified: bool,
   language: lsp/attachment,
   marks: array[?size, 26],
   special: array[?size, 7],
@@ -497,6 +498,7 @@ ns for app {
     let v = self.vim.&
     let changed = d.commit-after(cursor, v.macro-id)
     if changed {
+      if self.hx.enabled { self.active().hx-modified = true }
       let tx = d.nodes.[d.current].&
       tx.after-location.vtop = d.text.row(self.view().top)
       if v.macro-depth > 0 {
@@ -564,12 +566,17 @@ ns for app {
     b
   }
 
-  fn switch-to(*self, b: *item) {
+  fn switch-to(*self, b: *item) { self.switch-document(b, true) }
+
+  fn switch-document(*self, b: *item, record: bool) {
     let w = self.view()
     let previous = w.buffer-id
     if previous == b.data.id return
     self.visit-buffer(b.data.id)
-    if self.lookup(previous) is :some old { old.cursor = w.cursor }
+    if self.lookup(previous) is :some old {
+      if self.hx.enabled self.hx-depart(old, record)
+      old.cursor = w.cursor
+    }
     if previous > 0 self.keep-visual()
     self.mode = :normal
     w.* = window.0 | .{

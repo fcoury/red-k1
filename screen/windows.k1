@@ -261,8 +261,7 @@ ns for app {
     self.layout()
   }
 
-  fn direction(*self, key: string) {
-    self.unzoom()
+  fn neighbors(*self, key: string): { nearest: size, across: size } {
     let horizontal = key == "h" or key == "l"
     let previous = key == "h" or key == "k"
     let here = self.view().area
@@ -297,16 +296,55 @@ ns for app {
         offset = alignment
       }
     }
-    if nearest >= 0 { self.select-window(nearest); return }
+    .{ nearest, across }
+  }
+
+  fn direction(*self, key: string) {
+    self.unzoom()
+    let candidates = self.neighbors(key)
+    if candidates.nearest >= 0 { self.select-window(candidates.nearest); return }
     let edge: dock/side = if key is { "h" -> :left, "l" -> :right, "j" -> :bottom, _ -> :top }
     for p in self.panels() {
       if p.visible.* and p.dock.position.edge == edge { self.focus-panel(p.id); return }
     }
-    if across >= 0 and value/yes(value/field(self.config, "wrap_window_navigation"), true) {
-      self.select-window(across)
+    if candidates.across >= 0 and value/yes(value/field(self.config, "wrap_window_navigation"), true) {
+      self.select-window(candidates.across)
       return
     }
     let side = if key is { "h" -> "to the left", "l" -> "to the right", "j" -> "below", _ -> "above" }
     self.warn("no window $side")
+  }
+}
+
+ns for app {
+  fn transpose-window(*self) {
+    self.unzoom()
+    if self.focus == 0 return
+    let parent = self.panes.[self.focus].parent
+    let split = self.panes.[parent].&
+    split.vertical = not split.vertical
+    self.layout()
+  }
+
+  // A swap moves both leaf views into the other's rectangle. It neither
+  // changes the split ratios nor wraps from an outer edge.
+  fn swap-window(*self, side: string) {
+    self.unzoom()
+    let key = if side is {
+      "Left" -> "h", "Right" -> "l", "Up" -> "k", "Down" -> "j", _ -> { return }
+    }
+    let from = self.focus
+    let to = self.neighbors(key).nearest
+    if to < 0 return
+    let original = self.panes.[from].view
+    self.panes.[from].view = self.panes.[to].view
+    self.panes.[to].view = original
+    let history = self.hx.trails.[from]
+    self.hx.trails.[from] = self.hx.trails.[to]
+    self.hx.trails.[to] = history
+    if self.last-focus == from { self.last-focus = to }
+    else if self.last-focus == to { self.last-focus = from }
+    self.focus = to
+    self.layout()
   }
 }

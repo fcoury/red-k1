@@ -122,3 +122,57 @@
     assert(b.data.text.matches("✅one\ntwo\n"))
   }
 }
+
+#if k1/test ns test-helix-views {
+  fn(test-runtime) swap-carries-the-selection-and-jump-history-even-in-an-uneven-split() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let b = a.install("words.txt", "one\ntwo\nthird\n", :none)
+    a.layout()
+    test-editor/keys(a, ["j", "j", "g", "g", "<C-w>", "v", "j"])
+    let right = a.window-identity()
+    a.move-divider(true, -5, false)
+    let before = a.view().area
+    test-editor/keys(a, ["<C-w>", "H"])
+    assert-equals(a.window-identity(), right)
+    assert-equals(a.view().cursor, b.data.text.start(1))
+    assert(a.view().area.width != before.width)
+    test-editor/keys(a, ["<C-w>", "H", "<C-o>"])
+    assert-equals(a.window-identity(), right)
+    assert-equals(a.view().cursor, b.data.text.start(1))
+    test-editor/keys(a, ["<C-w>", "l", "<C-o>"])
+    assert(a.window-identity() != right)
+    assert-equals(a.view().area.width, before.width)
+    assert-equals(a.view().cursor, b.data.text.start(2))
+  }
+
+  fn(test-runtime) opening-files-preserves-the-origin-and-rejects-an-invalid-split() {
+    let dir = disk/temporary-directory("targets").!
+    defer { let _ = std/files/remove-dir(dir) }
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let from = a.install("$dir/list.txt", "sub/invalid.txt\n", :none)
+    let id = a.window-identity()
+    test-editor/keys(a, ["<C-w>", "F"])
+    assert(a.error)
+    assert-equals(a.windows().len, 1)
+    assert-equals(a.buffers.len, 1)
+    assert-equals(a.window-identity(), id)
+    let target = "$dir/file name.txt"
+    let _ = disk/write(target, .0, "", "alt\n", false).!
+    defer { let _ = std/files/remove(target) }
+    a.reconcile(from, lsp/uri(target).concat("\n"), :disk)
+    a.moved(0)
+    test-editor/keys(a, ["g", "f"])
+    assert(a.text().matches("alt\n"))
+    assert-equals(a.window-identity(), id)
+    a.key("<C-o>")
+    assert-equals(a.active().data.id, from.data.id)
+    test-editor/keys(a, ["<C-w>", "n", "v"])
+    assert(a.text().matches("\n"))
+    test-editor/keys(a, ["i", "Z", "<Esc>"])
+    assert(a.text().matches("Z\n"))
+  }
+}
