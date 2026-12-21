@@ -20,7 +20,7 @@ ns for app {
       require self.lookup(v.id) is :some b else { continue }
       if b.language.uri != uri continue
       if b.data.revision != v.revision or b.generation != v.generation or
-         (not version is :null) and value/number(version, -1) != b.data.revision + 1 {
+         (not version is :null) and value/number(version, -1) != b.language.version {
         return :err "Stale workspace edit"
       }
       if b.data.recording or b.readonly or b.conflict return :err "A target document is busy or read-only"
@@ -39,23 +39,12 @@ ns for app {
   fn apply-workspace(*self, from: *item, result: json): result[empty, string] {
     require from.language.server is :some srv else { return :err "Server disconnected" }
     let plans: list[patch-plan] = []
-    if result.get("changes") is :some changes {
-      require changes is :object files else { return :err "Malformed changes" }
-      for entry in files { let _ = self.plan-document(srv, plans.&, entry.key, :null, entry.value).try }
+    let operations = if lsp/text-operations(result) is {
+      :ok entries -> entries,
+      :err why -> return :err why.message()
     }
-    if result.get("documentChanges") is :some changes {
-      require changes is :array files else { return :err "Malformed documentChanges" }
-      for f in files {
-        if f.get("kind").is-some() return :err "Filesystem operations are not allowed"
-        let d = value/field(f, "textDocument")
-        let _ = self.plan-document(
-          srv,
-          plans.&,
-          value/prop(d, "uri"),
-          value/field(d, "version"),
-          value/field(f, "edits")
-        ).try
-      }
+    for edit in operations {
+      let _ = self.plan-document(srv, plans.&, edit.uri, edit.version, edit.edits).try
     }
     let total: size = 0
     for plan in plans { total = total + plan.changes.len }

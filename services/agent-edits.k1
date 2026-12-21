@@ -33,20 +33,16 @@ fn apply-edits(t: *doc/text, rows: span[json]): result[string, failure] {
   edits.as-buffer().sort-with(fn (a, b) {
     if a.start != b.start a.start.compare(b.start) else a.stop.compare(b.stop)
   })
-  let out = string-builder/new()
   let previous: size = 0
   let last-start: size = -1
   for patch in edits {
     if patch.start < previous or (patch.start == last-start and patch.stop == previous) {
       return :err failed("editor edits overlap or share an ambiguous insertion point")
     }
-    out.write(t.slice(previous, patch.start))
-    out.write(patch.text)
     previous = patch.stop
     last-start = patch.start
   }
-  out.write(t.slice(previous, t.len()))
-  :ok out.build()
+  :ok lsp/patched(t.contents(), edits.as-span())
 }
 
 type proposal = {

@@ -12,7 +12,7 @@ let NO_SERVER: string = "no ready language server supports this operation; inspe
 type language-call = {
   memory: lifetime/region,
   server: u64, wire: size, source: size, generation: size, revision: size,
-  sequence: size, deadline: u64, id: json, params: json
+  sequence: size, deadline: u64, id: json, params: json, sources: span[open-source], sensitive: bool
 }
 
 fn language-status(status: string, message: string): json {
@@ -74,23 +74,26 @@ fn inspect-server(a: *app, args: json): result[json, failure] {
   :ok status(a, target(a, args).try)
 }
 
+// An Agent-only open publishes the initial text, then synchronizes its
+// version even if no incremental edits remain for the server.
+fn publish-hidden(b: *item) {
+  require b.language.server is :some s else { return }
+  b.language.publish(b.data.&, b.file.path)
+  if s.ready and s.sync > 0 and b.language.uri.non-empty() {
+    b.language.version = b.language.version + 1
+    let document = .{ uri = b.language.uri, version = b.language.version }
+    s.notify("textDocument/didChange", std/json/to-string(.{ textDocument = document, contentChanges = json:array [] }))
+  }
+}
+
 fn language-document(a: *app, file: file-target): result[*item, failure] {
-  if a.existing(file.absolute) is :none and ((not file.exists) or file.directory) {
+  let hidden = a.existing(file.absolute).is-none()
+  if hidden and ((not file.exists) or file.directory) {
     return :err .{ code = "not_found", message = "LSP file does not exist: ${file.absolute}" }
   }
-  let hidden = a.existing(file.absolute).is-none()
   let b = document(a, file).try
   if b.file.path != file.absolute or b.excluded-alias return :err failed("Language server document changed")
-  if b.language.server is :some s {
-    b.language.publish(b.data.&, b.file.path)
-    // Rust synchronizes a file loaded for the request after didOpen.
-    // An earlier push names the initial version and is now provisional.
-    if hidden and s.ready and s.sync > 0 and b.language.uri.non-empty() {
-      b.language.version = b.language.version + 1
-      let document = .{ uri = b.language.uri, version = b.language.version }
-      s.notify("textDocument/didChange", std/json/to-string(.{ textDocument = document, contentChanges = json:array [] }))
-    }
-  }
+  if hidden publish-hidden(b) else b.language.publish(b.data.&, b.file.path)
   :ok b
 }
 
@@ -101,14 +104,15 @@ fn ready(b: *item): ?*lsp/server {
 
 fn hold-language(
   session: *session, id: json, params: json, s: *lsp/server, b: *item, wire: size, sequence: size, timeout: size
-) {
+): *language-call {
   let memory = lifetime/region.0
   let alloc = memory.space()
-  session.language.append-in(session.memory.space(), .{
+  session.language.append-in(session.memory.space(), .0 | .{
     memory, server = s.started, wire, source = b.data.id, generation = b.generation,
     revision = b.data.revision, sequence, deadline = now-ms() + timeout.u(),
     id = value/retained(id, alloc), params = value/retained(params, alloc)
   })
+  session.language.[session.language.len - 1].&
 }
 
 fn refresh(a: *app, session: *session, id: json, params: json, args: json): result[?json, failure] {
@@ -127,14 +131,14 @@ fn refresh(a: *app, session: *session, id: json, params: json, args: json): resu
     if a.reports.find(uri) is :some previous and previous.version.is-some() and previous.current(b) {
       return :ok :some diagnostic-page(a, query, "already_reported").try
     }
-    hold-language(session, id, params, s, b, 0, a.reports.generation, query.wait-ms)
+    let _ = hold-language(session, id, params, s, b, 0, a.reports.generation, query.wait-ms)
   } else {
     let request = std/json/to-value(.{ textDocument = .{ uri } })
     if provider.get("identifier") is :some identifier {
       request = value/with-field(request, "identifier", identifier)
     }
     let wire = s.request("textDocument/diagnostic", std/json/to-string(request))
-    hold-language(session, id, params, s, b, wire, a.reports.generation, 20000)
+    let _ = hold-language(session, id, params, s, b, wire, a.reports.generation, 20000)
   }
   :ok :none
 }
@@ -150,13 +154,19 @@ ns for language-call {
     :some b
   }
 
-  fn finish(*self, a: *app, args: json, response: ?json): result[json, failure] {
+  fn finish(*self, a: *app, args: json, response: ?json): result[?json, failure] {
     let _ = authorize(a, a.chat.&, self.params, value/prop(self.params, "tool"), args).try
     require self.current(a) is :some b else { return :err stale("stale LSP context; read the file again") }
+    if value/prop(self.params, "tool") != "lsp_diagnostics" {
+      require response is :some message and now-ms() < self.deadline else {
+        return :ok :some language-status("timeout", "no fresh LSP result arrived before the deadline; this is not a clean diagnostic report")
+      }
+      return rename-result(a, self, b, message)
+    }
     let query = diagnostic-filter(a, value/with-field(args, "expected_generation", :null)).try
     if now-ms() >= self.deadline {
       let page = diagnostic-page(a, query, "timeout").try
-      return :ok page.merge(std/json/to-value(.{
+      return :ok :some page.merge(std/json/to-value(.{
         ok = false, status = "timeout",
         refresh_note = "No fresh report arrived before the deadline; these are the last known diagnostics, labelled by freshness. This is not a clean bill of health."
       }))
@@ -169,7 +179,7 @@ ns for language-call {
         a.diagnostics(b.language.server.!, update, :pull)
       }
     }
-    diagnostic-page(a, query, "received")
+    :ok :some diagnostic-page(a, query, "received").try
   }
 }
 
@@ -179,7 +189,11 @@ fn complete-language(a: *app, index: size, response: ?json): result[empty, strin
   session.language.remove(index)
   defer pending.destroy()
   let args = value/field(pending.params, "arguments")
-  let result = pending.finish(a, args, response)
+  let result: result[json, failure] = if pending.finish(a, args, response) is {
+    :ok :none -> return :ok,
+    :ok :some data -> :ok data,
+    :err why -> :err why
+  }
   respond(session, pending.id, value/prop(pending.params, "tool"), args, result)
 }
 

@@ -265,11 +265,17 @@ ns for attachment {
   }
 
   fn publish(*self, d: *doc/document, path: string) {
+    self.publish-changes(d, path, [])
+  }
+
+  // The server numbers notifications. A transaction can contain several
+  // document revisions but still deliver a single ordered change batch.
+  fn publish-changes(*self, d: *doc/document, path: string, changes: span[change]) {
     require self.server is :some srv else { return }
     if (not srv.ready) or srv.failed return
     if self.uri.non-empty() and self.revision == d.revision and not self.save-pending return
     let text = d.text.contents()
-    let version = (d.revision + 1).max(self.version + 1)
+    let version = self.version + 1
     if self.uri.is-empty() {
       self.uri = uri(path).copied-in(self.identity.space())
       let id = if self.language-id.is-empty() srv.language-id else self.language-id
@@ -277,12 +283,10 @@ ns for attachment {
       srv.notify("textDocument/didOpen", std/json/to-string(.{ textDocument = doc }))
     } else if self.revision != d.revision and srv.sync > 0 {
       let doc = .{ uri = self.uri, version }
-      let edit = if srv.sync == 2 std/json/to-string(difference(self.mirror, text))
-                 else std/json/to-string(.{ text })
-      srv.notify(
-        "textDocument/didChange",
-        "{\"textDocument\":${std/json/to-string(doc)},\"contentChanges\":[$edit]}"
-      )
+      let updates = if srv.sync != 2 std/json/to-string([.{ text }]: span[{ text: string }])
+                    else if changes.non-empty() std/json/to-string(changes)
+                    else std/json/to-string([difference(self.mirror, text)]: span[change])
+      srv.notify("textDocument/didChange", "{\"textDocument\":${std/json/to-string(doc)},\"contentChanges\":$updates}")
     }
     if self.version == 0 or self.revision != d.revision { self.version = version }
     self.revision = d.revision

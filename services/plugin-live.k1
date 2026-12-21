@@ -10,15 +10,16 @@ ns for app {
   }
 
   fn issue-step(*self, w: *worker, data: string, guarded: bool, ticket: size) {
-    let _ = self.enqueue-step(w, data, guarded, ticket, :none)
+    let _ = self.enqueue-step(w, data, if guarded :document else :event, ticket, :none)
   }
 
   // A user submission belongs to exactly one invocation, including its
   // yielded host calls. Keep it on that packet until the worker is ready.
   fn enqueue-step(
-    *self, w: *worker, data: string, guarded: bool, ticket: size, submission: ?*conversation/prompt
+    *self, w: *worker, data: string, scope: plugins/scope, ticket: size, submission: ?*conversation/prompt
   ): bool {
     if w.failed { self.cancel-playback(ticket); return false }
+    let guarded = scope is :document
     if w.pending > 0 {
       let bytes = data.len()
       for item in w.inbox { bytes = bytes + item.data.len() }
@@ -30,7 +31,7 @@ ns for app {
       let storage = lifetime/bytes.0
       let copy = storage.store(data)
       w.inbox.append-in(w.memory.space(), .{
-        storage, ticket, submission,
+        storage, ticket, submission, scope,
         data       = copy,
         query      = false,
         document   = if guarded self.view().buffer-id else 0,
@@ -40,6 +41,8 @@ ns for app {
       return true
     }
     w.ticket = ticket
+    w.scope = scope
+    w.input-at-dispatch = self.clock.last-input
     w.from-id = self.view().buffer-id
     w.from-revision = self.active().data.revision
     w.from-search = self.search.generation
@@ -71,7 +74,7 @@ ns for app {
       if self.playback-current(item.ticket) {
         if item.document == 0 or
            (item.document == self.view().buffer-id and item.revision == self.active().data.revision) {
-          accepted = self.enqueue-step(w, item.data, item.document != 0, item.ticket, item.submission)
+          accepted = self.enqueue-step(w, item.data, item.scope, item.ticket, item.submission)
           w.from-search = item.generation
         } else {
           self.cancel-playback(item.ticket)
@@ -226,6 +229,23 @@ ns for app {
     sdk/host(self, w, method, args, id)
   }
 
+  // A tool can change files while the built-in Agent is yielding between
+  // panel calls. Only that panel may continue without the old document.
+  fn conversation-update(*self, w: *worker, method: string, args: span[json]): bool {
+    if (not w.scope is :conversation) or w.path != "builtin:agent" return false
+    let name = value/str(value/arg(args, 0), "")
+    if method is {
+      "MonotonicTime" or "SetTimeout" or "CancelTimeout" -> true,
+      "SetStorage" -> name == "transcript",
+      "SetTextPanelComposerState" or "SetTextPanelComposerHistory" or "UpdateTextPanel" or
+      "SetTextPanelStatus" or "AppendTextPanel" or "SetTextPanelHeaderDetail" or "SetTextPanelActions" -> {
+        name == "agent-conversation"
+      },
+      "FocusTextPanelComposer" -> name == "agent-conversation" and self.clock.last-input == w.input-at-dispatch,
+      _ -> false
+    }
+  }
+
   fn runtime-step(*self, w: *worker, result: json) {
     let method = value/prop(result, "method")
     let unchanged = self.view().buffer-id == w.from-id and self.active().data.revision == w.from-revision
@@ -252,7 +272,7 @@ ns for app {
       if w.from-search == self.search.generation self.clear-search()
       :ok :null
     } else if unchanged and agent-query self.chat.query-agent(self, w, method, args, id)
-    else if unchanged self.live-action(w, method, args, id)
+    else if unchanged or self.conversation-update(w, method, args) self.live-action(w, method, args, id)
     else if w.ready {
       // An edit can overtake a yielded handler, e.g. Undo right after the
       // history view closes. Retire that event and keep the worker and queue.

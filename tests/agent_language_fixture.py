@@ -44,6 +44,43 @@ def incoming():
         yield json.loads(stream.read(size))
 
 
+def rename(uri, name):
+    def replacement(start, end, text=name):
+        return dict(range=span(0, start, end), newText=text)
+
+    def local(path):
+        return (Path.cwd() / path).as_uri()
+
+    if name == "blank":
+        return None
+    if name == "nothing":
+        return {"changes": {}}
+    if name == "resource":
+        return {"documentChanges": [dict(kind="create", uri=local("brand.txt"))]}
+    targets = dict(protected="red.toml", secretFile="notes.pem", outside="../outside.rs", absent="absent.rs")
+    if name in targets:
+        path = (Path.cwd() / targets[name]).resolve()
+        return {"changes": {path.as_uri(): [replacement(0, 0, "a")]}}
+    if name == "same":
+        return {"changes": {uri: [replacement(3, 7, "demo")]}}
+    if name == "nul":
+        return {"changes": {uri: [replacement(3, 7, "\0")]}}
+    if name == "bad":
+        return {"changes": {uri: [replacement(300, 302)]}}
+    if name == "overlap":
+        return {"changes": {uri: [replacement(3, 6), replacement(5, 7)]}}
+    if name == "alias":
+        return {"changes": {local(p): [replacement(0, 4)] for p in ("extra.rs", "same-file.rs")}}
+    if name in ("document", "wrongVersion", "sequential"):
+        version = 100 if name == "wrongVersion" else 1
+        edits = [replacement(3, 7, "renamed"), dict(range=span(1, 6, 7), newText="abc")]
+        changes = [dict(textDocument=dict(uri=uri, version=version), edits=edits)]
+        if name == "sequential":
+            changes.append(dict(textDocument=dict(uri=uri, version=None), edits=[replacement(3, 10, "twice")]))
+        return {"documentChanges": changes}
+    return {"changes": {uri: [replacement(3, 7)], local("extra.rs"): [replacement(0, 4)]}}
+
+
 def respond(mode, msg):
     method = msg.get("method")
     params = msg.get("params") or {}
@@ -70,6 +107,12 @@ def respond(mode, msg):
             for name in ("extra.rs", "notes.pem", "hidden.txt"):
                 send(dict(method="textDocument/publishDiagnostics", params=dict(
                     uri=(Path.cwd() / name).as_uri(), diagnostics=items[:1])))
+    elif method == "textDocument/prepareRename":
+        column = params["position"]["character"]
+        result = {1: None, 2: {"defaultBehavior": True}, 3: span(0, 3, 7)}.get(
+            column, {"range": span(0, 3, 7), "placeholder": "demo"})
+    elif method == "textDocument/rename":
+        result = rename(doc["uri"], params["newName"])
     elif method == "textDocument/diagnostic":
         items = diagnostics(doc["uri"])
         if mode == "mixed":

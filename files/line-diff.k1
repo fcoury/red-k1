@@ -110,13 +110,13 @@ fn range(start: size, end: size): string {
   "${start + 1},$count"
 }
 
-type output = { text: string-builder, length: size, truncated: bool }
+type output = { text: string-builder, length: size, limit: size, truncated: bool }
 
 ns for output {
   fn write(*self, s: string) {
     if self.truncated return
     for cp in std/utf8/code-points(s) {
-      if self.length >= LIMIT { self.truncated = true; break }
+      if self.length >= self.limit { self.truncated = true; break }
       std/utf8/write-codepoint(self.text.&, cp)
       self.length = self.length + 1
     }
@@ -135,12 +135,15 @@ ns for output {
 
 fn unified(before: string, after: string, old: string, new: string): string {
   if before == after return ""
-  let out = output.0 | .{ text = string-builder/new() }
-  out.write("--- $old\n+++ $new\n")
   require view/new(before) is :some a and view/new(after) is :some b else {
-    return out.text.build().concat("… [diff truncated]")
+    return "--- $old\n+++ $new\n… [diff truncated]"
   }
-  let changes = edits(a, b)
+  render(a, b, edits(a, b), old, new, LIMIT)
+}
+
+fn render(a: view, b: view, changes: span[change], old: string, new: string, limit: size): string {
+  let out = output.0 | .{ text = string-builder/new(), limit }
+  out.write("--- $old\n+++ $new\n")
   let i: size = 0
   while i < changes.len() and not out.truncated {
     let first = changes.[i]

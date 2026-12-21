@@ -63,7 +63,9 @@ fn validate(t: *doc/text, changes: *list[patch]): result[empty, string] {
   for i in 1.until(changes.len) {
     let v = changes.[i]
     let j = i
-    while j > 0 and changes.[j - 1].start > v.start {
+    while j > 0 {
+      let previous = changes.[j - 1]
+      if previous.start < v.start or (previous.start == v.start and previous.stop <= v.stop) break
       changes.[j] = changes.[j - 1]
       j = j - 1
     }
@@ -126,4 +128,60 @@ fn(test-runtime) completion-rebases-only-the-edits-outside-the-typed-prefix() {
   assert-equals(change.adjust(before, false).!.end.character, 3)
   let moved = change | .{ current = .{ start = old.start, end = following.end } }
   assert(moved.adjust(old, true) is :none)
+}
+
+// Both the ordinary editor action and the Agent preview accept the two
+// WorkspaceEdit encodings. Resource operations require separate handling.
+type text-operation = { uri: string, version: json, edits: json }
+type edit-problem = either(u8) { resource, mixed, confirmation, changes, documents }
+
+ns for edit-problem {
+  fn message(self): string {
+    if self is {
+      :resource -> "Filesystem operations are not allowed",
+      :mixed -> "LSP workspace edit included both changes and documentChanges",
+      :confirmation -> "LSP workspace edit requires change-annotation confirmation",
+      :changes -> "Malformed changes",
+      :documents -> "Malformed documentChanges"
+    }
+  }
+}
+
+fn text-operations(result: json): result[span[text-operation], edit-problem] {
+  let changes = value/field(result, "changes")
+  let ordered = value/field(result, "documentChanges")
+  if (not changes is :null) and not ordered is :null return :err :mixed
+  if value/field(result, "changeAnnotations") is :object notes {
+    for note in notes {
+      if value/yes(value/field(note.value, "needsConfirmation"), false) return :err :confirmation
+    }
+  }
+  let operations: list[text-operation] = []
+  if not changes is :null {
+    require changes is :object files else { return :err :changes }
+    for entry in files { operations.append(.{ uri = entry.key, version = :null, edits = entry.value }) }
+    operations.sort-by(fn item. item.uri)
+  } else if not ordered is :null {
+    require ordered is :array files else { return :err :documents }
+    for edit in files {
+      if edit.get("kind").is-some() return :err :resource
+      let text = value/field(edit, "textDocument")
+      operations.append(.{
+        uri = value/prop(text, "uri"), version = value/field(text, "version"), edits = value/field(edit, "edits")
+      })
+    }
+  }
+  :ok operations.as-span()
+}
+
+fn patched(text: string, changes: span[patch]): string {
+  let out = string-builder/new()
+  let at: size = 0
+  for edit in changes {
+    out.write(text.slice(at, edit.start))
+    out.write(edit.text)
+    at = edit.stop
+  }
+  out.write(text.drop(at))
+  out.build()
 }

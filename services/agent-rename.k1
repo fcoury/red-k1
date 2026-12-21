@@ -1,0 +1,296 @@
+// A preview can outlive its LSP request but never the authorizing turn.
+// Only IDs cross callbacks. Look the buffers and server up again to apply.
+ns agent-tools
+use std/json/json
+use conversation/session
+use editor/item
+use editor/app
+
+let STALE_RESULT: string = "stale LSP result: an affected buffer changed or closed; request a new preview"
+let UNKNOWN_PLAN: string = "unknown or expired LSP plan; request a new preview"
+type rename-context = { source: binding, server: u64, sensitive: bool }
+type edit-plan = {
+  memory: lifetime/region, id: string, deadline: u64, access: rename-context,
+  documents: span[target-file]
+}
+
+ns for rename-context {
+  fn current(self, a: *app): bool {
+    if allow-sensitive(a) != self.sensitive return false
+    require a.lookup(self.source.id) is :some b and self.source.matches(b) and ready(b) is :some s else {
+      return false
+    }
+    s.started == self.server
+  }
+}
+
+fn snapshots(a: *app, s: *lsp/server): result[span[open-source], failure] {
+  let bytes: size = 0
+  let sources: list[open-source] = []
+  for b in a.buffers {
+    if b.file.path.is-empty() or b.excluded-alias continue
+    if check-file(a.root, b.file.path, allow-sensitive(a)) is :err _ continue
+    if b.language.server is :some attached and attached.started == s.started {
+      b.language.publish(b.data.&, b.file.path)
+    }
+    bytes = bytes + b.data.text.len()
+    if bytes > RENAME_BUDGET return :err failed("open documents exceed LSP snapshot budget")
+    sources.append(.{ path = b.file.path, binding = binding/capture(b), content = b.data.text.contents() })
+  }
+  :ok sources.as-span()
+}
+
+fn rename(
+  a: *app, connection: *session, id: json, params: json, tool: string, args: json
+): result[?json, failure] {
+  if tool == "lsp_apply_edit" {
+    let _ = keys(tool, args, ["plan_id"]).try
+    if args.get("plan_id").is-none() return :err missing(tool, "plan_id")
+    return :ok :some apply-plan(a, connection, value/prop(args, "plan_id")).try
+  }
+  if connection.language.len >= LANGUAGE_LIMIT return :err failed("too many pending LSP tools")
+  let preview = tool == "lsp_preview_rename"
+  let fields: span[string] = if preview ["path", "position", "expected_revision", "new_name"]
+                             else ["path", "position", "expected_revision"]
+  let _ = keys(tool, args, fields).try
+  if args.get("path").is-none() return :err missing(tool, "path")
+  let position = point(tool, args, "position").try
+  let expected = coordinate(tool, args, "expected_revision", true).try
+  if preview and args.get("new_name").is-none() return :err missing(tool, "new_name")
+  let file = target(a, args).try
+  let b = language-document(a, file).try
+  if check-revision(b, expected) is :err _ return :err stale("stale editor revision; read the file again")
+  if b.data.text.len() > RENAME_BUDGET return :err limit("LSP source exceeds byte budget")
+  let _ = edit-offset(b.data.text.&, position).try
+  require ready(b) is :some s else {
+    return :ok :some language-status(value/prop(status(a, file), "status"), NO_SERVER)
+  }
+  let caps = capabilities(s)
+  let method = "textDocument/prepareRename"
+  let request = std/json/to-value(.{ textDocument = .{ uri = b.language.uri }, position })
+  let sources: span[open-source] = []
+  if preview {
+    let name = value/prop(args, "new_name")
+    if name.is-empty() or name.len() > 256 return :err invalid("invalid rename name")
+    for cp in std/utf8/code-points(name) { if unicode/is-control(cp.i()) return :err invalid("invalid rename name") }
+    if not capability(caps, "renameProvider") {
+      return :ok :some language-status("unsupported", "server does not support rename")
+    }
+    sources = snapshots(a, s).try
+    method = "textDocument/rename"
+    request = value/with-field(request, "newName", :str name)
+  } else if not value/yes(value/nested(caps, "renameProvider", "prepareProvider"), false) {
+    return :ok :some language-status("unsupported", "server does not support prepareRename; check rename capability separately")
+  }
+  let wire = s.request(method, std/json/to-string(request))
+  let call = hold-language(connection, id, params, s, b, wire, 0, 20000)
+  let alloc = call.memory.space()
+  let keep: list[open-source] = []
+  for source in sources {
+    keep.append-in(alloc, source | .{
+      path = source.path.copied-in(alloc), content = source.content.copied-in(alloc)
+    })
+  }
+  call.sources = keep.as-span()
+  call.sensitive = allow-sensitive(a)
+  :ok :none
+}
+
+fn prepare-result(b: *item, result: json): result[json, failure] {
+  if result is :null return :ok language-status("not_renameable", "no renameable symbol at this position")
+  if value/yes(value/field(result, "defaultBehavior"), false) {
+    return :ok std/json/to-value(.{ ok = true, can_rename = true, default_behavior = true })
+  }
+  let range = result.get("range") ? result
+  let t = b.data.text.&
+  let start = edit-offset(t, point("lsp_prepare_rename", range, "start").try).try
+  let stop = edit-offset(t, point("lsp_prepare_rename", range, "end").try).try
+  if start > stop return :err invalid("invalid prepareRename range")
+  let name = value/str(value/field(result, "placeholder"), t.slice(start, stop))
+  :ok std/json/to-value(.{
+    ok = true, can_rename = true, range, placeholder = bounded-text(name, 256), revision = b.data.revision
+  })
+}
+
+fn rename-result(a: *app, call: *language-call, b: *item, message: json): result[?json, failure] {
+  let session = a.chat.&
+  let method = value/prop(call.params, "tool")
+  if call.sensitive != allow-sensitive(a) return :err failed("agent access policy changed")
+  if message.get("error") is :some error return :err failed(value/prop(error, "message"))
+  let edit = value/field(message, "result")
+  if method == "lsp_prepare_rename" return :ok :some prepare-result(b, edit).try
+  if edit is :null return :ok :some language-status("no_changes", "server returned no rename edits")
+  if session.tool-jobs.len >= LANGUAGE_LIMIT return :err failed("too many pending LSP tools")
+  let input: preview-input = .{
+    root = a.root, identity = session.root-id, server-root = b.language.server.!.root,
+    sensitive = call.sensitive, sources = call.sources, edit = std/json/to-string(edit)
+  }
+  require child/spawn([std/sys/exe-path(), "--agent-preview"], a.root, :none) is :ok proc else {
+    return :err failed("Cannot start LSP preview")
+  }
+  let child = proc
+  child.close-after-write = true
+  if not child.send(std/json/to-string(input)) {
+    child.destroy()
+    return :err limit("rename exceeds LSP preview byte budget")
+  }
+  let access: rename-context = .{ source = binding/capture(b), server = call.server, sensitive = call.sensitive }
+  let path = value/str(value/nested(call.params, "arguments", "path"), "")
+  track(session, call.id, method, child, .0 | .{ path, rename = :some access })
+  :ok :none
+}
+
+type preview-reply = { error: ?failure, preview: ?prepared }
+
+ns for target-file {
+  fn copied-in(self, alloc: *arena): target-file {
+    let edits: list[lsp/patch] = []
+    for patch in self.edits {
+      edits.append-in(alloc, patch | .{ text = patch.text.copied-in(alloc) })
+    }
+    self | .{
+      path = self.path.copied-in(alloc), original = self.original.copied-in(alloc),
+      edits = edits.as-span(), lines = self.lines.copied-in(alloc)
+    }
+  }
+
+  fn still-open(self, a: *app): bool {
+    if self.binding.id == 0 {
+      for b in a.buffers { if b.file.path == self.path return false }
+      return true
+    }
+    require a.lookup(self.binding.id) is :some b else { return false }
+    self.binding.matches(b) and b.file.path == self.path
+  }
+
+  // Apply needs an independent check of every unopened file. It may
+  // have changed since the worker finished preparing the preview.
+  fn validate(self, a: *app): result[empty, failure] {
+    let file = check-file(a.root, self.path, allow-sensitive(a)).try
+    let _ = writable(file).try
+    if not self.still-open(a) return :err stale(STALE_RESULT)
+    if self.binding.id == 0 {
+      if a.existing(self.path).is-some() return :err failed("LSP target opened after preview; request a new preview")
+      let reason = protocol("LSP resource target changed during preparation: ${self.path}")
+      require disk/read-beneath(a.root, file.relative, RENAME_BUDGET) is :ok image else { return :err reason }
+      if (not disk/unchanged(self.stamp, image.info)) or image.content != self.original return :err reason
+    } else {
+      let b = a.lookup(self.binding.id).!
+      if b.readonly or b.data.recording or b.conflict or b.excluded-alias {
+        return :err .{ code = "editor_conflict", message = "A rename target is busy, conflicted or read-only" }
+      }
+      if not b.data.text.matches(self.original) return :err failed("rename target changed since preview")
+    }
+    :ok
+  }
+}
+
+ns for edit-plan {
+  fn destroy(*self) {
+    let memory = self.memory
+    memory.release()
+  }
+
+  fn valid(*self, a: *app): bool {
+    if now-ms() >= self.deadline or not self.access.current(a) return false
+    for file in self.documents { if not file.still-open(a) return false }
+    true
+  }
+}
+
+fn expire-plans(a: *app) {
+  let plans = a.chat.plans.&
+  let count = plans.len
+  while count > 0 {
+    count = count - 1
+    let plan = plans.[count]
+    if plan.valid(a) continue
+    plans.remove(count)
+    plan.destroy()
+  }
+}
+
+fn accept-preview(a: *app, access: rename-context, payload: string): result[json, failure] {
+  require std/json/parse[preview-reply](payload) is :ok answer else { return :err failed("Malformed LSP preview") }
+  if answer.error is :some why return :err why
+  require answer.preview is :some prepared else { return :err failed("Missing LSP preview") }
+  if not access.current(a) return :err stale(STALE_RESULT)
+  expire-plans(a)
+  let session = a.chat.&
+  if session.plans.len >= PLAN_LIMIT return :err failed("too many retained LSP previews; apply one or wait for expiry")
+  let files: list[json] = []
+  for file in prepared.documents {
+    if not file.still-open(a) return :err stale(STALE_RESULT)
+    let path = check-file(a.root, file.path, access.sensitive).try.relative
+    files.append(std/json/to-value(.{ path, edit_count = file.edits.len() }))
+  }
+  let memory = lifetime/region.0
+  let alloc = memory.space()
+  let documents: list[target-file] = []
+  for file in prepared.documents { documents.append-in(alloc, file.copied-in(alloc)) }
+  let id = doc/transaction-id()
+  let plan = alloc.new(edit-plan.{
+    memory, id = id.copied-in(alloc), deadline = now-ms() + PLAN_SECONDS.u() * 1000,
+    access, documents = documents.as-span()
+  })
+  session.plans.append-in(session.memory.space(), plan)
+  :ok std/json/to-value(.{
+    ok = true, applied = false, saved = false, files = files.as-span(),
+    diff = prepared.diff, diff_truncated = prepared.truncated, plan_id = id, expires_in_seconds = PLAN_SECONDS
+  })
+}
+
+fn apply-plan(a: *app, session: *session, id: string): result[json, failure] {
+  expire-plans(a)
+  require session.plans.as-span().find-index(fn[id] plan. plan.id == id) is :some index else {
+    return :err failed(UNKNOWN_PLAN)
+  }
+  let plan = session.plans.[index]
+  session.plans.remove(index)
+  defer plan.destroy()
+  require session.current is :some turn else { return :err failed("inactive agent session") }
+  for file in plan.documents { let _ = file.validate(a).try }
+
+  // Finish validation before installing any hidden buffer. Do not wait
+  // for the language server, a plugin or another key between mutations.
+  let files: list[json] = []
+  let receipts: list[json] = []
+  let updates: list[{ buffer: *item, changes: span[lsp/change], opened: bool }] = []
+  for file in plan.documents {
+    let opened = file.binding.id == 0
+    let b = if opened a.register-buffer(a.allocate-buffer-id(), file.path, file.original, :some file.stamp)
+            else a.lookup(file.binding.id).!
+    a.begin-agent-edit(b, "LSP rename", session.thread, turn.id)
+    let changes: list[lsp/change] = []
+    for patch in file.edits {
+      let t = b.data.text.&
+      let range: lsp/extent = .{ start = lsp/locate(t, patch.start), end = lsp/locate(t, patch.stop) }
+      if a.change(b, b.data.revision, patch.start, patch.stop, patch.text) {
+        changes.append(.{ range, text = patch.text })
+      }
+    }
+    updates.append(.{ buffer = b, changes = changes.as-span(), opened })
+    if b.data.id == a.view().buffer-id { let _ = a.commit() }
+    else { let _ = b.data.commit(b.cursor) }
+    // The plan is released before the dispatcher serializes the reply.
+    // The nested path must belong to this event through that final write.
+    let path = provider-path/relative(a.root, file.path).!.copied()
+    let counts: summary = .{ added = file.added, removed = file.removed, lines = file.lines }
+    receipts.append(counts.receipt(.{ absolute = file.path, relative = path, exists = true, directory = false }, false))
+    files.append(std/json/to-value(.{ path, revision = b.data.revision, dirty = b.data.dirty }))
+  }
+  for update in updates {
+    let b = update.buffer
+    if update.opened {
+      a.attach-language(b, false)
+      publish-hidden(b)
+    } else b.language.publish-changes(b.data.&, b.file.path, update.changes)
+  }
+  conversation/emit(a, "agent:changes", std/json/to-value(.{
+    session_id = session.thread, turn_id = session.turn, changes = receipts.as-span()
+  }))
+  :ok std/json/to-value(.{
+    ok = true, applied = true, saved = false, errors = json:array [], files = files.as-span(),
+    message = "Rename applied to buffers. Files remain unsaved; undo is per file."
+  })
+}

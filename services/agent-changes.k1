@@ -6,6 +6,7 @@ use editor/item
 use std/json/json
 use line-diff/change
 
+type summary = { added: size, removed: size, lines: span[size] }
 type comparison = { old: line-diff/view, new: line-diff/view, edits: span[change] }
 
 fn compare(before: string, after: string): result[comparison, failure] {
@@ -72,7 +73,7 @@ ns for comparison {
     doc.commit(b.cursor)
   }
 
-  fn receipt(*self, file: file-target, last: size, saved: bool): json {
+  fn counts(*self, last: size): summary {
     let added: size = 0
     let removed: size = 0
     let lines: list[size] = []
@@ -82,9 +83,15 @@ ns for comparison {
       if lines.len < 64 lines.append(h.right.min(last))
     }
     if lines.is-empty() lines.append(0)
+    .{ added, removed, lines = lines.as-span() }
+  }
+}
+
+ns for summary {
+  fn receipt(self, file: file-target, saved: bool): json {
     std/json/to-value(.{
-      path = file.absolute, label = compact(file.relative), added, removed,
-      created = not file.exists, saved, lines = lines.as-span()
+      path = file.absolute, label = compact(file.relative), added = self.added, removed = self.removed,
+      created = not file.exists, saved, lines = self.lines
     })
   }
 }

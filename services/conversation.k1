@@ -31,6 +31,7 @@ type session = {
   requests: queries,
   tool-jobs: list[agent-tools/job],
   language: list[agent-tools/language-call],
+  plans: list[*agent-tools/edit-plan],
   question: ?*agent-tools/question,
   answers: list[agent-tools/decision],
   settings: string,
@@ -41,7 +42,7 @@ type session = {
 fn emit(a: *app, event: string, payload: json) {
   for w in a.workers {
     if w.path == "builtin:agent" and w.ready and (not w.failed) and plugins/matches(w.events, event) {
-      a.send-step(w, std/json/to-string(.{ event, payload }), false)
+      let _ = a.enqueue-step(w, std/json/to-string(.{ event, payload }), :conversation, 0, :none)
       return
     }
   }
@@ -433,6 +434,7 @@ ns for session {
       if self.child.pid == 0 return true
       changed = true
     }
+    agent-tools/expire-plans(a)
     if agent-tools/poll-language(a) {
       if self.child.pid == 0 return true
       changed = true
@@ -497,6 +499,8 @@ ns for session {
 
 ns for session {
   fn cancel-tools(*self) {
+    for plan in self.plans { plan.destroy() }
+    self.plans.clear()
     for i in 0.until(self.language.len) { self.language.[i].&.destroy() }
     self.language.clear()
     if self.question is :some pending {
@@ -524,7 +528,8 @@ ns for session {
       let valid = self.stage is :working and self.thread == job.thread and self.turn == job.turn
       if valid {
         job.child.pump()
-        let timeout = std/time/elapsed-ms(job.started) > 30000
+        let limit: u64 = if job.origin.rename.is-some() 20000 else 30000
+        let timeout = std/time/elapsed-ms(job.started) > limit
         if not (job.child.failed or job.child.done() or timeout) continue
         let _ = agent-tools/respond(self, job.id, job.name, job.arguments(), job.output(a, timeout)).try
       }

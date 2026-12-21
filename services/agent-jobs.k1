@@ -4,7 +4,7 @@ ns agent-tools
 use std/json/json
 use conversation/session
 
-type origin = { directory: string, path: string, instance: string }
+type origin = { directory: string, path: string, instance: string, rename: ?rename-context }
 type job = {
   memory: lifetime/region, child: child/process, started: u64,
   thread: string, turn: string, id: json, name: string, origin
@@ -19,7 +19,7 @@ fn track(connection: *session, id: json, name: string, child: child/process, ori
     id = value/retained(id, alloc), name = name.copied-in(alloc),
     origin = .{
       directory = origin.directory.copied-in(alloc), path = origin.path.copied-in(alloc),
-      instance = origin.instance.copied-in(alloc)
+      instance = origin.instance.copied-in(alloc), rename = origin.rename
     }
   })
 }
@@ -38,15 +38,20 @@ ns for job {
 
   fn output(*self, a: *editor/app, timed-out: bool): result[json, failure] {
     let plugin = self.origin.directory.non-empty()
-    if timed-out return :err .{
-      code = "timeout", message = if plugin "plugin worker timed out" else "Workspace scan timed out"
+    if timed-out {
+      let message = if plugin "plugin worker timed out"
+                    else if self.origin.rename.is-some() "LSP request timed out"
+                    else "Workspace scan timed out"
+      return :err .{ code = "timeout", message }
     }
     if self.child.failed or self.child.status != 0 {
       let issue = self.child.stderr().trim-ascii-space()
       if issue.non-empty() return :err failed(issue)
+      if self.origin.rename.is-some() return :err failed("LSP preview worker failed")
       return :err failed(if plugin "Plugin worker failed" else "Workspace scan failed")
     }
     let text = self.child.incoming.view()
+    if self.origin.rename is :some access return accept-preview(a, access, text)
     if text.len() > LIMIT return :err limit("Tool result exceeds the size limit")
     require std/json/parse[json](text) is :ok result else { return :err failed("Invalid tool result") }
     if plugin and result.get("error") is :some why and why is :str message {
@@ -83,7 +88,7 @@ fn start-author(
     worker.destroy()
     return :err failed("Cannot write plugin job")
   }
-  track(connection, id, name, worker, .{ directory = dir, path, instance })
+  track(connection, id, name, worker, .0 | .{ directory = dir, path, instance })
   running = true
   :ok
 }

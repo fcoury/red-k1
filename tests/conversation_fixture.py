@@ -186,6 +186,11 @@ for line in sys.stdin:
                 args = item.get("arguments", {})
                 if "from_read" in item:
                     args["expected_revision"] = results[item["from_read"]]["revision"]
+                if "from_preview" in item:
+                    preview = results[item["from_preview"]]
+                    args["plan_id"] = preview.get("plan_id", "missing-plan")
+                    if item.get("external_change"):
+                        (ROOT / "extra.rs").write_bytes(b"external writer\n")
                 if "from_annotations" in item:
                     args["annotation_ids"] = [
                         results[batch]["annotations"][index]["id"]

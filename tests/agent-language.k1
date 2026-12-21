@@ -86,7 +86,7 @@
     for pass in 0.until(64) {
       let mark = mem/current-arena().mark()
       let params = std/json/to-value(.{ tool = "lsp_diagnostics", arguments = .{ path = "sample-$pass" } })
-      agent-tools/hold-language(a.chat.&, :str "call-$pass", params, s.&, b, 1, 0, 100)
+      let _ = agent-tools/hold-language(a.chat.&, :str "call-$pass", params, s.&, b, 1, 0, 100)
       mem/current-arena().pop-to-mark(mark)
       let job = a.chat.language.[0]
       assert-equals(value/str(job.id, ""), "call-$pass")
@@ -95,6 +95,65 @@
       if pass == 0 { live = lifetime/census/live }
       assert-equals(lifetime/census/live, live)
     }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}
+
+#if k1/test ns rename-tests {
+  use std/json/json
+
+  fn(test-runtime) serialized-reply-survives-preview-release-and-undo() {
+    let before = lifetime/census/live
+    let root = disk/temporary-directory("red-rename").!
+    defer { let _ = std/files/remove-dir(root) }
+    let a = editor/new()
+    a.root = a.project-root.store(root)
+    a.config = config/BUILTIN
+    let b = a.install("$root/demo.txt", "before\n", :none)
+    let server = lsp/server.0 | .{ started = 42, ready = true }
+    b.language.server = :some server.&
+    b.language.uri = lsp/uri(b.file.path)
+    b.language.version = 1
+    b.language.revision = 0
+    a.chat.thread = "session"
+    a.chat.turn = "current"
+    a.chat.current = :some conversation/prompt/capture(a, "rename")
+    let access: agent-tools/rename-context = .{
+      source = agent-tools/binding/capture(b), server = server.started, sensitive = false
+    }
+    let retained: size = 0
+    for n in 0.until(12) {
+      let mark = mem/current-arena().mark()
+      let target = agent-tools/target-file.0 | .{
+        path = b.file.path.copied(), original = "before\n".copied(),
+        binding = agent-tools/binding/capture(b), added = 1, removed = 1,
+        lines = [0], edits = [.{ start = 0, stop = 6, text = "after $n" }]
+      }
+      access.source = target.binding
+      let body = agent-tools/preview-reply.0 | .{
+        preview = :some .{ documents = [target], diff = "diff", truncated = false }
+      }
+      let _ = agent-tools/accept-preview(a, access, std/json/to-string(body)).!
+      mem/current-arena().pop-to-mark(mark)
+      let id = a.chat.plans.[0].id.copied()
+      let reply = agent-tools/apply-plan(a, a.chat.&, id).!
+      assert(a.chat.plans.is-empty())
+      let wire = std/json/to-string(reply)
+      assert(wire.contains-string("\"path\":\"demo.txt\""))
+      assert(wire.contains-string("\"saved\":false"))
+      assert(agent-tools/apply-plan(a, a.chat.&, id) is :err _)
+      assert(b.data.text.matches("after $n\n"))
+      let tx = b.data.nodes.[b.data.current].&
+      assert-equals(tx.label, "LSP rename")
+      assert-equals(value/prop(history/origin(tx), "session_id"), "session")
+      a.undo(false)
+      assert(b.data.text.matches("before\n"))
+      mem/current-arena().pop-to-mark(mark)
+      if n == 0 { retained = lifetime/census/live }
+      assert-equals(lifetime/census/live, retained)
+    }
+    b.language.server = :none
     editor/destroy(a)
     assert-equals(lifetime/census/live, before)
   }

@@ -5,14 +5,16 @@ import json
 from pathlib import Path
 import sys
 import time
+from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agent_tools import BINARY, messages, prepare, replies, terminal, wait
-from agent_language_test import EXTRA, SOURCE, events, invalid_options, queries, setup_server
+from agent_language_test import EXTRA, RENAMES, SOURCE, events, invalid_options, queries, rename_calls, setup_server
+from agent_writes import normalize_time
 
 
 CASES = ("push", "pull", "mixed", "workspace", "page", "timeout", "stale", "undo", "redo",
-         "above", "intersect", "hidden", "offline")
+         "above", "intersect", "hidden", "offline", *RENAMES)
 
 
 def enter_source(root, case, view, send):
@@ -41,13 +43,33 @@ def enter_source(root, case, view, send):
 def normalize(data, root, started):
     # Receipt time is local to each process. Keep nulls, check the range
     # of every real timestamp and compare all reported document revisions.
+    plans = set()
     for row in data:
-        for doc in row["result"]["contentItems"][0]["text"].get("documents", []):
+        payload = row["result"]["contentItems"][0]["text"]
+        if "plan_id" in payload:
+            key = payload["plan_id"]
+            assert UUID(key).version == 4 and key not in plans
+            plans.add(key)
+            assert not payload["applied"] and not payload["saved"]
+            payload["plan_id"] = f"$PLAN{len(plans)}"
+        for doc in payload.get("documents", []):
             stamp = doc["received_at_ms"]
             if stamp is not None:
                 assert started <= stamp <= time.time_ns() // 1_000_000, stamp
                 doc["received_at_ms"] = "$RECEIVED"
     return json.loads(json.dumps(data, ensure_ascii=False).replace(str(root), "$PROJECT"))
+
+
+def rename_events(root):
+    # IDs belong to each server connection. Compare the ordered methods,
+    # versions, UTF-16 ranges and content changes the server actually sees.
+    result = []
+    for line in (root / "language-log").read_bytes().split(b"\n")[:-1]:
+        packet = json.loads(line)
+        method = packet.get("method", "")
+        if method.startswith("textDocument/"):
+            result.append([method, packet.get("params")])
+    return json.loads(json.dumps(result).replace(str(root), "$PROJECT"))
 
 
 def trial(exe, reference, case):
@@ -60,7 +82,10 @@ def trial(exe, reference, case):
     with terminal(exe, reference, setup=setup) as (root, view, send, _):
         if case != "offline":
             enter_source(root, case, view, send)
-        calls = invalid_options() if case == "offline" else queries(case)
+        if case in RENAMES:
+            calls = rename_calls(case)
+        else:
+            calls = invalid_options() if case == "offline" else queries(case)
         (root / "tool-calls.json").write_text(json.dumps(calls))
         send(" A")
         wait(view, "Agent prompt")
@@ -73,25 +98,33 @@ def trial(exe, reference, case):
         # A hidden refresh may load one more buffer. A status check alone
         # must never trigger a server or add a buffer to the editor.
         opened = events(root, "textDocument/didOpen")
-        assert len(opened) == {"offline": 0, "hidden": 2}.get(case, 1)
+        expected_opens = 2 if case in ("hidden", "active", "opened", "superseded") else 1
+        assert len(opened) == (0 if case == "offline" else expected_opens)
         if opened:
             assert opened[0]["textDocument"]["text"] == SOURCE
             assert (root / "main.rs").read_text() == SOURCE
-            assert (root / "extra.rs").read_text() == EXTRA
+            assert (root / "extra.rs").read_text() == ("external writer\n" if case == "disk" else EXTRA)
+            assert not (root / "brand.txt").exists()
         pulls = events(root, "textDocument/diagnostic")
         assert len(pulls) == int(case in ("pull", "mixed"))
         start, = messages(root, "thread/start")
         all_tools = {spec["name"]: spec for spec in start["dynamicTools"]}
-        schemas = {name: all_tools[name] for name in ("lsp_status", "lsp_diagnostics")}
-        return normalize(data, root, started), frame, schemas
+        schemas = {name: all_tools[name] for name in (
+            "lsp_status", "lsp_diagnostics", "lsp_prepare_rename", "lsp_preview_rename", "lsp_apply_edit",
+        )}
+        wire = rename_events(root) if case in RENAMES else []
+        grid = [normalize_time(line) for line in frame[0]], frame[1]
+        return normalize(data, root, started), grid, schemas, wire
 
 
 def compare(red, cases):
-    total = matched = frames = 0
+    total = matched = frames = requests = 0
     for case in cases:
-        expected, left, contracts = trial(red, True, case)
-        actual, right, tools = trial(BINARY, False, case)
+        expected, left, contracts, sent = trial(red, True, case)
+        actual, right, tools, received = trial(BINARY, False, case)
         assert contracts == tools
+        assert sent == received, (case, sent, received)
+        requests += len(sent)
         if left == right:
             frames += 1
         else:
@@ -106,7 +139,7 @@ def compare(red, cases):
             else:
                 print(case, i, "Red", str(a)[:2300], "\nK1", str(b)[:2300])
         print(case, len(actual), "replies", flush=True)
-    print(f"{matched}/{total} replies and {frames}/{len(cases)} screens matched.")
+    print(f"{matched}/{total} replies and {frames}/{len(cases)} screens matched, {requests} rename protocol messages.")
     if total != matched or frames != len(cases):
         raise SystemExit(1)
 

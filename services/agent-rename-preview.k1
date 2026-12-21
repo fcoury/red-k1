@@ -1,0 +1,190 @@
+// Resolve text operations in a private workspace snapshot. This worker
+// never creates a document in the editor or writes a file on disk.
+ns agent-tools
+use std/json/json
+use editor/item
+
+let PREVIEW_LIMIT: size = 64 * 1024
+let RENAME_BUDGET: size = 8 * 1024 * 1024
+let RENAME_FILES: size = 64
+let PLAN_LIMIT: size = 4
+let PLAN_SECONDS: size = 120
+
+type binding = { id: size, generation: size, revision: size, version: size }
+type open-source = { path: string, binding, content: string }
+type preview-input = {
+  root: string, identity: disk/identity, server-root: string, sensitive: bool,
+  sources: span[open-source], edit: string
+}
+type target-file = {
+  path: string, binding, original: string, stamp: disk/stamp,
+  edits: span[lsp/patch], added: size, removed: size, lines: span[size]
+}
+type prepared = { documents: span[target-file], diff: string, truncated: bool }
+type working-file = {
+  path: string, uri: string, binding, original: string, stamp: disk/stamp,
+  edits: list[lsp/patch], content: string
+}
+type workspace = { input: preview-input, files: list[working-file], bytes: size, edits: size }
+
+fn protocol(message: string): failure { failed("LSP protocol error: $message") }
+
+ns for binding {
+  fn capture(b: *item): binding {
+    .{
+      id = b.data.id, generation = b.generation, revision = b.data.revision,
+      version = b.language.version
+    }
+  }
+
+  fn matches(self, b: *item): bool {
+    self.id == b.data.id and self.generation == b.generation and self.revision == b.data.revision
+  }
+}
+
+fn rename-location(t: *doc/text, raw: json): result[size, failure] {
+  require lsp/position/read(raw) is :some p else { return :err protocol("Invalid LSP position") }
+  if p.byte(t) is :some value return :ok value
+  if p.line >= t.starts.len return :err protocol("LSP position line ${p.line} is outside the document")
+  if p.character <= unicode/utf16-length(t.line(p.line)) {
+    return :err protocol("LSP position ${p.line}:${p.character} splits a UTF-16 character")
+  }
+  :err protocol("LSP position ${p.line}:${p.character} is outside its line")
+}
+
+ns for working-file {
+  fn apply(*self, version: json, changes: json): result[empty, failure] {
+    if (not version is :null) and (self.binding.version == 0 or value/number(version, -1) != self.binding.version) {
+      return :err stale("LSP protocol error: LSP workspace edit version is stale for ${self.path}")
+    }
+    require changes is :array edits else { return :err protocol("Malformed edits") }
+    let t = doc/text/new(self.content)
+    defer t.destroy()
+    let patches: list[lsp/patch] = []
+    for raw in edits {
+      let range = value/field(raw, "range")
+      let start = rename-location(t.&, value/field(range, "start")).try
+      let stop = rename-location(t.&, value/field(range, "end")).try
+      if start > stop return :err protocol("LSP text edit $it-index ends before it starts")
+      require value/field(raw, "newText") is :str text else { return :err protocol("Missing replacement text") }
+      if text.contains-string("\0") return :err failed("rename cannot insert NUL bytes")
+      patches.append(.{ start, stop, text })
+    }
+    if lsp/validate(t.&, patches.&) is :err why {
+      if why == "Overlapping edits" return :err protocol("LSP text edits overlap")
+      return :err protocol(why)
+    }
+    let next = lsp/patched(self.content, patches.as-span())
+    if next == self.content return :ok
+    // Within a batch the server's offsets refer to one document. Later
+    // batches refer to its result. Record the exact mutation order.
+    let i = patches.len
+    while i > 0 { i = i - 1; self.edits.append(patches.[i]) }
+    self.content = next
+    :ok
+  }
+}
+
+ns for workspace {
+  fn open(*self, uri: string): result[size, failure] {
+    let spec = self.input
+    require lsp/path(uri) is :some path else { return :err protocol("unsupported LSP document URI") }
+    let file = check-file(spec.root, path, spec.sensitive).try
+    if provider-path/relative(spec.server-root, file.absolute).is-none() {
+      return :err failed("rename target is outside the originating server workspace")
+    }
+    if writable(file) is :err _ {
+      return :err protocol("LSP workspace edit targets a protected control or secret path: ${file.absolute}")
+    }
+    for other in self.files {
+      if other.path == file.absolute return :ok it-index
+    }
+
+    let index = self.files.len
+    let doc = working-file.0 | .{ uri, path = file.absolute }
+    for source in spec.sources {
+      if source.path != file.absolute continue
+      doc.original = source.content
+      doc.binding = source.binding
+      break
+    }
+    if doc.binding.id == 0 {
+      if not file.exists return :err protocol("LSP workspace edit targets missing file ${file.absolute}")
+      require disk/read-beneath(spec.root, file.relative, RENAME_BUDGET) is :ok image else {
+        return :err protocol("Cannot read LSP workspace file ${file.absolute}")
+      }
+      if not std/utf8/is-valid(image.content.span-bytes()) {
+        return :err protocol("LSP workspace edit targets non-UTF-8 file ${file.absolute}")
+      }
+      doc.stamp = image.info
+      doc.original = image.content
+    } else if file.exists {
+      let _ = disk/os/stat(file.absolute.to-c(), doc.stamp.&)
+    }
+    for other in self.files {
+      if doc.stamp.inode != 0 and disk/same(doc.stamp, other.stamp) {
+        return :err failed("rename includes multiple paths for the same file")
+      }
+    }
+    self.bytes = self.bytes + doc.original.len() * 2
+    if self.bytes > RENAME_BUDGET return :err limit("rename exceeds LSP preview byte budget")
+    doc.content = doc.original
+    self.files.append(doc)
+    :ok index
+  }
+
+  fn prepare(*self): result[prepared, failure] {
+    let input = self.input
+    if not input.identity.current(input.root) return :err failed("agent workspace changed")
+    require std/json/parse[json](input.edit) is :ok value else { return :err protocol("Malformed workspace edit") }
+    let documents = if lsp/text-operations(value) is {
+      :ok items -> items,
+      :err :resource -> return :err failed("agent rename supports text edits only; resource operations require explicit editor handling"),
+      :err why -> return :err protocol(why.message())
+    }
+    if documents.is-empty() or documents.len() > RENAME_FILES {
+      return :err invalid("rename must contain 1..64 text document operations")
+    }
+    for operation in documents {
+      self.edits = self.edits + value/elements(operation.edits).len()
+      if self.edits > 10000 return :err limit("Too many workspace edits")
+      let index = self.open(operation.uri).try
+      let file = self.files.[index].&
+      let before = file.content.len()
+      let _ = file.apply(operation.version, operation.edits).try
+      self.bytes = self.bytes + file.content.len() - before
+      if self.bytes > RENAME_BUDGET return :err limit("rename exceeds LSP preview byte budget")
+    }
+    self.files.sort-by(fn file. file.uri)
+    let targets: list[target-file] = []
+    let diff = string-builder/new()
+    let truncated = false
+    for file in self.files {
+      if file.edits.is-empty() continue
+      let path = provider-path/relative(input.root, file.path).!
+      let comparison = compare(file.original, file.content).try
+      let counts = comparison.counts((comparison.new.len() - 1).max(0))
+      let remaining = PREVIEW_LIMIT - diff.peek().len()
+      let text = line-diff/render(comparison.old, comparison.new, comparison.edits, path, path, remaining + 1)
+      if text.len() > remaining { truncated = true }
+      diff.write(bounded-text(text, remaining))
+      targets.append(.{
+        path = file.path, binding = file.binding, original = file.original, stamp = file.stamp,
+        edits = file.edits.as-span(), added = counts.added, removed = counts.removed, lines = counts.lines
+      })
+    }
+    if targets.is-empty() return :err failed("rename returned no text changes")
+    :ok .{ documents = targets.as-span(), diff = diff.build(), truncated }
+  }
+}
+
+fn preview-worker(): i32 {
+  require std/fd/read-all(.{ raw = 0 }) is :ok bytes and bytes.len() <= child/LIMIT and
+          std/json/parse[preview-input](bytes) is :ok input else { return 1 }
+  let ws = workspace.0 | .{ input }
+  if ws.prepare() is {
+    :ok preview -> println(std/json/to-string(preview-reply.{ preview = :some preview, error = :none })),
+    :err error -> println(std/json/to-string(preview-reply.{ preview = :none, error = :some error }))
+  }
+  0
+}
