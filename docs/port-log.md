@@ -18,6 +18,10 @@ On Mac, the [schema 2 comparison](../tests/parity/neotree_restore.py) matched 10
 
 **Other focused checks before the renames.** The Mac run matched 258 settings cases, 192 Agent language replies, 20 screens, 43 rename messages and 19 inline restores. Language reload, both directions of the session protocol and undo and redo of unsaved text passed. The process suite ran 113 tests with one Linux-only skip. Twelve focused sanitizer checks and seven Rust tests passed.
 
+**Frozen Apple Silicon archive at `53edb4b`.** All 360 runtime tests passed in each build mode, along with 22 keyboard cases and 63 terminal replays. The process suite took 131.920 seconds, with 403 passes and two Linux-only skips. The desktop build, benchmarks and hidden AppKit checks for input, undo, selection, commands, tree and frame capture passed.
+
+**Timing in the combined tree comparison.** The initial run passed 65 of 67 groups. K1’s README search result and Rust Red’s deletion badge arrived after their checks. The affected groups passed six and five isolated retries respectively. At `b11cfdd`, the driver waits for the actual [search result](../tests/parity/neotree.py) and [deletion badge](../tests/parity/neotree_files.py) before comparing screens. The full rerun was still pending.
+
 ### Commands typed while a panel is opening
 
 At `3b7f623`, NeoTree keeps the rest of a command typed during opening, navigation or filter submission. The initial comparison matched six of 15 screens. The expanded [panel run](../tests/parity/neotree.py) matched all 28 styled screens across five cases. The [command suite](../tests/parity/command_views.py) matched 138 screens. All 101 prompt drafts and both command and search histories matched. Seven sanitizer checks passed, including integer limit cases.
@@ -30,6 +34,7 @@ At `f0bd7d1`, **`T` requests the system Trash and `d` requests permanent deletio
 
 - **Apple Silicon.** The [file comparison](../tests/parity/file_operations.py) matched 47 styled screens and 92 replies in 41 private workspaces, including the unsupported restore response. Nine focused sanitizer checks passed, including [isolated freedesktop Trash tests](../tests/file-trash.k1). The Finder script passed a syntax check only. No live Finder action ran.
 - **Windows under Wine 8.** After correcting the test plugin directory, the console, authenticated owner and desktop checks passed. The Lua fixture created, copied, renamed, inspected and permanently removed test files. A separate Recycle Bin probe failed on unsupported shell operations and left the original file intact. Recycling and restoration remain unverified on native Windows.
+- **Debian x86-64 under QEMU.** A [private freedesktop Trash test](../tests/plugin_files_test.py) verified that a restore collision preserved both files. Each runtime configuration passed 354 tests. The process suite took 269.557 seconds, with 402 passes and one Mac-only skip. The run passed 22 keyboard cases, package verification, the installed self-check and 63 terminal replays both before and after installation.
 
 ### Confirming file operations in NeoTree
 
@@ -541,6 +546,8 @@ AppKit and Wine smoke tests passed at both revisions. Debian x86-64 under QEMU m
 ### Reviewing a native command or patch
 
 At `3ac8803`, the Agent approval dialog defaults to **Decline**. Use the arrow keys to read the request. To approve just that request, press `Right` to select **Allow once**, then `Enter`. If the patch changes, the editor withdraws the old question. The provider executes approved actions outside editor undo.
+
+At `8109afc`, command reviews use a [shared escape routine](../document/escaped.k1) that shows control characters and hidden formatting marks without changing the source bytes. Two sanitizer checks and six native approval fixtures passed.
 
 On Apple Silicon, the [simulated provider](../tests/parity/agent_native.py) matched 49 replies and 53 terminal screens against Rust Red, including 35 styled dialogs. It executed no commands and applied no patches. The comparison checked that the original bytes stayed intact. [Process tests](../tests/agent_native_test.py) covered queued requests and revoked trust. The [lifetime test](../tests/agent-native.k1) repeated output and cancellation 32 times.
 
