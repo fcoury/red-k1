@@ -14,6 +14,18 @@ At `ca1efcf`, open the bundled dashboard with `Space G` or `:GitDashboard`. Pres
 
 The [dashboard comparison](../tests/parity/git_dashboard.py) used 32 temporary local repositories. All 208 styled screens and 205 Git index comparisons matched Rust Red. All 208 checks of working files found the original bytes intact. Twelve sanitizer checks, 54 process tests and the Agent history comparison also passed. These trials covered local operations without remotes. Range selection and hosted workflows remained open.
 
+**Reusing the diff parser.** At `09e19d2`, each workspace keeps one parser for both sides of a patch. The [test](../tests/workspace-rows.k1) refreshed the before and after views 32 times and checked cleanup. In five sanitizer runs on Apple Silicon, the median time for that test fell from 1,139.8 ms at `ca1efcf` to 17.4 ms. All 208 dashboard screens, 205 index comparisons and 208 working file checks still matched.
+
+**Hunks in the editor.** At `83d4a2f`, use `]h` and `[h` to visit changed sections. Use `Space h s` to stage a hunk and `Space h u` to unstage it. Both editors matched on 58 [hunk screens](../tests/parity/git_hunks.py), 58 Git index snapshots and two saves covering deletion and undo. A rejected patch left the draft and index intact.
+
+**Input and redraw regressions.** Full runs exposed redraws before Escape finished decoding, missing colors in Learn and stalls between small pipe reads. At `ee95191`, the terminal waits for Escape decoding and the practice view receives the frame colors. At `a22d0d0`, the editor drains active plugin pipes without waiting a full idle interval between reads.
+
+On Apple Silicon, an archive of `a22d0d0` passed 294 tests per runtime configuration, 389 process tests, 22 keyboard cases and 63 terminal replays, plus the desktop build and benchmarks. The earlier Debian run at `09e19d2` exposed the Learn color issue.
+
+### How the Windows build works
+
+[Issue #7](https://github.com/fcoury/red-k1/issues/7) asked how the port builds for Windows when the pinned K1 release lacks a Windows target. The [build notes](testing.md#how-red-targets-windows) at `15da40c` explain the patch to a separate compiler checkout, the MinGW-w64 cross-build and the Win32 adapters. The Wine checks cover GNU binaries. Native Windows execution and the MSVC target remain open.
+
 ### Lua processes and directory watches
 
 At `e089c8d`, each plugin worker owns its child processes and directory watches. The [process tests](../tests/plugin_process_test.py) checked that an unconfigured plugin could not reuse another plugin’s grant, raw output preserved NUL bytes and UTF-8, and all 180 records arrived in order before exit.
@@ -484,6 +496,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `1e8e467` | 6,172 | 1,556 | 4,612 | 4 |
 | `af10d69` | 6,172 | 1,535 | 4,633 | 4 |
 | `da1f9fd` | 6,172 | 1,502 | 4,666 | 4 |
 | `33705c0` | 6,172 | 1,473 | 4,695 | 4 |
@@ -552,10 +565,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `2d0ff5c` took **0.16 seconds to check and 0.49 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `09e19d2` took **0.16 seconds to check and 0.51 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `09e19d2` | 0.16 s | 0.51 s | 2.77 s |
 | K1 `2d0ff5c` | 0.16 s | 0.49 s | 2.65 s |
 | K1 `8015e39` | 0.13 s | 0.40 s | 1.98 s |
 | K1 `85edf1c` | 0.15 s | 0.47 s | 2.10 s |
@@ -564,12 +578,13 @@ After a one-line version change, the K1 terminal at `2d0ff5c` took **0.16 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. At `2d0ff5c`, the optimized builds took 4.14, 2.65 and 2.61 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. The optimized builds took 4.42, 2.69 and 2.77 seconds at `09e19d2`, compared with 4.14, 2.65 and 2.61 seconds at `2d0ff5c`. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
 **Full checks used a separate method.** The [uncached K1 checks](../tools/check_time.py) below exclude native setup. Each time is the median of five runs. Physical line counts include tests, comments and blank lines.
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `09e19d2` | 70,510 | 4,051 | 192 ms | 186 ms |
 | `2d0ff5c` | 67,468 | 4,017 | 183 ms | 186 ms |
 | `8015e39` | 51,495 | 3,888 | 160 ms | 166 ms |
 | `85edf1c` | 48,505 | 3,640 | 163 ms | 162 ms |
