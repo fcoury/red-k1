@@ -45,6 +45,18 @@ CASES = {
         "8l", "j", "2j", "0", "3l", "l", "h", "gg", "8l",
     ]),
     "custom": ("pairs.txt", "«hello 👋»\n(two)\n", ["l", "h", "j", "0", "k", "$"]),
+    "prefix": ("main.rs", "fn main() {\n    let a = 0;\n}\n", [
+        "i", "a", "b", "c", ESC, "j", "k", "u", "\x12",
+    ]),
+    "burst": ("main.rs", "fn main() {\n    let a = 0;\n}\n", [
+        "iabc", "\x7f", "\x7f", "\x7f", ESC, "iinserted", ESC, "u",
+    ]),
+    "paste": ("main.rs", "fn main() {\n    let a = 0;\n}\n", [
+        "i\x1b[200~abc\x1b[201~", ESC, "j", "k", "u",
+    ]),
+    "tokens": ("example.rs", "fn demo() {\n    let alpha = 1234;\n    let truth = fals;\n}\n", [
+        "w", "li界", "a", ESC, "j", "02w", "lix", ESC, "w", "w", "i9", ESC, "u", "j", "$", "ie", ESC, "u",
+    ]),
     "basic": ("main.rs", "fn main() {\n    let value = 42;\n}\n", ["j", "k", "w", "ciwstart", ESC, "u"]),
     "rust": ("names.rs", RUST, ["j", "k", "3j", "2j", "4j", "4j", "4j", "gg"]),
     "light": ("names.rs", RUST, ["j", "k", "3j", "2j", "4j", "4j", "4j", "gg"]),
@@ -54,6 +66,9 @@ CASES = {
 def trial(exe, reference, case):
     name, content, steps = CASES[case]
     options = ["theme=red-light.json"] if case == "light" else []
+    if case in ("prefix", "burst", "paste", "tokens"):
+        # An automatic completion popup can obscure the source colors.
+        options.append("completion.auto_trigger=false")
     if case == "custom":
         options.append('matchit.pairs=[["«","»"]]')
     with first_launch(exe, reference, name=name, content=content, options=options) as (ed, _):

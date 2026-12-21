@@ -83,7 +83,8 @@ type state = {
   query: ptr,
   indent-query: ptr,
   revision: size,
-  tracked: size
+  tracked: size,
+  shifted: bool
 }
 
 ns for state {
@@ -114,6 +115,7 @@ ns for state {
     self.tree = ptr/null
     self.revision = -1
     self.tracked = -1
+    self.shifted = false
   }
 
   fn destroy(*self) {
@@ -131,16 +133,24 @@ ns for state {
     self.* = .0
   }
 
-  fn update(*self, before: size, change: edit) {
+  fn update(*self, before: size, change: edit, shift: bool) {
     if self.tree == ptr/null or before != self.tracked return
     let copy = change
     ts/update(self.tree, copy.&)
+    self.shifted = shift and (self.revision == before or self.shifted)
     self.tracked = before + 1
+  }
+
+  // A shifted tree is paintable. Structural callers go through sync,
+  // which requires the parser's own revision to match.
+  fn current-view(*self, revision: size): bool {
+    self.revision == revision or (self.shifted and self.tracked == revision)
   }
 
   // When a background parse is pending, only try the cheap incremental
   // update on this frame. It can hand back a complete tree after timeout.
   fn sync-view(*self, d: *doc/document, deferred: bool) {
+    if self.current-view(d.revision) return
     // Keep the full tree for structural editing. Rendering a large Rust
     // file can use a viewport parse when no current tree exists.
     if not (deferred or (self.lang == "rust" and d.text.len() > 48 * 1024)) {

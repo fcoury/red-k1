@@ -1,0 +1,62 @@
+// A typed edit inside a token can move its colors without reclassifying
+// it. An explicit structural query still reparses the current document.
+ns syntax
+
+fn rust-sensitive(word: string): bool {
+  if word is {
+    "abstract" or "as" or "async" or "await" or "become" or "box" or "break" or "const" or
+    "continue" or "crate" or "default" or "do" or "dyn" or "else" or "enum" or "extern" or
+    "false" or "final" or "fn" or "for" or "gen" or "if" or "impl" or "in" or "let" or
+    "loop" or "macro" or "match" or "mod" or "move" or "mut" or "override" or "priv" or
+    "pub" or "raw" or "ref" or "return" or "safe" or "self" or "static" or "struct" or
+    "super" or "trait" or "true" or "try" or "type" or "typeof" or "union" or "unsafe" or
+    "unsized" or "use" or "virtual" or "where" or "while" or "yield" or "bool" or "char" or
+    "str" or "f32" or "f64" or "i8" or "i16" or "i32" or "i64" or "i128" or "isize" or
+    "u8" or "u16" or "u32" or "u64" or "u128" or "usize" -> true,
+    _ -> false
+  }
+}
+
+fn continues-name(text: string): bool {
+  for c in text {
+    if c == '_' or c.is-ascii-letter() or c.is-ascii-digit() continue
+    if c.is-ascii() return false
+    let valid = if pattern/compile("\\A\\p{XID_Continue}+\\z", false) is {
+      :ok regex -> regex,
+      :err _ -> return false
+    }
+    defer valid.destroy()
+    return valid.find(text, 0).is-some()
+  }
+  true
+}
+
+ns for state {
+  fn can-shift(*self, d: *doc/document, from: size, to: size, added: string): bool {
+    if self.tree == ptr/null or self.tracked != d.revision or (not self.builtin-highlights) or
+       self.lang != "rust" or self.library != ptr/null return false
+    let t = d.text.&
+    if t.len() > 64 * 1024 or t.len() + added.len() - (to - from) > 64 * 1024 return false
+    let token = ts/named-at(ts/root(self.tree), from.low[u32], to.low[u32])
+    if token.id == ptr/null return false
+    let first = start(token)
+    let last = end(token)
+    if first >= from or last <= to or last > t.len() return false
+    let before = t.slice(first, last)
+    if kind(token) is {
+      "identifier" or "type_identifier" or "field_identifier" -> {
+        if before.[0] < 'a' or before.[0] > 'z' or (not continues-name(before)) or
+           (not continues-name(added)) or rust-sensitive(before) return false
+        let after = "${t.slice(first, from)}$added${t.slice(to, last)}"
+        not rust-sensitive(after)
+      },
+      "integer_literal" -> {
+        if before.[0] == '0' return false
+        for c in before { if not c.is-ascii-digit() return false }
+        for c in added { if not c.is-ascii-digit() return false }
+        true
+      },
+      _ -> false
+    }
+  }
+}
