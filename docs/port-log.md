@@ -8,6 +8,19 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Commands typed while a panel is opening
+
+At `3b7f623`, NeoTree keeps the rest of a command typed during opening, navigation or filter submission. The initial comparison matched six of 15 screens. The expanded [panel run](../tests/parity/neotree.py) matched all 28 styled screens across five cases. The [command suite](../tests/parity/command_views.py) matched 138 screens. All 101 prompt drafts and both command and search histories matched. Seven sanitizer checks passed, including integer limit cases.
+
+At `18c1635`, the [theme comparison](../tests/parity/themes.py) used two custom themes with the `tokenColors` field required by Rust Red. Both command rows and carets matched, as did light and dark switching and three TOML saves. K1 still accepted a theme missing that field. These focused checks used a build with session changes in progress.
+
+### Moving files to the system Trash
+
+At `f0bd7d1`, **`T` requests the system Trash and `d` requests permanent deletion** in NeoTree. Both default to Cancel. For files moved to Trash, use Finder’s Put Back on macOS. On Linux and Windows, `u` requests restoration of the last batch. The restore operation refuses to overwrite a new file at the original path.
+
+- **Apple Silicon.** The [file comparison](../tests/parity/file_operations.py) matched 47 styled screens and 92 replies in 41 private workspaces, including the unsupported restore response. Nine focused sanitizer checks passed, including [isolated freedesktop Trash tests](../tests/file-trash.k1). The Finder script passed a syntax check only. No live Finder action ran.
+- **Windows under Wine 8.** After correcting the test plugin directory, the console, authenticated owner and desktop checks passed. The Lua fixture created, copied, renamed, inspected and permanently removed test files. A separate Recycle Bin probe failed on unsupported shell operations and left the original file intact. Recycling and restoration remain unverified on native Windows.
+
 ### Confirming file operations in NeoTree
 
 At `69d8195`, plugin confirmations default to **Cancel**. Pressing Enter without changing the selection left the file intact. So did pasting `y` into the confirmation and pressing Enter. The [dialog comparison](../tests/parity/plugin_dialogs.py) matched 163 styled screens and 40 complete replies across 40 cases. Replies stay tied to the plugin instance that opened the dialog.
@@ -27,6 +40,8 @@ The first full Mac run passed 351 of 352 tests. The symbol picker lost its branc
 **Language pack picker timing.** At `50cfe32`, both ordinary and optimized builds passed 352 runtime tests each and all 63 terminal replays passed. One process test timed out when the picker received `qa!` before it closed. The failure recurred on the 15th repeat. At `c5b60a6`, only the [test](../tests/package_test.py) changed. It now waits for the picker to close and Normal mode to return before sending `:qa!`.
 
 The same `50cfe32` binary passed 40 consecutive repeats and three runs of all 13 package tests. A frozen Apple Silicon export at `c5b60a6` passed 352 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. Of 400 process tests, 399 passed and the invalid filename test was skipped. The desktop build, hidden AppKit smoke test and benchmarks passed.
+
+**Debian at `50cfe32`.** Before the picker test changed, Debian x86-64 under QEMU passed 352 tests per runtime configuration, 22 keyboard cases and all 400 process tests in 272.233 seconds. The package checksum and installed self-check passed. The build and installed terminal each passed all 63 replays.
 
 ### Creating, inspecting and moving files from Lua
 
@@ -854,10 +869,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `03dc752` took **0.21 seconds to check and 0.59 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `f0bd7d1` took **0.17 seconds to check and 0.57 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `f0bd7d1` | 0.17 s | 0.57 s | 3.18 s |
 | K1 `03dc752` | 0.21 s | 0.59 s | 4.13 s |
 | K1 `09e19d2` | 0.16 s | 0.51 s | 2.77 s |
 | K1 `2d0ff5c` | 0.16 s | 0.49 s | 2.65 s |
@@ -868,12 +884,13 @@ After a one-line version change, the K1 terminal at `03dc752` took **0.21 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `03dc752`, checking took 0.22 seconds, building took 0.62 seconds and an optimized build took 2.44 seconds. After a version change, the three optimized builds took 7.66, 4.13 and 3.54 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `f0bd7d1`, checking took 0.16 seconds, building took 0.52 seconds and an optimized build took 1.79 seconds. After a version change, the three optimized builds took 4.69, 3.12 and 3.18 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
 **Full checks used a separate method.** The [uncached K1 checks](../tools/check_time.py) below exclude native setup. Each time is the median of five runs. Physical line counts include tests, comments and blank lines.
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `f0bd7d1` | 77,943 | 4,260 | 230 ms | 237 ms |
 | `03dc752` | 74,580 | 4,051 | 202 ms | 202 ms |
 | `09e19d2` | 70,510 | 4,051 | 192 ms | 186 ms |
 | `2d0ff5c` | 67,468 | 4,017 | 183 ms | 186 ms |
