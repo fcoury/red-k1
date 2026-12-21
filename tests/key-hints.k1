@@ -1,0 +1,70 @@
+#if k1/test ns test-key-hints {
+  fn(test-runtime) pending-hints-have-one-deadline-and-no-input-side-effects() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN.merge(config/parse("key_hints.delay_ms=60000").!)
+    let _ = a.install("demo.txt", "alpha\nbeta\n", :none)
+    a.key("g")
+    let timer = a.mapping.timer.&
+    let started = timer.started
+    assert(started != 0 and not timer.poll(a))
+    let click = terminal/mouse.{ button = 0, x = 7, y = 1, release = false }
+    a.event(:mouse click)
+    assert-equals(timer.started, started)
+    assert-equals(a.view().cursor, 0)
+    // Expire the pending timer without sleeping in a unit test.
+    a.config = config/BUILTIN.merge(config/parse("key_hints.delay_ms=0").!)
+    assert(timer.poll(a) and timer.visible)
+    assert(not timer.poll(a))
+    a.event(:mouse click)
+    assert(timer.visible)
+    a.key("j")
+    assert-equals(a.view().cursor, 6)
+    assert(timer.started == 0 and not timer.visible)
+    a.key(" ")
+    a.key("h")
+    assert-equals(commands/key-prefix(a), "Space h")
+    assert(timer.visible)
+    a.key("<Esc>")
+    assert(not timer.visible)
+    a.key("g")
+    a.paste("bar")
+    assert(commands/key-prefix(a).is-empty() and not timer.visible)
+    assert(a.text().contents().contains-string("bar"))
+    a.config = config/BUILTIN.merge(config/parse("key_hints.enabled=false").!)
+    a.key("g")
+    assert(timer.started == 0 and not timer.visible)
+    assert-equals(commands/key-prefix(a), "g")
+  }
+
+  fn(test-runtime) mapping-reacquires-nested-keys-after-each-input() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("demo.txt", "alpha\nbeta\n", :none)
+    let up = config/parse("keys.normal.Q.z.u='MoveUp'").!
+    let down = config/parse("keys.normal.Q.z.u='MoveDown'").!
+    let live: size = 0
+    for pass in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      a.explicit = up
+      a.config = config/BUILTIN.merge(up)
+      a.key("Q")
+      a.key("z")
+      assert-equals(commands/key-prefix(a), "Q z")
+      assert-equals(commands/hints(a, "Q z").len(), 1)
+      a.explicit = down
+      a.config = config/BUILTIN
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(commands/key-prefix(a), "Q z")
+      a.key("u")
+      assert-equals(a.view().cursor, 6)
+      a.key("k")
+      assert(a.pending.is-empty() and a.mapping.prefix.is-empty())
+      assert-equals(a.view().cursor, 0)
+      if pass == 0 { live = lifetime/census/live }
+      assert-equals(lifetime/census/live, live)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

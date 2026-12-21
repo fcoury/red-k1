@@ -92,9 +92,25 @@ if __name__ == "__main__":
     source = args.source.resolve()
     items = catalog(source)
     verify(source, items)
-    encoded = json.dumps(items, indent=2) + "\n"
-    if args.check:
-        if TARGET.read_text() != encoded:
-            raise SystemExit("The action schema changed")
-    else:
-        TARGET.write_text(encoded)
+    # These host bindings are added when Red starts a Helix editor. They
+    # are separate from the Vim bindings serialized by --print-config.
+    felix = tomllib.loads((source / "src/editor/felix_bindings.toml").read_text())
+    actions = (source / "src/action.rs").read_text()
+    editor = (source / "src/editor.rs").read_text()
+    motion = actions.split("fn is_pure_motion(", 1)[1].split("fn is_visual_inherited(", 1)[0]
+    panel = editor.split("fn action_runs_from_panel(", 1)[1].split("=> true,", 1)[0]
+    # EnterMode and PluginCommand are conditional. Resolve their payloads
+    # against the active editor and the loaded plugin's scope in K1.
+    contexts = {
+        "felix": felix,
+        "motions": sorted(set(re.findall(r"Action::(\w+)", motion))),
+        "panel": sorted(set(re.findall(r"Action::(\w+)", panel)) - {"EnterMode"}),
+    }
+    assert "MoveScreenLineUp" in contexts["motions"] and "CloseWindow" in contexts["panel"]
+    for path, data in ((TARGET, items), (TARGET.with_name("key-contexts.json"), contexts)):
+        encoded = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        if args.check:
+            if path.read_text() != encoded:
+                raise SystemExit(f"The {path.name} catalog changed")
+        else:
+            path.write_text(encoded)

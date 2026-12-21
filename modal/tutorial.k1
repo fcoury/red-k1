@@ -271,16 +271,15 @@ ns for app {
   fn practice-map(*self, p: *app, key: string): ?json {
     let mode = if (p.mode is :insert) "insert" else "normal"
     let mapping = p.mapping.&
-    let scope = if (mapping.table is :object _) mapping.table else value/nested(self.config, "keys", mode)
-    mapping.table = :null
-    if scope.get(setting-key(key)) is :some binding {
-      if binding is :object _ and not bindings/single(binding) {
-        mapping.table = binding
-        return :some :null
-      }
-      return :some binding
+    let scope = mapping.group(value/nested(self.config, "keys", mode))
+    let name = setting-key(key)
+    let binding = value/field(scope, name)
+    if binding is :object _ and not bindings/single(binding) {
+      mapping.extend(name)
+      return :some :null
     }
-    :none
+    mapping.prefix = ""
+    if (binding is :null) :none else :some binding
   }
 
   fn practice-action(*self, p: *app, binding: json, via-file: bool) {

@@ -8,16 +8,33 @@ ns for app {
     // In 2d3w the count on the operator multiplies the count on the motion.
     let count = (self.count.max(1) * self.op-count.max(1)).min(100000)
     let pending = self.pending
+    let prefix = commands/key-prefix(self)
+    if prefix.non-empty() {
+      // A missing continuation consumes just the prefix, even for Esc.
+      // Keep the active selection and repeat count for the next motion.
+      let label = setting-key(key)
+      let outline = prefix == "Space" and label == "o" and self.active().syntax.lang == "markdown"
+      if (not outline) and commands/continuations(self, prefix).get(label).is-none() {
+        self.pending = ""
+        return
+      }
+    }
     if key == "<Esc>" or key == "<C-c>" {
-      // The normal-mode count survives an idle Escape. Cancelling an
-      // operator, prefix or visual selection still clears the pending keys.
+      // Red also keeps a count through an idle Escape in Normal mode.
       if self.mode is :normal and self.op.is-empty() and pending.is-empty() and self.count > 0 return
       self.normal()
       return
     }
     if pending == "Space" {
-      self.reset-keys()
+      self.pending = ""
       self.leader(key)
+      if self.pending.is-empty() self.reset-keys()
+      return
+    }
+    if pending == "Space c" or pending == "Space h" {
+      let binding = commands/continuations(self, pending).get(setting-key(key))
+      self.reset-keys()
+      if binding is :some action self.mapped-action(action, 0)
       return
     }
     if pending == "[" or pending == "]" or pending == "Space [" or pending == "Space ]" {
@@ -305,6 +322,7 @@ ns for app {
   }
 
   fn apply-paste(*self, text: string) {
+    if commands/key-prefix(self).non-empty() self.reset-keys()
     self.completion.close()
     if self.tree.focus return
     if self.snippet-input(text, true) return
@@ -354,7 +372,7 @@ ns for app {
         if self.chooser.themes.settings and k == " " return
         if k != "<Enter>" and k != "<C-s>" and (not self.mode is :agent) self.key(k)
       },
-      :mouse m -> self.click(m),
+      :mouse m -> { if commands/key-prefix(self).is-empty() self.click(m) },
       :paste value -> self.paste(value),
       :problem msg -> self.warn(msg),
       :appearance light -> self.appearance(light),

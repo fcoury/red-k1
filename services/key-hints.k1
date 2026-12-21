@@ -1,0 +1,174 @@
+// The editor owns the pending key and its deadline. The popup only
+// describes continuations from the active mode's effective keymap.
+ns commands
+use std/json/json
+use editor/app
+
+type hint = { key: string, label: string, group: bool }
+type hint-clock = { started: u64, visible: bool }
+
+let CONTEXTS: json = std/json/parse[json](catalog/read("key-contexts.json")).!
+
+fn felix-keys(): json {
+  let keys = value/field(CONTEXTS, "felix")
+  let normal = value/field(keys, "normal")
+  // In Helix both Ctrl-w and Space w open the window bindings.
+  let leader = value/with-field(value/field(normal, " "), "w", value/field(normal, "Ctrl-w"))
+  value/with-field(keys, "normal", value/with-field(normal, " ", leader))
+}
+
+let FELIX: json = felix-keys()
+
+fn key-prefix(a: *app): string {
+  if a.op.non-empty() or a.pending.is-empty() or a.prompt-buffer return ""
+  if a.pending == "mapping" return a.mapping.prefix
+  if a.pending == "window" return "Ctrl-w"
+  if a.pending.starts-with("Space") or a.pending.starts-with("Ctrl-w ") return a.pending
+  if a.hx.enabled return ""
+  if (a.pending == "explore") return "Space e"
+  if a.pending is {
+    "g" or "z" or "[" or "]" -> a.pending,
+    _ -> ""
+  }
+}
+
+fn group-title(prefix: string, key: string): string {
+  if prefix == "Space" {
+    if key == "h" return "Git hunks"
+    if key == "c" return "Commit message"
+    if key == "e" return "Explore"
+  }
+  if key is {
+    "Ctrl-w" -> "Windows", "g" -> "Go to", "z" -> "View",
+    "[" -> "Previous", "]" -> "Next", _ -> "More keymaps"
+  }
+}
+
+fn global-command(a: *app, name: string): bool {
+  for worker in a.workers {
+    if worker.failed or not worker.ready continue
+    for info in value/elements(worker.specifications) {
+      if value/prop(info, "name") == name return value/prop(info, "scope") == "global"
+    }
+  }
+  if catalog/PLUGINS is :object entries {
+    for plugin in entries {
+      if value/nested(a.config, "plugins", plugin.key) is :null continue
+      for info in value/elements(value/field(plugin.value, "commands")) {
+        if value/prop(info, "name") == name return value/prop(info, "scope") == "global"
+      }
+    }
+  }
+  false
+}
+
+type key-scope = either(u8) { visual, panel }
+
+fn allowed(a: *app, binding: json, scope: key-scope): bool {
+  let name = value/str(binding, "")
+  if binding is :object fields and fields.len() == 1 { name = fields.[0].key }
+  if name == "EnterMode" {
+    let mode = value/prop(binding, "EnterMode")
+    return mode == "Command" or (scope is :panel and mode == "Search")
+  }
+  if scope is :panel and name == "PluginCommand" return global-command(a, value/prop(binding, name))
+  if scope is :visual and a.mode is :visual and name == "SelectNextOccurrence" return true
+  let key = if (scope is :panel) "panel" else "motions"
+  for item in value/elements(value/field(CONTEXTS, key)) { if value/str(item, "") == name return true }
+  false
+}
+
+// Visual selections inherit motions. Panels inherit only window and
+// global actions. Filter every leaf before deciding if a group is empty.
+fn subset(a: *app, binding: json, scope: key-scope): json {
+  if binding is :array part {
+    if bindings/repeated(part) {
+      let child = subset(a, part.[1], scope)
+      if child is :null return :null
+      return :array [part.[0], child]
+    }
+    for item in part { if not allowed(a, item, scope) return :null }
+    return binding
+  }
+  if binding is :object fields and not bindings/single(binding) {
+    let items: list[{ key: string, value: json }] = []
+    for field in fields {
+      let child = subset(a, field.value, scope)
+      if child is :null continue
+      items.append(.{ key = field.key, value = child })
+    }
+    if items.is-empty() return :null
+    return :object items.as-span()
+  }
+  if allowed(a, binding, scope) binding else :null
+}
+
+fn key-group(table: json, prefix: string): json {
+  let node = table
+  for part in prefix.split(" ") {
+    node = value/field(node, if (part == "Space") " " else part)
+  }
+  node
+}
+
+fn overlay-group(base: json, patch: json): json {
+  if patch is :null { base } else bindings/merge(base, patch)
+}
+
+fn continuations(a: *app, prefix: string): json {
+  let mode = if a.mode is {
+    :insert -> "insert", :visual -> "visual", :lines -> "visual_line",
+    :block -> "visual_block", :command -> "command", _ -> "normal"
+  }
+  let keys = configured-keys(a)
+  let normal = key-group(value/field(keys, "normal"), prefix)
+  if a.current-panel().is-some() return subset(a, normal, :panel)
+  if a.hx.enabled {
+    let host = if (mode == "insert") "insert" else "normal"
+    let native = key-group(value/field(FELIX, host), prefix)
+    return overlay-group(native, key-group(value/nested(a.explicit, "keys", host), prefix))
+  }
+  if not a.visual() return key-group(value/field(keys, mode), prefix)
+  let visual = overlay-group(subset(a, normal, :visual), key-group(value/field(keys, "visual"), prefix))
+  if mode == "visual" return visual
+  overlay-group(visual, key-group(value/field(keys, mode), prefix))
+}
+
+fn hints(a: *app, prefix: string): span[hint] {
+  require continuations(a, prefix) is :object entries else { return [] }
+  let rows: list[hint] = []
+  let outline = prefix == "Space" and a.active().syntax.lang == "markdown"
+  for entry in entries {
+    if entry.key == "o" { outline = false }
+    let key = display-key(entry.key)
+    let group = entry.value is :object _ and not bindings/single(entry.value)
+    let label = if group group-title(prefix, key) else action-label(entry.value)
+    if label.non-empty() rows.append(.{ key, label, group })
+  }
+  if outline rows.append(.{ key = "o", label = "Markdown outline", group = false })
+  rows.sort-by(fn row. {
+    let rank = if row.group "1" else "0"
+    "$rank${editor/transformed(row.key, "gu")}\0${row.key}"
+  })
+  rows.as-span()
+}
+
+ns for hint-clock {
+  fn arm(*self, a: *app) {
+    self.* = .0
+    if key-prefix(a).is-empty() return
+    let options = value/field(a.config, "key_hints")
+    if not value/yes(value/field(options, "enabled"), true) return
+    self.started = std/time/read-cpu-counter()
+    self.visible = value/number(value/field(options, "delay_ms"), 250) == 0
+  }
+
+  fn poll(*self, a: *app): bool {
+    if self.started == 0 or self.visible return false
+    if key-prefix(a).is-empty() { self.* = .0; return false }
+    let delay = value/number(value/nested(a.config, "key_hints", "delay_ms"), 250)
+    if std/time/elapsed-ms(self.started) < delay.u() return false
+    self.visible = true
+    true
+  }
+}

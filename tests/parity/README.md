@@ -32,6 +32,10 @@ python3 tests/parity/editor.py .cache/reference/target/debug/examples/red_k1_ora
 
 The check requires the original states to match before comparing extended data. It accounts for temporary paths, capture times, distinct generated transaction IDs, unordered marks and omitted fields with their schema defaults. It verifies UUID uniqueness within each snapshot. Differences in content, order of edits, transaction boundaries, labels, saved revisions, marks, registers, jumps and split state fail the command. Each difference in the report identifies the case, key number and field. A match covers these scenarios only.
 
+Use `python3 tests/parity/key_hints.py .cache/reference/target/release/red` for delayed popups, custom and inherited bindings, pointer movement, cancellation and disabled hints. The driver compares text, both cursor representations and every cell of each keymap popup. Check the host bindings and context lists against the pinned source with `python3 tools/actions.py .cache/reference --check`.
+
+Use `python3 tests/parity/helix_views.py .cache/reference/target/release/red` for Helix split and window commands, selection modes, searches, undo, wrapping and end-of-file carets. The driver also compares colors on each source row through the first cell after its last glyph. The [Felix suite](../felix.k1) separately checks directed ranges and document contents after individual keys.
+
 Use `python3 tests/parity/windows.py .cache/reference/target/release/red` to compare 29 entire text grids and both drawn and native cursor positions. The script includes dragging a divider with the mouse, terminal resize, window zoom, edge moves, balancing and focus changes.
 
 Run `python3 tests/parity/panels.py .cache/reference/target/release/red` to compare the saved NeoTree size on each axis, the source position after moves, resize mode, zoom and resetting preferences. [Additional tests](../panel_layout_test.py) cover restart, dragging, an external Lua panel and isolated workspace preferences.

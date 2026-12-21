@@ -61,10 +61,15 @@ fn flatten(mode: size, group: json, keys: string, depth: size, out: *list[bindin
   }
 }
 
-fn keymap(a: *app): span[binding] {
+fn configured-keys(a: *app): json {
   let keys = value/field(a.config, "keys")
   if keys is :null { keys = value/field(config/BUILTIN, "keys") }
   if a.packages.non-empty() { keys = bindings/merge(keys, value/field(a.explicit, "keys")) }
+  keys
+}
+
+fn keymap(a: *app): span[binding] {
+  let keys = configured-keys(a)
   let entries: list[binding] = []
   for mode in MODES { flatten(it-index, value/field(keys, mode), "", 0, entries.&) }
   entries.sort-by(fn item. item.order)
@@ -216,8 +221,12 @@ fn action-label(v: json): string {
     return string/join(labels.as-span(), " then ")
   }
   if LABELS.get(std/json/to-string(v)) is :some :str known return known
-  if v is :object fields and fields.len() == 1 return humanize(fields.[0].key)
-  humanize(value/str(v, ""))
+  if v is :object fields and fields.len() == 1 {
+    let item = fields.[0]
+    if item.key == "PluginCommand" return action-name(value/str(item.value, ""))
+    return action-name(item.key)
+  }
+  action-name(value/str(v, ""))
 }
 
 fn shortcuts(rows: span[row], keys: span[binding]): span[shortcut] {
@@ -245,4 +254,23 @@ fn shortcuts(rows: span[row], keys: span[binding]): span[shortcut] {
   }
   out.sort-by(fn item. item.order)
   out.as-span()
+}
+
+// A new plugin command may not be present in the bundled label catalog.
+// Keep acronym boundaries in names such as LspWorkspaceSymbols.
+fn action-name(name: string): string {
+  let parts: list[string] = []
+  let start: size = 0
+  for i in 1.until(name.len() + 1) {
+    if i != name.len() {
+      if not name.[i].is-ascii-upper() continue
+      let lower = i + 1 < name.len() and name.[i + 1].is-ascii-lower()
+      if (not lower) and not name.[i - 1].is-ascii-lower() continue
+    }
+    let word = name.slice(start, i)
+    if word == "Lsp" or word == "LSP" parts.append("LSP")
+    else parts.append(if start == 0 word else editor/transformed(word, "gu"))
+    start = i
+  }
+  string/join(parts.as-span(), " ")
 }

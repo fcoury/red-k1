@@ -85,6 +85,7 @@ ns for palette {
     let bg = channels(paper)
     next.dialog-colors(colors, bg, light)
     next.surface-colors(colors, bg, light)
+    next.helix-colors(colors, bg, light)
     let raised: channel-color = .{
       r = (bg.r + 25).min(255),
       g = (bg.g + 25).min(255),
@@ -324,6 +325,8 @@ fn(test-runtime) dialog-colors-match-the-embedded-themes() {
     let light = p.load(name, assets/bundled("themes/$name").!).!
     let roles: span[role] = [
       :surface-text, :surface-muted, :surface-accent, :surface-secondary,
+      :hx-selection, :hx-selection-ink, :hx-active-selection, :hx-active-ink,
+      :hx-point, :hx-active-point, :hx-point-ink, :hx-empty, :hx-empty-ink,
       :action-bg, :action-text,
       :prompt-bg, :prompt-edge, :prompt-text, :prompt-active-bg, :prompt-active-edge, :prompt-active-text,
       :dialog, :dialog-text, :dialog-edge, :dialog-key, :dialog-hint,
@@ -384,5 +387,32 @@ ns for palette {
     self.set-color(:prompt-active-bg, selected)
     self.set-color(:prompt-active-text, primary.contrast(selected, 4.5))
     self.set-color(:prompt-active-edge, swatch(colors, ["red.agentPromptSelectedBorder"], accent).contrast(selected, 4.5))
+  }
+}
+
+ns for palette {
+  // Felix draws a caret on every range. The terminal may then place
+  // its own block cursor over the active caret.
+  fn helix-colors(*self, colors: json, paper: channel-color, light: bool) {
+    let ink = swatch(colors, ["editor.foreground"], channels(color(:text, light)))
+    let active = card-background(colors, "editor.lineHighlightBackground", paper, paper)
+    let selection = card-background(colors, "editor.selectionBackground", paper, ink).contrast(paper, 3.0)
+    let focus = card-background(colors, "editor.selectionBackground", active, ink).contrast(active, 3.0)
+    let selected-ink = swatch(colors, ["editor.selectionForeground"], ink)
+    let requested = swatch(colors, ["editorCursor.foreground"], ink)
+    let point = requested.contrast(selection, 3.0)
+    let active-point = requested.contrast(focus, 3.0)
+    self.set-color(:hx-selection, selection)
+    self.set-color(:hx-selection-ink, selected-ink.contrast(selection, 4.5))
+    self.set-color(:hx-active-selection, focus)
+    self.set-color(:hx-active-ink, selected-ink.contrast(focus, 4.5))
+    self.set-color(:hx-point, point)
+    self.set-color(:hx-active-point, active-point)
+    let background = swatch(colors, ["editorCursor.background"], paper)
+    self.set-color(:hx-point-ink, background.contrast(point, 4.5))
+    // Empty ranges have no selection paint beneath the synthetic cursor.
+    let empty = requested.contrast(paper, 3.0)
+    self.set-color(:hx-empty, empty)
+    self.set-color(:hx-empty-ink, background.contrast(empty, 4.5))
   }
 }

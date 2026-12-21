@@ -70,6 +70,14 @@ ns for app {
     if (self.mode is :select-query) { self.hx-query(key); return true }
     if (self.mode is :insert) { self.hx-insert-key(key); return true }
     if not (self.mode is :normal or self.mode is :visual) return false
+    // A host prefix alone must not manufacture a Felix selection.
+    if self.hx.waiting.is-empty() and not self.hx.sticky {
+      if self.pending.is-empty() and (key == " " or key == "<C-w>") {
+        self.pending = if (key == " ") "Space" else "window"
+        return true
+      }
+      if commands/key-prefix(self).non-empty() return self.hx-host-key(key)
+    }
     let s = self.hx-set()
     let t = self.text()
     if caret(t, s.active()) != self.view().cursor { s.set([point(t, self.view().cursor)], 0) }
@@ -138,11 +146,6 @@ ns for app {
         s.set(ranges.as-span(), s.primary)
         self.hx-cursor()
       }
-      return true
-    }
-    if self.pending == "Space" and (key == "c" or key == "C" or key == "<A-c>") {
-      self.reset-keys()
-      self.hx-comments(if key is { "C" -> "block", "c" -> "auto", _ -> "line" })
       return true
     }
     if self.pending.non-empty() return false
@@ -217,7 +220,6 @@ ns for app {
       },
       "<Esc>" -> { self.mode = :normal },
       "<C-c>" -> self.hx-comments("auto"),
-      " " -> { self.pending = "Space"; return true },
       "z" -> { self.pending = "z"; return true },
       "Z" -> { self.hx.sticky = true },
       "[" or "]" -> { self.pending = if (key == "[") "[" else "]"; return true },
@@ -240,6 +242,43 @@ ns for app {
     }
     self.hx-cursor()
     self.reset-keys()
+    true
+  }
+}
+
+ns for app {
+  // The native Space and window groups are separate from Felix motions
+  // such as g and z. A key in one group cannot fall through to Vim.
+  fn hx-host-key(*self, key: string): bool {
+    let prefix = commands/key-prefix(self)
+    if prefix.is-empty() return false
+    let table = commands/continuations(self, prefix)
+    let name = setting-key(key)
+    let binding = value/field(table, name)
+    if binding is :object _ and not bindings/single(binding) {
+      let next = "$prefix ${commands/display-key(name)}"
+      self.pending = self.mapping.storage.store(next)
+      return true
+    }
+    self.reset-keys()
+    if binding is :null return true
+    let action = value/str(binding, "")
+    if action is {
+      "FelixTransposeWindow" -> {
+        if self.focus != 0 {
+          let parent = self.panes.[self.focus].parent
+          let split = self.panes.[parent].&
+          split.vertical = not split.vertical
+          self.layout()
+        }
+      },
+      "FelixBlockComments" -> self.hx-comments("block"),
+      "FelixLineComments" -> self.hx-comments("line"),
+      "FelixToggleComments" -> self.hx-comments("auto"),
+      "InlineAssist" -> self.prepare-agent(true, ""),
+      "FelixDocumentDiagnostics" -> self.show-diagnostics(false),
+      _ -> self.mapped-action(binding, 0)
+    }
     true
   }
 }

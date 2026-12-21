@@ -104,7 +104,7 @@ ns for app {
 
   fn gutter-width(*self, rows: size): size {
     if not self.options.number return 1
-    if self.hx.enabled "${rows}".len().max(2) + 3 else "${rows + 1}".len() + 3
+    "${rows + 1}".len() + 3
   }
 
   fn gutter(*self, width: size, rows: size): size {
@@ -249,4 +249,40 @@ fn selected(a: *app, t: *doc/text, at: size, row: size, col: size): bool {
   let left = unicode/column(t.line(start), w.anchor - t.start(start), a.indent-options().tabs())
   let right = unicode/column(t.line(end), w.cursor - t.start(end), a.indent-options().tabs())
   col >= left.min(right) and col <= left.max(right)
+}
+
+// Selections stay ordered in the document. A range can own the newline
+// cell after the final glyph, or have an empty caret at end of file.
+type helix-cell = either(u8) { none, selected, point, empty }
+
+fn hx-cell(b: *item, first: size, end: size): helix-cell {
+  let ranges = b.selected.ranges
+  let lo: size = 0
+  let hi = ranges.len
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    let range = ranges.[mid]
+    if range.hi() < first or (range.hi() == first and range.lo() != first) { lo = mid + 1 }
+    else { hi = mid }
+  }
+  if lo >= ranges.len return :none
+  let range = ranges.[lo]
+  if range.lo() > first return :none
+  if range.head == range.anchor return :empty
+  let point = if range.reversed() first == range.lo() else range.hi() <= end
+  if point :point else :selected
+}
+
+type source-colors = { fg: screen/role, bg: screen/role }
+
+fn helix-colors(kind: helix-cell, fallback: source-colors, active: bool): source-colors {
+  if kind is {
+    :empty -> .{ fg = :hx-empty-ink, bg = :hx-empty },
+    :point -> .{ fg = :hx-point-ink, bg = if active :hx-active-point else :hx-point },
+    :selected -> .{
+      fg = if active :hx-active-ink else :hx-selection-ink,
+      bg = if active :hx-active-selection else :hx-selection
+    },
+    :none -> fallback
+  }
 }

@@ -14,10 +14,10 @@ MENU_ROW = re.compile(r"╭[^╮]*╮|│[^│]*│|╰[^╯]*╯")
 STYLE = re.compile(rb"\x1b\[0;((?:[13];)*)38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m([^\x1b]+)")
 
 
-def menu_grid(ed):
+def menu_grid(ed, pattern=MENU_ROW):
     colors = []
     for row, text in enumerate(ed.screen.split("\n"), 1):
-        border = MENU_ROW.search(text)
+        border = pattern.search(text)
         if not border:
             continue
         cells = []

@@ -1,7 +1,23 @@
 ns editor
 use std/json/json
 
-type mapping = { table: json, storage: lifetime/bytes, prefix: string, running: bool, budget: size }
+type mapping = {
+  storage: lifetime/bytes, prefix: string,
+  timer: commands/hint-clock, running: bool, budget: size
+}
+
+ns for mapping {
+  // Only the path survives the input event. A reload may replace the
+  // configuration arena before the next key arrives.
+  fn group(*self, root: json): json {
+    if self.prefix.is-empty() root else commands/key-group(root, self.prefix)
+  }
+
+  fn extend(*self, name: string) {
+    let part = commands/display-key(name)
+    self.prefix = self.storage.store(if self.prefix.is-empty() part else "${self.prefix} $part")
+  }
+}
 
 fn setting-key(k: string): string {
   if k.len() < 3 or k.[0] != '<' or k.[k.len() - 1] != '>' return k
@@ -133,14 +149,14 @@ ns for app {
   fn remap(*self, key: string): bool {
     let m = self.mapping.&
     // A mapped action can re-enter key dispatch. Resolve it exactly once.
-    if m.running or self.explicit.get("keys").is-none() return false
+    if m.running or (m.prefix.is-empty() and self.explicit.get("keys").is-none()) return false
     let mode = if self.mode is {
       :normal -> "normal", :insert -> "insert", :visual -> "visual",
       :lines -> "visual_line", :block -> "visual_block", _ -> { return false }
     }
     if self.op.non-empty() or (self.pending.non-empty() and m.prefix.is-empty()) return false
     let nested = m.prefix.non-empty()
-    let scope = if nested m.table else value/nested(self.explicit, "keys", mode)
+    let scope = m.group(value/nested(self.explicit, "keys", mode))
     let label = setting-key(key)
     require scope.get(label) is :some bound else {
       if nested {
@@ -148,17 +164,17 @@ ns for app {
         m.prefix = ""
         self.pending = ""
         m.running = true
-        if key != "<Esc>" and (prefix == " " or prefix == "g" or prefix == "z" or prefix == "<C-w>") {
-          self.apply-key(prefix)
+        if key != "<Esc>" and (prefix == "Space" or prefix == "g" or prefix == "z" or prefix == "Ctrl-w") {
+          let first = if prefix is { "Space" -> " ", "Ctrl-w" -> "<C-w>", _ -> prefix }
+          self.apply-key(first)
           self.apply-key(key)
-        } else self.reset-keys()
+        }
         m.running = false
       }
       return nested
     }
     if bound is :object _ and not bindings/single(bound) {
-      m.table = bound
-      m.prefix = m.storage.store(m.prefix.concat(key))
+      m.extend(label)
       self.pending = "mapping"
       return true
     }

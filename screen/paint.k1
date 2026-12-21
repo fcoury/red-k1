@@ -102,10 +102,11 @@ fn draw-source(
   let numbers = l.gutter - l.lane
   if numbers > 1 {
     let num = if a.options.relative and part.row != cursor-row (part.row - cursor-row).abs() else part.row + 1
-    let label = if part.column > 0 or part.continuation "" else "$num"
+    let eof = a.hx.enabled and part.row >= t.rows()
+    let label = if part.column > 0 or part.continuation or eof "" else "$num"
     let x = if a.options.relative and part.row == cursor-row area.x + 2
             else area.x + numbers - 1 - (if part.column > 0 1 else label.len())
-    let tone: role = if active :current-gutter else :gutter
+    let tone: role = if part.row == cursor-row and label.non-empty() :current-gutter else :gutter
     for col in area.x.until(area.x + numbers) {
       f.put(col, y, " ", 1, if col >= x tone else :gutter, :paper, false)
     }
@@ -135,19 +136,30 @@ fn draw-source(
         let fallback = highlight/classify(b.syntax.&, text, part.start, at)
         token = highlight/override(spans, part.start, at, fallback)
       }
-      let sel = focus and selected(a, t, part.start + at, part.row, col)
-      let bg: role = if sel :selection
-                     else highlights.background(part.start + at, part.start + g.end, paper)
+      let first = part.start + at
+      let last = part.start + g.end
+      let colors: source-colors = .{ fg = token.color, bg = highlights.background(first, last, paper) }
+      if focus and a.hx.enabled {
+        colors = helix-colors(hx-cell(b, first, last), colors, active)
+      } else if focus and selected(a, t, first, part.row, col) { colors.bg = :selection }
+      let bg = colors.bg
       let x = area.x + l.gutter + (col - left).max(0)
       let cells = end.min(left + l.width) - col.max(left)
       if text.[at] == '\t' or cells < g.cells {
-        f.fill(x, y, cells, bg)
+        f.fill-styled(x, y, cells, colors.fg, bg)
       } else if not g.printable {
         f.put(x, y, "·", 1, :dim, bg, false)
-      } else { f.put(x, y, text.slice(at, g.end), g.cells, token.color, bg, false) }
+      } else { f.put(x, y, text.slice(at, g.end), g.cells, colors.fg, bg, false) }
     }
     col = end
     at = g.end
+  }
+  if focus and a.hx.enabled and part.end == t.end(part.row) and col >= left and col < left + l.width {
+    let cell = hx-cell(b, part.end, t.after(part.row))
+    if not cell is :none {
+      let colors = helix-colors(cell, .{ fg = :text, bg = paper }, active)
+      f.put(area.x + l.gutter + col - left, y, " ", 1, colors.fg, colors.bg, false)
+    }
   }
   if focus and a.hx.labels.len > 0 draw-labels(a, f, part, area.x + l.gutter, y, left, l.width)
   if focus and (a.mode is :lines) and selected(a, t, part.end, part.row, col) {
@@ -174,6 +186,9 @@ fn draw-pane(a: *app, f: *frame, id: size) {
   if l.header draw-header(a, f, w, b, focus, id)
   let highlights = if focus visible-hits(a, b, w.cursor) else search-highlights.0
   let notes = visible-diagnostics(a, b)
+  for i in l.lines.len().until(l.height) {
+    f.fill-styled(area.x, l.y + i, l.gutter - l.lane, :gutter, :paper)
+  }
   for part in l.lines {
     let y = l.y + it-index
     if part.card is :some row { draw-card(f, w.area.x, y, l, row); continue }
@@ -200,26 +215,29 @@ fn footer(a: *app, f: *frame) {
   let y = f.rows - 1
   if a.mode is :command or a.mode is :search or a.mode is :select-query {
     f.fill(0, y, f.cols, :paper)
-    let prefix = if (a.mode is :select-query) a.hx.op else if (a.mode is :command) ":" else if a.backward "?" else "/"
+    let prefix = if (a.mode is :select-query) hx-query-label(a.hx.op)
+                 else if (a.mode is :command) ":" else if a.backward "?" else "/"
     let col = unicode/column(a.prompt, a.prompt-at, 1)
-    let start = unicode/at-column(a.prompt, (col + 3 - f.cols).max(0), 1)
-    let _ = f.label(0, y, f.cols, prefix, :accent, :paper, true)
-    let _ = f.label(1, y, f.cols - 1, a.prompt.drop(start), :bright, :paper, false)
-    f.cursor-x = 1 + col - unicode/column(a.prompt, start, 1)
+    let inset = f.label(0, y, f.cols, prefix, :accent, :paper, true)
+    let start = unicode/at-column(a.prompt, (col + inset + 2 - f.cols).max(0), 1)
+    let _ = f.label(inset, y, f.cols - inset, a.prompt.drop(start), :bright, :paper, false)
+    f.cursor-x = inset + col - unicode/column(a.prompt, start, 1)
     f.cursor-y = y
     f.bar = true
   } else if f.rows > 1 {
-    if a.pending == "window" and a.current-panel().is-some() {
-      let _ = f.label((f.cols - 10).max(0), y, 10, "Ctrl-w", :dim, :paper, false)
-      return
+    let waiting = commands/key-prefix(a)
+    if waiting.is-empty() and not a.hx.enabled {
+      let key = if a.pending is {
+        "mark" -> "m", "mark-line" -> "'", "mark-byte" -> "`", "register" -> "\"", _ -> a.pending
+      }
+      let count = if a.count > 0 "${a.count}" else ""
+      waiting = "${a.op}$count$key"
     }
-    let pending = if a.count > 0 "${a.count}" else ""
-    let sequence = "${a.op}$pending${a.pending}"
-    let msg = if a.hx.register-prompt.non-empty() a.hx.register-prompt
-              else if a.msg.non-empty() a.msg
-              else sequence
-    if msg.is-empty() and draw-issue(a.messages.&, f, y) return
-    let _ = f.label(0, y, f.cols, elide-right(msg, f.cols), if a.error :accent else :dim, :paper, false)
+    let room = if waiting.is-empty() f.cols else (f.cols - 10).max(0)
+    if waiting.non-empty() { let _ = f.label(room, y, f.cols - room, waiting, :text, :paper, false) }
+    let msg = if a.hx.register-prompt.non-empty() a.hx.register-prompt else a.msg
+    if msg.is-empty() and waiting.is-empty() and draw-issue(a.messages.&, f, y) return
+    let _ = f.label(0, y, room, elide-right(msg, room), if a.error :accent else :dim, :paper, false)
   }
 }
 
@@ -326,6 +344,7 @@ fn paint(a: *app): frame {
   if a.inline-form.open draw-inline-prompt(a, f.&)
   if a.inline-browser.open draw-inline-history(a, f.&)
   if a.comment-view.open draw-comment(a, f.&)
+  draw-key-hints(a, f.&)
   draw-shortcuts(a, f.&)
   if a.comparison.open draw-comparison(a, f.&)
   if a.copilot.login.open() draw-sign-in(a, f.&)
