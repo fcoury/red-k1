@@ -83,6 +83,10 @@ def recorded(root):
     turn = data["inline_history"]["conversations"][0]["turns"][0]
     transaction = data["buffers"][0]["undo_history"]["nodes"][0]["transaction"]
     assert turn["transaction_id"] == transaction["id"]
+    assert transaction["label"] == "inline assist"
+    assert transaction["origin"] == {
+        "kind": "agent", "session_id": turn["session_id"], "turn_id": turn["request_id"],
+    }
     return data
 
 
@@ -145,7 +149,8 @@ def run(exe, reference, *, live=False):
                 assert "undone" in "\n".join(screens[7]), screens[7]
                 target = groups[0]["turns"][0]
                 applied = original["inline_history"]["conversations"][0]["turns"][0]
-                assert target["transaction_id"] == applied["transaction_id"]
+                for key in ("transaction_id", "request_id", "session_id"):
+                    assert target[key] == applied[key], key
                 assert target["disposition"] == "undone"
                 assert target["before"] == "red" and target["result"]["replacement"] == "Edited"
                 assert (root / "provider.events").read_bytes() == events

@@ -15,6 +15,10 @@ fn age(ms: size): string {
   else "${seconds / 86400}d ago"
 }
 
+fn agent-origin(session: string, turn: string): json {
+  std/json/to-value(.{ kind = "agent", session_id = session, turn_id = turn })
+}
+
 fn origin(tx: *doc/transaction): json {
   if tx.attribution.non-empty() and std/json/parse[json](tx.attribution) is :ok data return data
   let kind = if tx.origin is {
@@ -24,7 +28,7 @@ fn origin(tx: *doc/transaction): json {
   if kind is {
     "plugin" or "formatter" -> std/json/to-value(.{ kind, name = tx.author }),
     "lsp" -> std/json/to-value(.{ kind, server = tx.author }),
-    "agent" -> std/json/to-value(.{ kind, session_id = tx.author, turn_id = tx.id }),
+    "agent" -> agent-origin(tx.author, tx.id),
     _ -> std/json/to-value(.{ kind })
   }
 }

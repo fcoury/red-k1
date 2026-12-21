@@ -45,6 +45,18 @@ class AssistTest(unittest.TestCase):
         e.sees(f"exported inline history to {name}.json")
         return json.loads((self.root / f"{name}.json").read_text())["conversations"]
 
+    def check_origin(self, name, turn):
+        path = self.root / f"state/red-k1/workspace-{name}.json"
+        saved = json.loads(path.read_text())
+        nodes = saved["buffers"][0]["undo_history"]["nodes"]
+        edits = [node["transaction"] for node in nodes]
+        tx = next(edit for edit in edits if edit["id"] == turn["transaction_id"])
+        self.assertEqual(tx["origin"], {
+            "kind": "agent", "session_id": turn["session_id"], "turn_id": turn["request_id"],
+        })
+        self.assertEqual(tx["label"], "inline assist")
+        self.assertEqual(edits[-1]["origin"], {"kind": "user"})
+
     def test_history_tracks_approval_undo_and_scalar_offsets(self):
         e = self.start()
         e.send("j irewrite this\x13")
@@ -63,6 +75,8 @@ class AssistTest(unittest.TestCase):
         self.assertEqual(kept["state"], "completed")
         self.assertEqual(kept["disposition"], "kept")
         self.assertTrue(kept["transaction_id"])
+        self.assertEqual(kept["session_id"], "test")
+        self.assertNotIn(kept["request_id"], ("turn", kept["transaction_id"]))
         self.assertEqual(kept["change_summary"]["hunks"], [{"start_char": 0, "end_char": 6}])
         e.send("u")
         e.sees("second")
@@ -88,6 +102,7 @@ class AssistTest(unittest.TestCase):
         e.sees("Saved workspace")
         e.quit()
         self.assertEqual(self.file.read_text(), "first\nsecond\n")
+        self.check_origin("records", kept)
         events = self.log.read_bytes()
         again = Editor(self.root, ["--session", "records"])
         self.addCleanup(again.close)
@@ -95,8 +110,10 @@ class AssistTest(unittest.TestCase):
         again.send(" H")
         again.sees("rewrite this")
         again.sees("✓ Applied")
-        again.send("q")
+        again.send("q:SessionSave restored\r")
+        again.sees("Saved workspace")
         again.quit()
+        self.check_origin("restored", kept)
         self.assertEqual(self.log.read_bytes(), events)
 
     def test_stepping_away_from_a_request_and_declining_leave_history(self):

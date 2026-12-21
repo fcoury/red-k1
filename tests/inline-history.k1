@@ -32,6 +32,34 @@
     assert-equals(lifetime/census/live, before)
   }
 
+  fn(test-runtime) inline-edit-keeps-request-after-provider-closes() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let b = a.install("sample.txt", "red\n", :none)
+    a.prepare-agent(true, "")
+    let mark = mem/current-arena().mark()
+    let _ = a.inline-history.begin-turn(a, "rewrite").!
+    let r = a.assist.&
+    r.thread = "session".copied-in(r.memory.space())
+    r.turn = "provider-turn".copied-in(r.memory.space())
+    r.complete(std/json/to-value(.{ message = "Done", replacement = "blue" }))
+    a.inline-history.received(a, false)
+    a.apply-proposal(false)
+    assert(r.stage is :idle)
+    mem/current-arena().pop-to-mark(mark)
+    let tx = b.data.nodes.[b.data.current].&
+    let turn = inline-log/turns(inline-log/groups(a.inline-history.snapshot()).[0]).[0]
+    let id = inline-log/request(turn)
+    assert-equals(value/prop(turn, "transaction_id"), tx.id)
+    assert(id.non-empty() and id != tx.id)
+    assert-equals(tx.label, "inline assist")
+    let origin = history/origin(tx)
+    assert-equals(value/prop(origin, "session_id"), "session")
+    assert-equals(value/prop(origin, "turn_id"), id)
+    assert(b.data.text.matches("blue\n"))
+  }
+
   fn(test-runtime) reject-oversized-inline-prompt-before-submission() {
     let a = editor/new()
     defer editor/destroy(a)
