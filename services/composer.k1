@@ -120,7 +120,8 @@ ns for state {
     let initial = normalize(query)
     if initial.len() > LIMIT { self.status = TOO_LARGE; initial = "" }
     let _ = a.install-buffer(id, "", initial, :none)
-    a.start-insert(initial.len())
+    a.mode = :insert
+    a.moved(initial.len())
     self.identity = doc/transaction-id().copied-in(a.registry.space())
     self.area = :some a
   }
@@ -188,7 +189,13 @@ ns for state {
     let at = a.view().cursor
     let insert = a.mode is :insert
     let pending = a.op.non-empty() or a.pending.non-empty() or a.count > 0
-    let before = a.active().data.revision
+    let doc = a.active().data.&
+    let before = doc.revision
+    // Fresh prompts start in Insert without an open Vim transaction.
+    // Each event is undoable until an explicit insert or change groups it.
+    let single = insert and not doc.recording
+    if single a.begin(:user)
+    defer { if single { let _ = doc.commit(a.view().cursor) } }
     self.status = ""
     if not paste {
       if token == "<C-c>" return :cancel

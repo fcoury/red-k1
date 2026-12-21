@@ -1,6 +1,24 @@
 #if k1/test ns conversation-tests {
   use std/json/json
 
+  fn(test-runtime) fresh-prompt-edits-undo-separately-until-an-explicit-insert() {
+    let draft = composer/state.0
+    defer draft.close()
+    draft.begin(1, "", [])
+    let a = draft.area.!
+    for key in ["x", "y", "<C-z>"]: span[string] { let _ = draft.key(key, false, 32) }
+    assert(a.text().matches("x"))
+    let _ = draft.key("<C-r>", false, 32)
+    assert(a.text().matches("xy"))
+    let _ = draft.key("🌊abc", true, 32)
+    let _ = draft.key("<C-z>", false, 32)
+    assert(a.text().matches("xy"))
+    for key in ["<Esc>", "A", "z", "k", "<Esc>"]: span[string] { let _ = draft.key(key, false, 32) }
+    assert(a.text().matches("xyzk"))
+    let _ = draft.key("u", false, 32)
+    assert(a.text().matches("xy"))
+  }
+
   fn(test-runtime) drafts-retain-only-their-own-text-and-history() {
     let before = lifetime/census/live
     let draft = composer/state.0

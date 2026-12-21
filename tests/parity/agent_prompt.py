@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ SPECIAL = {
     "Home", "End", "Tab", "DC", "M-m", "M-n", "M-c", "M-s", "M-w", "M-f", "M-p", "BTab",
 }
 CASES = [
+    ("typed-undo", [" A", "x", "y", "C-z", "C-r", "Escape", "A", "ab", "Escape", "u", "C-c"]),
     ("leader", [" A", "type here", "C-s", "Escape", "i", "α", "Escape", "Escape"]),
     ("empty", [":AgentPrompt", "Enter", "Enter", " ", "Enter", "C-c"]),
     ("words", [":AgentPrompt", "Enter", "one two", "C-w", "three", "C-a", "1", "C-e",
@@ -83,8 +85,10 @@ def terminal(exe, reference, *, setup=None, workspace=None):
                 literal = [] if key in SPECIAL else ["-l", "--"]
                 tmux("send-keys", "-t", "prompt:0", *literal, key)
 
+        pid = None
         try:
             tmux("new-session", "-d", "-x", "96", "-y", "26", "-s", "prompt", exe, "demo.txt")
+            pid = int(tmux("display-message", "-p", "-t", "prompt:0", "#{pane_pid}"))
             until = time.monotonic() + 12
             while "NORMAL" not in "\n".join(view()[0]):
                 if time.monotonic() >= until:
@@ -93,6 +97,18 @@ def terminal(exe, reference, *, setup=None, workspace=None):
             yield root, view, send, tmux
         finally:
             tmux("kill-session", "-t", "prompt", check=False)
+            # The session can disappear while the editor is still writing
+            # its final checkpoint. Keep the temporary home until it exits.
+            if pid is not None:
+                until = time.monotonic() + 6
+                while True:
+                    try:
+                        os.kill(pid, 0)
+                    except ProcessLookupError:
+                        break
+                    if time.monotonic() >= until:
+                        raise AssertionError(f"Editor in the test pane did not exit ({pid})")
+                    time.sleep(0.02)
         assert source.read_bytes() == initial
         assert not (root / "unexpected").exists(), "A draft started a provider process"
 
