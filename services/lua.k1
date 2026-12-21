@@ -8,18 +8,45 @@ let JSON_SOURCE: string = std/files/read-to-string("${k1/module-dir()}/vendor/js
 
 ns(lib("rk")) vm {
   fn(extern("rk_lua_worker")) create(): ptr
-  fn(extern("rk_lua_source")) source(p: ptr, data: ptr, len: size, name: *u8)
   fn(extern("rk_lua_load")) load(p: ptr, data: ptr, len: size, name: *u8): i32
   fn(extern("rk_lua_call")) call(p: ptr, name: *u8, data: ptr, len: size): i32
-  fn(extern("rk_lua_result")) result(p: ptr, len: *size): ptr
-  fn(extern("rk_lua_close")) close(p: ptr)
+
+  fn source(p: ptr, name: string, data: string) {
+    let _ = api/push-string(p, data.data-ptr(), data.len())
+    api/set-global(p, name.to-c())
+  }
+
+  fn close(p: ptr) { api/close(p) }
+}
+
+ns(lib("lua")) api {
+  fn(extern("lua_pushlstring")) push-string(p: ptr, data: ptr, len: size): ptr
+  fn(extern("lua_setglobal")) set-global(p: ptr, name: *u8)
+  fn(extern("lua_tolstring")) to-string(p: ptr, index: i32, len: *size): ptr
+  fn(extern("lua_close")) close(p: ptr)
 }
 
 fn result-text(p: ptr): string {
   let length: size = 0
-  let data = vm/result(p, length.&)
+  let data = api/to-string(p, -1, length.&)
   if data == ptr/null return "Lua worker failed"
-  string/wrap-raw(data, length)
+  // The next call clears the Lua stack and can release this string.
+  string/wrap-raw(data, length).copied()
+}
+
+fn(test-runtime) source-and-result-preserve-bytes() {
+  let p = vm/create()
+  assert(p != ptr/null)
+  defer vm/close(p)
+  let code = "return function() return sample end"
+  assert(vm/load(p, code.data-ptr(), code.len(), "read_sample".to-c()) != 0)
+  vm/source(p, "sample", "a\0雪")
+  let first = call(p, "read_sample", "").!
+  let length: size = 0
+  assert(first.data-ptr() != api/to-string(p, -1, length.&))
+  vm/source(p, "sample", "")
+  assert-equals(call(p, "read_sample", "").!, "")
+  assert-equals(first, "a\0雪")
 }
 
 fn start(p: ptr, name: string, unchecked: bool): result[json, string] {

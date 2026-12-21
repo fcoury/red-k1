@@ -31,6 +31,24 @@ flowchart TB
 | [terminal](../terminal/), [sessions](../sessions/), [desktop](../desktop/) | Frontend lifetimes and one shared [service loop](../services/loop.k1) |
 | [native](../native/) | OS-specific flags and structures, process and socket primitives, Lua and TOML adapters |
 
+## Where K1 calls native code
+
+K1 can call C symbols directly. Use a binding when the argument types and lifetimes are clear. For example, [Lua source and results](../services/lua.k1) pass explicit byte lengths, and K1 copies the result before another call clears the stack. A C adapter is useful when it keeps platform headers, callbacks or library layouts in one place.
+
+The [macOS and Linux build](../tools/native.sh) compiles the seven top-level C files. The [Windows build](../tools/windows-native.sh) shares the Lua and TOML adapters and substitutes Win32 operations for the other five.
+
+| K1 owner | Native contract to preserve |
+|---|---|
+| [Terminal](../terminal/device.k1) | [POSIX](../native/posix.c) signal handlers only set flags. Interrupted reads wake the loop. [Windows](../native/windows/terminal.c) translates console records into the same input stream. |
+| [Children](../services/child.k1) | [POSIX](../native/child.c) sets up nonblocking pipes, process groups and signal masks. [Windows](../native/windows/child.c) limits inherited handles and puts the child in a job before resuming it. |
+| [Sessions](../sessions/endpoint.k1) | [Unix sockets](../native/endpoint.c) use different peer credential APIs on macOS and Linux. [Windows named pipes](../native/windows/session.c) reject remote clients and expose the server PID. K1 handles the protocol. |
+| [Files](../files/disk.k1) | [POSIX](../native/files.c) and [Windows](../native/windows/files.c) expose file identity, non-truncating open, locks and checkpoint replacement. K1 decides whether the current bytes permit a save. |
+| [Grammars](../services/grammar-trust.k1) | K1 approves the bytes. The [POSIX loader](../native/grammar.c) publishes without overwriting and opens with local symbol visibility. [Windows](../native/windows/files.c) restricts DLL lookup to the library directory and System32. |
+| [Settings](../services/config.k1) | [TOML](../native/config.c) returns a struct by value and uses a tagged union. The adapter exposes borrowed fields until K1 finishes copying the settings and frees the tree. |
+| [Plugins and Husk](../services/lua.k1) | [Lua](../native/lua_vm.c) keeps the bounded allocator, callbacks, instruction hook and protected calls together. K1 controls the source graph and owns returned text. |
+
+For another migration, check both native implementations and test the failure paths. Replacing a call with an API that retries an interrupted read, for example, can delay terminal signal handling.
+
 ## Invariants
 
 - The document is a separate K1 submodule. It cannot import the editor, the renderer or services.

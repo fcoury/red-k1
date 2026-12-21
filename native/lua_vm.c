@@ -82,11 +82,6 @@ lua_State *rk_lua_worker(void) {
     lua_setglobal(s, "scalar_case");
     return s;
 }
-void rk_lua_source(lua_State *s, const char *src, size_t n, const char *name) {
-    lua_pushlstring(s, src, n);
-    lua_setglobal(s, name);
-}
-
 int rk_lua_load(lua_State *s, const char *src, size_t n, const char *name) {
     if (luaL_loadbufferx(s, src, n, name, "t") || lua_pcall(s, 0, 1, 0)) return 0;
     lua_setglobal(s, name);
@@ -101,5 +96,3 @@ int rk_lua_call(lua_State *s, const char *name, const char *data, size_t len) {
     lua_sethook(s, NULL, 0, 0);
     return rc == LUA_OK;
 }
-const char *rk_lua_result(lua_State *s, size_t *len) { return lua_tolstring(s, -1, len); }
-void rk_lua_close(lua_State *s) { lua_close(s); }

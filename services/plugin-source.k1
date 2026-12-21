@@ -179,17 +179,17 @@ let UTIL: string = catalog/read("lua/values.lua")
 let HOST_SCHEMA: string = catalog/read("host_api.json")
 
 fn call(p: ptr, name: string, data: string): result[string, string] {
-  if vm/call(p, name.to-c(), data.data-ptr(), data.len()) == 0 return :err result-text(p).copied()
-  :ok result-text(p).copied()
+  if vm/call(p, name.to-c(), data.data-ptr(), data.len()) == 0 return :err result-text(p)
+  :ok result-text(p)
 }
 
 fn prepare(p: ptr, data: string): result[json, string] {
-  vm/source(p, PUBLIC_SDK.data-ptr(), PUBLIC_SDK.len(), "red_sdk".to-c())
-  vm/source(p, UTIL.data-ptr(), UTIL.len(), "red_values".to-c())
-  vm/source(p, HOST_SCHEMA.data-ptr(), HOST_SCHEMA.len(), "host_schema".to-c())
+  vm/source(p, "red_sdk", PUBLIC_SDK)
+  vm/source(p, "red_values", UTIL)
+  vm/source(p, "host_schema", HOST_SCHEMA)
   if vm/load(p, JSON_SOURCE.data-ptr(), JSON_SOURCE.len(), "json".to-c()) == 0 or
      vm/load(p, LOADER.data-ptr(), LOADER.len(), "loader".to-c()) == 0 {
-    return :err result-text(p).copied()
+    return :err result-text(p)
   }
   let encoded = call(p, "prepare", data).try
   require std/json/parse[json](encoded) is :ok report else { return :err "Invalid plugin declarations" }
@@ -200,7 +200,7 @@ let DRIVER: string = std/files/read-to-string("${k1/module-dir()}/plugins/driver
 
 fn load-driver(p: ptr): result[empty, string] {
   if vm/load(p, DRIVER.data-ptr(), DRIVER.len(), "driver".to-c()) == 0 {
-    return :err result-text(p).copied()
+    return :err result-text(p)
   }
   :ok
 }
