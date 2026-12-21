@@ -466,7 +466,12 @@ class WorkspaceTest(unittest.TestCase):
             "-c", f"lsp.servers.rust.command={json.dumps(str(provider))}",
             "src/main.rs",
         )
+        e.sees("Config: 1 problem; fallbacks active")
+        e.send(":config-diagnostics\r")
         e.sees("CFG002")
+        e.send("\x1b")
+        e.wait(lambda: "Configuration diagnostics" not in e.screen)
+        self.assertNotIn("needs attention", e.screen)
         e.send("i// new")
         e.send("\x1b")
         e.quit(":wq\r")
