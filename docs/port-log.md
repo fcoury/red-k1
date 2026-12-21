@@ -8,6 +8,21 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Helix clipboard transfers and prompt history
+
+Use `Space y` to copy all selections, `Space Y` for the primary selection and `Space R` to replace them. At `97c516a`, [session checks](../tests/session_test.py) verified that a rejected, expired or disconnected clipboard request could not complete a cut later. A [lifetime test](../tests/helix-clipboard.k1) repeated 64 cycles of retaining and retiring copied fragments.
+
+At `62822c9`, the prompt comparison matched 59 search and register screens plus 12 paging screens, including navigation through 35 candidates. At `a481dc8`, the editor checked the clipboard again before adding search history. If another application changed the clipboard while the prompt was open, the new contents survived.
+
+| [In-memory comparison](../tests/parity/helix_clipboard.py) | Matching screens | Ordered clipboard operations |
+| --- | ---: | ---: |
+| `a481dc8` across 28 cases | 268 | 117 |
+| `97c516a` | 188 | 65 |
+
+At both revisions a private terminal matched 15 frames, four decoded OSC 52 clipboard writes and two saves. **No live desktop clipboard was used.** The terminal capture confirms the bytes sent. Delivery to the system clipboard depends on the terminal.
+
+At `97c516a`, 71 process tests and 22 focused sanitizer checks passed. AppKit, GTK including the packaged build, and Windows under Wine passed rejected-cut checks before the final change to shared polling.
+
 ### Keeping Helix selections on the right words after a reload
 
 An external edit followed by `:e!` could move two selections onto surrounding text. At `cf45429`, the [reload comparison](../tests/parity/helix_reload.py) selected both occurrences of `foo`, inserted text around them on disk and replaced only those two words with `BAR`. Both editors matched on 32 styled screens and all ten saves, including undo, automatic reloads, separate panes and CRLF files.
@@ -17,6 +32,8 @@ An external edit followed by `:e!` could move two selections onto surrounding te
 The focused run passed 104 process tests and 22 sanitizer checks. The Agent language-server comparison matched 192 replies, 20 frames and 43 protocol messages. The write comparison matched 103 replies, 58 screens and 15 file checks.
 
 At `b3a03ac`, opening selected paths and moving panes preserve each pane’s selections and visit history. The expanded [Helix comparison](../tests/parity/helix_views.py) matched 253 screens and four saves. All 1,263 per-key states, 29 window screens and the reload comparison matched again. The focused run passed 34 process tests and 18 sanitizer checks.
+
+Debian x86-64 under QEMU passed 260 tests per runtime configuration, 375 process tests and 22 keyboard cases at `b3a03ac`. The installed terminal passed all 63 replays.
 
 ### Key hints and Helix selections
 
@@ -341,6 +358,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `217883e` | 6,172 | 1,399 | 4,769 | 4 |
 | `97fd05f` | 6,172 | 1,338 | 4,830 | 4 |
 | `b2f5bef` | 6,172 | 1,301 | 4,867 | 4 |
 | `c6b8c2b` | 6,172 | 1,292 | 4,876 | 4 |
