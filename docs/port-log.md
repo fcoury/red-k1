@@ -16,6 +16,14 @@ Eight pinned Rust filesystem tests and five focused sanitizer checks passed. Cop
 
 **Windows test correction.** The x64 binaries passed executable checks. The first Wine run timed out after 60 seconds in `io.exe`, whose test declaration lacked the new metadata argument. At `32245da`, the [test](../tests/windows_io.c) uses the shared header and checks creation time and write permissions. Only `io.exe` was rebuilt against the same `9c51c6b` sources. The terminal, desktop and console helper stayed unchanged. The standard Wine run then passed. It did not exercise the Lua file operations.
 
+### Copying and permanently removing workspace entries
+
+At `73568ae`, a plugin can copy a directory tree or permanently remove selected entries. The [race test](../tests/file-operations.k1) created the destination after the initial check and verified that the competing file survived and no partial copy remained. Removing a file with unsaved edits kept its buffer open. Saving under another name and undoing the edit still worked.
+
+The expanded [Lua comparison](../tests/parity/file_operations.py) matched 46 styled screens and 91 complete replies in 40 workspaces, including the original 23. It checked exact bytes, permissions, a symlink loop, an alias outside the workspace, two hard links, and selecting a parent with its children. The tests covered permanent removal. Confirmation dialogs and system trash were outside this run.
+
+All 35 retest groups passed, including 44 path search screens and replies, 25 directory screens and 26 directory replies. Twelve focused sanitizer checks passed. Both Windows x64 binaries passed executable checks. Under Wine 8, the console, authenticated owner and desktop passed. The separate I/O test covered exclusive copy and move, read-back, rejection of the wrong file type and removal.
+
 ### Searching NeoTree without editing the file
 
 At `a0c1b7b`, use `/` to jump to a path, `D` to search directories and `f` to keep a filter visible while navigating. The search field has its own undo history. Cancelling restores the previous selection. Typing the query together with `Ctrl-E` also restores the original root on cancellation.
