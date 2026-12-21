@@ -8,11 +8,21 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Previewing a rename across files
+
+At `71b4cae`, the Agent can preview a language-server rename across files. The preview keeps focus in the original window and expires after two minutes, when the turn ends or when a target changes. Applying it checks every target before changing any buffer. **Renames stay unsaved, including in files opened in the background.** Undo works separately in each file.
+
+The expanded [language-server comparison](../tests/parity/agent_language.py) matched 192 replies and 20 final screens, including 61 rename replies. It checked the order and contents of 43 server messages, excluding connection-specific RPC IDs. [Process tests](../tests/agent_language_test.py) checked independent undo and rejection of a whole plan after one file changed on disk. The [lifetime test](../tests/agent-language.k1) repeated 12 preview cycles.
+
+The separate editor tool comparison again matched 273 replies and 18 screens. The write comparison matched 103 replies and 58 screens. These results used local fixtures.
+
 ### Checking language-server status and diagnostics
 
 At `03c973e`, the Agent can ask `lsp_status` about an existing language server without starting one. It can also request pages of diagnostics through `lsp_diagnostics`. The editor tracks locations across edits, undo and redo, then converts the updated positions to UTF-16 for the reply.
 
-The [local Agent and language-server fixtures](../tests/parity/agent_language.py) matched 128 replies and 13 final screens against Rust Red. They covered reports published by the server, reports requested by the editor, unopened files, private locations and timeouts. The comparison checked that each receipt timestamp fell within the trial before normalizing timestamps and temporary paths. All 42 [styled diagnostic screens](../tests/parity/diagnostics.py) also matched. Full platform runs were still pending at this checkpoint.
+The [local Agent and language-server fixtures](../tests/parity/agent_language.py) matched 128 replies and 13 final screens against Rust Red. They covered reports published by the server, reports requested by the editor, unopened files, private locations and timeouts. The comparison checked that each receipt timestamp fell within the trial before normalizing timestamps and temporary paths. All 42 [styled diagnostic screens](../tests/parity/diagnostics.py) also matched.
+
+At `03c973e`, Apple Silicon and Debian x86-64 under QEMU each passed 229 tests per runtime configuration, 351 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package passed all 63 again.
 
 ### Lua help, draft checks and command access
 
