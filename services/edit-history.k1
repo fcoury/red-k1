@@ -4,7 +4,6 @@ ns history
 use std/json/json
 
 type candidate = { buffer: *editor/item, index: size, applied: bool, timestamp: size }
-type preview = { rows: list[json], total: size, added: size, removed: size }
 
 fn age(ms: size): string {
   let seconds = ms.max(0) / 1000
@@ -72,50 +71,11 @@ fn edits(tx: *doc/transaction): json {
   :array items.as-span()
 }
 
-ns for preview {
-  fn add(*self, tx: string, kind: string, text: string, line: size) {
-    self.total = self.total + 1
-    if kind == "removed" { self.removed = self.removed + 1 }
-    if kind == "added" { self.added = self.added + 1 }
-    if self.rows.len >= 400 and kind != "context" return
-    let old: json = if kind == "removed" :int line else :null
-    let new: json = if kind == "added" :int line else :null
-    let body = text
-    if body.len() > 2048 { body = body.take(unicode/floor(body, 2048)).concat("…") }
-    self.rows.append(std/json/to-value(.{
-      id       = "$tx:${self.rows.len}",
-      text     = body,
-      kind,
-      old_line = old,
-      new_line = new
-    }))
-  }
-
-  fn change(*self, tx: string, kind: string, text: string, start: size) {
-    if text.is-empty() return
-    let data = if text.ends-with("\n") text.drop-right(1) else text
-    for line in data.split("\n") {
-      self.add(tx, kind, line.drop-right-while(fn c. c == '\r'), start + it-index)
-    }
-  }
-}
-
-fn details(c: candidate, path: string, now: size): json {
+fn details(a: *editor/app, c: candidate, path: string, now: size, include-prompt: bool): json {
   let tx = c.buffer.data.nodes.[c.index].&
-  let changes = list/from-span(tx.changes.as-span())
-  changes.sort-by(fn change. change.scalar)
-  let diff = preview.0
-  for change in changes {
-    let line = change.range.start.row + 1
-    diff.add(tx.id, "hunk", "@@ line $line @@", 0)
-    diff.change(tx.id, "removed", change.old, line)
-    diff.change(tx.id, "added", change.replacement, line)
-  }
-  let total = diff.total
-  if total > diff.rows.len {
-    diff.add(tx.id, "context", "… ${total - diff.rows.len} more diff lines not shown (the preview keeps 400)", 0)
-  }
-  std/json/to-value(.{
+  let saved = a.previews.get(tx.id)
+  let diff = if saved is :some entry { entry.diff } else preview/fallback(tx)
+  let fields = std/json/to-value(.{
     file      = path,
     buffer_id = c.buffer.data.id,
     applied   = c.applied,
@@ -124,16 +84,21 @@ fn details(c: candidate, path: string, now: size): json {
     removed   = diff.removed,
     document  = .{
       path,
-      lines       = diff.rows.as-span(),
+      lines       = diff.lines(tx.id),
       added       = diff.added,
       removed     = diff.removed,
-      total_lines = total,
+      total_lines = diff.total,
       truncated   = false
     }
   })
+  if saved is :some entry and entry.thread == a.chat.thread and entry.turn > 0 {
+    fields = value/with-field(fields, "turn", :int entry.turn)
+    if include-prompt { fields = value/with-field(fields, "prompt", :str entry.prompt) }
+  }
+  fields
 }
 
-fn snapshot(a: *editor/app, scope: string, request: size): result[json, string] {
+fn snapshot(a: *editor/app, scope: string, request: size, include-prompt: bool): result[json, string] {
   let workspace = scope == "workspace"
   if (not workspace) and scope != "" and scope != "buffer" return :err "Invalid history scope"
   let found: list[candidate] = []
@@ -157,7 +122,7 @@ fn snapshot(a: *editor/app, scope: string, request: size): result[json, string] 
     let info = entry(d, c.index)
     if workspace {
       let path = editor/display-name(a.root, c.buffer.file.path)
-      info = info.merge(details(c, path, now))
+      info = info.merge(details(a, c, path, now, include-prompt))
     } else { info = value/with-field(info, "edits", edits(d.nodes.[c.index].&)) }
     bytes = bytes + std/json/to-string(info).len()
     if bytes > plugins/FRAME_LIMIT - 4096 break
@@ -244,7 +209,7 @@ fn(test-runtime) selective-revert-preserves-unrelated-edits() {
   let _ = a.apply-patches(overlap.&, :user).!
   assert(revert(a, id) is :err _)
   assert(b.data.text.matches("✓ one !\n"))
-  let entries = value/elements(value/field(snapshot(a, "workspace", 4).!, "entries"))
+  let entries = value/elements(value/field(snapshot(a, "workspace", 4, false).!, "entries"))
   assert-equals(entries.len(), 4)
   assert(value/yes(value/field(entries.[0], "applied"), false))
   assert(not value/yes(value/field(entries.[1], "applied"), true))
@@ -261,7 +226,7 @@ fn(test-runtime) document-history-rejects-inactive-branches() {
   let _ = a.apply-patches(first.&, :user).!
   assert(revert(a, id) is :err _)
   assert(b.data.text.matches("two\n"))
-  let entries = value/elements(value/field(snapshot(a, "buffer", 1).!, "entries"))
+  let entries = value/elements(value/field(snapshot(a, "buffer", 1, false).!, "entries"))
   assert-equals(entries.len(), 2)
   assert-equals(value/prop(entries.[0], "transaction_id"), id)
   let edits = value/elements(value/field(entries.[0], "edits"))

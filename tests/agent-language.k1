@@ -128,6 +128,7 @@
       let target = agent-tools/target-file.0 | .{
         path = b.file.path.copied(), original = "before\n".copied(),
         binding = agent-tools/binding/capture(b), added = 1, removed = 1,
+        hunks = [.{ left = 0, left-end = 1, right = 0, right-end = 1 }],
         lines = [0], edits = [.{ start = 0, stop = 6, text = "after $n" }]
       }
       access.source = target.binding
@@ -150,8 +151,14 @@
       a.undo(false)
       assert(b.data.text.matches("before\n"))
       mem/current-arena().pop-to-mark(mark)
+      // Undo leaves the transaction visible in history. Only that bounded
+      // preview may survive the plan and the event that serialized it.
+      assert-equals(a.previews.entries.len, n + 1)
+      let preview = a.previews.entries.[n]
+      assert-equals(preview.diff.rows.[1].text, "before")
+      assert-equals(preview.diff.rows.[2].text, "after $n")
       if n == 0 { retained = lifetime/census/live }
-      assert-equals(lifetime/census/live, retained)
+      assert-equals(lifetime/census/live, retained + n)
     }
     b.language.server = :none
     editor/destroy(a)

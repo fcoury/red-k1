@@ -1,0 +1,68 @@
+#if k1/test ns preview-tests {
+  use std/json/json
+
+  fn(test-runtime) retained-context-outlives-the-gap-and-expires-in-order() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let b = a.install("hello.txt", "top\ninitial\nend\n", :none)
+    let chat = a.chat.&
+    chat.thread = "session"
+    chat.current = :some conversation/prompt/capture(a, "\n  Fix the title  \nmore")
+    chat.turn-number = 1
+    let retained: size = 0
+    for pass in 0.until(history/MAX_PREVIEWS + 8) {
+      let mark = mem/current-arena().mark()
+      let next = "top\nstep $pass\nend\n"
+      let changes = agent-tools/compare(b.data.text.contents(), next).!
+      let diff = history/preview/build(changes.old, changes.new, changes.edits)
+      let preview = history/saved/capture(diff, chat)
+      assert(changes.apply(a, b, chat.thread, chat.current.!.id))
+      a.previews.record(b.data.&, preview)
+      mem/current-arena().pop-to-mark(mark)
+      let entries = a.previews.entries
+      assert-equals(entries.len, (pass + 1).min(history/MAX_PREVIEWS))
+      let current = entries.[entries.len - 1]
+      assert-equals(current.diff.rows.len, 5)
+      assert-equals(current.diff.rows.[1].text, "top")
+      assert-equals(current.diff.rows.[2].text, if pass == 0 "initial" else "step ${pass - 1}")
+      assert-equals(current.diff.rows.[3].text, "step $pass")
+      assert-equals(current.diff.rows.[4].text, "end")
+      if pass == history/MAX_PREVIEWS - 1 { retained = lifetime/census/live }
+      if pass >= history/MAX_PREVIEWS assert-equals(lifetime/census/live, retained)
+    }
+    let d = b.data.&
+    assert(a.previews.get(d.nodes.[8].id).is-none())
+    assert(a.previews.get(d.nodes.[9].id).is-some())
+    let latest: history/candidate = .{ buffer = b, index = d.current, applied = true, timestamp = 0 }
+    let entry = history/details(a, latest, "hello.txt", 0, true)
+    assert-equals(value/number(value/field(entry, "turn"), 0), 1)
+    assert-equals(value/prop(entry, "prompt"), "Fix the title")
+    let public = history/details(a, latest, "hello.txt", 0, false)
+    assert(public.get("prompt").is-none())
+    chat.thread = "different"
+    assert(history/details(a, latest, "hello.txt", 0, true).get("turn").is-none())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) limited-preview-keeps-full-statistics-and-unicode-boundaries() {
+    let long = editor/repeated("雪", 1200)
+    let content = "$long\n".concat(editor/repeated("line\n", 500))
+    let comparison = agent-tools/compare("", content).!
+    let diff = history/preview/build(comparison.old, comparison.new, comparison.edits)
+    assert-equals(diff.total, 502)
+    assert-equals(diff.added, 501)
+    assert-equals(diff.removed, 0)
+    assert-equals(diff.rows.len, history/MAX_LINES)
+    assert-equals(diff.rows.[0].text, "@@ -0,0 +1,501 @@")
+    assert-equals(diff.rows.[1].text, editor/repeated("雪", 1000).concat("…"))
+    let lines = diff.lines("tx")
+    assert-equals(lines.len(), history/MAX_LINES + 1)
+    assert-equals(value/prop(lines.[0], "id"), "tx:0")
+    let note = lines.[history/MAX_LINES]
+    assert(value/field(note, "old_line") is :null and value/field(note, "new_line") is :null)
+    assert(value/prop(note, "text").contains-string("102 more diff lines"))
+    assert-equals(history/excerpt(long), editor/repeated("雪", 59).concat("…"))
+  }
+}

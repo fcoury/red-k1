@@ -1,0 +1,166 @@
+// A transaction stores replaced text. Capture surrounding lines while
+// the before and after images are still available, before moving the gap.
+ns history
+use std/json/json
+
+let MAX_PREVIEWS: size = 256
+let MAX_LINES: size = 400
+let MAX_CHARS: size = 1000
+
+type preview-line = { kind: string, text: string, old: size, new: size }
+type preview = { rows: list[preview-line], total: size, added: size, removed: size }
+type saved = {
+  memory: lifetime/region, diff: preview, transaction: string,
+  thread: string, turn: size, prompt: string
+}
+type archive = { memory: lifetime/region, entries: list[*saved] }
+
+fn prefix(text: string, count: size): string {
+  let end: size = 0
+  for 0.until(count) {
+    if end >= text.len() break
+    end = unicode/decode(text, end).end
+  }
+  text.take(end)
+}
+
+fn excerpt(prompt: string): string {
+  for line in prompt.split("\n") {
+    let text = line.trim-ascii-space()
+    if text.is-empty() continue
+    if prefix(text, 60).len() == text.len() return text
+    return prefix(text, 59).trim-ascii-space().concat("…")
+  }
+  ""
+}
+
+ns for preview {
+  fn add(*self, kind: string, text: string, old: size, new: size) {
+    self.total = self.total + 1
+    if kind == "removed" { self.removed = self.removed + 1 }
+    if kind == "added" { self.added = self.added + 1 }
+    if self.rows.len >= MAX_LINES return
+    let line = text.drop-right-while(fn c. c == '\n' or c == '\r')
+    let clipped = prefix(line, MAX_CHARS)
+    let body = if line.len() == clipped.len() clipped else clipped.concat("…")
+    self.rows.append(.{ kind, text = body, old, new })
+  }
+
+  fn unchanged(*self, source: line-diff/view, first: size, end: size, right: size) {
+    for row in first.until(end) {
+      self.add("context", source.line(row), row + 1, right + it-index + 1)
+    }
+  }
+
+  fn build(old: line-diff/view, new: line-diff/view, changes: span[line-diff/change]): preview {
+    let diff = preview.0
+    let i: size = 0
+    while i < changes.len() {
+      let hunk = line-diff/group-at(old, new, changes, i)
+      diff.add("hunk", hunk.label(), 0, 0)
+      let left = hunk.left
+      let right = hunk.right
+      while i < hunk.next {
+        let edit = changes.[i]
+        diff.unchanged(old, left, edit.left, right)
+        for row in edit.left.until(edit.left-end) { diff.add("removed", old.line(row), row + 1, 0) }
+        for row in edit.right.until(edit.right-end) { diff.add("added", new.line(row), 0, row + 1) }
+        left = edit.left-end
+        right = edit.right-end
+        i = i + 1
+      }
+      diff.unchanged(old, left, hunk.left-end, right)
+    }
+    diff
+  }
+
+  fn change(*self, kind: string, text: string, start: size) {
+    if text.is-empty() return
+    let data = if text.ends-with("\n") text.drop-right(1) else text
+    let line = start
+    loop {
+      let part = data.split-once("\n")
+      if (kind == "added") self.add(kind, part.before, 0, line)
+      else self.add(kind, part.before, line, 0)
+      require part.after is :some tail else { break }
+      data = tail
+      line = line + 1
+    }
+  }
+
+  fn fallback(tx: *doc/transaction): preview {
+    let changes = list/from-span(tx.changes.as-span())
+    changes.sort-by(fn change. change.scalar)
+    let diff = preview.0
+    for edit in changes {
+      let line = edit.range.start.row + 1
+      diff.add("hunk", "@@ line $line @@", 0, 0)
+      diff.change("removed", edit.old, line)
+      diff.change("added", edit.replacement, line)
+    }
+    diff
+  }
+
+  fn lines(self, id: string): span[json] {
+    let rows: list[json] = []
+    for line in self.rows {
+      rows.append(std/json/to-value(.{
+        id = "$id:$it-index", text = line.text, kind = line.kind,
+        old_line = if line.old == 0 json:null else json:int line.old,
+        new_line = if line.new == 0 json:null else json:int line.new
+      }))
+    }
+    if self.total > self.rows.len {
+      let n = self.total - self.rows.len
+      rows.append(std/json/to-value(.{
+        id = "$id:%{rows.len}", kind = "context", old_line = json:null, new_line = json:null,
+        text = "… $n more diff lines not shown (the preview keeps $MAX_LINES)"
+      }))
+    }
+    rows.as-span()
+  }
+}
+
+ns for saved {
+  fn capture(diff: preview, session: *conversation/session): *saved {
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    let rows = alloc.alloc-list[preview-line](diff.rows.len)
+    for line in diff.rows {
+      rows.append-in(alloc, line | .{ text = line.text.copied-in(alloc) })
+    }
+    let prompt = if session.current is :some item { excerpt(item.text) } else ""
+    alloc.new(saved.0 | .{
+      memory, diff = diff | .{ rows }, thread = session.thread.copied-in(alloc),
+      turn = session.turn-number, prompt = prompt.copied-in(alloc)
+    })
+  }
+
+  fn destroy(*self) {
+    let memory = self.memory
+    memory.release()
+  }
+}
+
+ns for archive {
+  fn release(*self) {
+    for entry in self.entries { entry.destroy() }
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn record(*self, d: *doc/document, entry: *saved) {
+    if d.current == 0 { entry.destroy(); return }
+    entry.transaction = d.nodes.[d.current].id.copied-in(entry.memory.space())
+    if self.entries.len == MAX_PREVIEWS {
+      self.entries.[0].destroy()
+      self.entries.remove(0)
+    }
+    self.entries.append-in(self.memory.space(), entry)
+  }
+
+  fn get(*self, id: string): ?*saved {
+    for entry in self.entries { if entry.transaction == id return :some entry }
+    :none
+  }
+}

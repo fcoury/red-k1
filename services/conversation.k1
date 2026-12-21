@@ -36,6 +36,7 @@ type session = {
   plans: list[*agent-tools/edit-plan],
   question: ?*agent-tools/question,
   answers: list[agent-tools/decision],
+  turn-number: size,
   turn-start: u64,
   started: u64
 }
@@ -368,6 +369,7 @@ ns for session {
         let turn = value/str(value/nested(result, "turn", "id"), "")
         if turn.is-empty() or turn.len() > 512 return :err "Missing agent turn"
         self.turn = self.turn-memory.store(turn)
+        self.turn-number = self.turn-number + 1
         self.stage = :working
         self.publish(a)
         emit(a, "agent:turn_started", std/json/to-value(.{ session_id = self.thread, turn_id = turn }))
@@ -522,6 +524,7 @@ ns for session {
     if self.thread.non-empty() self.models.selected.clear()
     self.models.current.clear()
     self.thread = ""
+    self.turn-number = 0
     self.turn = ""
     self.turn-memory.release()
     self.answers = .0

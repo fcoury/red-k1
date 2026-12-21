@@ -150,7 +150,7 @@ ns for target-file {
     }
     self | .{
       path = self.path.copied-in(alloc), original = self.original.copied-in(alloc),
-      edits = edits.as-span(), lines = self.lines.copied-in(alloc)
+      edits = edits.as-span(), hunks = self.hunks.copied-in(alloc), lines = self.lines.copied-in(alloc)
     }
   }
 
@@ -270,8 +270,14 @@ fn apply-plan(a: *app, session: *session, id: string): result[json, failure] {
       }
     }
     updates.append(.{ buffer = b, changes = changes.as-span(), opened })
-    if b.data.id == a.view().buffer-id { let _ = a.commit() }
-    else { let _ = b.data.commit(b.cursor) }
+    let committed = if b.data.id == a.view().buffer-id a.commit() else b.data.commit(b.cursor)
+    // Reuse the worker’s line comparison. The plan still owns the old
+    // text here, and the document now contains the verified result.
+    if committed and line-diff/view/new(file.original) is :some old and
+       line-diff/view/new(b.data.text.contents()) is :some new {
+      let diff = history/preview/build(old, new, file.hunks)
+      a.previews.record(b.data.&, history/saved/capture(diff, session))
+    }
     // The plan is released before the dispatcher serializes the reply.
     // The nested path must belong to this event through that final write.
     let path = provider-path/relative(a.root, file.path).!.copied()

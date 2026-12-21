@@ -110,6 +110,28 @@ fn range(start: size, end: size): string {
   "${start + 1},$count"
 }
 
+// Sharing the group boundaries keeps the patch preview and the editor's
+// change history on the same lines, including nearby replacements.
+type hunk = { left: size, right: size, left-end: size, right-end: size, next: size }
+
+fn group-at(a: view, b: view, edits: span[change], i: size): hunk {
+  let first = edits.[i]
+  let lead = first.left.min(first.right).min(3)
+  let end = i + 1
+  while end < edits.len() and edits.[end].left - edits.[end - 1].left-end <= 6 {
+    end = end + 1
+  }
+  let last = edits.[end - 1]
+  .{
+    left = first.left - lead, right = first.right - lead,
+    left-end = (last.left-end + 3).min(a.len()), right-end = (last.right-end + 3).min(b.len()), next = end
+  }
+}
+
+ns for hunk {
+  fn label(self): string { "@@ -${range(self.left, self.left-end)} +${range(self.right, self.right-end)} @@" }
+}
+
 type output = { text: string-builder, length: size, limit: size, truncated: bool }
 
 ns for output {
@@ -146,19 +168,10 @@ fn render(a: view, b: view, changes: span[change], old: string, new: string, lim
   out.write("--- $old\n+++ $new\n")
   let i: size = 0
   while i < changes.len() and not out.truncated {
-    let first = changes.[i]
-    let lead = first.left.min(first.right).min(3)
-    let left = first.left - lead
-    let right = first.right - lead
-    let end = i + 1
-    while end < changes.len() and changes.[end].left - changes.[end - 1].left-end <= 6 {
-      end = end + 1
-    }
-    let last = changes.[end - 1]
-    let left-end = (last.left-end + 3).min(a.len())
-    let right-end = (last.right-end + 3).min(b.len())
-    out.write("@@ -${range(left, left-end)} +${range(right, right-end)} @@\n")
-    while i < end {
+    let group = group-at(a, b, changes, i)
+    let left = group.left
+    out.write("${group.label()}\n")
+    while i < group.next {
       let block = changes.[i]
       out.lines(a, left, block.left, " ")
       out.lines(a, block.left, block.left-end, "-")
@@ -166,7 +179,7 @@ fn render(a: view, b: view, changes: span[change], old: string, new: string, lim
       left = block.left-end
       i = i + 1
     }
-    out.lines(a, left, left-end, " ")
+    out.lines(a, left, group.left-end, " ")
   }
   if out.truncated out.text.write("\n… [diff truncated]")
   out.text.build()
