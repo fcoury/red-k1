@@ -1,0 +1,96 @@
+#if k1/test ns test-path-search {
+  use std/files
+  use std/json/json
+
+  fn(test-runtime) search-results-keep-the-best-forty-eight-and-their-ancestors() {
+    let index = tree-paths/index.0 | .{ root = "/project", truncated = true }
+    for i in 0.until(60) {
+      let name = "file-$i.md"
+      index.entries.append(.{ path = "a/b/$name", name, kind = "file" })
+    }
+    index.entries.append(.{ path = "z/file", name = "file", kind = "file" })
+    let result = index.search("/project", "file", false)
+    assert-equals(result.total, 61)
+    assert(result.truncated)
+    assert-equals(result.matches.len(), 48)
+    assert-equals(result.matches.[0].path, "./z/file")
+    assert-equals(result.matches.[1].path, "./a/b/file-0.md")
+    assert-equals(result.expanded.len(), 4)
+    assert-equals(result.expanded.[1], "./z")
+    assert-equals(result.children.[0].entries.[0].name, "z")
+    assert-equals(result.children.[1].path, "./a")
+    assert-equals(result.children.[2].entries.len(), 47)
+    assert(index.search("/project", "missing", false).truncated)
+    assert(not index.search("/project", "　", false).truncated)
+  }
+
+  fn(test-runtime) adjacent-token-highlights-cross-the-mask-boundary() {
+    let label = "${editor/spaces(61)}界fresh👩‍💻"
+    let ranges = tree-paths/ranges(label, tree-paths/tokens("界fr　esh 💻"))
+    assert-equals(ranges.len(), 2)
+    assert-equals(ranges.[0].[0], 61)
+    assert-equals(ranges.[0].[1], 67)
+    assert-equals(ranges.[1].[0], 69)
+    assert-equals(ranges.[1].[1], 70)
+  }
+
+  fn(test-runtime) saved-file-reuses-only-a-populated-unchanged-index() {
+    let root = disk/temporary-directory("red-paths").!
+    defer { let _ = files/remove-dir(root) }
+    let _ = files/make-dir("$root/sub").!
+    defer { let _ = files/remove-dir("$root/sub") }
+    let _ = files/write-entire-file("$root/sub/keep", "kept").!
+    defer { let _ = files/remove("$root/sub/keep") }
+    let _ = files/write-entire-file("$root/.ignore", "*.tmp\n").!
+    defer { let _ = files/remove("$root/.ignore") }
+    let _ = files/write-entire-file("$root/sub/ignored.tmp", "").!
+    defer { let _ = files/remove("$root/sub/ignored.tmp") }
+    let baseline = lifetime/census/live
+    let index = tree-paths/index.0
+    for n in 0.until(24) {
+      let mark = mem/current-arena().mark()
+      let result = index.search(root.copied(), "keep", false)
+      assert-equals(result.matches.[0].path, "./sub/keep")
+      mem/current-arena().pop-to-mark(mark)
+      index.file-saved("$root/sub/keep")
+      assert-equals(index.entries.len, 3)
+      assert-equals(index.entries.[2].name, "keep")
+      assert-equals(index.entries.[2].path, "sub/keep")
+      assert-equals(lifetime/census/live, baseline + 1)
+      if n % 2 == 0 index.file-saved("$root/.ignore") else index.file-saved("$root/new")
+      assert-equals(lifetime/census/live, baseline)
+    }
+    assert(not index.load("$root/missing"))
+    assert(index.entries.is-empty())
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) replies-belong-to-one-plugin-instance-even-after-reload() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("demo.txt", "", :none)
+    let prior = plugins/new-worker("one.lua", "one")
+    let current = plugins/new-worker("one.lua", "one")
+    current.pending = 1
+    a.workers.append-in(a.registry.space(), current)
+    let service = a.tree-paths.&
+    service.proc = child/start(["cat"]).!
+    let pid = service.proc.pid
+    let mark = mem/current-arena().mark()
+    let _ = service.start(prior, 5, a.root, [:str ".", :str "old", :bool false]).!
+    let _ = service.start(current, 5, a.root, [:str ".", :str "new".copied(), :bool true]).!
+    prior.destroy()
+    mem/current-arena().pop-to-mark(mark)
+    service.failed = true
+    service.poll(a)
+    assert-equals(disk/os/alive(pid), 0)
+    assert-equals(current.inbox.len, 1)
+    let event = std/json/parse[json](current.inbox.[0].data).!
+    let response = value/field(event, "value")
+    assert-equals(value/prop(response, "query"), "new")
+    assert(value/yes(value/field(response, "directories_only"), false))
+    assert(value/prop(response, "error").non-empty())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+}

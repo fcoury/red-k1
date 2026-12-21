@@ -54,6 +54,7 @@ ns for app {
     if self.poll-explore() { changed = true }
     if self.explore.parsing.queued != 0 and self.explore.parse-step(self.active()) { changed = true }
     self.notify-views()
+    self.tree-paths.poll(self)
     if self.poll-plugins() { changed = true }
     if self.resume-playback() { changed = true }
     if self.poll-languages() { changed = true }
@@ -70,7 +71,7 @@ ns for app {
   fn wait-ms(*self): i32 {
     // A small pipe can fill between two bounded reads. Check user input
     // between chunks and resume the normal idle wait when progress stops.
-    if self.chooser.job.active-pipe() return 0
+    if self.chooser.job.active-pipe() or self.tree-paths.proc.active-pipe() return 0
     for w in self.workers {
       if w.child.active-pipe() and (w.child.incoming.view().non-empty() or w.child.outgoing.view().non-empty()) return 0
       if w.search.process.active-pipe() return 0

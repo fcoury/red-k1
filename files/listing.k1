@@ -11,12 +11,12 @@ fn join(dir: string, name: string): string {
   if dir.is-empty() or dir.ends-with("/") "$dir$name" else "$dir/$name"
 }
 
-fn kind(path: string): ?string {
-  let k = disk/os/kind(path.to-c())
+fn kind(path: string, raw: i32, keep-broken: bool): ?string {
+  let k = raw
   if k == 2 {
-    // Keep broken links visible, skip devices and FIFOs, and never walk
-    // through a linked directory until the user expands its alias.
-    require disk/resolve(path) is :ok target else { return :some "file" }
+    // An explicit listing shows broken links. The workspace index can
+    // only rank paths with an existing file or directory behind them.
+    require disk/resolve(path) is :ok target else { return if keep-broken :some "file" else :none }
     k = disk/os/kind(target.to-c())
   }
   if k is { 0 -> :some "file", 1 -> :some "directory", _ -> :none }
@@ -42,7 +42,7 @@ fn scan(path: string, filtered: bool): view {
     if raw == "." or raw == ".." continue
     if filtered and (raw == ".git" or raw == ".bare") continue
     let file = join(absolute, raw)
-    require kind(file) is :some category else { continue }
+    require kind(file, disk/os/kind(file.to-c()), true) is :some category else { continue }
     let name = unicode/lossy(raw).copied()
     if filtered and rules.hidden(if name == raw file else join(absolute, name), category == "directory") continue
     if items.len >= 50000 { result.truncated = true; break }

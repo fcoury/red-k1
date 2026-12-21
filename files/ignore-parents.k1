@@ -42,17 +42,25 @@ ns for parents {
       current = std/files/dir-of(current)
     }
     chain.reverse()
-    for dir in chain {
-      // The parent links must remain stable even when the chain grows.
-      let folder = mem/current-arena().new(layer.0)
-      let _ = folder.load(dir, "", self.leaf)
-      folder.prefix = if (dir == "/") 1 else dir.len() + 1
-      self.leaf = :some folder
-    }
+    for dir in chain { self.enter(dir) }
     if self.leaf is :some folder and folder.in-repository and global-file() is :some path and
        disk/read(path, 256 * 1024) is :ok data and std/utf8/is-valid(data.content.span-bytes()) {
       let _ = self.global.compile(data.content, folder.remaining.&)
     }
+  }
+
+  // The parent links must remain stable even when the chain grows.
+  fn enter(*self, dir: string) {
+    let folder = mem/current-arena().new(layer.0)
+    let _ = folder.load(dir, "", self.leaf)
+    folder.prefix = if (dir == "/") 1 else dir.len() + 1
+    self.leaf = :some folder
+  }
+
+  fn leave(*self) {
+    let folder = self.leaf.!
+    self.leaf = folder.parent
+    folder.destroy()
   }
 
   fn hidden(*self, path: string, directory: bool): bool {
@@ -62,10 +70,7 @@ ns for parents {
   }
 
   fn destroy(*self) {
-    while self.leaf is :some folder {
-      self.leaf = folder.parent
-      folder.destroy()
-    }
+    while self.leaf.is-some() { self.leave() }
     self.global.destroy()
   }
 }

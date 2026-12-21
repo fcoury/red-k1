@@ -1,0 +1,104 @@
+// The editor owns one path index across Lua instances. Its process handles
+// searches, saves and invalidations in order. Only searches have a reply.
+ns tree-paths
+use std/json/json
+use std/time
+
+type request = {
+  memory: lifetime/region, instance: string, id: size, query: string, directories: bool, started: u64
+}
+type service = {
+  proc: child/process, memory: lifetime/region, waiting: list[request], bytes: size, failed: bool
+}
+
+fn absolute(root: string, path: string): string {
+  if path.starts-with("/") return path
+  #if params.windows { if path.len() > 1 and path.[1] == ':' return path }
+  let relative = path
+  while relative.starts-with("./") { relative = relative.drop(2) }
+  if relative.is-empty() or relative == "." root else directory/join(root, relative)
+}
+
+ns for request {
+  fn deliver(self, a: *editor/app, data: string): bool {
+    for w in a.workers {
+      if w.failed or w.instance != self.instance continue
+      let result = data
+      if data.is-empty() {
+        let empty = empty-response(self.query, self.directories)
+        result = std/json/to-string(empty | .{ error = :some "Workspace path search failed" })
+      }
+      let event = "{\"reply\":\"SearchWorkspacePaths\",\"request_id\":${self.id},\"value\":$result}"
+      return a.enqueue-step(w, event, :event, 0, :none)
+    }
+    // The original worker was unloaded or replaced during the walk.
+    true
+  }
+}
+
+ns for service {
+  fn destroy(*self) {
+    self.proc.destroy()
+    for i in 0.until(self.waiting.len) { self.waiting.[i].memory.release() }
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn start(
+    *self, w: *plugins/worker, id: size, root: string, args: span[json]
+  ): result[json, string] {
+    let path = absolute(root, value/str(value/arg(args, 0), "."))
+    if path.contains-string("\0") return :err "Invalid path for workspace search"
+    let query = value/str(value/arg(args, 1), "")
+    let directories = value/yes(value/arg(args, 2), false)
+    let packet = std/json/to-string(.{ op = "search", path, query, directories })
+    if self.failed or self.waiting.len >= 128 or self.bytes + packet.len() > plugins/FRAME_LIMIT - 1024 {
+      return :err "Workspace path search queue full"
+    }
+    if self.proc.pid == 0 {
+      let command: span[string] = [std/sys/exe-path(), "--tree-paths-worker"]
+      self.proc = child/spawn(command, root, :some plugins/environment()).try
+    }
+    if not self.proc.send("$packet\n") return :err "Cannot queue path search"
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    self.waiting.append-in(self.memory.space(), .{
+      memory, id, directories, started = time/read-cpu-counter(),
+      instance = w.instance.copied-in(alloc), query = query.copied-in(alloc)
+    })
+    self.bytes = self.bytes + query.len()
+    :ok :null
+  }
+
+  fn invalidate(*self) {
+    if self.proc.pid > 0 and not self.proc.send("{\"op\":\"clear\"}\n") { self.failed = true }
+  }
+
+  fn file-saved(*self, path: string) {
+    if self.proc.pid == 0 return
+    let packet = std/json/to-string(.{ op = "saved", path })
+    if not self.proc.send("$packet\n") { self.failed = true }
+  }
+
+  fn poll(*self, a: *editor/app) {
+    if self.proc.pid == 0 and not self.failed return
+    self.proc.pump()
+    if self.proc.failed or self.proc.done() { self.failed = true }
+    while self.waiting.len > 0 {
+      let request = self.waiting.[0]
+      let input = self.proc.incoming.view()
+      let end = input.index-of-string("\n")
+      if time/elapsed-ms(request.started) > 30000 or (end ? input.len()) > plugins/FRAME_LIMIT {
+        self.failed = true
+      }
+      if (not self.failed) and end.is-none() return
+      let data = if self.failed "" else input.take(end.!)
+      if not request.deliver(a, data) return
+      if not self.failed self.proc.incoming.consume(end.! + 1)
+      self.bytes = self.bytes - request.query.len()
+      self.waiting.[0].memory.release()
+      self.waiting.remove(0)
+    }
+    if self.failed self.destroy()
+  }
+}

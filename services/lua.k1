@@ -126,18 +126,5 @@ fn run(name: string, unchecked: bool): i32 {
     :ok data -> data,
     :err reason -> { eprintln(reason); return 1 }
   }
-  let input = child/queue.0
-  defer input.destroy()
-  let buf: array[u8, 8192] = .0
-  let mark = mem/current-arena().mark()
-  loop {
-    mem/current-arena().pop-to-mark(mark)
-    if input.take-line("\n") is :some line {
-      if not dispatch(p, report, line) return 1
-      continue
-    }
-    let count = std/fd/read(.{ raw = 0 }, buf.data-ptr(), 8192).raw
-    if count <= 0 return 0
-    if not input.append(string/wrap-raw(buf.data-ptr(), count)) return 1
-  }
+  child/serve-lines(fn[p, report] line. dispatch(p, report, line))
 }

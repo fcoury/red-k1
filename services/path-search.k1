@@ -1,0 +1,160 @@
+// Search the full workspace off the editor thread, then send Lua only the
+// ranked leaves and the branches needed to display them.
+ns tree-paths
+use directory/entry
+use std/map
+
+let MAX_MATCHES: size = 48
+type token = { text: string, lower: string, sensitive: bool }
+type hit = { entry, score: size }
+type highlight = { path: string, ranges: span[array[size, 2]] }
+type children = { path: string, entries: span[entry], truncated: bool }
+type response = {
+  query: string,
+  directories_only: bool,
+  children: span[children],
+  expanded: span[string],
+  matches: span[highlight],
+  total: size,
+  truncated: bool,
+  error: ?string
+}
+
+fn tokens(query: string): span[token] {
+  let parts: list[token] = []
+  let start: size = 0
+  let at: size = 0
+  while at <= query.len() {
+    let cp = if at == query.len() unicode/scalar.0 else unicode/decode(query, at)
+    if at == query.len() or unicode/whitespace(cp.value) {
+      if at > start {
+        let text = query.slice(start, at)
+        parts.append(.{ text, lower = casing/lowercase(text), sensitive = editor/has-uppercase(text) })
+      }
+      if at == query.len() break
+      start = cp.end
+    }
+    at = cp.end
+  }
+  parts.as-span()
+}
+
+fn score(item: entry, parts: span[token]): ?size {
+  let total: size = 0
+  for part in parts {
+    let mark = mem/current-arena().mark()
+    defer mem/current-arena().pop-to-mark(mark)
+    total = total + skim/match-score(item.path, part.text, part.sensitive).try
+    if skim/match-score(item.name, part.text, part.sensitive) is :some bonus {
+      total = total + bonus + 120
+      if item.name.equals-ignore-ascii-case(part.text) { total = total + 800 }
+      else if casing/lowercase(item.name).starts-with(part.lower) { total = total + 240 }
+    }
+  }
+  :some total
+}
+
+fn precedes(a: hit, b: hit): bool {
+  if a.score != b.score return a.score > b.score
+  let left = a.entry.path
+  let right = b.entry.path
+  if left.len() != right.len() return left.len() < right.len()
+  left.compare(right) is :less
+}
+
+fn rank(best: *list[hit], item: hit) {
+  if best.len == MAX_MATCHES and not precedes(item, best.[best.len - 1]) return
+  if best.len < MAX_MATCHES best.append(item)
+  let i = best.len - 1
+  while i > 0 and precedes(item, best.[i - 1]) {
+    best.[i] = best.[i - 1]
+    i = i - 1
+  }
+  best.[i] = item
+}
+
+// Highlight offsets count Unicode scalars within the filename. Carry a
+// range over a 64-bit mask boundary, including when adjacent tokens meet.
+fn ranges(name: string, parts: span[token]): span[array[size, 2]] {
+  let result: list[array[size, 2]] = []
+  let count = std/utf8/count-code-points(name)
+  let start: size = -1
+  let base: size = 0
+  while base < count {
+    let mask: u64 = 0
+    for part in parts { mask = mask | skim/mark-block(name, part.text, part.sensitive, base) }
+    for i in base.until((base + 64).min(count)) {
+      if mask & 1u64.shift-left(i - base) != 0 {
+        if start < 0 { start = i }
+      } else if start >= 0 { result.append([start, i]); start = -1 }
+    }
+    base = base + 64
+  }
+  if start >= 0 result.append([start, count])
+  result.as-span()
+}
+
+fn project(best: span[hit], parts: span[token], result: *response) {
+  let expanded: list[string] = ["."]
+  let matches: list[highlight] = []
+  let folders = map/new[string, *list[hit]]()
+  let seen = map/new[string, bool]()
+  for item in best {
+    let full = "./${item.entry.path}"
+    matches.append(.{ path = full, ranges = ranges(item.entry.name, parts) })
+    let parent = "."
+    for name in item.entry.path.split("/") {
+      let path = full.take(parent.len() + 1 + name.len())
+      let last = path.len() == full.len()
+      // The first visit already carries the best descendant score.
+      if not seen.contains(path) {
+        seen.insert(path, true)
+        if not folders.contains(parent) folders.insert(parent, mem/current-arena().new(list[hit].0))
+        let kind = if last item.entry.kind else "directory"
+        folders.get(parent).!.append(.{ entry = .{ path, name, kind }, score = item.score })
+      }
+      if (not last) and not expanded.as-span().contains(path) expanded.append(path)
+      parent = path
+    }
+  }
+  let groups: list[children] = []
+  for path in expanded {
+    require folders.get(path) is :some items else { continue }
+    items.sort-with(fn (a, b) {
+      if a.score != b.score b.score.compare(a.score)
+      else if a.entry.kind != b.entry.kind a.entry.kind.compare(b.entry.kind)
+      else casing/lowercase(a.entry.name).compare(casing/lowercase(b.entry.name))
+    })
+    let entries = list/new[entry](items.len)
+    for item in items.* { entries.append(item.entry) }
+    groups.append(.{ path, entries = entries.as-span(), truncated = false })
+  }
+  groups.sort-by(fn group. group.path)
+  result.matches = matches.as-span()
+  result.children = groups.as-span()
+  result.expanded = expanded.as-span()
+}
+
+fn empty-response(query: string, directories: bool): response {
+  response.0 | .{ query, directories_only = directories, expanded = ["."] }
+}
+
+ns for index {
+  fn search(*self, root: string, query: string, directories: bool): response {
+    if self.root != root self.destroy()
+    let result = empty-response(query, directories)
+    let parts = tokens(query)
+    if parts.is-empty() return result
+    if not self.load(root) return result | .{ error = :some "failed to walk $root" }
+    let best = list/new[hit](MAX_MATCHES)
+    for item in self.entries {
+      if directories and item.kind != "directory" continue
+      require score(item, parts) is :some value else { continue }
+      rank(best.&, .{ entry = item, score = value })
+      result.total = result.total + 1
+    }
+    result.truncated = self.truncated or result.total > MAX_MATCHES
+    project(best.as-span(), parts, result.&)
+    result
+  }
+}

@@ -189,7 +189,10 @@ ns for app {
         self.messages.resolve-issue(w.path, text)
         return :ok :null
       },
-      "WatchDirectory" or "UnwatchDirectory" -> { return plugin-watch/change(w, args, method == "WatchDirectory") },
+      "WatchDirectory" or "UnwatchDirectory" -> {
+        if method == "UnwatchDirectory" self.tree-paths.invalidate()
+        return plugin-watch/change(w, args, method == "WatchDirectory")
+      },
       "SpawnProcess" or "KillProcess" -> {
         if w.activating {
           for prior in self.workers {
@@ -224,6 +227,7 @@ ns for app {
         w.staged-warning = method == "PrintWarning"
         return :ok :null
       },
+      "SearchWorkspacePaths" -> { return self.tree-paths.start(w, id, self.root, args) },
       "ListDirectory" -> { return directory/enqueue(w, self.root, id, value/str(first, ".")) },
       "GetGitStatus" -> { return git-status/start(self, w, id, value/str(first, ".")) },
       "CancelGitStatus" -> {
@@ -369,6 +373,7 @@ ns for app {
       }
     }
     let deferred = agent-query or method == "GetGitStatus" or method == "ListDirectory" or
+                   method == "SearchWorkspacePaths" or
                    method == "DocumentSymbols" or method == "WorkspaceSymbols" or method == "References"
     if deferred and reply is :ok :null { message = "{\"wait\":true}" }
     if method == "SearchWorkspaceContent" and w.search.request == id { message = "{\"wait\":true}" }

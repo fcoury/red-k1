@@ -62,6 +62,24 @@ type process = {
   close-after-write: bool
 }
 
+// A request can borrow its input line and scratch until dispatch returns.
+fn serve-lines(dispatch: some fn string -> bool): i32 {
+  let input = queue.0
+  defer input.destroy()
+  let buf: array[u8, 8192] = .0
+  let mark = mem/current-arena().mark()
+  loop {
+    mem/current-arena().pop-to-mark(mark)
+    if input.take-line("\n") is :some line {
+      if not dispatch(line) return 1
+      continue
+    }
+    let count = std/fd/read(.{ raw = 0 }, buf.data-ptr(), 8192).raw
+    if count <= 0 return 0
+    if not input.append(string/wrap-raw(buf.data-ptr(), count)) return 1
+  }
+}
+
 // A one-shot worker reads until its owner closes the input pipe.
 fn read-job(limit: size): result[string, string] {
   let buf: array[u8, 8192] = .0

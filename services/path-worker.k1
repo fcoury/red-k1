@@ -1,0 +1,30 @@
+ns tree-paths
+use std/json/json
+
+ns for index {
+  fn dispatch(*self, line: string): bool {
+    require std/json/parse[json](line) is :ok packet else { return false }
+    let path = value/prop(packet, "path")
+    if value/prop(packet, "op") is {
+      "clear" -> { self.destroy(); return true },
+      "saved" -> { self.file-saved(path); return true },
+      "search" -> {},
+      _ -> return false
+    }
+    if path.contains-string("\0") return false
+    let query = value/prop(packet, "query")
+    let directories = value/yes(value/field(packet, "directories"), false)
+    let data = std/json/to-string(self.search(path, query, directories))
+    if data.len() > plugins/FRAME_LIMIT - 1024 {
+      data = std/json/to-string(empty-response(query, directories) | .{ error = :some "Path search reply too large" })
+    }
+    std/fd/write-all(.{ raw = 1 }, data.concat("\n").span-bytes()).is-ok()
+  }
+}
+
+fn worker(): i32 {
+  let index = index.0
+  defer index.destroy()
+  let state = index.&
+  child/serve-lines(fn[state] line. state.dispatch(line))
+}
