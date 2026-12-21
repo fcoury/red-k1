@@ -17,11 +17,22 @@ ns for app {
 
   fn open(*self, name: string): result[*item, string] {
     let path = disk/canonical(name).try
-    if self.existing(path) is :some b { self.switch-to(b); return :ok b }
-    if disk/os/kind(path.to-c()) == -2 return :ok self.install(path, "", :none)
-    let img = disk/read(path, disk/LIMIT).try
-    if not std/utf8/is-valid(img.content.span-bytes()) return :err "File is not valid UTF-8"
-    :ok self.install(path, img.content, :some img.info)
+    let alias = name != path and "${self.root}/$name" != path
+    let excluded = alias and not provider-path/original(self.root, name, self.config)
+    if self.existing(path) is :some b {
+      if excluded { b.excluded-alias = true }
+      self.switch-to(b)
+      return :ok b
+    }
+    let b = if disk/os/kind(path.to-c()) == -2 {
+      self.install(path, "", :none)
+    } else {
+      let img = disk/read(path, disk/LIMIT).try
+      if not std/utf8/is-valid(img.content.span-bytes()) return :err "File is not valid UTF-8"
+      self.install(path, img.content, :some img.info)
+    }
+    b.excluded-alias = excluded
+    :ok b
   }
 
   fn checkpoint(*self, b: *item): result[empty, string] {
@@ -55,7 +66,10 @@ ns for app {
       return :err "Destination is open in another buffer"
     }
     if b.conflict and path == b.file.path and not force return :err disk/CONFLICT
-    self.write-revision(b, path, b.file, b.data.saved, force)
+    let rename = path != b.file.path
+    let _ = self.write-revision(b, path, b.file, b.data.saved, force).try
+    if rename { b.excluded-alias = not provider-path/original(self.root, name, self.config) }
+    :ok
   }
 
   fn write-revision(

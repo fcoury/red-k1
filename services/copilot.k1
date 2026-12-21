@@ -2,8 +2,6 @@
 ns editor
 use std/json/json
 
-fn(extern("fnmatch")) glob(pattern: *u8, path: *u8, options: i32): i32
-
 type copilot = {
   completion: lifetime/region,
   enabled: bool,
@@ -66,19 +64,9 @@ ns for app {
     let cfg = value/field(self.config, "copilot")
     let b = self.active()
     let path = b.file.path
-    let limit = value/number(value/field(cfg, "max_file_bytes"), 262144).max(0).min(1048576)
-    if b.readonly or path.is-empty() or agent/sensitive(path) or path.contains-string("/.git/") or
-       b.data.text.len() > limit or (not path.starts-with("${self.root}/")) {
-      self.warn("Document excluded from Copilot")
+    if not provider-path/eligible(self, b) {
+      self.warn("Copilot: file excluded, outside workspace, or too large")
       return
-    }
-    for item in value/elements(value/field(cfg, "excluded_patterns")) {
-      let rule = value/str(item, "")
-      if glob(rule.to-c(), path.to-c(), 0) == 0 or glob(rule.to-c(), disk/basename(path).to-c(), 0) == 0 or
-         glob(rule.to-c(), display-name(self.root, path).to-c(), 0) == 0 {
-        self.warn("Document excluded from Copilot")
-        return
-      }
     }
     if c.server is :none {
       let defaults = "{\"command\":\"copilot-language-server\",\"args\":[\"--stdio\"],\"initialization_options\":{\"editorInfo\":{\"name\":\"Red K1\",\"version\":\"0.1.0\"},\"editorPluginInfo\":{\"name\":\"Red K1 Copilot\",\"version\":\"0.1.0\"}}}"
