@@ -77,3 +77,36 @@
     assert-equals(lifetime/census/live, baseline)
   }
 }
+
+#if k1/test ns test-helix-clipboard {
+  fn(test-runtime) history-uses-a-fresh-read-before-each-write() {
+    let a = fixture()
+    defer editor/destroy(a)
+    test-editor/keys(a, [" ", "y"])
+    a.hx-clipboard-reply(:ok :none)
+    let joined = string/join(["a", "bb"], clipboard/SEPARATOR)
+    test-editor/keys(a, ["\"", "+", "/"])
+    assert(a.clip.transfer.operation is :query)
+    a.hx-clipboard-reply(:ok :some joined)
+    assert(a.mode is :select-query)
+    assert-equals(a.hx-candidates().len(), 2)
+    test-editor/keys(a, ["c", "c", "<Enter>"])
+    assert(a.clip.transfer.operation is :check-history _)
+    a.hx-clipboard-reply(:ok :some "new outside text")
+    assert(not a.clip.transfer.active())
+    assert-equals(a.clip.system.values.len, 2)
+    assert(a.msg.contains-string("clipboard does not match"))
+    test-editor/keys(a, ["\"", "+", "/"])
+    a.hx-clipboard-reply(:ok :some joined)
+    test-editor/keys(a, ["c", "c", "<Enter>"])
+    let mark = mem/current-arena().mark()
+    a.hx-clipboard-reply(:ok :some joined)
+    mem/current-arena().pop-to-mark(mark)
+    assert(a.clip.transfer.operation is :write-history _)
+    assert-equals(a.clip.transfer.text(), string/join(["cc", "a", "bb"], clipboard/SEPARATOR))
+    a.hx-clipboard-reply(:ok :none)
+    assert-equals(a.clip.system.values.len, 3)
+    assert-equals(a.clip.system.values.[0], "cc")
+    assert(a.text().matches("a bb ccc\n"))
+  }
+}

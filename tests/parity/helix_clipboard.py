@@ -36,6 +36,17 @@ CASES = {
     "empty-text": ["=", " p", " R", "u", '"+p', '"+R', "u", "v", " p", ESC],
     "named": [*SELECT, " y", '"ay', " y", '"ap', "u", '"a p', "u", '"a Y', '"ap', "u"],
     "disabled-insert": ["i", "\x12", "+", ESC, "v", '"+c', ESC],
+    "history": ["=", *SELECT, " y", '"+/', "bb", "\r", "n", "N", '"ap', ESC],
+    "changed": [" y", '"+/', "bb", "=outside", "\r", "n", ESC],
+    "unrelated": ['"+/', "bb", "\r", "n", ESC, '"*/', "a", "\r"],
+    "search": ["=", *SELECT, '"+*', "n", "N", ESC],
+    "repeat-search": ["=bb", '"+n', "=a", '"+N'],
+    "primary-history": ['"*y', '"*/', "b", "\r", "n", "N", '"a*', '"**', "n"],
+    "same": [" y", '"+/', "a", "\r", '"+/', "\r", "n", "N", '"++', ESC],
+    "star": ['"a*', '"**', "n", "N", ESC],
+    "denied-search": ['"+/', ESC, '"+*', "n", '"*/', ESC, '"**'],
+    "denied-history": ["=", '"+/', "bb", "\r", "n", "N", '"+*', ESC],
+    "selection": [" y", '"+s', "a", "\r", "n", ESC, '"*/', "bb", "\r", "N"],
     "visual": [*SELECT, "v", " p", "u", "v", '"+d', "u", "v", '"+c', "X", ESC, "u"],
 }
 
@@ -135,9 +146,14 @@ def trial(exe, reference, case):
                             break
                     else:
                         effects.append((seq, msg))
-                        respond(stream, msg, values, case == "refused")
+                        refused = case in ("refused", "denied-search") or (
+                            case == "denied-history" and msg["type"] == "register_write"
+                        )
+                        respond(stream, msg, values, refused)
             trace.append((command, effects, [rows[i] for i in range(19)]))
         assert path.read_bytes() == TEXT.encode()
+        if case == "changed":
+            assert values["system"] == "outside"
         if case == "refused":
             assert "already at oldest change" in rows[18]
             assert values == {"system": initial, "primary": initial}

@@ -84,6 +84,13 @@ fn hx-regex(query: string): ?pattern/matcher {
 
 ns for app {
   fn hx-begin-query(*self, op: string) {
+    let name = if shell-query(op) "|" else self.hx.current-slot("/")
+    if name == "+" or name == "*" {
+      self.hx-transfer(name, :query, 1, [op])
+    } else self.hx-open-query(op, name, self.hx-values(name))
+  }
+
+  fn hx-open-query(*self, op: string, name: string, history: span[string]) {
     let state = self.hx.&
     state.close-query()
     state.selection-id = self.active().data.id
@@ -96,8 +103,8 @@ ns for app {
     state.shell-register = false
     // Prompt navigation must see the history at the moment the query opened.
     let a = state.query-memory.space()
-    state.history-name = if shell-query(op) "|" else state.current-slot("/").copied-in(a)
-    for value in self.hx-values(state.history-name) {
+    state.history-name = name.copied-in(a)
+    for value in history {
       state.history-copy.append-in(a, value.copied-in(a))
     }
     state.op = op.copied-in(a)
@@ -126,9 +133,7 @@ ns for app {
     let query = self.prompt
     let history = state.history()
     if submit and query.is-empty() and history.non-empty() { query = history.[0] }
-    if submit and query.non-empty() and (history.is-empty() or history.[0] != query) {
-      state.add-history(state.history-name, query)
-    }
+    let remember = submit and query.non-empty() and (history.is-empty() or history.[0] != query)
     if cancel {
       selected.set(state.previous.ranges.as-span(), state.previous.primary)
       self.hx-scroll(state.query-top)
@@ -157,12 +162,21 @@ ns for app {
       self.mode = if state.query-select :visual else :normal
     }
     self.hx-cursor()
+    if remember {
+      let name = state.history-name
+      if name == "+" or name == "*" self.hx-transfer(name, :check-history false, 1, [query])
+      else state.add-history(name, query)
+    }
   }
 
   fn hx-next-match(*self, forward: bool, count: size) {
     let state = self.hx.&
     let slot = state.current-slot(if state.last-search.is-empty() "/" else state.last-search)
-    let history = self.hx-values(slot)
+    if slot == "+" or slot == "*" self.hx-clipboard(slot, :repeat-search forward, count)
+    else self.hx-repeat-search(self.hx-values(slot), forward, count)
+  }
+
+  fn hx-repeat-search(*self, history: span[string], forward: bool, count: size) {
     if history.is-empty() return
     require hx-regex(history.[0]) is :some compiled else { return }
     let m = compiled
@@ -200,8 +214,13 @@ ns for app {
     }
     let name = self.hx.current-slot("/")
     if name == "#" or name == "." or name == "%" return
-    self.hx.add-history(name, string/join(alternatives, "|"))
-    self.hx.last-search = self.hx.search-storage.store(name)
+    let query = string/join(alternatives, "|")
+    if name == "+" or name == "*" {
+      self.hx-transfer(name, :check-history true, 1, [query])
+    } else {
+      self.hx.add-history(name, query)
+      self.hx.last-search = self.hx.search-storage.store(name)
+    }
   }
 }
 
