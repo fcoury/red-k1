@@ -8,6 +8,22 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Scrolling a selection beyond a window
+
+At `1a24b0e`, dragging across a divider keeps the selection in its original window. Holding the pointer outside the window scrolls the selection until release. A Visual selection started in Vim Normal mode can include the final newline. A selection started while typing preserves that newline.
+
+The final focused Mac run compared settled frames because the two editors draw intermediate frames on different schedules.
+
+| Comparison | Matching screens | Matching saves |
+| --- | ---: | ---: |
+| [Drag, release and reconnect](../tests/parity/mouse_scroll.py) | 109 | 66 |
+| [Vim mouse selections](../tests/parity/mouse_selection.py) | 187 | 82 |
+| [Selections during Insert](../tests/parity/mouse_insert.py) | 87 | 39 |
+
+The focused run also passed 49 sanitizer checks and 90 process tests. The first broader run passed 35 of 36 groups. Wheel scrolling reset on an eight-line file. Limiting the reset to cases where the old top row disappeared fixed that regression. All 41 groups in the broader rerun passed before the final pointer-coordinate cleanup.
+
+Independent Rust checks passed 26 filtered editing tests, 31 detached mouse-selection cases including helpers, and one wrapped-search movement case.
+
 ### Selecting text with the mouse while typing
 
 At `635f67b`, pressing Escape, yanking or deleting a mouse selection returns to Insert mode. Typing afterward starts a separate undo step. With `c`, the replacement and the change stay together. A drag past the end of the last nonempty line preserves its newline.
@@ -29,6 +45,8 @@ At `1e42d3c`, Vim paging handles windows where the top and bottom scroll margins
 The first Mac archive run at `ffac9b4` stopped at 362 of 363 tests. An older test expected the warning without the `!` marker. At `d7944c9`, only the [test](../tests/editor.k1) changed to check both marker and style. Eight focused sanitizer checks passed.
 
 A fresh Apple Silicon archive at `d7944c9` passed 363 tests per build mode, 22 keyboard cases and 63 terminal replays. The process suite took 144.688 seconds, with 407 passes and two Linux-only skips. The desktop build and benchmarks passed. The native smoke test injected a directory open and two clicks and checked a rejected Save As action.
+
+The GTK build at `d7944c9` passed the injected directory-open, input, menu, clipboard and undo checks under Xvfb. The extracted package executable matched the tested binary byte for byte and by SHA-256 (prefix `33dff1b1e5ca`).
 
 ### Restoring NeoTree across editors
 
