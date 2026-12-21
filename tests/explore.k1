@@ -1,0 +1,63 @@
+#if k1/test ns tests-explore {
+  fn(test-runtime) explore-follows-scoped-names-after-scratch-reset-and-refresh() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = std/json/parse[std/json/json]("{\"lsp\":{\"enabled\":false}}").!
+    let source = "struct Entry;\nfn result() -> Entry { Entry }\nfn go() { result(); result(); }\nfn other() { result(); }\n"
+    let b = a.install("a.rs", source, :none)
+    let mark = mem/current-arena().mark()
+    a.explore-command("on")
+    a.moved(a.text().start(2) + 11)
+    a.explore-command("follow")
+    mem/current-arena().pop-to-mark(mark)
+    let state = a.explore.&
+    assert-equals(state.following.name, "result")
+    assert-equals(state.following.scope, "go")
+    assert-equals(state.active.reference-count("result"), 3)
+    assert(state.tracked(state.active.under(a.text().start(2) + 20).!))
+    assert(not state.tracked(state.active.under(a.text().start(3) + 13).!))
+    a.explore-command("refresh")
+    a.explore-command("def")
+    assert-equals(a.view().cursor, a.text().start(1) + 3)
+    a.explore-command("type")
+    assert-equals(a.view().cursor, 7)
+    a.explore-command("back")
+    assert-equals(a.view().cursor, a.text().start(1) + 3)
+    a.explore-command("back")
+    assert-equals(a.view().cursor, a.text().start(2) + 11)
+    a.explore-command("next")
+    assert-equals(a.view().cursor, a.text().start(2) + 20)
+    a.explore-command("forward")
+    assert-equals(a.msg, "End of the review trail.")
+    a.explore-command("follow")
+    assert-equals(a.msg, "cleared follow on result")
+    for 0.until(40) { a.explore-command("next") }
+    assert-equals(state.trail.len(), 32)
+    assert-equals(state.index, 31)
+    a.explore-command("off")
+    assert(not state.enabled)
+    assert(b.data.text.matches(source))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) explore-finds-edited-declarations-and-retains-no-tree-nodes() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = std/json/parse[std/json/json]("{\"lsp\":{\"enabled\":false}}").!
+    let b = a.install("lib.rs", "fn here() { here(); }\n", :none)
+    a.moved(12)
+    a.explore-command("def")
+    assert-equals(a.view().cursor, 3)
+    for k in ["c", "i", "w", "x", "<Esc>"]: span[string] { a.key(k) }
+    assert-equals(b.data.text.line(0), "fn x() { here(); }")
+    a.moved(10)
+    a.explore-command("def")
+    assert-equals(a.msg, "here is not in the local index")
+    a.key("u")
+    a.moved(12)
+    a.explore-command("def")
+    assert-equals(a.view().cursor, 3)
+    assert(a.explore.active.definition("x").is-none())
+  }
+}

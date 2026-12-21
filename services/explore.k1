@@ -1,0 +1,399 @@
+// Explore describes syntax, without waiting for a language server. Every
+// occurrence below is a copied label plus a UTF-8 range in one revision.
+ns explore
+use syntax/node
+use syntax/ts
+use std/map
+
+let LIMIT: size = 1500000
+type role = either(u8) { name, definition, call, type-name, field }
+type occurrence = {
+  name: string, at: size, end: size, row: size, role,
+  label: string, declaration: string, annotation: string,
+  first: size, last: size, signature-end: size
+}
+// The name index is rebuilt with the revision. Each bucket keeps the
+// original byte order so navigation and the sidebar agree after edits.
+type matches = { items: list[size], definition: ?size, references: size }
+type outline = {
+  memory: lifetime/region,
+  buffer: size,
+  revision: size,
+  generation: size,
+  language: string,
+  names: span[occurrence],
+  definitions: span[size],
+  index: map[string, matches],
+  note: string
+}
+
+fn sidebar-width(width: size): size { if width >= 110 36 else if width >= 78 28 else 0 }
+
+fn definition-kind(kind: string): string {
+  if kind is {
+    "function_item" or "function_declaration" or "function_definition" or "function_signature_item" or
+    "method_definition" or "method_declaration" -> "fn",
+    "struct_item" or "class_declaration" or "class_definition" -> "struct",
+    "enum_item" or "enum_declaration" -> "enum",
+    "trait_item" or "interface_declaration" -> "trait",
+    "type_item" or "type_alias_declaration" or "type_declaration" -> "type",
+    "const_item" -> "const", "static_item" -> "static", "mod_item" -> "mod", "enum_variant" -> "variant",
+    _ -> ""
+  }
+}
+
+fn syntax-label(kind: string): string {
+  if kind is {
+    "function_item" or "function_definition" or "function_declaration" or "method_definition" -> "function",
+    "call" or "call_expression" or "function_call" or "method_call" -> "function call",
+    "macro_invocation" -> "macro call",
+    "let_declaration" or "variable_declarator" -> "let binding",
+    "struct_item" or "struct_expression" -> "struct",
+    "class_definition" or "class_declaration" -> "class",
+    "type_identifier" -> "type",
+    _ -> value/replace(kind, "_", " ")
+  }
+}
+
+fn type-name(text: string): string {
+  let result = ""
+  let i: size = 0
+  while i < text.len() {
+    let part = text.drop(i).take-while(fn ch. ch.is-ascii-letter() or ch == '_' or (ch >= '0' and ch <= '9'))
+    if part.non-empty() and part != "mut" and part != "dyn" and part != "impl" and part != "const" {
+      result = part
+    }
+    i = i + part.len() + 1
+  }
+  result
+}
+
+fn field-text(t: *doc/text, n: node, field: string): string {
+  let child = syntax/field(n, field)
+  if child.id == ptr/null return ""
+  syntax/node-text(t, child)
+}
+
+fn is-ident(kind: string): bool {
+  if kind is {
+    "identifier" or "field_identifier" or "property_identifier" or
+    "type_identifier" or "shorthand_property_identifier_pattern" -> true,
+    _ -> false
+  }
+}
+
+fn describes(n: node, field: string, at: size): bool {
+  let child = syntax/field(n, field)
+  child.id != ptr/null and syntax/start(child) <= at and syntax/end(child) > at
+}
+
+fn describe(t: *doc/text, n: node): occurrence {
+  let kind = syntax/kind(n)
+  let at = syntax/start(n)
+  let name = syntax/node-text(t, n)
+  let parent = ts/parent(n)
+  if parent.id == ptr/null { parent = n }
+  let subject = syntax/kind(parent)
+  let item = occurrence.0 | .{
+    at,
+    end   = syntax/end(n),
+    row   = t.row(at),
+    name,
+    role  = if kind is {
+      "type_identifier" -> :type-name,
+      "field_identifier" or "property_identifier" -> :field,
+      _ -> :name
+    },
+    first = syntax/start(parent),
+    last  = syntax/end(parent),
+    label = syntax-label(subject)
+  }
+  let declaration = definition-kind(subject)
+  if declaration.non-empty() and describes(parent, "name", at) {
+    item.role = :definition
+    item.declaration = declaration
+    item.annotation = type-name(field-text(t, parent, "return_type"))
+    let body = syntax/field(parent, "body")
+    item.signature-end = if body.id == ptr/null item.last else syntax/start(body)
+    return item
+  }
+  let binding = if subject is {
+    "let_declaration" or "parameter" or "required_parameter" or "optional_parameter" or
+    "variable_declarator" or "typed_parameter" or "assignment" -> true,
+    _ -> false
+  }
+  if binding and (describes(parent, "pattern", at) or describes(parent, "name", at) or
+     describes(parent, "left", at) or describes(parent, "declarator", at)) {
+    item.declaration = "let"
+    item.annotation = type-name(field-text(t, parent, "type"))
+    if item.annotation.is-empty() { item.annotation = type-name(field-text(t, parent, "type_annotation")) }
+    return item
+  }
+  // Qualified callees can sit under a path or member expression. Only
+  // its rightmost identifier is the called name.
+  for 0.until(6) {
+    if parent.id == ptr/null break
+    let form = syntax/kind(parent)
+    if form == "call" or form == "call_expression" or form == "method_call" or form == "function_call" or form == "macro_invocation" {
+      let field = if (form == "macro_invocation") "macro" else "function"
+      let callee = syntax/field(parent, field)
+      if callee.id != ptr/null and syntax/end(callee) == item.end {
+        item.role = :call
+        item.label = syntax-label(form)
+        item.first = syntax/start(parent)
+        item.last = syntax/end(parent)
+      }
+      break
+    }
+    if form != "field_expression" and form != "scoped_identifier" and form != "member_expression" and form != "attribute" break
+    parent = ts/parent(parent)
+  }
+  item
+}
+
+ns for outline {
+  fn clear(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn sync(*self, b: *editor/item) {
+    if self.buffer == b.data.id and self.revision == b.data.revision and self.generation == b.generation and
+       self.language == b.syntax.lang return
+    self.clear()
+    self.buffer = b.data.id
+    self.revision = b.data.revision
+    self.generation = b.generation
+    self.language = b.syntax.lang.copied-in(self.memory.space())
+    if b.data.text.len() > LIMIT { self.note = "file is too large for the explore parse"; return }
+    b.syntax.sync(b.data.&)
+    if b.syntax.tree == ptr/null {
+      self.note = if b.syntax.parser == ptr/null "no parser for this buffer" else "waiting for syntax tree"
+      return
+    }
+    self.index-tree(b.data.text.&, b.syntax.tree)
+  }
+
+  fn index-tree(*self, t: *doc/text, tree: ptr) {
+    let found: list[occurrence] = []
+    let definitions: list[size] = []
+    let stack: list[node] = [ts/root(tree)]
+    while stack.len > 0 {
+      let n = stack.[stack.len - 1]
+      stack.len = stack.len - 1
+      if is-ident(syntax/kind(n)) {
+        if syntax/end(n) <= syntax/start(n) or syntax/end(n) - syntax/start(n) > 256 continue
+        let item = describe(t, n)
+        if item.role is :definition { definitions.append(found.len) }
+        found.append(item)
+      } else {
+        let i = ts/count(n).as-size()
+        while i > 0 {
+          i = i - 1
+          stack.append(ts/child(n, i.low[u32]))
+        }
+      }
+    }
+    let a = self.memory.space()
+    let names: list[occurrence] = list/new-in(a, found.len)
+    let defs: list[size] = list/new-in(a, definitions.len)
+    for item in found {
+      let label = item.name.copied-in(a)
+      let bucket = self.index.get-or-insert-in(a, label, fn. matches.0)
+      bucket.items.append-in(a, names.len)
+      if item.role is :definition {
+        if bucket.definition.is-none() { bucket.definition = :some names.len }
+      } else { bucket.references = bucket.references + 1 }
+      names.append-in(a, item | .{
+        name       = label,
+        label      = item.label.copied-in(a),
+        annotation = item.annotation.copied-in(a)
+      })
+    }
+    for i in definitions { defs.append-in(a, i) }
+    self.names = names.as-span()
+    self.definitions = defs.as-span()
+  }
+}
+
+ns for role {
+  fn description(self): string {
+    if self is {
+      :call -> "call", :definition -> "definition", :field -> "field",
+      :name -> "name", :type-name -> "type"
+    }
+  }
+}
+
+ns for occurrence {
+  fn contains(self, offset: size): bool { self.first <= offset and offset < self.last }
+  fn points-at(self, offset: size): bool { self.at <= offset and offset < self.end }
+
+  fn show-count(self): bool {
+    self.role is :definition and if self.declaration is {
+      "fn" or "struct" or "enum" or "trait" or "type" -> true,
+      _ -> false
+    }
+  }
+
+  fn touches-system(self): bool {
+    if self.name is {
+      "println" or "eprintln" or "print" or "eprint" or "dbg" or "write" or "writeln" or
+      "read" or "read_to_string" or "read_to_end" or "write_all" or "create_dir" or
+      "create_dir_all" or "remove_file" or "spawn" or "output" or "open" or "exit" or
+      "connect" or "bind" or "send" or "recv" or "listen" or "accept" -> true,
+      _ -> false
+    }
+  }
+}
+
+ns for outline {
+  fn starting-at(*self, offset: size): size {
+    let lo: size = 0
+    let hi = self.names.len()
+    while lo < hi {
+      let mid = lo + (hi - lo) / 2
+      if self.names.[mid].end <= offset { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+  }
+
+  fn matching(*self, name: string): span[size] {
+    if self.index.get(name) is :some m m.items.as-span() else []
+  }
+
+  fn under(*self, offset: size): ?occurrence {
+    let lo = self.starting-at(offset)
+    if lo < self.names.len() and self.names.[lo].points-at(offset) :some self.names.[lo] else :none
+  }
+
+  fn inside(*self, offset: size): ?occurrence {
+    let result: ?occurrence = :none
+    for i in self.definitions {
+      let name = self.names.[i]
+      if name.first > offset break
+      if name.declaration == "fn" and name.contains(offset) { result = :some name }
+    }
+    result
+  }
+
+  fn definition(*self, label: string): ?occurrence {
+    let bucket = self.index.get(label).try
+    :some self.names.[bucket.definition.try]
+  }
+
+  fn resolve(*self, name: occurrence): ?occurrence {
+    if name.role is :definition return :some name
+    let scope = self.inside(name.at)
+    for i in self.matching(name.name) {
+      let item = self.names.[i]
+      if item.declaration != "let" continue
+      if scope is :some function and not function.contains(item.at) continue
+      return :some item
+    }
+    self.definition(name.name)
+  }
+
+  fn type-at(*self, name: occurrence): ?string {
+    if name.role is :type-name return :some name.name
+    if self.resolve(name) is :some item and item.annotation.non-empty() return :some item.annotation
+    let best: ?occurrence = :none
+    for item in self.names {
+      if item.role is :call and item.contains(name.at) {
+        if best.is-none() or item.last - item.first < best.!.last - best.!.first { best = :some item }
+      }
+    }
+    if best is :some call and self.definition(call.name) is :some def and def.annotation.non-empty() {
+      return :some def.annotation
+    }
+    :none
+  }
+
+  fn reference-count(*self, name: string): size {
+    if self.index.get(name) is :some bucket bucket.references else 0
+  }
+}
+
+type visit = { buffer: size, at: size, path: string, name: string }
+type follow = { buffer: size, name: string, scope: string, row: size }
+type state = {
+  enabled: bool,
+  dim: bool,
+  active: outline,
+  lock: lifetime/region,
+  following: follow,
+  history: lifetime/region,
+  trail: span[visit],
+  index: size,
+  first-row: size,
+  last-row: size,
+  definition-row: size,
+  first-heading: size,
+  clicked: { window: size, buffer: size, x: size, y: size },
+  click-time: u64
+}
+
+fn local(b: *editor/item, item: occurrence): visit {
+  .{ buffer = b.data.id, at = item.at, path = b.file.path, name = item.name }
+}
+
+fn same(a: visit, b: visit): bool {
+  if a.buffer != 0 and b.buffer != 0 { a.buffer == b.buffer and a.at == b.at }
+  else a.path == b.path and a.at == b.at
+}
+
+ns for state {
+  fn forget(*self) { self.lock.release(); self.following = .0 }
+
+  fn clear(*self) {
+    self.active.clear()
+    self.forget()
+    self.history.release()
+    self.* = .0
+  }
+
+  fn follow-at(*self, caret: size): string {
+    require self.active.under(caret) is :some item else { return "point at a name, then follow it" }
+    let scope = self.active.inside(caret)
+    let name = if scope is :some f f.name else ""
+    let row = if scope is :some f f.row else 0
+    let old = self.following
+    let clear = old.buffer == self.active.buffer and old.row == row and old.scope == name and old.name == item.name
+    self.forget()
+    if clear return "cleared follow on ${item.name}"
+    let memory = self.lock.space()
+    self.following = .{
+      buffer = self.active.buffer,
+      name   = item.name.copied-in(memory),
+      scope  = name.copied-in(memory),
+      row
+    }
+    "following ${item.name}"
+  }
+
+  fn tracked(*self, item: occurrence): bool {
+    let focus = self.following
+    if focus.buffer != self.active.buffer or focus.name != item.name return false
+    if focus.scope.is-empty() return true
+    require self.active.inside(item.at) is :some parent else { return false }
+    parent.name == focus.scope and parent.row == focus.row
+  }
+
+  // Record locations, not pointers into the current analysis. A later
+  // parse can replace every name before a user walks back to this jump.
+  fn remember(*self, from: visit, to: visit) {
+    let entries = list/from-span(self.trail.take((self.index + 1).min(self.trail.len())))
+    if entries.len == 0 or not same(entries.[entries.len - 1], from) entries.append(from)
+    entries.append(to)
+    let next = lifetime/region.0
+    let a = next.space()
+    let kept: list[visit] = list/new-in(a, entries.len.min(32))
+    for item in entries.as-span().drop((entries.len - 32).max(0)) {
+      kept.append-in(a, item | .{ name = item.name.copied-in(a), path = item.path.copied-in(a) })
+    }
+    self.history.release()
+    self.history = next
+    self.trail = kept.as-span()
+    self.index = kept.len - 1
+  }
+}

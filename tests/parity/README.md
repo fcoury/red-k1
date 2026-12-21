@@ -40,6 +40,8 @@ Run `python3 tests/parity/markup.py .cache/reference/target/release/red --tables
 
 Use `python3 tests/parity/blocks.py .cache/reference/target/release/red` to compare 17 full Markdown screens at multiple widths. This covers block navigation, frontmatter, formulas, flowcharts, sequence messages, state changes, pie charts, class relationships and an unsupported diagram. It samples the reference renderer’s behavior. Arbitrary Mermaid graphs are still an open area.
 
+Use `python3 tests/parity/explore.py .cache/reference/target/release/red` to compare 26 complete grids and cursor positions in isolated sessions. It covers file-local references, explicit types, the review trail, shortcut help, double-click follow, sidebar jumps and Markdown headings.
+
 ## Compare command-line startup
 
 ```fish

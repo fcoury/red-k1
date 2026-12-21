@@ -1,0 +1,141 @@
+ns editor
+use explore/occurrence
+
+ns for app {
+  fn explore-key(*self, key: string) {
+    let command = if key is {
+      "e" -> "toggle", "s" -> "skeleton", "f" or "*" -> "follow",
+      "d" -> "definition", "t" -> "type", "b" -> "back", "n" -> "forward",
+      "j" -> "next", "k" -> "prev", "q" -> "close", "?" -> "help",
+      "r" -> "refresh", "R" -> "index", "p" -> "pr", _ -> { return }
+    }
+    self.explore-command(command)
+  }
+
+  fn explore-command(*self, command: string) {
+    let view = self.explore.&
+    let arg = command.trim-ascii-space()
+    let toggle = arg.is-empty() or arg == "toggle"
+    if arg == "off" or arg == "close" or (toggle and view.enabled) {
+      view.enabled = false
+      view.forget()
+      view.click-time = 0
+      self.say("Code explore off.")
+      return
+    }
+    if toggle or arg == "on" {
+      view.enabled = true
+      let extra = if toggle " Double-click a name to follow it." else ""
+      self.say("Code explore on. Space e ? opens keyboard shortcuts.$extra")
+      return
+    }
+    if arg == "skeleton" or arg == "skel" {
+      view.enabled = true
+      view.dim = not view.dim
+      self.say(if view.dim "Dim on. Calls into this project, and library calls that touch the system, stay bright."
+               else "Dim off.")
+      return
+    }
+    if arg == "?" or arg == "help" {
+      view.enabled = true
+      self.open-shortcuts-for(true)
+      self.say("Keyboard shortcuts.")
+      return
+    }
+    if arg == "refresh" {
+      view.active.clear()
+      if view.enabled view.active.sync(self.active())
+      self.say("Re-read this file.")
+      return
+    }
+    if arg == "back" or arg == "forward" {
+      self.explore-history(arg == "forward")
+      return
+    }
+    if arg == "follow" or arg == "definition" or arg == "def" or arg == "type" or
+       arg == "next" or arg == "prev" or arg == "previous" {
+      view.enabled = true
+      let b = self.active()
+      view.active.sync(b)
+      if arg == "follow" { self.say(view.follow-at(self.view().cursor)); return }
+      if self.explore-target(arg) is {
+        :ok target -> self.explore-go(target, true),
+        :err why -> self.say(why)
+      }
+      return
+    }
+    self.warn("usage: explore [on|off|skeleton|follow|def|type|back|forward|next|prev|index|pr [base]|help]")
+  }
+
+  fn explore-history(*self, forward: bool) {
+    let state = self.explore.&
+    let next = state.index + (if forward 1 else -1)
+    if next < 0 or next >= state.trail.len() {
+      self.say(if forward "End of the review trail." else "Start of the review trail.")
+      return
+    }
+    state.index = next
+    self.explore-go(state.trail.[next], false)
+  }
+
+  fn explore-references(*self, word: occurrence): span[explore/visit] {
+    let b = self.active()
+    let data = self.explore.active.&
+    let scope = data.inside(word.at)
+    let result: list[explore/visit] = []
+    for i in data.matching(word.name) {
+      let item = data.names.[i]
+      if item.role is :definition and scope is :some f and not f.contains(item.at) continue
+      result.append(explore/local(b, item))
+    }
+    result.as-span()
+  }
+
+  fn explore-target(*self, command: string): result[explore/visit, string] {
+    let b = self.active()
+    let data = self.explore.active.&
+    let at = self.view().cursor
+    let name = data.under(at)
+    if command == "next" or command == "previous" or command == "prev" {
+      require name is :some word else { return :err "no references for this name" }
+      let refs = self.explore-references(word)
+      if refs.is-empty() return :err "no references for this name"
+      let forward = command == "next"
+      let current: size = if forward -1 else 0
+      for item in refs {
+        if item.buffer != b.data.id or item.at > at or b.data.text.row(item.at) != word.row continue
+        current = it-index
+      }
+      let offset = if forward 1 else refs.len() - 1
+      return :ok refs.[(current + offset) % refs.len()]
+    }
+    if command == "type" {
+      require name is :some word and data.type-at(word) is :some label else {
+        return :err "no explicit type here. Annotations and signatures are visible; inferred types are not."
+      }
+      require data.definition(label) is :some item else { return :err "$label has no definition in the index" }
+      return :ok explore/local(b, item)
+    }
+    require name is :some word else { return :err "point at a name to jump to its definition" }
+    require data.resolve(word) is :some item else { return :err "${word.name} is not in the local index" }
+    :ok explore/local(b, item)
+  }
+
+  fn explore-go(*self, target: explore/visit, record: bool) {
+    let state = self.explore.&
+    let b = self.active()
+    let at = self.view().cursor
+    let name = if state.active.under(at) is :some symbol symbol.name else disk/basename(b.file.path)
+    let from: explore/visit = .{ buffer = b.data.id, at, path = b.file.path, name }
+    let original = self.location-here()
+    let label = target.name.copied()
+    if self.lookup(target.buffer) is :some to self.switch-to(to)
+    else if target.path.non-empty() and disk/os/kind(target.path.to-c()) == 0 {
+      if self.open(target.path) is :err why { self.warn(why); return }
+    } else { self.say("buffer ${target.buffer} is no longer open"); return }
+    self.view().jumps.remember(original)
+    self.moved(target.at.min(self.text().len()))
+    if record state.remember(from, target)
+    self.say(if record "→ $label" else "trail · $label")
+  }
+}

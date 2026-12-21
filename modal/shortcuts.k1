@@ -25,7 +25,7 @@ type shortcut-browser = {
   searching: bool,
   query: string,
   index: size,
-  first: size,
+  visible: array[?size, 21],
   rows: list[help-entry],
   hits: list[size]
 }
@@ -62,7 +62,7 @@ ns for shortcut-browser {
       if matched self.hits.append-in(self.memory.space(), i)
     }
     self.index = 0
-    self.first = 0
+    self.visible = .0
   }
 
   fn edit(*self, text: string) {
@@ -75,8 +75,17 @@ ns for shortcut-browser {
   }
 }
 
+fn explore-binding(action: json): bool {
+  if action is :array items {
+    for item in items { if value/field(item, "ExploreCommand") is :str _ return true }
+  }
+  value/field(action, "ExploreCommand") is :str _
+}
+
 ns for app {
-  fn open-shortcuts(*self) {
+  fn open-shortcuts(*self) { self.open-shortcuts-for(false) }
+
+  fn open-shortcuts-for(*self, exploring: bool) {
     let help = self.shortcuts.&
     help.close()
     help.open = true
@@ -87,7 +96,9 @@ ns for app {
       :command -> 5, _ -> -1
     }
     let a = help.memory.space()
-    if self.tree.focus {
+    if exploring {
+      help.surface = "Explore"
+    } else if self.tree.focus {
       index = -1
       help.surface = "File tree"
       help.local("Enter", "Open file or expand folder", "<Enter>")
@@ -114,12 +125,13 @@ ns for app {
     let rows = mem/with-arena(a, commands/collect(self, keys))
     let entries = mem/with-arena(a, commands/shortcuts(rows, keys))
     for row in entries {
+      let relevant = exploring and explore-binding(row.action)
       help.add(.0 | .{
-        group       = row.group,
+        group       = if relevant "Explore" else row.group,
         key         = row.key,
         label       = row.label,
         description = row.description,
-        here        = row.mode == index,
+        here        = if exploring relevant else row.mode == index,
         action      = row.action
       })
     }
@@ -134,7 +146,7 @@ ns for app {
     if help.searching { help.searching = false; return }
     if help.index >= help.hits.len return
     let item = help.rows.[help.hits.[help.index]]
-    if not item.here return
+    if (not item.here) or (item.token.is-empty() and item.action is :null) return
     if self.mode != help.mode or (self.mode is :picker and self.chooser.kind != help.picker) {
       help.close()
       self.warn("The active context changed")
@@ -151,6 +163,21 @@ ns for app {
     self.mapped-action(action, 0)
   }
 
+  fn shortcut-click(*self, m: terminal/mouse) {
+    let help = self.shortcuts.&
+    if m.button & 64 != 0 { help.move(if (m.button & 1 == 0) -3 else 3); return }
+    let box = shortcut-box(self.cols, self.rows)
+    if m.release or m.button != 0 or not contains(box, m.x, m.y) return
+    let row = m.y - box.y
+    if row == 2 {
+      let all = m.x >= box.x + 18
+      if all != help.all { help.all = all; help.filter() }
+    } else if row == 3 { help.searching = true }
+    else if row >= 5 and row < box.height - 3 and help.visible.[row - 5] is :some i and i < help.hits.len {
+      help.index = i
+    }
+  }
+
   fn shortcut-input(*self, s: stroke): bool {
     let help = self.shortcuts.&
     let key = s.value
@@ -159,6 +186,7 @@ ns for app {
       self.open-shortcuts()
       return true
     }
+    if help.surface == "Explore" and self.msg == "Keyboard shortcuts." self.say("")
     if s.paste {
       let cleaned = string-builder/new()
       for cp in std/utf8/code-points(key) {
@@ -177,8 +205,8 @@ ns for app {
       },
       "<Tab>" or "<S-Tab>" -> { help.all = not help.all; help.filter() },
       "<Up>" -> help.move(-1), "<Down>" -> help.move(1),
-      "<PageUp>" -> help.move(0 - (self.rows - 10).max(1)),
-      "<PageDown>" -> help.move((self.rows - 10).max(1)),
+      "<PageUp>" -> help.move(0 - (shortcut-box(self.cols, self.rows).height - 8).max(1)),
+      "<PageDown>" -> help.move((shortcut-box(self.cols, self.rows).height - 8).max(1)),
       "<Enter>" -> self.choose-shortcut(),
       "<C-u>" -> help.edit(""),
       "<BS>" -> {

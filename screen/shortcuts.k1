@@ -2,75 +2,115 @@ ns editor
 use screen/frame
 use screen/role
 
+// The dialog has room for 21 content rows. Keep the hit map local to
+// the rendered page. A key and a description may each wrap independently.
+fn shortcut-box(cols: size, rows: size): rect {
+  let width = (cols - (if cols > 4 4 else 0)).min(96)
+  let height = (rows - (if rows > 4 2 else 0)).min(29)
+  .{ x = (cols - width) / 2, y = (rows - height) / 2, width, height }
+}
+
+fn shortcut-chunks(text: string, width: size): span[string] {
+  let rows: list[string] = []
+  let start: size = 0
+  let at: size = 0
+  let used: size = 0
+  while at < text.len() {
+    let glyph = unicode/next(text, at, used, 1)
+    if used > 0 and used + glyph.cells > width {
+      rows.append(text.slice(start, at))
+      used = 0
+      start = at
+    }
+    if glyph.cells > width { start = glyph.end }
+    else { used = used + glyph.cells }
+    at = glyph.end
+  }
+  rows.append(text.drop(start))
+  rows.as-span()
+}
+
+type shortcut-line = { index: ?size, key: string, label: string }
+
 fn draw-shortcuts(a: *app, f: *frame) {
   let help = a.shortcuts.&
   if not help.open return
   f.hide = true
-  if f.cols < 24 or f.rows < 8 { centered(f, 0, "F1  Close shortcuts", :accent); return }
-  let w = (f.cols - 4).min(108)
-  let h = (f.rows - 2).min(42)
-  let x = (f.cols - w) / 2
-  let y = (f.rows - h) / 2
+  help.visible = .0
+  let box = shortcut-box(f.cols, f.rows)
+  let x = box.x
+  let y = box.y
+  let w = box.width
+  let h = box.height
+  if w < 4 or h < 3 return
   let room = w - 4
-  let footer = if help.searching { "Enter Finish search · Esc Clear · ↑↓ Select" }
-    else { "Enter Run · / Find · Tab Scope · Esc Close" }
-  overlay(f, .{ x, y, width = w, height = h }, "Keyboard shortcuts", footer)
-  if w >= 50 {
-    let _ = f.label(x + w - 16, y, 15, " F1 or Alt+/ ", :dim, :active, false)
-  }
-  let _ = f.label(x + 2, y + 1, room, help.surface, :bright, :active, true)
-  let tabs = if help.all " This context    [All Red keys]" else "[This context]    All Red keys"
-  let _ = f.label(x + 2, y + 2, room, tabs, :cyan, :active, true)
-  let idle = help.query.is-empty() and not help.searching
-  let query = if idle "Find an action or key…" else help.query
-  let _ = f.label(x + 2, y + 3, room, "/ $query", if idle :dim else :bright, :active, false)
-  if help.searching {
-    f.cursor-x = (x + 4 + unicode/column(query, query.len(), 1)).min(x + w - 2)
-    f.cursor-y = y + 3
-    f.hide = false
-    f.bar = true
-  }
-  if h < 8 return
-  for col in 2.until(w - 2) { f.put(x + col, y + 4, "─", 1, :edge, :active, false) }
-  if help.hits.len == 0 {
-    let _ = f.label(x + 2, y + 5, room, "No shortcuts match", :dim, :active, false)
+  overlay(f, box, "", "")
+  let _ = f.label(x + 1, y, w - 2, " Keyboard shortcuts ", :accent, :active, true)
+  if w > 35 { let _ = f.label(x + w - 14, y, 13, " F1 or Alt+/ ", :dim, :active, false) }
+  if w < 16 or h < 10 {
+    let _ = f.label(x + 2, y + 1, room, "F1 or Alt+/ · Esc back", :dim, :active, false)
     return
   }
-  // Count group headings as visible rows when scrolling the selection.
-  let last = ""
-  let index: size = 0
-  let view-rows = h - 6
-  let key-width: size = 7
-  for i in 0.until(help.hits.len) {
-    let item = help.rows.[help.hits.[i]]
-    if item.group != last { last = item.group; index = index + 1 }
-    if i == help.index { help.first = help.first.min(index).max(index - view-rows + 1).max(0) }
-    key-width = key-width.max(unicode/column(item.key, item.key.len(), 1))
-    index = index + 1
+  let _ = f.label(x + 2, y + 1, room, help.surface, :bright, :active, true)
+  let tabs = if help.all " This context   [All Red keys]" else "[This context]   All Red keys"
+  let _ = f.label(x + 2, y + 2, room, tabs, :cyan, :active, true)
+  let query = if help.query.is-empty() "Find an action or key…" else help.query
+  let caret = if help.searching "▏" else ""
+  let _ = f.label(x + 2, y + 3, room, "/ $query$caret", :dim, :active, false)
+  for col in 2.until(w - 2) { f.put(x + col, y + 4, "─", 1, :edge, :active, false) }
+  let key-width: size = 0
+  for id in help.hits {
+    let key = help.rows.[id].key
+    key-width = key-width.max(unicode/column(key, key.len(), 1))
   }
-  key-width = (key-width + 2).min(w / 3).min(28)
-  last = ""
-  index = 0
-  let start = y + 5 - help.first
-  for i in 0.until(help.hits.len) {
-    let item = help.rows.[help.hits.[i]]
+  key-width = key-width.min((room - 12).max(room / 3)).min(room / 2)
+  let label-width = (room - key-width - 2).max(1)
+  let view-rows = h - 8
+  let last = ""
+  let first: size = 0
+  let lines: list[shortcut-line] = []
+  for id in help.hits {
+    let item = help.rows.[id]
+    let i = it-index
+    if i > help.index and lines.len >= first + view-rows break
     if item.group != last {
       last = item.group
-      if index >= help.first and index < help.first + view-rows {
-        let _ = f.label(x + 2, start + index, room, last, :cyan, :active, true)
-      }
-      index = index + 1
+      lines.append(.{ index = :none, key = "", label = last })
     }
-    if index >= help.first + view-rows break
-    if index >= help.first {
+    let keys = shortcut-chunks(item.key, key-width.max(1))
+    let labels = shortcut-chunks(item.label, label-width)
+    let start = lines.len
+    for part in 0.until(keys.len().max(labels.len())) {
+      lines.append(.{
+        index = :some i,
+        key   = if part < keys.len() keys.[part] else "",
+        label = if part < labels.len() labels.[part] else ""
+      })
+    }
+    if i == help.index { first = (lines.len - view-rows).max(0).min(start) }
+  }
+  for row in lines.as-span().drop(first) {
+    if it-index >= view-rows break
+    let line = y + 5 + it-index
+    help.visible.[it-index] = row.index
+    if row.index is :some i {
       let chosen = i == help.index
-      let line = start + index
       let bg: role = if chosen :selection else :active
       if chosen f.fill(x + 1, line, w - 2, bg)
-      let _ = f.label(x + 2, line, key-width - 1, item.key, :amber, bg, chosen)
-      let _ = f.label(x + 2 + key-width, line, room - key-width,
-                      item.label, if chosen :bright else :text, bg, chosen)
-    }
-    index = index + 1
+      let _ = f.label(x + 2, line, key-width, row.key, :amber, bg, chosen)
+      let _ = f.label(x + 4 + key-width, line, label-width, row.label, if chosen :bright else :text, bg, chosen)
+    } else { let _ = f.label(x + 2, line, room, row.label, :cyan, :active, true) }
   }
+  let run = ""
+  if help.hits.len == 0 {
+    let _ = f.label(x + 2, y + 5, room, "No matching shortcuts", :dim, :active, false)
+  } else {
+    let item = help.rows.[help.hits.[help.index]]
+    if item.here and (item.token.non-empty() or not item.action is :null) { run = "↵ run · " }
+    let detail = if item.description.non-empty() item.description else item.label
+    let _ = f.label(x + 2, y + h - 3, room, detail, :dim, :active, false)
+  }
+  let number = (help.index + 1).min(help.hits.len)
+  let footer = "${run}Tab scope · / find · Esc back  $number/${help.hits.len}"
+  let _ = f.label(x + 2, y + h - 2, room, footer, :dim, :active, false)
 }

@@ -1,0 +1,262 @@
+ns editor
+use screen/frame
+use screen/role
+use explore/occurrence
+
+type sidebar = { screen: *frame, x: size, row: size, end: size, width: size }
+
+ns for sidebar {
+  fn line(*self, text: string, ink: role, bold: bool) {
+    if self.row < self.end {
+      let _ = self.screen.label(self.x, self.row, self.width, text, ink, :panel, bold)
+    }
+    self.row = self.row + 1
+  }
+
+  fn heading(*self, text: string) {
+    self.row = self.row + 1
+    self.line(text, :cyan, true)
+  }
+
+  fn count(*self, label: string, number: size) {
+    let n = "$number"
+    self.heading("$label${spaces((self.width - label.len() - n.len()).max(1))}$n")
+  }
+}
+
+fn location-kind(b: *item, offset: size): string {
+  let n = b.syntax.at(offset)
+  for 0.until(24) {
+    if n.id == ptr/null break
+    let kind = syntax/kind(n)
+    if explore/definition-kind(kind).non-empty() or syntax/family(n) == "m" or
+       kind == "let_declaration" or kind == "macro_invocation" return explore/syntax-label(kind)
+    n = syntax/ts/parent(n)
+  }
+  ""
+}
+
+fn paint-explore-source(a: *app, f: *frame, b: *item, w: *window, l: layout) {
+  let data = a.explore.active.&
+  let current = data.inside(w.cursor)
+  let t = b.data.text.&
+  for part in l.lines {
+    let y = l.y + it-index
+    let x = w.area.x + l.gutter
+    let left = if part.clipped w.left else part.column
+    if a.explore.dim and current is :some scope and part.start >= scope.signature-end and scope.contains(part.start) {
+      for i in 0.until(l.width) {
+        let at = y * f.cols + x + i
+        if at >= 0 and at < f.cells.len { f.cells.[at].fg = :dim }
+      }
+    }
+    if part.projection.is-some() continue
+    let text = t.line(part.row)
+    let tabs = b.indentation.tabs()
+    let start = t.start(part.row)
+    let first = data.starting-at(start)
+    for def in data.names.drop(first) {
+      if def.row > part.row or part.end != t.end(part.row) break
+      if not def.show-count() continue
+      let col = unicode/column(text, text.len(), tabs) + 1 - left
+      if col >= 0 and col < l.width {
+        let _ = f.label(x + col, y, l.width - col, "${data.reference-count(def.name)}", :dim, :paper, false)
+      }
+      break
+    }
+    if (not a.explore.dim) and a.explore.following.name.is-empty() continue
+    for word in data.names.drop(data.starting-at(part.start)) {
+      if word.at >= part.end break
+      let tracked = a.explore.tracked(word)
+      let bright = a.explore.dim and word.role is :call and
+                   (word.touches-system() or data.definition(word.name).is-some())
+      if (not tracked) and not bright continue
+      let start = unicode/column(text, word.at - t.start(part.row), tabs) - left
+      let stop = unicode/column(text, word.end - t.start(part.row), tabs) - left
+      for col in start.max(0).until(stop.min(l.width)) {
+        let cell = f.cells.[y * f.cols + x + col].&
+        cell.fg = :bright
+        cell.bold = true
+        // The caret derives its contrast from the source cell underneath it.
+        if tracked and (y != l.y + l.cursor-line or col != l.cursor-column) { cell.bg = :match }
+      }
+    }
+  }
+}
+
+fn draw-explore(a: *app, f: *frame, w: *window, b: *item, l: layout) {
+  let state = a.explore.&
+  if not state.enabled return
+  state.active.sync(b)
+  let area = w.area
+  let width = explore/sidebar-width(area.width)
+  let data = state.active.&
+  let current = data.under(w.cursor)
+  let scope = data.inside(w.cursor)
+  let name = if current is :some item item.name else ""
+  let context-name = if scope is :some function function.name else ""
+  let kind = if current is :some item item.label else location-kind(b, w.cursor)
+  let title = if b.file.path.is-empty() "[No Name]" else disk/basename(b.file.path)
+  let bottom = area.y + area.height - 1 - (if area.height >= 9 1 else 0)
+  let ascii = value/yes(value/field(a.config, "window_borders_ascii"), false)
+  paint-explore-source(a, f, b, w, l)
+  if area.height >= 9 {
+    let path: list[string] = []
+    if context-name.non-empty() path.append(context-name)
+    if kind.non-empty() and kind != context-name path.append(kind)
+    if name.non-empty() and (path.len == 0 or path.[path.len - 1] != name) path.append(name)
+    let trail = if state.trail.is-empty() "" else "${state.index + 1}/${state.trail.len()}"
+    let status = if state.dim "DIM  $trail" else trail
+    let room = (area.width - status.len() - 3).max(0)
+    let crumbs = string/join(path.as-span(), if ascii " > " else " › ")
+    f.fill(area.x, bottom, area.width, :panel)
+    let _ = f.label(area.x + 1, bottom, room, crumbs, :text, :panel, false)
+    let _ = f.label(area.x + area.width - status.len() - 1, bottom, status.len(), status, :amber, :panel, false)
+  }
+  state.first-row = -1
+  state.definition-row = -1
+  if width == 0 return
+  let x = area.x + area.width - width
+  for y in area.y.until(bottom) {
+    f.fill(x, y, width, :panel)
+    f.put(x, y, if ascii "|" else "│", 1, :edge, :panel, false)
+  }
+  let side: sidebar = .{ screen = f, x = x + 2, row = area.y, end = bottom, width = width - 2 }
+  side.line(if a.plain-icons "> Explore" else " Explore", :accent, true)
+  if data.language == "markdown" {
+    b.markdown.sync(b)
+    side.heading("Outline")
+    let headings = b.markdown.headings
+    if headings.is-empty() { side.line("No headings", :dim, false); return }
+    let cursor = b.data.text.row(w.cursor)
+    let active: size = -1
+    for item in headings {
+      if item.row > cursor break
+      active = it-index
+    }
+    let room = (side.end - side.row).max(0)
+    state.first-heading = (active - room / 2).min(headings.len() - room).max(0)
+    state.first-row = side.row
+    for item in headings.drop(state.first-heading) {
+      if side.row >= side.end break
+      let selected = it-index + state.first-heading == active
+      let indent = spaces((item.level - 1) * 2)
+      side.line("$indent${item.title}", if selected :bright else :text, selected)
+    }
+    state.last-row = side.row
+    return
+  }
+  side.heading("Inside")
+  side.line(if context-name.is-empty() "top of the file" else context-name, :bright, false)
+  side.line("${data.language} · $title", :dim, false)
+  if data.note.non-empty() { side.line(data.note, :amber, false); return }
+  side.heading("Here")
+  if current is :some word {
+    side.line("$name  ${word.role.description()}", :bright, false)
+    if kind.non-empty() side.line(kind, :dim, false)
+    let n: size = 0
+    for i in data.matching(name) {
+      let other = data.names.[i]
+      if scope is :some fn-name and not fn-name.contains(other.at) continue
+      n = n + 1
+    }
+    if scope.is-none() { n = n.min(80) }
+    if n > 0 side.line("$n in this function", :dim, false)
+  } else {
+    side.line("No name under the cursor", :dim, false)
+    if kind.non-empty() side.line(kind, :dim, false)
+  }
+  if state.following.name.non-empty() {
+    let count: size = 0
+    for i in data.matching(state.following.name) {
+      if state.tracked(data.names.[i]) { count = count + 1 }
+    }
+    side.line("Following ${state.following.name} ($count)", :amber, true)
+  }
+  side.heading("Definition")
+  if current is :some word and data.resolve(word) is :some def {
+    state.definition-row = side.row
+    side.line(def.name, :bright, true)
+    side.line("$title:${def.row + 1}  ${def.declaration}  ${data.reference-count(def.name)}", :cyan, false)
+    let detail = if def.declaration != "let" b.data.text.line(def.row).trim-ascii-space()
+                 else if def.annotation.non-empty() "type ${def.annotation}" else "local name"
+    side.line(detail, :dim, false)
+  } else { side.line("No definition in this index", :dim, false) }
+  let refs: span[explore/visit] = if current is :some word a.explore-references(word) else []
+  side.count("Matches", refs.len().min(40))
+  state.first-row = side.row
+  for item in refs.take(refs.len().min(8)) {
+    if side.row >= side.end break
+    let row = b.data.text.row(item.at)
+    let number = "${row + 1}"
+    let selected = current is :some word and item.at == word.at
+    let bullet = if selected "▸" else " "
+    let pad = spaces((4 - number.len()).max(1))
+    let text = b.data.text.line(row).trim-ascii-space()
+    side.line("$bullet$pad$number $text", if selected :bright else :text, selected)
+  }
+  state.last-row = side.row
+  if refs.len() > 8 side.line("+${refs.len() - 8} more", :dim, false)
+  if refs.is-empty() side.line("No matches for this name", :dim, false)
+  side.row = side.row + 1
+  side.line("1 file", :dim, false)
+  side.line("Same spelling. gd asks the", :dim, false)
+  side.line("language server.", :dim, false)
+}
+
+ns for app {
+  // Resolve the row against the same revision that produced the sidebar.
+  // Refuse stale clicks during rapid edits or a switch between panes.
+  fn explore-click(*self, m: terminal/mouse): bool {
+    let state = self.explore.&
+    if not state.enabled return false
+    let box = self.view().area
+    let width = explore/sidebar-width(box.width)
+    if width == 0 or m.x < box.x + box.width - width return false
+    if m.y >= box.y + box.height - 1 return false
+    state.click-time = 0
+    let b = self.active()
+    let data = state.active.&
+    if m.button != 0 or data.buffer != b.data.id or data.revision != b.data.revision return true
+    if m.x == box.x + box.width - width return true
+    if state.definition-row >= 0 and m.y >= state.definition-row and m.y < state.definition-row + 2 {
+      self.explore-command("definition")
+      return true
+    }
+    if state.first-row < 0 or m.y < state.first-row or m.y >= state.last-row return true
+    let index = m.y - state.first-row
+    if data.language == "markdown" {
+      let headings = b.markdown.headings
+      let i = state.first-heading + index
+      if i < headings.len() {
+        let heading = headings.[i]
+        self.explore-go(.{
+          buffer = b.data.id, at = b.data.text.start(heading.row), path = b.file.path, name = heading.title
+        }, true)
+      }
+    } else if data.under(self.view().cursor) is :some word {
+      let targets = self.explore-references(word)
+      if index < targets.len() self.explore-go(targets.[index], true)
+    }
+    true
+  }
+
+  fn explore-double-click(*self, m: terminal/mouse): bool {
+    let state = self.explore.&
+    if (not state.enabled) or m.button != 0 or not self.mode is :normal return false
+    let b = self.active()
+    let previous = state.clicked
+    let window = self.view().identity
+    if state.click-time != 0 and previous.window == window and previous.buffer == b.data.id and
+       previous.x == m.x and previous.y == m.y and std/time/elapsed-ms(state.click-time) < 500 {
+      state.click-time = 0
+      state.active.sync(b)
+      let at = self.view().cursor
+      if state.active.under(at).is-some() self.say(state.follow-at(at))
+      return true
+    }
+    state.clicked = .{ window, buffer = b.data.id, x = m.x, y = m.y }
+    state.click-time = std/time/read-cpu-counter()
+    false
+  }
+}
