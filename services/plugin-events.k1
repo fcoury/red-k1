@@ -33,15 +33,34 @@ ns for app {
     :none
   }
 
-  fn notify-input(*self, before: event-state, cause: string) {
+  // Felix can move several times before the next host action. Publish
+  // the intervening movement first, even for a same-line destination.
+  fn sync-plugin-cursor(*self, cause: string) {
+    require self.observed.motion is :some motion else { return }
+    self.observed.motion = :none
+    let b = self.active()
+    if (not self.hx.enabled) or b.data.id != motion.document or b.data.revision != motion.revision or
+       self.view().identity != motion.window return
+    self.notify-input(self.input-state() | .{ point = motion.point }, cause, local = false)
+  }
+
+  fn notify-input(*self, before: event-state, cause: string, local: bool) {
     // Macros and mappings publish their inner actions. Skip the outer key.
     if before.serial != self.input-events return
     let after = self.input-state()
     // Felix owns its local selection movements. Rust publishes host
     // viewport and edit changes separately from that selection stream.
-    if self.hx.enabled and before.id == after.id and
+    if local and self.hx.enabled and before.id == after.id and
        (before.mode is :normal or before.mode is :visual or before.mode is :insert) and
-       (after.mode is :normal or after.mode is :visual or after.mode is :insert) return
+       (after.mode is :normal or after.mode is :visual or after.mode is :insert) {
+      if self.observed.motion.is-none() and (before.point.x != after.point.x or before.point.y != after.point.y) {
+        self.observed.motion = :some .{
+          point = before.point, window = self.view().identity,
+          document = before.id, revision = self.active().data.revision
+        }
+      }
+      return
+    }
     let from = event-mode(before.mode)
     let to = event-mode(after.mode)
     let changed = before.point.x != after.point.x or before.point.y != after.point.y or
@@ -54,6 +73,7 @@ ns for app {
       }))
     }
     if changed {
+      self.observed.motion = :none
       self.plugin-event("cursor:moved", std/json/to-string(.{
         from          = before.point,
         to            = after.point,
@@ -75,6 +95,7 @@ ns for app {
 // that completed without a key (reloads, formatters and plugin replies).
 type window-sample = { id: size, area: rect }
 type observed-views = {
+  motion: ?{ point: event-point, window: size, document: size, revision: size },
   count: size, windows: array[window-sample, 32],
   columns: size, rows: size,
   focus: size, document: size, revision: size,
@@ -113,6 +134,7 @@ ns for app {
     let viewport = focused or switched or resized or v.top != previous.top or
                    v.left != previous.left or v.skip != previous.skip or wrap != previous.wrap
     if not (first or viewport or changed) return
+    if focused or switched or changed { previous.motion = :none }
     let cause = if resized "Layout" else if focused "Focus" else if switched "Buffer" else "Update"
     if resized {
       for i in 0.until(previous.count) {

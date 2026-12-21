@@ -372,7 +372,7 @@ red.command {
         self.addCleanup(other.close)
         other.sees("NORMAL")
         other.send(":ThemeBrowser\r")
-        other.sees("Unknown command")
+        other.sees('× unknown command "ThemeBrowser"')
         self.assertNotIn("Custom browser", other.screen)
         other.quit()
 

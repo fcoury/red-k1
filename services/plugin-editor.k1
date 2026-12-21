@@ -216,7 +216,10 @@ ns for app {
     p.busy = value/yes(value/field(options, "busy"), false)
     p.external-filter = value/yes(value/field(options, "external_filter"), false)
     let selected: size = 0
-    for entry in value/elements(value/field(params, "items")).take(500) {
+    let items = value/elements(value/field(params, "items")).take(if p.symbols() 4096 else 500)
+    let tree = p.symbols() and value/yes(value/nested(self.config, "picker", "tree_guides"), true)
+    let guides = if tree picker/branches(items, picker-style(self) == "ascii") else buffer[string].0
+    for entry in items {
       let id = value/prop(entry, "id")
       if id == initial { selected = p.entries.len }
       let label = value/prop(entry, "label")
@@ -230,10 +233,13 @@ ns for app {
       // Live text takes precedence. File previews must remain in this workspace.
       let local = if w.rpc or w.path.starts-with("fixture:") "" else grep/relative(self.root, path) ? ""
       let row = value/number(value/nested(entry, "preview", "line"), 0).min(100000000).max(0) + 1
-      let buffer = if path.non-empty() self.existing(path) else :none
+      let buffer = if local.non-empty() self.existing(local) else :none
       let number = if buffer is :some b b.data.id else 0
+      let tree-position = value/yes(value/nested(entry, "data", "tree"), false)
       p.add(.0 | .{
         title = label, detail, id = number, row, path = local,
+        guide      = if tree guides.[it-index] else "",
+        column     = if tree-position value/number(value/nested(entry, "preview", "column"), 0) + 1 else 0,
         glyph      = value/prop(entry, "icon"),
         category   = value/prop(entry, "kind"),
         annotation = value/prop(entry, "annotation"),

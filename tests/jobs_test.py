@@ -90,7 +90,7 @@ class JobsTest(unittest.TestCase):
     def test_regular_messages_can_be_filtered_and_dismissed(self):
         e = self.e
         e.send(":UnknownThing\r")
-        e.sees("Unknown command")
+        e.sees('× unknown command "UnknownThing"')
         e.send(":messages\r")
         e.sees("Messages · all")
         e.sees("UnknownThing")

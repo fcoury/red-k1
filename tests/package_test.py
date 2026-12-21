@@ -347,7 +347,7 @@ class PackageTest(unittest.TestCase):
         self.assertIn("disabled", self.cli("list").stdout)
         e = self.editor()
         e.send(":HelloPanel\r")
-        e.sees("Unknown command")
+        e.sees('× unknown command "HelloPanel"')
         e.quit()
         self.cli("enable", "hello-panel")
         self.assertIn("enabled", self.cli("list").stdout)

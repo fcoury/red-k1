@@ -47,7 +47,16 @@ fn visible(s: *syntax/state, d: *doc/document, start: size, stop: size): source 
   let t = d.text.&
   let from = t.start((t.row(start) - 8).max(0))
   if start - from > 4096 { from = start }
-  let end = stop.min(from + 32768)
+  fragment(s, t, from, stop.min(from + 32768))
+}
+
+// Location previews highlight only the displayed excerpt. Parsing a
+// fragment must not update the full document's revision or syntax tree.
+fn fragment(s: *syntax/state, t: *doc/text, from: size, stop: size): source {
+  if s.parser == ptr/null or stop <= from return .0
+  let end = stop
+  prepare(s)
+  if s.highlights == ptr/null return .0
   while end > from and not t.is-boundary(end) { end = end - 1 }
   let text = t.slice(from, end)
   ts/timeout(s.parser, 2000)

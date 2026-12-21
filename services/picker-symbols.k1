@@ -1,0 +1,48 @@
+// Keep branch guides attached to the complete result set. Filtering rows
+// must not turn a hidden sibling's branch into the end of a subtree.
+ns picker
+use std/json/json
+
+type tree-node = { id: string, parent: string }
+
+fn branches(items: span[json], ascii: bool): buffer[string] {
+  let nodes = buffer/filled(items.len(), tree-node.0)
+  let parents = std/map/new[string, size]()
+  let last = std/map/new[string, size]()
+  for item in items {
+    let data = value/field(item, "data")
+    if not value/yes(value/field(data, "tree"), false) continue
+    let symbol = value/field(data, "symbol")
+    let id = value/str(value/field(symbol, "id"), value/prop(item, "id"))
+    let parent = value/prop(symbol, "parent_id")
+    nodes.[it-index] = .{ id, parent }
+    parents.insert(id, it-index)
+    last.insert(parent, it-index)
+  }
+
+  let guides = buffer/filled(items.len(), "")
+  for start in 0.until(items.len()) {
+    if nodes.[start].id.is-empty() continue
+    let path: list[string] = []
+    let index = start
+    // A malformed plugin tree can contain cycles.
+    for depth in 0.until(64) {
+      let node = nodes.[index]
+      let final = last.get(node.parent) is :some end and end == index
+      let segment = if depth == 0 {
+        if final { if ascii "`-" else "└╴" } else if ascii "|-" else "├╴"
+      } else if final "  " else if ascii "| " else "│ "
+      path.append(segment)
+      if node.parent.is-empty() break
+      require parents.get(node.parent) is :some parent and parent != index else { break }
+      index = parent
+    }
+    path.reverse()
+    guides.[start] = string/join(path.as-span(), "")
+  }
+  guides
+}
+
+ns for state {
+  fn symbols(*self): bool { self.kind is :plugin and self.owner == "builtin:lsp_symbols" }
+}

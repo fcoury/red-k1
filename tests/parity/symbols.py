@@ -34,6 +34,32 @@ CASES = {
 }
 
 
+DOCUMENT = "\x14"
+WORKSPACE = " w"
+NEXT = "\x0e"
+BOTH = ["j", DOCUMENT, NEXT, ESC, WORKSPACE, NEXT, ESC]
+PICKERS = {
+    "doc": ["j", DOCUMENT, NEXT, NEXT, "\r", "\x0f", "\t"],
+    "work": ["3j", WORKSPACE, NEXT, "\r", "\x0f", "\t"],
+    "filter": ["j", DOCUMENT, "o", "u", "\x7f", "zz", "\x15", "count", "\r"],
+    "work-filter": ["j", WORKSPACE, "n", "n", "\x17", "zz", "\x15", "Out", "\r"],
+    "vert": ["j", DOCUMENT, NEXT, "\x16", "\x17w", "\x17c"],
+    "horz": ["j", WORKSPACE, NEXT, "\x13", "\x17w", "\x17c"],
+    "helix-doc": ["j", " s", NEXT, "\r", "\t", "\x0f"],
+    "helix-work": ["j", " S", NEXT, "\r", "\t", "\x0f"],
+    "light-picker": BOTH,
+    "no-guides": BOTH,
+    "top": [(132, 31), *BOTH],
+    "narrow": [(38, 16), *BOTH],
+    "thin": [(20, 9), *BOTH],
+    "alias": [":symbols\r", ESC, ":outline\r", ESC, ":references\r", ESC],
+    "empty-picker": ["j", DOCUMENT, ESC, WORKSPACE, ESC],
+    "cmd": ["j", WORKSPACE, ESC, ":LspDocumentSymbols\r", ESC, ":LspWorkspaceSymbols\r", ESC],
+    "unsupported-picker": ["j", WORKSPACE, ESC, ":LspDocumentSymbols\r", ESC],
+}
+CASES.update(PICKERS)
+
+
 def protocol(root):
     steps = []
     for data in records(root):
@@ -50,14 +76,19 @@ def protocol(root):
 
 
 def run(exe, reference, case):
+    provider = case.removesuffix("-picker")
     options = [
         "key_hints.enabled=false", "completion.auto_trigger=false", "lsp.enabled=true",
         f"lsp.servers.rust.command={json.dumps(sys.executable)}",
-        f"lsp.servers.rust.args={json.dumps(['-B', str(SERVER), case])}",
+        f"lsp.servers.rust.args={json.dumps(['-B', str(SERVER), provider])}",
     ]
-    if case == "helix":
+    if case.startswith("helix"):
         options.append("editing_model=helix")
-    if case == "light":
+    if case == "top":
+        options.append("picker.input_position=top")
+    if case == "no-guides":
+        options.append("picker.tree_guides=false")
+    if provider == "light":
         options.append("theme=red-light.json")
     text = SOURCE.replace("fn outer", "/*🌊*/ fn outer") if case == "utf16" else SOURCE
     with first_launch(
@@ -67,7 +98,7 @@ def run(exe, reference, case):
         source = root / "sample.rs"
         ed.send("q")
         ed.wait((root / "opened").exists)
-        if case != "unsupported":
+        if provider != "unsupported":
             ed.wait((root / "sent").exists)
         frames, saves = [], []
         for step in ["", *CASES[case]]:
@@ -90,6 +121,11 @@ def run(exe, reference, case):
             assert saves == [text.replace("fn outer", "fn Zuter").encode(), text.encode()], saves
         if case == "tree":
             assert "count" in frames[2][0][0] and frames[-2][0][0].endswith("sample.rs")
+        if case == "doc":
+            assert "└╴" in frames[2][0][11]
+            assert [f[1] for f in frames[-3:]] == [(17, 4), (5, 3), (17, 4)]
+        if case in ("vert", "horz"):
+            assert frames[-1][2] is not None and "wc" in frames[-1][0][19]
         if case == "click":
             assert [f[1] for f in frames[4:]] == [(17, 4), (9, 2), (17, 4), (5, 5), (17, 4)]
         return frames, protocol(root), saves

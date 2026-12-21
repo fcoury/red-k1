@@ -1,0 +1,73 @@
+// The tree keeps its original paths after filtering, while the widths of
+// the visible labels, annotations and positions follow the current hits.
+ns editor
+use screen/frame
+use screen/role
+
+type symbol-columns = { label: size, annotation: size, detail: size, line: size, column: size }
+
+fn symbol-widths(p: *picker/state, room: size): symbol-columns {
+  let widths = symbol-columns.0
+  for hit in p.hits {
+    let item = p.entries.[hit.index]
+    widths.label = widths.label.max(display-cells(item.guide) + display-cells(item.title))
+    widths.annotation = widths.annotation.max(display-cells(item.annotation))
+    if item.column > 0 {
+      widths.line = widths.line.max("${item.row}".len())
+      widths.column = widths.column.max("${item.column}".len())
+    } else { widths.detail = widths.detail.max(display-cells(item.detail)) }
+  }
+  widths.label = widths.label.min(room)
+  let free = room - widths.label
+  if widths.line > 0 {
+    let needed = widths.line + widths.column + 3
+    if free >= needed { free = free - needed }
+    else { widths.line = 0; widths.column = 0 }
+  }
+  if widths.annotation > 0 and free >= widths.annotation + 2 { free = free - widths.annotation - 2 }
+  else { widths.annotation = 0 }
+  widths.detail = if free - 2 < widths.detail.min(8) 0 else widths.detail.min(free - 2)
+  widths
+}
+
+fn tree-ink(f: *frame, bg: role): string {
+  let color = f.named("tree.indentGuidesStroke") ? (f.named("editorIndentGuide.background") ?
+              (f.named("editorIndentGuide.background1") ? f.rgb(:hint)))
+  if bg is :result-selection { return screen/channels(color).contrast(screen/channels(f.rgb(bg)), 4.5).decimal() }
+  color
+}
+
+fn draw-symbol-row(
+  f: *frame, box: rect, y: size, item: picker/choice, widths: symbol-columns, style: string, colors: bool, fg: role, bg: role
+) {
+  let room = (box.width - 4).max(0)
+  let x = box.x + 2
+  let guide = title-tail(item.guide, (room - 8).max(0))
+  let used = f.label(x, y, room, guide, :hint, bg, false)
+  if used > 0 f.tint(x, y, used, tree-ink(f, bg))
+  let icon = if item.glyph.non-empty() item.glyph else screen/symbol-icon(item.category, style)
+  let tone: role = if not colors fg else if item.category is {
+    "Module" or "Namespace" or "Package" -> :syntax-namespace,
+    "Array" or "Object" or "Variable" or "Reference" -> :syntax-variable,
+    "Property" or "Field" -> :syntax-property,
+    _ -> fg
+  }
+  if style != "none" and box.width >= 4 {
+    let _ = f.label(x + used, y, 2, "$icon  ", tone, bg, false)
+  }
+  let start = box.x + 4
+  let _ = f.label(start + used, y, (widths.label - used).max(0), item.title, fg, bg, false)
+  let next = start + widths.label + 2
+  if widths.annotation > 0 {
+    let _ = f.label(next, y, widths.annotation, item.annotation, :gutter, bg, false)
+    next = next + widths.annotation + 2
+  }
+  if item.column > 0 and widths.line > 0 {
+    let line = "${item.row}"
+    let col = "${item.column}"
+    let text = "${spaces(widths.line - line.len())}$line:${spaces(widths.column - col.len())}$col"
+    let _ = f.label(box.x + box.width - text.len(), y, text.len(), text, :hint, bg, false)
+  } else if widths.detail > 0 {
+    let _ = f.label(next, y, widths.detail, item.detail, :hint, bg, false)
+  }
+}

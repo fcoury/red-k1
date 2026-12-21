@@ -80,3 +80,60 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-plugin-symbols {
+  fn tree-item(id: string, parent: string, label: string): std/json/json {
+    std/json/to-value(.{
+      id, label, kind = "Function",
+      preview = .{ line = 0, column = 1 },
+      data = .{ tree = true, symbol = .{ id, parent_id = parent } }
+    })
+  }
+
+  fn(test-runtime) symbol-pickers-keep-guides-through-filtering-and-release-old-results() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("source.rs", "fn inner() {}", :none)
+    let w = plugins/new-worker("builtin:lsp_symbols", "lsp_symbols")
+    a.workers.append-in(a.registry.space(), w)
+    let high: size = 0
+    for pass in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let rows: span[std/json/json] = [
+        tree-item("root", "", "module"),
+        tree-item("a", "root", "outer"),
+        tree-item("b", "a", "inner-$pass"),
+        tree-item("c", "root", "last")
+      ]
+      let ascii = picker/branches(rows, true)
+      assert-equals(ascii.[1], "  |-")
+      assert-equals(ascii.[2], "  | `-")
+      let params = std/json/to-value(.{ title = "Document Symbols", items = rows, id = "test" })
+      a.plugin-picker(w, params)
+      mem/current-arena().pop-to-mark(mark)
+      let p = a.chooser.&
+      p.rank("inner", true)
+      assert-equals(p.hits.len, 1)
+      assert-equals(p.current().!.title, "inner-$pass")
+      assert-equals(p.current().!.guide, "  │ └╴")
+      let frame = editor/paint(a)
+      assert(frame.row-text(p.row-start).contains-string("└╴󰊕 inner-$pass"))
+      if pass == 0 { high = lifetime/census/live }
+      assert-equals(lifetime/census/live, high)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    assert-equals(screen/symbol-icon("Function", "ascii"), "fn")
+    assert-equals(screen/symbol-icon("Method", "unicode"), "ƒ")
+    assert-equals(screen/symbol-icon("Module", "none"), "")
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) a-cyclic-picker-tree-cannot-grow-a-guide-without-limit() {
+    let first = tree-item("first", "second", "one")
+    let second = tree-item("second", "first", "two")
+    let result = picker/branches([first, second], false)
+    assert-equals(editor/display-cells(result.[0]), 128)
+    assert-equals(editor/display-cells(result.[1]), 128)
+  }
+}
