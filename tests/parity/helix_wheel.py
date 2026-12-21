@@ -15,6 +15,8 @@ UP = pointer(13, 5, 64)
 SAVE = ":w!\r"
 BASE = ["6j", DOWN, DOWN]
 CASES = {
+    "eight-lines": ["6j", DOWN, DOWN, UP, "20j", "iZ", ESC],
+    "no-newline": ["6j", DOWN, DOWN, UP, "20j", "iZ", ESC],
     "fresh": [DOWN, DOWN, "rZ"],
     "fresh-insert": [DOWN, DOWN, "iZ", ESC],
     "top": ["2j", DOWN, UP, "rZ"],
@@ -55,6 +57,10 @@ def run(exe, reference, name):
     if name == "none":
         options.append("mouse_scroll_lines=0")
     text = "".join(" " * ((i % 4) * 2) + f"row {i:02} abcdefg\n" for i in range(1, 81))
+    if name == "eight-lines":
+        text = "".join(text.splitlines(keepends=True)[:8])
+    if name == "no-newline":
+        text = "\n".join(text.splitlines()[:9])
     with first_launch(exe, reference, name="rows.txt", content=text, options=options) as (ed, cfg):
         path = cfg.parents[1] / "rows.txt"
         ed.send("q")

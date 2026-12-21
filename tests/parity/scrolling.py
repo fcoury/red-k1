@@ -20,6 +20,8 @@ SCREEN = [SIZE, "24G", "H", "3H", "L", "3L", "M", "\x0f", "\t"]
 WRAP = [(28, 12), DOWN, DOWN, "3" + DOWN, "2" + UP, "4" + UP, "6" + DOWN]
 CASES = {
     "line": WALK,
+    "gutter": [SIZE, "G", "gg", "4j", "7l", DOWN, UP, "G"],
+    "gutter-no-newline": [SIZE, "G", "gg", "4j", "7l", DOWN, UP, "G"],
     "wrap": WALK,
     "bounds": BOUNDS,
     "bounds-wrap": BOUNDS,
@@ -89,6 +91,10 @@ def configuration(name):
         amount = 4 if name == "remap-amount" else 0
         options.append(f'keys.normal."Ctrl-x"={{ ScrollLineDown={amount} }}')
     text = "".join(" " * ((i % 4) * 2) + f"row {i:02} abcdefg\n" for i in range(1, 81))
+    if name == "gutter":
+        text = "".join(text.splitlines(keepends=True)[:8])
+    if name == "gutter-no-newline":
+        text = "\n".join(text.splitlines()[:9])
     if name in ("soft", "view-wrap", "tab", "wheel-long"):
         prefix = "\t" if name == "tab" else ""
         text = prefix + "".join(f"{i:02}abc" for i in range(35)) + "\n" + text
