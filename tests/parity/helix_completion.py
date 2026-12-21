@@ -25,6 +25,69 @@ SOURCE = "fn f() {\n  call();\n}\n"
 MANUAL = ["j2li", CTRL_X]
 FILL = [CTRL_X, DOWN, "\r", "z", "\t", "abc", "\t", "!", ESC, "save", "u", "save"]
 CASES = {
+    "repeat": MANUAL + [DOWN, "\r", ESC, "j0", ".", "save", "u", "save", "u", "save"],
+    "repeat-filter": [
+        "j2li",
+        "f",
+        CTRL_X,
+        "i",
+        "n",
+        DOWN,
+        "\r",
+        ESC,
+        "j0",
+        ".",
+        "save",
+        "u",
+        "save",
+        "u",
+        "save",
+        "u",
+        "save",
+    ],
+    "repeat-typed": MANUAL + [DOWN, "Z", ESC, "j0", ".", "save", "u", "save", "u", "save"],
+    "repeat-counted": MANUAL + [DOWN, ESC, "j0", "2.", "save", "u", "save", "u", "save"],
+    "repeat-words": ["j2li", "f", CTRL_X, DOWN, DOWN, "\r", ESC, "j0", ".", "save", "u", "u", "u", "save"],
+    "repeat-canceled": [
+        "j2li",
+        "f",
+        CTRL_X,
+        "i",
+        DOWN,
+        CTRL_C,
+        "Z",
+        ESC,
+        "j0",
+        ".",
+        "save",
+        "u",
+        "u",
+        "save",
+    ],
+    "repeat-snippet": [
+        "j2li",
+        CTRL_X,
+        DOWN,
+        "\r",
+        "z",
+        "\t",
+        "abc",
+        "\t",
+        "!",
+        ESC,
+        "j0",
+        ".",
+        "save",
+        "u",
+        "u",
+        "save",
+    ],
+    "repeat-multi": ["%sf\r", "i", CTRL_X, DOWN, "\r", ESC, ";", "j0", ".", "save", "u", "u", "save"],
+    "repeat-extra": ["%sf\r", "a", CTRL_X, "i", DOWN, "\r", ESC, ";", "k0", ".", "save", "u", "u", "save"],
+    "tab": ["j2li", "\t", "\t", "z", ESC, "save", "u", "save"],
+    "tab-leading": ["ji", "\t", "x", ESC, "save", "u", "save"],
+    "tab-words": ["j3li", "\t", "z", ESC, "save", "u", "save"],
+    "tab-multi": ["%sf\r", "i", "\t", "z", ESC, "save", "u", "save"],
     "snippet": ["j2li", *FILL],
     "snippet-light": ["j2li", *FILL],
     "mirror": ["j2li", *FILL],
@@ -59,18 +122,21 @@ CASES = {
 
 
 def trial(exe, reference, case):
-    server = "words" not in case and case not in ("auto", "none")
+    server = "words" not in case and not case.startswith("tab") and case not in ("auto", "none")
     mode = case if case in ("additional", "overlap", "multiline", "snippet", "mirror") else "combined"
-    if case in ("multi-fields", "snippet-light"):
+    if case in ("multi-fields", "snippet-light", "repeat-snippet"):
         mode = "snippet"
     if case == "multi-mirror":
         mode = "mirror"
-    content = SOURCE if server else WORDS
-    name = "sample.rs" if server else "sample.txt"
+    if case == "repeat-extra":
+        mode = "additional"
+    rust = server or case in ("tab", "tab-leading", "tab-multi")
+    content = SOURCE if rust else WORDS
+    name = "sample.rs" if rust else "sample.txt"
     options = ["editing_model=helix", "key_hints.enabled=false"]
     if case == "snippet-light":
         options.append("theme=red-light.json")
-    if case in ("additional", "overlap"):
+    if case in ("additional", "overlap", "repeat-extra"):
         content = "👋\nfoo foo\n"
     if case == "multiline":
         name = "food.md"
@@ -111,7 +177,10 @@ def trial(exe, reference, case):
             params["textDocument"]["uri"] = "<file>"
         if server and case != "trigger":
             assert any(method == "textDocument/completion" for method, _ in protocol), (case, protocol)
-        if mode in ("snippet", "mirror"):
+        if case.startswith("repeat"):
+            assert saved[-1] == content.encode()
+            assert sum(method == "textDocument/completion" for method, _ in protocol) <= 1
+        elif mode in ("snippet", "mirror"):
             expected = b"function(z, abc)!" if mode == "snippet" else b"fun(z, z, abc)!"
             assert saved[0].count(expected) == (2 if case.startswith("multi-") else 1)
             assert saved[1] == content.encode()

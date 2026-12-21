@@ -1,13 +1,66 @@
 ns editor
 
+// Keep accepted text and its scalar extent. Repeating a completion
+// must not contact the server or replay an unrelated import edit.
+type hx-replacement = { before: size, after: size, text: string }
+type hx-step = either { key(string), completion(hx-replacement) }
+type hx-insert-history = { memory: lifetime/region, events: list[hx-step], bytes: size, truncated: bool }
+
+ns for hx-insert-history {
+  fn release(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn append(*self, step: hx-step) {
+    if self.truncated return
+    let text = if step is { :key s -> s, :completion change -> change.text }
+    if self.events.len >= 65536 or self.bytes + text.len() > 16 * 1024 * 1024 {
+      self.release()
+      self.truncated = true
+      return
+    }
+    let a = self.memory.space()
+    let copy = text.copied-in(a)
+    let event: hx-step = if step is {
+      :key _ -> :key copy,
+      :completion change -> :completion (change | .{ text = copy })
+    }
+    self.events.append-in(a, event)
+    self.bytes = self.bytes + text.len()
+  }
+
+  fn accept(*self, menu: *completion/state, t: *doc/text) {
+    let p = menu.preview.&
+    if self.truncated or menu.checkpoint > self.events.len return
+    self.events.len = menu.checkpoint
+    let lo = p.primary
+    let hi = p.primary
+    // Adjacent replacements form one edit. The primary group's
+    // displacement is measured before any transient filter input.
+    while lo > 0 and p.edits.[lo - 1].stop == p.edits.[lo].start { lo = lo - 1 }
+    while hi + 1 < p.edits.len() and p.edits.[hi].stop == p.edits.[hi + 1].start { hi = hi + 1 }
+    let start = p.edits.[lo].start
+    let end = p.edits.[hi].stop
+    let caret = menu.origin.caret
+    if caret < start or caret > end return
+    let filter = t.scalar-offset(caret) - t.scalar-offset(menu.start) - menu.prefix
+    let before = t.scalar-offset(caret) - t.scalar-offset(start) - filter
+    let after = t.scalar-offset(end) - t.scalar-offset(caret)
+    let text = repeated(p.edits.[lo].text, hi + 1 - lo)
+    self.append(:completion .{ before = before.max(0), after, text })
+  }
+}
+
 // A counted repeat shares an undo transaction. Explicit insert checkpoints
 // still commit, and pasted text is never recorded as keyboard input.
 ns for app {
   fn hx-repeat(*self, count: size) {
     let h = self.hx.&
-    if h.repeating or h.last.strokes.len == 0 or h.last.truncated return
-    let keys = h.last.snapshot()
-    if count > 100000 / keys.len() { self.warn("Repeat limit reached"); return }
+    if h.repeating or h.last.events.is-empty() or h.last.truncated return
+    // hx-key never records while repeating, so the recipe stays valid.
+    let steps = h.last.events.as-span()
+    if count > 100000 / steps.len() { self.warn("Repeat limit reached"); return }
     let saved = h.slot.copied()
     h.slot = ""
     h.repeating = true
@@ -23,10 +76,31 @@ ns for app {
     self.reset-keys()
     for i in 0.until(count) {
       h.more = i + 1 < count
-      for k in keys {
-        let _ = self.hx-key(k.value)
+      for step in steps {
+        if step is {
+          :key key -> { let _ = self.hx-key(key) },
+          :completion change -> self.hx-repeat-change(change)
+        }
       }
     }
+  }
+
+  fn hx-repeat-change(*self, change: hx-replacement) {
+    let t = self.text()
+    let s = self.hx-set()
+    let start = caret(t, s.active())
+    let stop = start
+    for 0.until(change.before) {
+      if start == 0 break
+      start = scalar-before(t, start)
+    }
+    for 0.until(change.after) {
+      if stop == t.len() return
+      stop = next-scalar(t, stop)
+    }
+    let plan = hx-plan.0 | .{ primary = s.primary }
+    plan.add(start, stop, change.text)
+    self.hx-apply(plan.&, :insert)
   }
 
   fn hx-key(*self, key: string): bool {
@@ -43,12 +117,16 @@ ns for app {
       return true
     }
     let before = self.mode is :insert
+    if before and not h.repeating {
+      if key == "<C-x>" or key == "<C-Space>" { self.request-completion(); return true }
+      if key == "<A-k>" { self.invoke-signature(); return true }
+    }
     let prefixed = self.pending.non-empty()
     let handled = self.hx-dispatch(key)
     if (not handled) or h.repeating return handled
     if before or self.mode is :insert {
-      if not before h.last.clear()
-      h.last.push(.{ value = key, paste = false })
+      if not before h.last.release()
+      h.last.append(:key key)
     }
     if prefixed or (key != "q" and self.count == 0 and key != "g" and key != "m" and key != ".") {
       h.slot = ""

@@ -266,17 +266,44 @@ ns for app {
     self.hx-apply(plan.&, :insert)
   }
 
+  fn hx-tab(*self) {
+    let b = self.active()
+    let t = self.text()
+    let s = self.hx-set()
+    let indent = true
+    for r in s.ranges {
+      let at = caret(t, r)
+      let start = t.start(t.row(at))
+      for cp in std/utf8/code-points(t.slice(start, at)) {
+        if not unicode/whitespace(cp.i()) { indent = false; break }
+      }
+      if not indent break
+    }
+    if indent { self.hx-type(self.hx-unit()); return }
+    // After code, Tab moves every selection to a syntax boundary.
+    // An unsupported language leaves the selections untouched.
+    b.syntax.sync(b.data.&)
+    if b.syntax.tree == ptr/null return
+    let out: list[directed] = []
+    for r in s.ranges {
+      let before = out.len
+      syntax/select-nodes(b.syntax.&, t, r, "end", false, out.&)
+      if out.len == before out.append(r)
+    }
+    s.set(out.as-span(), s.primary)
+    self.hx-cursor()
+  }
+
   fn hx-insert-key(*self, key: string) {
     if key != "<Up>" and key != "<Down>" { self.hx.goals.clear() }
     if key is {
       "<Esc>" or "<C-c>" -> self.hx-finish-insert(),
       "<BS>" or "<C-h>" or "<S-BS>" or "<Delete>" or "<C-d>" or "<C-w>" or "<C-u>" or
       "<A-d>" or "<A-Delete>" or "<A-BS>" or "<C-k>" -> self.hx-delete-input(key),
-      "<A-k>" -> self.invoke-signature(),
-      "<C-Space>" or "<C-x>" -> self.request-language(:completion, ""),
       "<C-s>" -> { self.hx-commit(); self.hx-begin() },
       "<C-r>" -> { self.hx.register-prompt = "Insert register" },
-      "<Tab>" or "<S-Tab>" -> self.hx-type(self.hx-unit()),
+      "<Tab>" -> self.hx-tab(),
+      "<S-Tab>" -> self.hx-type(self.hx-unit()),
       "<Enter>" or "<C-j>" -> self.hx-new-line(),
       "<PageUp>" or "<PageDown>" -> self.hx-page(key),
       "<End>" -> {
