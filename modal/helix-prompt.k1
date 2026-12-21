@@ -15,24 +15,41 @@ fn prompt-word(line: string, cursor: size, forward: bool): size {
   pos
 }
 
+ns for helix {
+  // Sort once per prompt. Matches for a prefix occupy a contiguous
+  // slice, and cycling through them must not change the original slice.
+  fn prepare-candidates(*self) {
+    let a = self.query-memory.space()
+    let history = self.history().take(200)
+    let items: list[string] = list/new-in(a, history.len())
+    items.append-span-in(a, history)
+    items.sort()
+    let n: size = 0
+    for item in items {
+      if n > 0 and items.[n - 1] == item continue
+      items.[n] = item
+      n = n + 1
+    }
+    self.candidates = items.as-span().take(n)
+    self.matches = self.candidates
+  }
+}
+
 ns for app {
   fn hx-refilter(*self) {
-    self.hx.filter = self.hx.filter-storage.store(self.prompt)
-    self.hx.candidate = -1
+    let state = self.hx.&
+    state.matches = []
+    state.candidate = -1
+    let lo: size = -1
+    for item in state.candidates {
+      if item.starts-with(self.prompt) {
+        if lo < 0 { lo = it-index }
+        state.matches = state.candidates.slice(lo, it-index + 1)
+      } else if lo >= 0 break
+    }
   }
 
-  fn hx-candidates(*self): span[string] {
-    let state = self.hx.&
-    if not hx-directional(state.op) return []
-    let out: list[string] = []
-    for item in state.history().take(200) {
-      if item.starts-with(state.filter) and out.find-index(fn[item] x. x == item).is-none() {
-        out.append(item)
-      }
-    }
-    out.sort()
-    out.as-span()
-  }
+  fn hx-candidates(*self): span[string] { self.hx.matches }
 
   fn hx-prompt-key(*self, key: string): bool {
     let state = self.hx.&

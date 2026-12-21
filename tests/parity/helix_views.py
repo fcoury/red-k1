@@ -24,6 +24,8 @@ def click(x, y, *, alt=False):
 
 
 MULTIPLE = ["%", "sfoo\r", "cbar", ESC, "u", "U", ";", "v", "l", ESC]
+HISTORY = ["/", "fo", "o", "\r", "/", "f", "\t", ESC, "/s\r", "/", "\t", "\t", ESC,
+           "s", ESC, "K", ESC, "?", "a", ESC]
 PATHS = {
     "path": "docs/about.txt\n",
     "escaped": "docs/with\\ space.txt\n",
@@ -39,6 +41,12 @@ PATHS = {
     "empty": "     \n",
 }
 CASES = {
+    "history": HISTORY,
+    "pages": ["".join(f"/qa{i:02d}\r" for i in range(35)), "/", "\t" * 30, "\t", "\t" * 4,
+              "\t", "\x1b[Z", "1", ESC, "/qa2", "\t", ESC],
+    "history-light": HISTORY,
+    "registers": ['"', "a", "y", "l", '"', "b", "y", '"', ESC, "i", "\x12", "b", ESC,
+                  "u", "/foo\r", '"', "a", "p", "u"],
     "multiple": MULTIPLE,
     "light": MULTIPLE,
     "selection": ["v", "l", "l", "j", "k", ";", "v", "h", "h", "l", "g", "g", "i", "z", ESC],
@@ -98,17 +106,19 @@ CASES = {
 }
 
 
-def painted(ed):
+def painted(ed, prompts=False):
     # The session client's cursor detector knows the default block colors.
     # Check the actual source cells too. The primary caret can be adjusted
     # for contrast, and every secondary range has a caret of its own.
     colors = []
-    for row in range(1, ed.rows - 1):
+    for row in range(1, ed.rows + 1 if prompts else ed.rows - 1):
+        if row == ed.rows - 1 and "" in ed.lines.get(row, ""):
+            continue
         cells = []
         for flags, fg, bg, text in STYLE.findall(ed.ansi_rows[row]):
             cells.extend([(flags, fg, bg)] * len(text.decode()))
         # Include the cell after the last glyph for ranges that select LF.
-        end = max(5, len(ed.lines.get(row, "")) + 1)
+        end = len(cells) if row >= ed.rows - 1 else max(5, len(ed.lines.get(row, "")) + 1)
         colors.extend((row, i, style) for i, style in enumerate(cells[:end]))
     assert colors
     return *grid(ed), colors
@@ -128,11 +138,12 @@ def trial(exe, reference, case):
     options = ["editing_model=helix", "key_hints.delay_ms=0"]
     if case == "wrap":
         options.append("wrap=true")
-    if case == "light":
+    if case in ("light", "history-light"):
         options.append("theme=red-light.json")
     prepare = prepare_paths if case in PATHS else None
     with first_launch(exe, reference, options=options, content=PATHS.get(case, text), prepare=prepare) as (ed, _):
-        return capture(ed, CASES[case], painted)
+        prompts = case in ("history", "history-light", "registers", "pages")
+        return capture(ed, CASES[case], lambda editor: painted(editor, prompts))
 
 
 def saved_bytes(exe, reference):

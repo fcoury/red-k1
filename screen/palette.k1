@@ -6,7 +6,7 @@ use std/json/json
 // The renderer indexes by role. Size the table from the same enum so a new
 // style cannot silently outgrow the palette.
 let ROLE_COUNT: size = types/enum@(role)/members().len()
-type palette = { memory: lifetime/region, name: string, rgb: array[string, ROLE_COUNT] }
+type palette = { memory: lifetime/region, name: string, hx-italic: bool, rgb: array[string, ROLE_COUNT] }
 
 fn hex-digit(b: u8): size {
   if b >= 48 and b <= 57 return b.as-size() - 48
@@ -86,6 +86,7 @@ ns for palette {
     next.dialog-colors(colors, bg, light)
     next.surface-colors(colors, bg, light)
     next.helix-colors(colors, bg, light)
+    next.history-colors(theme, light)
     let raised: channel-color = .{
       r = (bg.r + 25).min(255),
       g = (bg.g + 25).min(255),
@@ -326,7 +327,7 @@ fn(test-runtime) dialog-colors-match-the-embedded-themes() {
     let roles: span[role] = [
       :surface-text, :surface-muted, :surface-accent, :surface-secondary,
       :hx-selection, :hx-selection-ink, :hx-active-selection, :hx-active-ink,
-      :hx-point, :hx-active-point, :hx-point-ink, :hx-empty, :hx-empty-ink,
+      :hx-point, :hx-active-point, :hx-point-ink, :hx-empty, :hx-empty-ink, :hx-candidate, :hx-hint,
       :action-bg, :action-text,
       :prompt-bg, :prompt-edge, :prompt-text, :prompt-active-bg, :prompt-active-edge, :prompt-active-text,
       :dialog, :dialog-text, :dialog-edge, :dialog-key, :dialog-hint,
@@ -414,5 +415,23 @@ ns for palette {
     let empty = requested.contrast(paper, 3.0)
     self.set-color(:hx-empty, empty)
     self.set-color(:hx-empty-ink, background.contrast(empty, 4.5))
+  }
+}
+
+ns for palette {
+  fn history-colors(*self, theme: json, light: bool) {
+    let colors = value/field(theme, "colors")
+    self.set-color(:hx-candidate, swatch(colors, ["list.activeSelectionBackground", "quickInputList.focusBackground"],
+                                        channels(color(:hx-candidate, light))))
+    let muted = swatch(colors, ["editor.foreground"], channels(color(:text, light)))
+    for entry in value/elements(value/field(theme, "tokenColors")) {
+      let scope = value/field(entry, "scope")
+      if value/str(scope, "") != "comment" and
+         value/elements(scope).find-index(fn name. value/str(name, "") == "comment").is-none() continue
+      let settings = value/field(entry, "settings")
+      muted = swatch(settings, ["foreground"], muted)
+      self.hx-italic = value/prop(settings, "fontStyle").contains-string("italic")
+    }
+    self.set-color(:hx-hint, muted)
   }
 }

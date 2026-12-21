@@ -1,0 +1,90 @@
+// Felix prompt history occupies the rows above the command line. It
+// can cover the status line, but never moves the document viewport.
+ns editor
+use screen/frame
+
+fn first-prompt-row(line: string, width: size): string {
+  let i: size = 0
+  let col: size = 0
+  let word-end: size = 0
+  let spaced = false
+  while i < line.len() {
+    if line.[i] == '\n' or line.[i] == '\r' break
+    let next = unicode/next(line, i, col, 1)
+    let cp = unicode/decode(line, i).value
+    let space = unicode/whitespace(cp) and cp != 160 and cp != 8239
+    if space and not spaced { word-end = i }
+    if col + next.cells > width return line.take(if word-end > 0 word-end else i)
+    col = col + next.cells
+    spaced = space
+    i = next.end
+  }
+  line.take(i)
+}
+
+fn draw-hx-candidates(f: *frame, items: span[string], selected: size) {
+  if items.is-empty() or f.rows < 2 return
+  let longest: size = 30
+  for item in items { longest = longest.max(item.len()) }
+  let columns = (f.cols / longest).max(1)
+  let pitch = f.cols / columns
+  let rows = ((items.len() + columns - 1) / columns).min(10).min(f.rows - 1)
+  let top = f.rows - 1 - rows
+  let page = rows * columns
+  let start = selected.max(0) / page * page
+  for y in top.until(f.rows - 1) { f.fill-styled(0, y, f.cols, :choice, :popup) }
+  for item in items.drop(start).take(page) {
+    let x = it-index / rows * pitch
+    let y = top + it-index % rows
+    let pick = selected == start + it-index
+    let _ = f.label(x, y, (pitch - 2).max(0), item, if pick :chosen-text else :choice,
+                    if pick :hx-candidate else :popup, false)
+  }
+}
+
+fn draw-registers(a: *app, f: *frame, x: size, y: size) {
+  let entries: list[slot] = []
+  if a.hx.reg.values.non-empty() entries.append(a.hx.reg | .{ name = "\"" })
+  let history: ?slot = :none
+  for entry in a.hx.slots {
+    if entry.name == "/" { history = :some entry }
+    else entries.append(entry)
+  }
+  entries.sort-by(fn item. item.name)
+  if history is :some item entries.append(item)
+  let col = x
+  for entry in entries {
+    if col >= f.cols break
+    let text = if entry.values.is-empty() "<empty>" else entry.values.[0].split-once("\n").before
+    col = col + f.label(col, y, (f.cols - col).min(20), "${entry.name} $text", :text, :paper, false) + 2
+  }
+}
+
+fn draw-hx-prompt(a: *app, f: *frame) {
+  let register = a.hx.register-prompt.non-empty()
+  let prefix = if register "${a.hx.register-prompt}:" else hx-query-label(a.hx.op)
+  let y = f.rows - 1
+  f.fill(0, y, f.cols, :paper)
+  let start = f.label(0, y, f.cols, prefix, :text, :paper, false)
+  let col = start
+  if register {
+    draw-registers(a, f, start + 1, y)
+  } else {
+    col = col + unicode/column(a.prompt, a.prompt-at, 1)
+    let old = a.hx.history()
+    if a.prompt.is-empty() and old.non-empty() {
+      let used = f.label(start, y, f.cols - start, old.[0], :hx-hint, :paper, false)
+      let italic = if f.palette is :some p p.hx-italic else true
+      if italic {
+        for x in start.until(start + used) { f.cells.[y * f.cols + x].italic = true }
+      }
+    } else {
+      let text = first-prompt-row(a.prompt, (f.cols - start - 2).max(0))
+      let _ = f.label(start, y, f.cols - start, text, :text, :paper, false)
+    }
+    draw-hx-candidates(f, a.hx-candidates(), a.hx.candidate)
+  }
+  f.cursor-x = col.min(f.cols - 1)
+  f.cursor-y = y
+  f.bar = true
+}
