@@ -8,6 +8,16 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Signature help in Vim and Helix
+
+At `a6d5dbf`, Insert mode can show a function’s parameters, emphasize the current argument and cycle through overloads. To request help manually, press `Ctrl-K` in Vim or `Alt-K` in Helix. Separate request IDs keep late signature replies from replacing newer results.
+
+- The expanded [language-server suite](../tests/parity/helix_language.py) matched 257 styled screens, 74 requests and eight saves against Rust Red. Signature cases disabled automatic completion to isolate the popup. Helix completion previews remain open.
+- With an installed [clangd](../tests/parity/clang_completion.py), all 28 screens matched in each of the default asynchronous and `--sync` runs. The active argument changed at the comma in `add(11, 31)`. Undo restored the diagnostic, redo cleared it and each editor saved the same bytes to a second file.
+- The [lifetime test](../tests/signature-help.k1) replaced results 64 times. Six focused sanitizer checks and 30 process tests passed.
+
+At `80239e2`, completion and other language-server replies began sharing a check that the target document and window still match. All 33 server completion screens and 152 language screens matched. Ten sanitizer checks and 22 process tests passed.
+
 ### Helix language-server navigation
 
 At `fd0f47a`, Helix ties requests to the window and selection that issued them. The [local server comparison](../tests/parity/helix_language.py) held replies across edits, cursor movement and split replacement. It covered document highlights, range formatting, five jump commands (`gd`, `gD`, `gi`, `gy` and `gr`) and previews when the server returned several destinations.
@@ -15,6 +25,8 @@ At `fd0f47a`, Helix ties requests to the window and selection that issued them. 
 Both editors matched on 152 styled screens, 33 request payloads and four saves. Undo restored the original bytes. All 1,263 per-key states matched. The focused run passed 42 process tests, seven sanitizer checks and three syntax checks.
 
 Completion comparisons matched 117 word screens, 33 server screens, eight saves and six requests. The Agent language-server comparison matched 192 replies, 20 screens and 43 rename messages.
+
+At `fd0f47a`, Apple Silicon passed 268 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed.
 
 ### Rust highlighting and cursor placement
 
@@ -30,6 +42,8 @@ All 75 [source screens](../tests/parity/syntax_views.py) matched Rust Red, inclu
 | 160×50 | 10.936 ms | 1.332 ms | 1.806 ms |
 
 The K1 timings came from development builds before the counted `G` fix. They cover this workload only. A separate build combining `7f36e0d` with initial language-server changes passed AppKit, Wine and packaged GTK smoke checks, including the GTK package hash under Debian Xvfb. The Rust file-type glyph was missing from the status line on macOS.
+
+At `82b5847`, [AppKit](../desktop/window.m) selected a font that contains the missing glyph. Strict signature verification and the hidden-window smoke test passed. Comparing the two 1080×680 captures showed that every changed pixel fell inside the glyph’s 11×15 area.
 
 At `0b1592d`, the [undo regression](../tests/project.k1) also checks that the restored Rust breadcrumb, keyword and function name appear with the expected styling.
 
