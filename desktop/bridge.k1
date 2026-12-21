@@ -100,7 +100,7 @@
     let f = editor/paint(a)
     cache.prepare(f.cols, f.rows, a.refresh)
     a.refresh = false
-    let name = disk/basename(a.active().file.path)
+    let name = editor/single-row(disk/basename(a.active().path()))
     let title = if name.non-empty() "$name  —  Red K1" else "Red K1"
     os/frame(f.rows, color(f.&, :paper), color(f.&, :accent), if f.light 1 else 0, title.to-c())
     for y in 0.until(f.rows) {
@@ -115,6 +115,7 @@
   }
 
   fn save(a: *editor/app, b: *editor/item, save-as: bool): bool {
+    if b.directory.is-some() { a.notice(editor/DIRECTORY_READONLY); return false }
     let path = ""
     if save-as or b.file.path.is-empty() {
       let name = if b.file.path.is-empty() "Untitled" else disk/basename(b.file.path)
@@ -258,7 +259,7 @@
         if a.guide.practice.is-some() a.close-practice()
         if not a.guide.page is :none { a.guide.notes.close(); a.guide.page = :none }
         finish-mode(a)
-        if disk/os/kind(text.to-c()) == 1 {
+        if value/yes(value/field(a.config, "k1_file_tree"), false) and disk/os/kind(text.to-c()) == 1 {
           if chdir(text.to-c()) == 0 {
             a.stop-languages()
             a.root = a.project-root.store(text)
@@ -340,6 +341,30 @@
     file.data.text.matches("source") and (not file.data.dirty) and probe.msg == "Paste destination changed"
   }
 
+  fn check-directory(): bool {
+    require disk/temporary-directory("rk-desktop") is :ok path else { return false }
+    defer { let _ = std/files/remove-dir(path) }
+    let name = "$path/sample.txt"
+    if not std/files/write-entire-file(name, "sample\n").is-ok() return false
+    defer { let _ = std/files/remove(name) }
+    let probe = editor/new()
+    defer editor/destroy(probe)
+    probe.config = config/BUILTIN
+    let _ = probe.install("", "previous", :none)
+    let root = probe.root
+    handle(probe, .0 | .{ kind = 6, data = path.data-ptr(), len = path.len() })
+    let b = probe.active()
+    if b.directory.is-none() or probe.root != root return false
+    let frame = editor/paint(probe)
+    if not frame.row-text(0).contains-string("DIRECTORY") return false
+    if save(probe, b, true) or probe.msg != editor/DIRECTORY_READONLY return false
+    for 0.until(2) {
+      handle(probe, .0 | .{ kind = 4, x = 3, y = 6 })
+      handle(probe, .0 | .{ kind = 4, x = 3, y = 6, release = 1 })
+    }
+    probe.text().matches("sample\n") and probe.active().directory.is-none() and probe.root == root
+  }
+
   fn check-pointer(): bool {
     let probe = editor/new()
     defer editor/destroy(probe)
@@ -391,6 +416,8 @@
     a.key("<Esc>")
     a.key("u")
     if not a.text().matches(initial) return 1
+    if not check-directory() { eprintln("Directory open check failed"); return 1 }
+    println("Directory listing, blocked Save As and double click passed")
     if not check-pointer() { eprintln("Native Alt-click check failed"); return 1 }
     println("Alt-click, two-caret insertion, undo and rejected cut passed")
     if not check-composition() return 1

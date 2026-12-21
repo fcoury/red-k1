@@ -1,0 +1,131 @@
+// Clicks join a sequence only while the same window still shows the
+// same document revision. A drag keeps the original unit and endpoints.
+ns editor
+
+type text-click = {
+  window: size, document: size, revision: size, x: size, y: size, time: u64, count: size
+}
+type text-unit = either(u8) { character, word, line, block }
+type text-drag = {
+  window: size, document: size, revision: size, x: size, y: size,
+  at: size, end: size, unit: text-unit, started: bool
+}
+
+fn pointer-class(line: string, byte: size): size {
+  let c = unicode/decode(line, byte).value
+  if unicode/whitespace(c) 0 else if keyword-char(c) 1 else 2
+}
+
+fn pointer-word(t: *doc/text, at: size): doc/directed {
+  let row = t.row(at)
+  let start = t.start(row)
+  let line = t.line(row)
+  if line.is-empty() return .{ anchor = start, head = start }
+  let first = (at - start).min(unicode/previous(line, line.len()))
+  let kind = pointer-class(line, first)
+  if kind == 2 and matching(t, start + first) is :some other {
+    return .{ anchor = start + first, head = other }
+  }
+  let last = first
+  while first > 0 {
+    let before = unicode/previous(line, first)
+    if pointer-class(line, before) != kind break
+    first = before
+  }
+  loop {
+    let next = unicode/next(line, last, 0, 1).end
+    if next >= line.len() or pointer-class(line, next) != kind break
+    last = next
+  }
+  .{ anchor = start + first, head = start + last }
+}
+
+ns for app {
+  fn end-gesture(*self) {
+    self.drag = :none
+    self.last-click = .0
+  }
+
+  fn count-click(*self, m: terminal/mouse): size {
+    let w = self.view()
+    let revision = self.active().data.revision
+    let old = self.last-click
+    if m.button != 0 { self.last-click = .0; return 1 }
+    let count: size = 1
+    if old.time != 0 and old.window == w.identity and old.document == w.buffer-id and old.revision == revision and
+       old.x == m.x and old.y == m.y and std/time/elapsed-ms(old.time) < 500 {
+      count = old.count % 4 + 1
+    }
+    self.last-click = .{
+      window = w.identity, document = w.buffer-id, revision, x = m.x, y = m.y, time = std/time/read-cpu-counter(), count
+    }
+    count
+  }
+
+  fn drag-text(*self, gesture: text-drag, at: size) {
+    let w = self.view()
+    self.mode = if gesture.unit is {
+      :line -> :lines, :block -> :block, _ -> :visual
+    }
+    w.anchor = gesture.at
+    if gesture.unit is :word {
+      let word = pointer-word(self.text(), at)
+      if at < gesture.at { w.anchor = gesture.end; self.moved(word.lo()) }
+      else self.moved(word.hi())
+    } else {
+      self.moved(at)
+      // Dragging past the last grapheme can include the line ending.
+      // A plain press remains constrained by Normal mode.
+      if gesture.unit is :character and at < self.text().len() and at == self.text().end(self.text().row(at)) {
+        w.cursor = at
+      }
+    }
+    if not gesture.started { self.last-click = .0 }
+    self.drag = :some(gesture | .{ started = true })
+  }
+
+  fn press-text(*self, m: terminal/mouse, at: size, on-row: bool) {
+    let w = self.view()
+    let count = self.count-click(m)
+    let extend = m.button & (4 | 8) != 0
+    let from = w.cursor
+    let unit: text-unit = :character
+    if m.button == 4 and self.visual() {
+      if (at - w.anchor).abs() > (at - from).abs() { from = w.anchor }
+      if self.mode is :lines { unit = :line }
+      if self.mode is :block { unit = :block }
+    } else if m.button == 8 or count == 4 { unit = :block }
+    else if count == 3 { unit = :line }
+    else if count == 2 { unit = :word }
+    if self.visual() self.normal()
+    if self.mode is :insert and (count > 1 or extend) { self.finish-insert() }
+    let insert = self.mode is :insert
+    if insert { let _ = self.active().data.commit(w.cursor) }
+    self.moved(at)
+    if insert self.begin(:user)
+    if count == 2 and on-row {
+      if self.active().directory is :some folder {
+        self.end-gesture()
+        self.open-directory-row(folder, parent = false)
+        return
+      }
+      if self.explore.enabled { self.explore-at-cursor(); self.end-gesture(); return }
+    }
+    let gesture = text-drag.0 | .{
+      window = w.identity, document = w.buffer-id, revision = self.active().data.revision,
+      x = m.x, y = m.y, at = if extend from else w.cursor, unit
+    }
+    if unit is :word {
+      let word = pointer-word(self.text(), w.cursor)
+      // Closing delimiters leave the live end at the opening delimiter.
+      gesture.at = word.lo()
+      gesture.end = word.hi()
+      gesture.started = true
+      self.mode = :visual
+      w.anchor = word.anchor
+      self.moved(word.head)
+      self.drag = :some gesture
+    } else if count > 1 or extend self.drag-text(gesture | .{ started = true }, w.cursor)
+    else { self.drag = :some gesture }
+  }
+}

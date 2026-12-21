@@ -23,12 +23,23 @@ ns for app {
     :none
   }
 
-  fn open(*self, name: string): result[*item, string] { self.open-in(name, :none) }
+  fn open(*self, name: string): result[*item, string] { self.open-in(name, :none, allow-directory = true) }
+
+  // A language or plugin location addresses source text. A folder at
+  // that path is not a substitute for the requested document.
+  fn open-text(*self, name: string): result[*item, string] {
+    self.open-in(name, :none, allow-directory = false)
+  }
 
   // Validate the destination before allocating a split. A failed read
   // leaves the active pane, its selection and the buffer list intact.
-  fn open-in(*self, name: string, split: ?bool): result[*item, string] {
+  fn open-in(*self, name: string, split: ?bool, allow-directory: bool): result[*item, string] {
     let path = disk/canonical(name).try
+    let kind = disk/os/kind(path.to-c())
+    if kind == 1 {
+      if not allow-directory return :err "Expected a file"
+      return self.open-directory(name, path, split)
+    }
     let alias = name != path and "${self.root}/$name" != path
     let excluded = alias and not provider-path/original(self.root, name, self.config)
     let existing = self.existing(path)
@@ -37,7 +48,7 @@ ns for app {
     // that already exists is opened with no bytes.
     let contents = "\n"
     let stamp: ?disk/stamp = :none
-    if existing.is-none() and disk/os/kind(path.to-c()) != -2 {
+    if existing.is-none() and kind != -2 {
       let img = disk/read(path, disk/LIMIT).try
       if not std/utf8/is-valid(img.content.span-bytes()) return :err "File is not valid UTF-8"
       contents = img.content
@@ -51,6 +62,12 @@ ns for app {
       self.switch-to(loaded)
       loaded
     } else self.install(path, contents, stamp)
+    // Keep the user's spelling for display. Writes and provider checks
+    // still use the resolved backing file and its identity.
+    if alias and existing.is-none() {
+      let display = path-spelling(self.root, name)
+      if display != path { b.spelling = display.copied-in(b.metadata.space()) }
+    }
     if excluded { b.excluded-alias = true }
     if self.hx.enabled and visiting self.hx-cursor()
     if existing.is-none() and self.workers.non-empty() {
@@ -85,6 +102,7 @@ ns for app {
   }
 
   fn save(*self, b: *item, name: string, force: bool): result[empty, string] {
+    if b.directory.is-some() return :err DIRECTORY_READONLY
     if b.readonly return :err "Read-only buffer"
     let path = if name.is-empty() b.file.path else disk/canonical(name).try
     if path.is-empty() return :err "No file name. Use :w path"

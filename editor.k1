@@ -42,6 +42,8 @@ type item = {
   markdown: markdown/index,
   data: doc/document,
   file: disk/backing,
+  directory: ?*directory-buffer,
+  spelling: string,
   record: recovery/record,
   restored: string,
   excluded-alias: bool,
@@ -209,6 +211,7 @@ type app = {
   count: size,
   op-count: size,
   drag: ?text-drag,
+  last-click: text-click,
   quit: bool,
   suspend: bool,
   refresh: bool,
@@ -258,6 +261,7 @@ fn destroy-item(b: *item) {
   b.data.destroy()
   // The recovery file must survive an unclean shutdown.
   b.record.memory.release()
+  if b.directory is :some folder folder.memory.release()
   b.filename.release()
   b.metadata.release()
   b.owner.release()
@@ -492,8 +496,15 @@ ns for app {
     }
   }
 
+  fn block-edit(*self, b: *item, message: string): bool {
+    if b.directory.is-some() { self.notice(DIRECTORY_READONLY); return true }
+    if not b.readonly return false
+    self.warn(message)
+    true
+  }
+
   fn change(*self, b: *item, revision: size, from: size, to: size, insert: string): bool {
-    if b.readonly { self.warn("Buffer is read-only"); return false }
+    if self.block-edit(b, "Buffer is read-only") return false
     if self.prompt-buffer and b.data.text.len() - (to - from) + insert.len() > composer/LIMIT {
       self.warn(composer/TOO_LARGE)
       return false
@@ -549,7 +560,7 @@ ns for app {
 
   fn undo(*self, redo: bool) {
     let b = self.active()
-    if b.readonly { self.warn("Buffer is read-only"); return }
+    if self.block-edit(b, "Buffer is read-only") return
     let previous = b.data.current
     if b.data.replay(redo) is {
       :some result -> {

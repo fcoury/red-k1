@@ -82,6 +82,28 @@ fn restore-view(a: *editor/app, info: json, i: size, red: bool, depth: size): re
   restore-view(a, value/field(info, if vertical "right" else "bottom"), right, red, depth + 1)
 }
 
+// Directory snapshots contain a generated listing, never an editable
+// file base. Only re-enumerate a path inside the restored workspace.
+fn restore-directory(a: *editor/app, path: string): ?*editor/item {
+  if path != a.root {
+    let prefix = directory/join(a.root, "")
+    if (not path.starts-with(prefix)) or not disk/valid-relative(path.drop(prefix.len())) return :none
+  }
+  let resolved = disk/resolve(path)
+  if resolved is :ok canonical {
+    if a.root != "/" and not file-op/inside(canonical, a.root) return :none
+  }
+  let page = if resolved is {
+    :ok _ -> directory/scan(path, false),
+    :err code -> directory/view.0 | .{ path, error = :some disk/os-error(code) }
+  }
+  let text = if editor/directory-text(page) is {
+    :ok listing -> listing,
+    :err reason -> "Cannot read directory: $reason\n"
+  }
+  :some a.install-directory(page, resolved ? path, text)
+}
+
 type restore-kind = either { named, imported, resume, project }
 
 // This is a startup operation. A changed, duplicate or out-of-workspace
@@ -113,6 +135,16 @@ fn restore-data(a: *editor/app, data: json, kind: restore-kind): result[empty, s
     let base = value/str(value/field(b, "saved_contents"), if dirty "" else text)
     if text.len() > disk/LIMIT or base.len() > disk/LIMIT return :err "Session document exceeds size limit"
     let path = value/prop(b, "path")
+    let folder = value/prop(b, "directory")
+    if folder.non-empty() and path.is-empty() {
+      if (not dirty) and restore-directory(a, folder) is :some listing {
+        a.moved(byte-for(a.text(), num(b, "cursor_y"), num(b, "cursor_x")))
+        listing.cursor = a.view().cursor
+        continue
+      }
+      // Preserve an unexpected draft or external listing as detached text.
+      detached = detached + 1
+    }
     let associate = false
     let meta: ?disk/stamp = :none
     let trusted = (not dirty) or (value/field(b, "saved_contents") is :str _)

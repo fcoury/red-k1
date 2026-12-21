@@ -106,13 +106,13 @@ ns for app {
 
   // The final line start already accounts for a trailing newline.
   // Use the same width for motion, rendering and saved windows.
-  fn gutter-width(*self, t: *doc/text): size {
-    if not self.options.number return 1
-    "${t.starts.len}".len() + 3
+  fn gutter-width(*self, b: *item): size {
+    if b.directory.is-some() or not self.options.number return 1
+    "${b.data.text.starts.len}".len() + 3
   }
 
-  fn gutter(*self, width: size, t: *doc/text): size {
-    let wanted = self.gutter-width(t)
+  fn gutter(*self, width: size, b: *item): size {
+    let wanted = self.gutter-width(b)
     if width <= wanted 0 else wanted
   }
 }
@@ -157,7 +157,12 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
   let line = t.line(row)
   let byte = w.cursor - t.start(row)
   let tabs = b.indentation.tabs()
-  let column = unicode/source-column(line, byte, tabs, a.hx.enabled)
+  // A Visual drag can include the newline. The terminal paints its
+  // caret on the last grapheme and highlights the extra cell separately.
+  let caret = if (not a.hx.enabled) and a.mode is :visual and byte == line.len() and byte > 0 {
+    unicode/previous(line, byte)
+  } else byte
+  let column = unicode/source-column(line, caret, tabs, a.hx.enabled)
   // A vertical motion can land inside a tab or a two-cell glyph. The
   // document cursor stays on its first byte while the caret keeps its goal.
   if (not a.hx.enabled) and w.preferred > column and byte < line.len() {
@@ -165,12 +170,14 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
     column = w.preferred.min(column + cells.max(1) - 1)
   }
   let area = w.area
-  let header = bars and area.height >= 3 and a.reserve-bar(id)
+  let header = bars and b.directory.is-none() and area.height >= 3 and a.reserve-bar(id)
   let status = area.height >= 2
+  let inner = area.height - (if status 1 else 0)
+  let inset = if bars and b.directory.is-some() directory-height(inner) else if header 1 else 0
   let explore = a.explore.enabled and id == a.focus
   let bar: size = if explore and area.height >= 9 1 else 0
-  let height = area.height - (if header 1 else 0) - (if status 1 else 0) - bar
-  let gutter = a.gutter(area.width, t)
+  let height = inner - inset - bar
+  let gutter = a.gutter(area.width, b)
   let side: size = if explore explore/sidebar-width(area.width) else 0
   let cards = inline-activity(a, b, w)
   let lane = activity-lane(cards, area.width - gutter - side)
@@ -242,7 +249,7 @@ fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
   .{
     gutter, lane, cards,
     width,
-    y             = area.y + (if header 1 else 0),
+    y             = area.y + inset,
     height,
     header,
     status,

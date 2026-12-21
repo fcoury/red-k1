@@ -1,0 +1,42 @@
+#if k1/test ns test-text-mouse {
+  fn(test-runtime) only-a-current-press-can-drag-or-count-as-a-double-click() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let b = a.install("", "alpha beta gamma\nsecond line\n", :none)
+    let _ = editor/paint(a)
+    let press = terminal/mouse.{ button = 0, release = false, x = 11, y = 0 }
+    let up = press | .{ release = true }
+    let drag = press | .{ button = 32, x = 16 }
+    for pass in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      a.event(:mouse press)
+      if pass % 4 is {
+        0 -> a.event(:key "<Esc>"),
+        1 -> { a.event(:focus false); a.event(:focus true) },
+        2 -> a.surface-size(a.cols + 1, a.rows),
+        _ -> {
+          a.begin(:user)
+          assert(a.edit(0, 0, "x"))
+          assert(a.commit())
+          a.undo(false)
+        }
+      }
+      a.event(:mouse drag)
+      a.event(:mouse up)
+      assert(a.mode is :normal)
+      a.event(:mouse press)
+      a.event(:mouse up)
+      assert(a.mode is :normal)
+      a.event(:mouse press)
+      a.event(:mouse up)
+      assert(a.mode is :visual)
+      let target = a.selection()
+      assert-equals(b.data.text.slice(target.from, target.to), "beta")
+      a.event(:key "<Esc>")
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

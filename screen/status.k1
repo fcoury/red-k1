@@ -14,10 +14,14 @@ fn status-mode(a: *app): mode {
   a.mode
 }
 
+fn status-name(a: *app, b: *item): string {
+  if b.directory.is-some() and b.path() == a.root return "."
+  single-row(display-name(a.root, b.path()))
+}
+
 fn section(
   a: *app, w: *window, b: *item, name: string, style: string, badge: screen/file-badge
 ): string {
-  let path = display-name(a.root, b.file.path)
   let t = b.data.text.&
   let row = t.row(w.cursor)
   let icon = screen/status-icon(name, style)
@@ -45,7 +49,7 @@ fn section(
     "filename" -> {
       let disk = if b.missing " [DELETED]" else if b.conflict " [CONFLICT]" else ""
       let mark = if b.data.dirty and not a.shows-section("modified") " [+]" else ""
-      return " $path$disk$mark "
+      return " ${status-name(a, b)}$disk$mark "
     },
     "position" -> {
       let col = unicode/grapheme-index(t.line(row), w.cursor - t.start(row))
@@ -85,7 +89,7 @@ fn section(
     "indentation" -> if b.indentation.expandtab "spaces:${b.indentation.shiftwidth}" else "tabs:${b.indentation.tabs().at(0).width}",
     "read_only" -> if b.file.present and (not b.missing) and b.file.info.readonly != 0 "RO" else "",
     "modified" -> if b.missing "deleted on disk" else if b.conflict "conflict" else if b.data.dirty "modified" else "",
-    "relative_path" -> if b.file.path.non-empty() path else "",
+    "relative_path" -> if b.path().non-empty() status-name(a, b) else "",
     "workspace" -> disk/basename(a.root),
     "buffer_index" -> "${sdk/index-of(a, b.data.id) + 1}/${a.buffers.len}",
     "window_index" -> {

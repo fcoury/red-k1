@@ -163,7 +163,7 @@ fn save-project(a: *app): result[empty, string] {
   let owns = a.session.project-lock > 0
   let scratchpad = false
   for b in a.buffers {
-    if b.file.path.is-empty() and (b.data.dirty or b.data.text.len() > 1) { scratchpad = true }
+    if b.path().is-empty() and (b.data.dirty or b.data.text.len() > 1) { scratchpad = true }
   }
   if not (owns or scratchpad) return :ok
   if (not owns) and not claim(a) return :err "Workspace is open in another editor"
@@ -174,7 +174,7 @@ fn save-project(a: *app): result[empty, string] {
     if not previous is :null {
       let buffers = list/from-span(value/elements(value/field(previous, "buffers")))
       for b in value/elements(value/field(data, "buffers")) {
-        if value/prop(b, "path").non-empty() continue
+        if value/prop(b, "path").non-empty() or value/prop(b, "directory").non-empty() continue
         if value/prop(b, "contents").len() <= 1 and not value/yes(value/field(b, "dirty"), false) continue
         if buffers.len >= 256 return :err "Too many workspace buffers"
         buffers.append(value/with-field(b, "index", :int buffers.len))

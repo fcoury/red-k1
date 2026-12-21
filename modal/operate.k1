@@ -54,8 +54,7 @@ ns for app {
       self.indent(first, last, op == ">", if self.visual() self.count.max(1) else 1)
       return
     }
-    if op != "y" and self.active().readonly {
-      self.warn("Buffer is read-only")
+    if op != "y" and self.block-edit(self.active(), "Buffer is read-only") {
       self.normal()
       return
     }
@@ -108,11 +107,7 @@ ns for app {
       self.indent(first, last, op == ">", self.count.max(1))
       return
     }
-    if self.active().readonly and op != "y" {
-      self.normal()
-      self.warn("Read-only buffer")
-      return
-    }
+    if op != "y" and self.block-edit(self.active(), "Read-only buffer") { self.normal(); return }
     if op != "y" self.begin(:user)
     let out = string-builder/new()
     let ranges: list[target] = []
@@ -206,7 +201,7 @@ ns for app {
   }
 
   fn put-register(*self, after: bool, count: size) {
-    if self.active().readonly { self.warn("Read-only buffer"); return }
+    if self.block-edit(self.active(), "Read-only buffer") return
     let reg = self.vim.registers.[self.vim.target]
     if reg.value.is-empty() { self.say("Empty register"); return }
     if count > disk/LIMIT / reg.value.len() {
@@ -237,7 +232,9 @@ ns for app {
       self.put-block(reg.value, row, at, count)
     } else {
       let text = repeated(reg.value, count)
-      if self.edit(at, at, text) self.moved(prev-byte(t, at + text.len()))
+      if self.edit(at, at, text) {
+        self.moved(if text.contains('\n') at else prev-byte(t, at + text.len()))
+      }
     }
     let _ = self.commit()
   }

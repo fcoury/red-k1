@@ -321,6 +321,8 @@ ns for app {
       if self.hx.enabled and not self.hx.repeating self.hx.last.append(:key key)
       return
     }
+    if (not self.hx.enabled) and self.mode is :normal and self.pending.is-empty() and self.op.is-empty() and
+       self.directory-key(key) return
     if self.remap(key) return
     if self.multi-key(key) return
     if self.hx.enabled and self.hx-key(key) return
@@ -343,6 +345,7 @@ ns for app {
     if commands/key-prefix(self).non-empty() self.reset-keys()
     self.completion.close()
     if self.tree.focus return
+    if (not self.hx.enabled) and self.mode is :normal and self.active().directory.is-some() return
     if self.snippet-input(text, true) return
     if self.hx.enabled and (self.mode is :normal or self.mode is :visual or self.mode is :insert) {
       self.hx-paste([text], self.count.max(1))
@@ -389,6 +392,10 @@ ns for app {
 
   fn event(*self, e: terminal/event) {
     self.clock.last-input = std/time/read-cpu-counter()
+    if e is {
+      :key _ or :repeat _ or :paste _ or :focus _ -> self.end-gesture(),
+      _ -> {}
+    }
     // Late listings may complete a restored selection, but a user who
     // started editing while it loaded keeps focus.
     if self.session.sidebar.focus {

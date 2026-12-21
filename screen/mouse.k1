@@ -1,9 +1,5 @@
 ns editor
 
-// A press can outlive a split, a document switch or an external change.
-// Never extend a gesture onto a replacement view or a different revision.
-type text-drag = { window: size, document: size, revision: size, at: size, x: size, y: size, started: bool }
-
 fn contains(r: rect, x: size, y: size): bool {
   x >= r.x and y >= r.y and x < r.x + r.width and y < r.y + r.height
 }
@@ -70,7 +66,6 @@ ns for app {
       if self.dock-mouse(m) or self.text-panel-mouse(m) or self.row-panel-mouse(m) return
     }
     if m.x >= self.cols or m.y >= self.rows return
-    if m.release and not self.hx.enabled return
     let scroll = m.button & 64 != 0
     let drag = m.button & 32 != 0 or m.release
     let up = m.button & 1 == 0
@@ -83,7 +78,7 @@ ns for app {
         self.drag = :none
         return
       }
-      if (not down.started) and down.x == m.x and down.y == m.y return
+      if down.x == m.x and down.y == m.y and ((not down.started) or (m.release and not self.hx.enabled)) return
     }
     if self.mode is :picker {
       let p = self.chooser.&
@@ -159,8 +154,11 @@ ns for app {
         if layout.header and not drag self.click-bar(id, m.x - window.area.x)
         return
       }
-      if row >= layout.lines.len() return
-      let part = layout.lines.[row]
+      if layout.lines.is-empty() or row >= layout.height return
+      // A click below the last line maps to the last visible text but
+      // cannot open that row as a directory entry or a code link.
+      let on-row = row < layout.lines.len()
+      let part = layout.lines.[row.min(layout.lines.len() - 1)]
       if part.card is :some card {
         if (not drag) and (self.mode is :normal) {
           if self.notes.find(card.id) is :some entry {
@@ -175,32 +173,15 @@ ns for app {
       let col = part.source-column(m.x - window.area.x - layout.gutter, window.left)
       let t = self.text()
       let at = screen-byte(t, part, col, self.indent-options().tabs(), self.hx.enabled)
+      let _ = self.window-identity()
       if self.hx.enabled {
         self.hx-pointer(at, m.button & (4 | 8 | 16) == 8 and not drag, drag)
-      } else {
-        if drag {
-          self.mode = :visual
-          window.anchor = self.drag.!.at
-        } else if self.visual() self.normal()
-        let insert = self.mode is :insert
-        if insert { let _ = self.active().data.commit(window.cursor) }
-        self.moved(at)
-        if insert self.begin(:user)
-      }
-      if (not drag) and self.explore-double-click(m) { self.drag = :none; return }
-      if drag {
-        self.drag = :some(self.drag.! | .{ started = true })
-      } else {
-        self.drag = :some .{
-          window   = self.window-identity(),
-          document = window.buffer-id,
-          revision = self.active().data.revision,
-          at       = window.cursor,
-          x        = m.x,
-          y        = m.y,
-          started  = false
-        }
-      }
+        self.drag = :some(text-drag.0 | .{
+          window = window.identity, document = window.buffer-id, revision = self.active().data.revision,
+          at = window.cursor, x = m.x, y = m.y, started = drag
+        })
+      } else if drag self.drag-text(self.drag.! | .{ x = m.x, y = m.y }, at)
+      else self.press-text(m, at, on-row)
       return
     }
   }

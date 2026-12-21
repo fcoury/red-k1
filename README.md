@@ -8,7 +8,7 @@ The [port log](docs/port-log.md) records milestones, test results and difference
 
 ## Open a project
 
-Run the binary from a project directory. A directory argument opens the project tree.
+In the terminal, `red-k1 .` opens a read-only directory listing. Use **Enter** or double-click to open a row in Vim mode, **-** to go up and **R** to refresh. Press **Ctrl-E** for the project tree. Pass `--root` to change the workspace.
 
 ```fish
 ./bin/red-k1 .
@@ -53,6 +53,8 @@ Use `red-k1 --help`, `red-k1 help plugin api` or `red-k1 husk help run` to disco
 | Task | Keys or command |
 |---|---|
 | Files, buffers, project search | **Ctrl-P**, **Space b**, **Space g** |
+| Directory buffer in Vim | `:edit .`, **Enter** to open, **-** for the parent, **R** to refresh |
+| Select text in Vim | Double-click a word, triple-click a line, or **Alt**-drag a block |
 | Project tree | **Ctrl-E** in Vim or `:NeoTree`, **j k h l**, **Enter**, **Esc** to return, **q** to hide |
 | Split and focus | **Ctrl-W v**, **Ctrl-W s**, **Ctrl-W w**, **Ctrl-W h j k l** |
 | Move a pane to an edge | **Ctrl-W H J K L** |
@@ -117,7 +119,7 @@ Use `:config-diagnostics` to inspect ignored settings and jump to a reported lin
 
 Run `:!command` for a shell job or `:%!command` to filter a document. **Esc** returns to editing while the job continues. Use `:jobs` to review captured output or cancel the selected command with **Ctrl-C**. Use `:messages` for warnings. In either view **/** searches, **f** changes the filter, and **d** acknowledges the selected item.
 
-Use `:NeoTreeDocumentDirectory` to start in the current file’s directory or `:NeoTreeFileWorkspace` to show its workspace. **Tab** marks a path. **Ctrl-R** clears the tree clipboard. Set `k1_file_tree = true` to use the original K1 sidebar with **Ctrl-E** and `:tree`.
+Use `:NeoTreeDocumentDirectory` to start in the current file’s directory or `:NeoTreeFileWorkspace` to show its workspace. **Tab** marks a path. **Ctrl-R** clears the tree clipboard. Set `k1_file_tree = true` to use the original K1 sidebar with **Ctrl-E**, `:tree` and a lone directory argument.
 
 **/** searches for a path, **D** searches directories and **f** keeps a filter after Enter. **Ctrl-X** clears the filter. Use **a** to create a file, **A** for a directory, **r** to rename, **c** to copy and **m** to move. A trailing slash in a new name creates a directory. Brace lists like `src/{one,two}.rs` create several entries.
 

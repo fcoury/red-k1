@@ -45,8 +45,11 @@ fn scan(path: string, filtered: bool): view {
     require kind(file, disk/os/kind(file.to-c()), true) is :some category else { continue }
     let name = unicode/lossy(raw).copied()
     if filtered and rules.hidden(if name == raw file else join(absolute, name), category == "directory") continue
-    if items.len >= 50000 { result.truncated = true; break }
-    let entry = entry.{ name, path = join(path, name), kind = category }
+    if filtered and items.len >= 50000 { result.truncated = true; break }
+    // A lossy name can coincide with a different, valid UTF-8 entry.
+    // Never use that replacement string as an open target.
+    let target = if filtered or name == raw join(path, name) else ""
+    let entry = entry.{ name, path = target, kind = category }
     items.append(.{ entry, key = casing/lowercase(name), index = items.len })
   }
   items.sort-with(fn (a, b) {

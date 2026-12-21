@@ -1,0 +1,75 @@
+#if k1/test ns test-directory {
+  use std/json/json
+
+  fn(test-runtime) reloading-directory-rows-keeps-one-table-and-no-undo-history() {
+    let before = lifetime/census/live
+    let root = disk/temporary-directory("rk-directory").!
+    defer { let _ = std/files/remove-dir(root) }
+    let path = "$root/entry.txt"
+    let _ = std/files/write-entire-file(path, "unchanged").!
+    defer { let _ = std/files/remove(path) }
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let b = a.open(root).!
+    let id = b.data.id
+    assert(b.file.path.is-empty() and b.readonly and b.language.server.is-none())
+    assert-equals(b.path(), root)
+    assert(a.open-text(root) is :err _)
+    assert(a.split(true))
+    let live: size = 0
+    let reserved: size = 0
+    for round in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let extra = "$root/other-$round.txt"
+      if round % 2 == 0 { let _ = std/files/write-entire-file(extra, "extra").! }
+      a.refresh-directory(b.directory.!)
+      if round % 2 == 0 { let _ = std/files/remove(extra) }
+      mem/current-arena().pop-to-mark(mark)
+      let table = b.directory.!
+      assert-equals(table.names.[0], "entry.txt")
+      if round % 2 == 0 assert-equals(table.names.[1], "other-$round.txt")
+      else assert-equals(table.names.len(), 1)
+      assert-equals(b.data.id, id)
+      assert-equals(b.data.revision, round + 2)
+      assert-equals(b.data.nodes.len, 1)
+      assert(not b.data.dirty)
+      if round == 0 { live = lifetime/census/live; reserved = table.memory.reserved() }
+      assert-equals(lifetime/census/live, live)
+      assert-equals(table.memory.reserved(), reserved)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    assert-equals(a.open(root).!.data.id, id)
+    assert-equals(a.buffers.len, 1)
+    a.moved(a.text().start(2))
+    assert(a.directory-key("<Enter>"))
+    assert(a.text().matches("unchanged"))
+    assert(a.active().directory.is-none())
+    assert-equals(a.buffers.len, 2)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) generated-rows-cannot-become-a-write-target() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = value/with-field(config/BUILTIN, "k1_set_options", :bool true)
+    let root = disk/temporary-directory("rk-readonly").!
+    defer { let _ = std/files/remove-dir(root) }
+    let b = a.open(root).!
+    a.command("set noreadonly")
+    a.command("file $root/rename")
+    assert(b.readonly and b.file.path.is-empty())
+    for cmd in ["w", "w!", "w $root/copy", "w! $root/forced", "syntax rust"]: span[string] {
+      a.command(cmd)
+      assert-equals(a.msg, editor/DIRECTORY_READONLY)
+    }
+    assert(a.save(b, "$root/copy", true) is :err _)
+    a.begin(:user)
+    assert(not a.edit(0, 0, "unexpected"))
+    assert(not a.commit())
+    assert(b.data.text.matches("./\n../\n"))
+    assert(not b.data.dirty)
+    assert(directory/scan(root, false).entries.is-empty())
+    assert-equals(b.path(), root)
+  }
+}

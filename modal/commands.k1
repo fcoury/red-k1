@@ -1,24 +1,39 @@
 ns editor
 
 ns for app {
+  // Explicit buffer navigation records its origin. Visiting a buffer
+  // during startup or walking back through the list does not.
+  fn jump-to-buffer(*self, b: *item) {
+    let from = self.location-here()
+    if b.data.id == from.id return
+    self.switch-to(b)
+    self.view().jumps.remember(from)
+  }
+
   fn switch-relative(*self, direction: size) {
     let len = self.buffers.len
     let current = self.view().buffer-id
     for i in 0.until(len) {
       if self.buffers.[i].data.id == current {
-        self.switch-to(self.buffers.[(i + direction + len) % len])
+        self.jump-to-buffer(self.buffers.[(i + direction + len) % len])
         return
       }
     }
   }
 
   fn alternate(*self) {
-    if self.lookup(self.alternate-id()) is :some b self.switch-to(b)
+    if self.lookup(self.alternate-id()) is :some b self.jump-to-buffer(b)
     else self.warn("No alternate buffer")
   }
 
   fn open-path(*self, path: string) {
-    if self.open(path) is :err reason self.warn(reason)
+    let from = self.location-here()
+    if self.open(path) is {
+      :err reason -> self.warn(reason),
+      :ok b -> {
+        if from.id != b.data.id self.view().jumps.remember(from)
+      }
+    }
   }
 
   fn write-command(*self, cmd: string, path: string, force: bool) {
@@ -40,6 +55,7 @@ ns for app {
     }
     let b = self.active()
     if cmd != "x" or b.data.dirty {
+      if b.directory.is-some() { self.notice(DIRECTORY_READONLY); return }
       if self.schedule-save(path, cmd == "wq" or cmd == "x", force) return
       if self.save(b, path, force) is :err reason { self.warn(reason); return }
     }
@@ -115,7 +131,7 @@ ns for app {
       "sp" or "split" or "vs" or "vsp" or "vsplit" or "new" or "vnew" -> {
         let vertical = cmd.starts-with("v")
         if arg.non-empty() {
-          if self.open-in(arg, :some vertical) is :err why self.warn("Failed to open file: $why")
+          if self.open-in(arg, :some vertical, allow-directory = true) is :err why self.warn("Failed to open file: $why")
         } else if cmd == "new" or cmd == "vnew" {
           if self.split-window(vertical, false) { let _ = self.install("", "\n", :none) }
         } else { let _ = self.split(vertical) }
@@ -150,6 +166,7 @@ ns for app {
       "commands" or "command-palette" -> self.begin-picker(:commands, arg),
       "e" or "edit" -> {
         if arg.non-empty() self.open-path(arg)
+        else if self.active().directory is :some folder self.refresh-directory(folder)
         else if self.active().file.path.non-empty() {
           let b = self.active()
           if b.data.dirty and not force {

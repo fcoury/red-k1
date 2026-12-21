@@ -1,6 +1,6 @@
 ns editor
 
-fn buffer-name(b: *item): string { if b.file.path.is-empty() "[No Name]" else b.file.path }
+fn buffer-name(b: *item): string { if b.path().is-empty() "[No Name]" else b.path() }
 
 ns for app {
   // Deletion uses list order. Alternate navigation uses visit order, and
@@ -43,7 +43,7 @@ ns for app {
       out.write("$id $mark ${value/quote(name)}")
       if b.data.dirty out.write(" [+]")
     }
-    self.say(out.build())
+    self.notice(out.build())
   }
 
   fn show-buffer(*self, name: string) {
@@ -51,14 +51,14 @@ ns for app {
     if name == "#" { self.alternate(); return }
     let number = terminal/number(name, -1)
     if number >= 0 {
-      if self.lookup(number) is :some b { self.switch-to(b); return }
+      if self.lookup(number) is :some b { self.jump-to-buffer(b); return }
     } else {
       // A basename beats a substring match, even if the substring came first.
       for exact in [true, false]: span[bool] {
         let candidate: ?*item = :none
         for b in self.buffers {
           let label = buffer-name(b)
-          let matches = if exact label == name or disk/basename(b.file.path) == name
+          let matches = if exact label == name or disk/basename(b.path()) == name
                         else label.contains-string(name)
           if not matches continue
           if candidate.is-some() {
@@ -67,7 +67,7 @@ ns for app {
           }
           candidate = :some b
         }
-        if candidate is :some b { self.switch-to(b); return }
+        if candidate is :some b { self.jump-to-buffer(b); return }
       }
     }
     self.warn("No buffer matching ${value/quote(name)}")
@@ -75,7 +75,8 @@ ns for app {
 
   fn name-buffer(*self, name: string) {
     let b = self.active()
-    if name.is-empty() { self.say(buffer-name(b)); return }
+    if name.is-empty() { self.notice(buffer-name(b)); return }
+    if b.directory.is-some() { self.notice(DIRECTORY_READONLY); return }
     let path = if disk/canonical(name) is {
       :ok p -> p,
       :err reason -> { self.warn(reason); return }
@@ -102,6 +103,7 @@ ns for app {
     b.generation = b.generation + 1
     self.reports.forget(b)
     b.language.close()
+    b.spelling = ""
     b.file.path = b.filename.store(path)
     self.inline-history.track(b.data.id, .0)
     b.markdown.clear()
@@ -172,6 +174,7 @@ ns for app {
 
   fn set-syntax(*self, name: string) {
     let b = self.active()
+    if b.directory.is-some() { self.notice(DIRECTORY_READONLY); return }
     if name.is-empty() { self.syntax-picker(); return }
     if name.split-by-ascii-space().to-list().len != 1 {
       self.warn("usage: syntax [language|auto|off]")

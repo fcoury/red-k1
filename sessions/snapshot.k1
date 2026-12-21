@@ -160,7 +160,7 @@ fn split(a: *editor/app, id: size): json {
     wrap         = w.wrap ? a.options.wrap,
     cx           = cursor.x,
     cy           = cursor.y - top,
-    vx           = a.gutter-width(t),
+    vx           = a.gutter-width(b),
     scroll_lines  = w.scroll-lines,
     scroll_height = w.scroll-height
   })
@@ -170,17 +170,26 @@ fn capture(a: *editor/app, generation: size): result[string, string] {
   if a.buffers.len > 256 return :err "Too many buffers for one snapshot"
   let buffers: list[json] = []
   let bytes: size = 0
+  let windows = a.windows()
   for b in a.buffers {
     let d = b.data.&
-    let active = a.view().buffer-id == d.id
-    let at = if active a.view().cursor else b.cursor
+    // Each visible split owns its cursor. Prefer the active one when
+    // several show this buffer. A hidden document keeps its last visit.
+    let at = b.cursor
+    let top: size = 0
+    for id in windows {
+      let view = a.panes.[id].view.&
+      if view.buffer-id != d.id continue
+      at = view.cursor
+      top = d.text.row(view.top)
+      if id == a.focus break
+    }
     let pos = d.text.caret-at(at)
-    let top = if active d.text.row(a.view().top) else 0
     let path: json = if b.file.path.is-empty() :null else :str b.file.path
     let disk: json = if b.file.present and d.saved.len() <= 8388608 :str d.saved else :null
     bytes = bytes + d.text.len() + d.saved.len() + d.history-bytes
     if bytes > MAX_BYTES return :err "Workspace exceeds snapshot limit"
-    buffers.append(std/json/to-value(.{
+    let record = std/json/to-value(.{
       index          = it-index,
       path,
       contents       = d.text.contents(),
@@ -194,10 +203,12 @@ fn capture(a: *editor/app, generation: size): result[string, string] {
       disk_contents  = disk,
       existed        = b.file.present,
       readonly       = b.readonly
-    }))
+    })
+    if b.directory is :some folder { record = value/with-field(record, "directory", :str folder.path) }
+    buffers.append(record)
   }
   let focused: size = 0
-  for id in a.windows() { if id == a.focus { focused = it-index } }
+  for id in windows { if id == a.focus { focused = it-index } }
   let current = std/json/to-value(.{
     version              = 2,
     inline_history       = if inline-log/enabled(a.config) a.inline-history.current(a) else inline-log/EMPTY,

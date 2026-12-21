@@ -1,0 +1,151 @@
+// Keep the directory separate from the file used for writing, language
+// servers and disk-change checks. Each row names a child of one folder.
+ns editor
+
+type directory-buffer = {
+  memory: lifetime/region,
+  path: string,
+  resolved: string,
+  names: span[string]
+}
+
+let DIRECTORY_READONLY: string = "Directory buffers are read-only"
+
+ns for item {
+  fn path(*self): string {
+    if self.directory is :some folder return folder.path
+    if self.spelling.non-empty() self.spelling else self.file.path
+  }
+}
+
+fn path-spelling(root: string, name: string): string {
+  let input = if name.starts-with("~/") "${std/sys/env("HOME") ? "."}/${name.drop(2)}" else name
+  let path = if input.starts-with("/") "/" else root
+  #if params.windows {
+    input = file-op/display(input)
+    if input.len() >= 3 and input.slice(1, 3) == ":/" {
+      path = input.take(3)
+      input = input.drop(3)
+    }
+  }
+  for part in input.split("/") {
+    if part.is-empty() or part == "." continue
+    if part == ".." { path = std/files/dir-of(path) }
+    else { path = directory/join(path, part) }
+  }
+  path
+}
+
+fn directory-text(page: directory/view): result[string, string] {
+  if page.error is :some error return :err error
+  if page.truncated return :err "Directory listing too large"
+  let out = string-builder/new()
+  out.write("./\n../\n")
+  for entry in page.entries {
+    out.write(unicode/escaped(entry.name, false))
+    if entry.kind == "directory" out.write("/")
+    out.write("\n")
+    if out.peek().len() > disk/LIMIT return :err "Directory listing too large"
+  }
+  :ok out.build()
+}
+
+// The displayed row may contain escapes. Never parse it back into a
+// pathname. Keep only the lookup table until the next successful refresh.
+ns for directory-buffer {
+  fn new(page: directory/view, resolved: string): *directory-buffer {
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    let names: list[string] = []
+    names.reserve-in(alloc, page.entries.len())
+    for entry in page.entries {
+      names.append-in(alloc, if entry.path.is-empty() "" else entry.name.copied-in(alloc))
+    }
+    alloc.new(directory-buffer.{
+      memory, path = page.path.copied-in(alloc), resolved = resolved.copied-in(alloc), names = names.as-span()
+    })
+  }
+}
+
+ns for app {
+  fn install-directory(*self, page: directory/view, resolved: string, text: string): *item {
+    let b = self.register-buffer(self.allocate-buffer-id(), "", text, :none)
+    b.directory = :some directory-buffer/new(page, resolved)
+    b.readonly = true
+    b.manual-syntax = true
+    b.syntax.destroy()
+    b.syntax = .0
+    b.data.revision = 1
+    self.switch-to(b)
+    b
+  }
+
+  fn open-directory(*self, name: string, resolved: string, split: ?bool): result[*item, string] {
+    let path = path-spelling(self.root, name)
+    for b in self.buffers {
+      require b.directory is :some folder else { continue }
+      if folder.path != path and folder.resolved != resolved continue
+      if split is :some vertical and not self.split-window(vertical, self.view().buffer-id == b.data.id) {
+        return :err "Too many splits"
+      }
+      self.switch-to(b)
+      return :ok b
+    }
+    let page = directory/scan(path, false)
+    let text = directory-text(page).try
+    if split is :some vertical and not self.split-window(vertical, false) return :err "Too many splits"
+    :ok self.install-directory(page, resolved, text)
+  }
+
+  fn refresh-directory(*self, folder: *directory-buffer) {
+    let b = self.active()
+    let page = directory/scan(folder.path, false)
+    let text = if directory-text(page) is {
+      :ok value -> value,
+      :err error -> { self.notice("Cannot refresh directory: $error"); return }
+    }
+    // Refresh is not an edit. Preserve the buffer ID and the line and
+    // grapheme of each window without adding an undo entry.
+    let next = doc/document/new(b.data.id, text)
+    next.revision = b.data.revision + 1
+    for id in self.windows() {
+      let w = self.panes.[id].view.&
+      if w.buffer-id != b.data.id continue
+      let pos = b.data.text.caret-at(w.cursor)
+      w.cursor = workspace/byte-for(next.text.&, pos.y, pos.x)
+      w.anchor = w.cursor
+      w.top = next.text.start(b.data.text.row(w.top).min(next.text.rows() - 1))
+      w.skip = 0
+      w.preferred = -1
+    }
+    b.selected.destroy()
+    b.clear-hx-views()
+    b.data.destroy()
+    b.data = next
+    b.directory = :some directory-buffer/new(page, disk/resolve(page.path) ? folder.resolved)
+    folder.memory.release()
+    self.normal()
+    if self.hx.enabled self.hx-cursor()
+  }
+
+  fn directory-key(*self, key: string): bool {
+    if not (key == "<Enter>" or key == "-" or key == "R") return false
+    require self.active().directory is :some folder else { return false }
+    if key == "R" { self.reset-keys(); self.refresh-directory(folder) }
+    else self.open-directory-row(folder, parent = key == "-")
+    true
+  }
+
+  fn open-directory-row(*self, folder: *directory-buffer, parent: bool) {
+    self.reset-keys()
+    let line = self.text().row(self.view().cursor)
+    if (not parent) and line == 0 { self.refresh-directory(folder); return }
+    let path = if parent or line == 1 std/files/dir-of(folder.path) else {
+      if line < 2 or line - 2 >= folder.names.len() return
+      let name = folder.names.[line - 2]
+      if name.is-empty() { self.notice("Invalid file name"); return }
+      directory/join(folder.path, name)
+    }
+    if path.non-empty() and path != folder.path self.open-path(path)
+  }
+}

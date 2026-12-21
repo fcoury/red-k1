@@ -4,6 +4,22 @@ ns editor
 use screen/frame
 use std/json/json
 
+// The terminal drops control characters in titles. Measure the same
+// text we paint so later segments and click targets stay aligned.
+fn single-row(text: string): string {
+  let start: size = 0
+  let out = string-builder.0
+  for c in text {
+    if c >= ' ' and c.as-u8() != 127 continue
+    if start == 0 { out = string-builder/new() }
+    out.write(text.slice(start, it-index))
+    start = it-index + 1
+  }
+  if start == 0 return text
+  out.write(text.drop(start))
+  out.build()
+}
+
 type window-bar = { settings: json, content: *plugins/view }
 type bar-piece = { x: size, width: size, text: string, style: json, source: json }
 
@@ -68,7 +84,7 @@ ns for window-bar {
     let parts = value/elements(self.content.content.data)
     let total: size = 0
     for part in parts {
-      total = total + display-cells(sdk/text-of(part))
+      total = total + display-cells(single-row(sdk/text-of(part)))
       if total > width break
     }
     let suffix = total > width and value/str(value/field(self.settings, "overflow"), "truncate_left") == "truncate_left"
@@ -80,7 +96,7 @@ ns for window-bar {
     for i in 0.until(parts.len()) {
       if remaining == 0 break
       let part = parts.[if suffix parts.len() - i - 1 else i]
-      let text = sdk/text-of(part)
+      let text = single-row(sdk/text-of(part))
       if total > width { text = bar-text(text, remaining, suffix) }
       if text.is-empty() continue
       let count = display-cells(text)

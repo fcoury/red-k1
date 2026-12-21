@@ -228,7 +228,7 @@ ns for app {
     let width = explore/sidebar-width(box.width)
     if width == 0 or m.x < box.x + box.width - width return false
     if m.y >= box.y + box.height - 1 return false
-    state.click-time = 0
+    self.end-gesture()
     let b = self.active()
     let data = state.active.&
     if m.button != 0 or data.buffer != b.data.id or data.revision != b.data.revision return true
@@ -256,22 +256,10 @@ ns for app {
     true
   }
 
-  fn explore-double-click(*self, m: terminal/mouse): bool {
+  fn explore-at-cursor(*self) {
     let state = self.explore.&
-    if (not state.enabled) or m.button != 0 or not self.mode is :normal return false
-    let b = self.active()
-    let previous = state.clicked
-    let window = self.window-identity()
-    if state.click-time != 0 and previous.window == window and previous.buffer == b.data.id and
-       previous.x == m.x and previous.y == m.y and std/time/elapsed-ms(state.click-time) < 500 {
-      state.click-time = 0
-      state.sync(b)
-      let at = self.view().cursor
-      if state.active.under(at).is-some() self.say(state.follow-at(at))
-      return true
-    }
-    state.clicked = .{ window, buffer = b.data.id, x = m.x, y = m.y }
-    state.click-time = std/time/read-cpu-counter()
-    false
+    state.sync(self.active())
+    let at = self.view().cursor
+    if state.active.under(at).is-some() self.say(state.follow-at(at))
   }
 }

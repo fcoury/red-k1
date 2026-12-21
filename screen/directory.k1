@@ -1,0 +1,46 @@
+ns editor
+
+// A short split still needs the two navigation rows.
+fn directory-height(height: size): size { (height - 2).max(0).min(4) }
+
+fn directory-title(path: string, width: size): string {
+  let title = path
+  if std/sys/env("HOME") is :some home and home.non-empty() {
+    if path == home { title = "~/" }
+    else if path.starts-with("$home/") { title = "~${path.drop(home.len())}" }
+  }
+  title = unicode/escaped(title, false)
+  if width <= 0 return ""
+  if display-cells(title) <= width title else "…${title-tail(title, width - 1)}"
+}
+
+fn draw-directory(a: *app, f: *screen/frame, area: rect, height: size, folder: *directory-buffer) {
+  let ascii = value/yes(value/field(a.config, "window_borders_ascii"), false)
+  let rail = if ascii "|" else "┃"
+  let line = if ascii "-" else "━"
+  let x = area.x
+  let y = area.y
+  let width = area.width
+  for i in 0.until(height) { f.fill-styled(x, y + i, width, :dialog-text, :dialog) }
+  let end = f.label(x, y, width, "$rail red  /  DIRECTORY ", :surface-accent, :dialog, true)
+  let count = " NAME ↑ · ITEMS ${folder.names.len()} "
+  let at = width - display-cells(count)
+  if at > end + 2 {
+    for i in end.until(at) { f.put(x + i, y, line, 1, :dialog-hint, :dialog, false) }
+    let _ = f.label(x + at, y, width - at, count, :dialog-key, :dialog, false)
+  }
+  if height > 1 {
+    f.put(x, y + 1, rail, 1, :surface-accent, :dialog, true)
+    let path = directory-title(folder.path, width - 3)
+    let _ = f.label(x + 2, y + 1, width - 2, path, :dialog-text, :dialog, false)
+  }
+  if height > 2 {
+    let help = if width >= 70 " Enter Open   ./ Refresh   ../ Parent   - Up   R Reload   / Search"
+               else " ↵ Open   - Up   R Reload   / Find"
+    f.put(x, y + 2, rail, 1, :dialog-hint, :dialog, false)
+    let _ = f.label(x + 1, y + 2, width - 1, help, :dialog-key, :dialog, false)
+  }
+  if height > 3 {
+    for col in 0.until(width) { f.put(x + col, y + 3, line, 1, :dialog-hint, :dialog, false) }
+  }
+}
