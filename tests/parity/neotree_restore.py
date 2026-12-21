@@ -2,16 +2,15 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 import tempfile
 import time
 
 TESTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS))
+sys.path.insert(0, str(TESTS / "parity"))
+from standalone import terminal_frames
 from replay import CONFIG
 from terminal_test import BINARY
 
@@ -107,53 +106,14 @@ def run(red, first_is_rust, case):
     with tempfile.TemporaryDirectory(prefix="rk-pane-", dir="/tmp") as tmp:
         home = Path(tmp).resolve()
         root, source = prepare(home, case)
-        env = dict(
-            HOME=str(home), PATH="/usr/bin:/bin", TERM="xterm-256color", SHELL="/bin/sh",
-            LC_ALL="en_US.UTF-8", COLORTERM="truecolor", XDG_CONFIG_HOME=str(home / "config"),
-            XDG_STATE_HOME=str(home / "state"), XDG_DATA_HOME=str(home / "data"),
-            XDG_CACHE_HOME=str(home / "cache"),
-        )
-
-        def tmux(*args, check=True):
-            return subprocess.run(
-                [shutil.which("tmux"), "-S", home / "socket", "-f", "/dev/null", *args],
-                cwd=root, env=env, text=True, capture_output=True, check=check, timeout=10,
-            ).stdout
-
-        def view():
-            text = tmux("capture-pane", "-p", "-t", "pane:0").replace(str(root), "$PROJECT")
-            assert "do-not-list.txt" not in text
-            caret = tmux("display-message", "-p", "-t", "pane:0", "#{cursor_flag}:#{cursor_x},#{cursor_y}")
-            return (text.splitlines(), caret.strip() if caret.startswith("1:") else "hidden")
-
         frames, states = [], []
 
         def resume(reference, steps):
             exe = red if reference else BINARY
             original = source.read_bytes()
-            args = [exe, "--resume"]
-            try:
-                tmux("new-session", "-d", "-x", "96", "-y", "26", "-s", "pane", *args)
-                end = time.monotonic() + 12
-                while "NORMAL" not in "\n".join(view()[0]):
-                    if time.monotonic() > end:
-                        raise AssertionError(view())
-                    time.sleep(0.05)
-                time.sleep(0.75)
-                frames.append(view())
-                for key in steps:
-                    tmux("send-keys", "-t", "pane:0", key)
-                    # Let the prefix popup finish its delay before comparing it.
-                    time.sleep(0.55 if key == "C-w" else 0.24)
-                    frames.append(view())
-                tmux("send-keys", "-t", "pane:0", ":qa!", "Enter")
-                end = time.monotonic() + 5
-                while tmux("list-sessions", check=False):
-                    if time.monotonic() > end:
-                        raise AssertionError(view())
-                    time.sleep(0.05)
-            finally:
-                tmux("kill-session", "-t", "pane", check=False)
+            views = terminal_frames(exe, home, root, ["--resume"], steps, settle=0.75)
+            assert not any("do-not-list.txt" in line for rows, _ in views for line in rows)
+            frames.extend(views)
             if reference:
                 output = source
             else:
