@@ -83,6 +83,18 @@ python3 tests/parity/settings.py .cache/reference/target/release/red --group the
 - The catalog compares all 155 shipped settings from a user file and from `-c`, with both `--check-config` and `--print-config`. The theme comparison reads the resolved JSON of all 134 bundled themes.
 - Red serializes hash-map keys in a different order between invocations. Compare the actual TOML and JSON values and the stable precedence comments. A theme error still leaves the effective TOML on stdout.
 
+## Compare Agent prompts and conversations
+
+Run these tests with tmux installed. The commands start the regular terminal editors with separate homes, private sockets and a disposable project. A local executable stands in for Codex. Consent applies only to that temporary directory.
+
+```fish
+python3 tests/parity/agent_prompt.py .cache/reference/target/release/red
+python3 tests/parity/conversation.py .cache/reference/target/release/red
+env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test
+```
+
+[Draft comparisons](agent_prompt.py) check modal editing, soft wraps, Unicode, help and the cursor. [Conversation comparisons](conversation.py) check the visible grid, caret and both `turn/start` payloads, including the context received by the fixture. They normalize the project path and spinner time. The decline case checks that no turn started. [Additional process tests](../conversation_test.py) exercise stale events, queued input, retry, cancellation, plugin ownership and files excluded after submission. These checks cover neither a live account nor the full tool protocol.
+
 ## Exercise the offline Copilot server
 
 Run `python3 tests/parity/copilot.py .cache/reference/target/release/red`. The [local fixture](../copilot_fixture.py) is the only provider in both sessions. The script compares saved settings, cancelled sign-in, device authorization and sign-out. It checks the actual source bytes, UTF-16 position, telemetry settings, displayed completion and acceptance message. The [local tests](../copilot_test.py) exercise malformed suggestions, blocked files, remapped keys and late responses. Live service behavior requires a separate authorized check.
