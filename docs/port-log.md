@@ -12,7 +12,9 @@
 
 On Debian under QEMU at `a7b25c8`, the ordinary and optimized builds each passed 318 runtime tests. The process run passed 391 of 392. The test queried `RpcLastEvent` while the picker was still busy.
 
-At `376d5db`, the [test](../tests/plugin_test.py) waits for the plugin’s acknowledgment and checks the selected Beta item ID before reading storage. Both focused RPC checks passed eight times on Mac and four times in the same Debian guest. These reruns covered the two affected checks.
+At `376d5db`, the [test](../tests/plugin_test.py) waits for the [plugin fixture](../tests/rpc-hello/plugin.py) to acknowledge the request and checks the selected Beta item ID before reading storage. Both focused RPC checks passed eight times on Mac and four times in the same Debian guest.
+
+**Full Debian retry.** Both runs used the same `a7b25c8` binary (SHA-256 prefix `a8a1ac8e48ab`). Only those two test files changed. All 392 process tests then passed in 257.9 seconds, along with 318 sanitized runtime tests and 63 terminal replays. The package passed verification and its installed terminal repeated all 63 replays successfully.
 
 ### Default options and palette shortcuts
 
@@ -133,6 +135,8 @@ Debian x86-64 under QEMU passed the same runtime, process and keyboard counts at
 ### How the Windows build works
 
 [Issue #7](https://github.com/fcoury/red-k1/issues/7) asked how the port builds for Windows when the pinned K1 release lacks a Windows target. The [build notes](testing.md#how-red-targets-windows) at `15da40c` explain the patch to a separate compiler checkout, the MinGW-w64 cross-build and the Win32 adapters. The Wine checks cover GNU binaries. Native Windows execution and the MSVC target remain open.
+
+The [K1 wishlist](../meta/k1_wishlist.md) at `2c6e844` records four requests to replace local workarounds. They cover a Windows x86-64 GNU compiler target, a Win64 runtime, Unicode arguments and paths, and directory notifications through `std/watch`. Each request links to the workaround and gives a check for its replacement.
 
 ### Lua processes and directory watches
 
