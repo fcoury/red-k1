@@ -88,6 +88,29 @@ fn whitespace(cp: i32): bool {
   cp == 133 or (kind >= 23 and kind <= 25)
 }
 
+// Unlike previous(), this moves one scalar, even within a grapheme.
+fn scalar-start(text: string, end: size): size {
+  let at = end - 1
+  while at > 0 and text.[at].as-u8() & 0xC0 == 0x80 { at = at - 1 }
+  at
+}
+
+fn trim-text(text: string): string {
+  let first: size = 0
+  let end = text.len()
+  while first < end {
+    let ch = decode(text, first)
+    if not whitespace(ch.value) break
+    first = ch.end
+  }
+  while end > first {
+    let at = scalar-start(text, end)
+    if not whitespace(decode(text, at).value) break
+    end = at
+  }
+  text.slice(first, end)
+}
+
 // A status position or plugin cursor counts each grapheme once, regardless
 // of the number of terminal cells occupied by a tab, emoji or wide glyph.
 fn grapheme-index(text: string, at: size): size {

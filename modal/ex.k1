@@ -127,15 +127,20 @@ fn parse(input: string): invocation {
   .{ range, name, force, args = body.drop(token.len()).trim-ascii-space() }
 }
 
+fn relative-option(option: string): ?bool {
+  if option is {
+    "relativenumber" or "rnu" -> :some true,
+    "norelativenumber" or "nornu" -> :some false,
+    _ -> :none
+  }
+}
+
 fn safe-in-bufdo(call: invocation): bool {
   if call.name is {
     "write" or "edit" -> call.args.is-empty(),
     "nohlsearch" or "noh" or "join" or "j" or "wrap" or "nowrap" or
     "syntax" or "syn" or "ft" or "bdelete" or "buffer-delete" or "bd" or "\$" -> true,
-    "set" -> if call.args is {
-      "relativenumber" or "rnu" or "norelativenumber" or "nornu" -> true,
-      _ -> false
-    },
+    "set" -> relative-option(call.args).is-some(),
     _ -> terminal/number(call.name, -1) >= 0
   }
 }

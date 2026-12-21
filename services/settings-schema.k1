@@ -133,6 +133,14 @@ fn language-setting(path: span[string]): string {
   ""
 }
 
+fn extension-flag(name: string): bool {
+  if name is {
+    "vim_register_prefix" or "tutorial_auto_advance" or "inline_context_preview" or
+    "k1_lsp_commands" or "k1_git_commands" or "k1_set_options" -> true,
+    _ -> false
+  }
+}
+
 fn setting(path: span[string]): string {
   if path.is-empty() return "table"
   let group = path.[0]
@@ -140,9 +148,10 @@ fn setting(path: span[string]): string {
   if path.len() == 1 {
     let stop = indentation(group)
     if stop.non-empty() return stop
+    if extension-flag(group) return "bool"
     if group is {
       "revide" or "desktop" -> { return "free-table" },
-      "line_numbers" or "vim_register_prefix" or "k1_lsp_commands" or "k1_git_commands" or "tutorial_auto_advance" or "inline_context_preview" or "autoindent" -> { return "bool" },
+      "line_numbers" or "autoindent" -> { return "bool" },
       "keys" -> { return "bindings" },
       "plugin_config" -> { return "free-table" },
       _ -> {}
@@ -327,8 +336,7 @@ fn check-setting(path: span[string], v: json, merged: json): result[empty, strin
     },
     "bool" -> {
       if not v is :bool _ {
-        if path.[0] == "vim_register_prefix" or path.[0] == "k1_lsp_commands" or path.[0] == "k1_git_commands" or
-           path.[0] == "tutorial_auto_advance" or path.[0] == "inline_context_preview" {
+        if extension-flag(path.[0]) {
           return :err "${path.[0]} must be true or false"
         }
         return :err mismatch(v, "a boolean")

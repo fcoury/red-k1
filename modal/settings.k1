@@ -14,13 +14,29 @@ ns for app {
     } else { self.view().wrap = :some enabled }
   }
 
-  fn set-option(*self, arg: string) {
-    let s = self.options.&
-    let indent = self.indent-options()
-    if arg.is-empty() {
-      self.say("usage: set {relativenumber|norelativenumber}")
+  fn set-option(*self, input: string) {
+    let arg = unicode/trim-text(input)
+    let usage = "usage: set {relativenumber|norelativenumber}"
+    if arg.is-empty() { self.notice(usage); return }
+    if ex/relative-option(arg) is :some enabled {
+      let _ = self.editor-action("SetRelativeLineNumbers", :bool enabled)
       return
     }
+    // A second word makes the whole stock command invalid. Never apply
+    // a valid prefix such as rnu before discovering the extra words.
+    if not value/yes(value/field(self.config, "k1_set_options"), false) {
+      for cp in std/utf8/code-points(arg) {
+        if unicode/whitespace(cp.i()) { self.notice(usage); return }
+      }
+      self.notice("unknown option ${value/quote(arg)}")
+      return
+    }
+    self.extra-options(arg)
+  }
+
+  fn extra-options(*self, arg: string) {
+    let s = self.options.&
+    let indent = self.indent-options()
     for text in arg.split-by-ascii-space() {
       let pair = text.split-once("=")
       let name = pair.before
@@ -152,5 +168,30 @@ ns for app {
     destroy-item(b)
     self.normal()
     self.restore-hx-cursor()
+  }
+}
+
+#if k1/test ns for app {
+  fn(test-runtime) set-validates-the-whole-command-before-changing-relative-numbers() {
+    let a = new()
+    defer destroy(a)
+    let b = a.install("sample.txt", "first\nsecond\n", :none)
+    a.set-wrap(true)
+    a.command("set rnu")
+    assert(a.options.relative)
+    a.command("set nornu nowrap")
+    assert-equals(a.msg, "usage: set {relativenumber|norelativenumber}")
+    assert(a.options.relative and a.options.wrap)
+    a.command("set noexpandtab")
+    assert-equals(a.msg, "unknown option \"noexpandtab\"")
+    a.command("set ro")
+    assert(not b.readonly)
+    a.command("set norelativenumber")
+    assert(not a.options.relative)
+    a.config = value/with-field(a.config, "k1_set_options", :bool true)
+    a.command("set rnu nowrap ro")
+    assert(a.options.relative and (not a.options.wrap) and b.readonly)
+    a.command("set wrap?")
+    assert-equals(a.msg, "wrap=false")
   }
 }

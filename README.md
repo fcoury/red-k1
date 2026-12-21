@@ -80,6 +80,8 @@ Use `red-k1 --help`, `red-k1 help plugin api` or `red-k1 husk help run` to disco
 
 Red K1 reads `$XDG_CONFIG_HOME/red-k1/config.toml` or `~/.config/red-k1/config.toml`. Runtime state goes under `$XDG_STATE_HOME/red-k1` or `~/.local/state/red-k1`. The editor can read Rust Red's saved sessions. It writes its own checkpoints and workspace data under the K1 state directory.
 
+Use `:set rnu` and `:set nornu` for relative line numbers. The longer spellings are `:set relativenumber` and `:set norelativenumber`. Use `:wrap` and `:nowrap` for wrapping. To keep K1’s additional `:set` options, including `:set wrap?`, `:set ro` and `:set tabstop=2`, add `k1_set_options = true` at the top of your config.
+
 Starting without files restores the last completed workspace for that directory. Named files reopen from disk, while unsaved scratchpads retain their text. Starting with `--resume` prefers a recoverable draft even when a clean snapshot is newer. Use `--import-red PATH` to load an explicit snapshot copy. Checkpoints can contain source text, registers and private plugin data.
 
 `:SessionSave work` writes a Red schema 2 file at `workspace-work.json` in the K1 state directory. Use a separate temporary Red home to [test the return trip](docs/testing.md#check-snapshot-compatibility).

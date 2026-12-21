@@ -31,7 +31,7 @@ class PaletteTest(unittest.TestCase):
         return data.get("picker_history", {})
 
     def test_palette_matches_aliases_colon_and_dispatches_the_exact_item(self):
-        e = self.start("wrap=false\n")
+        e = self.start("wrap=false\nk1_set_options=true\n")
         e.send(" ?wrap")
         e.sees("Toggle line wrapping")
         self.assertIn("g W", e.screen)

@@ -179,6 +179,14 @@ class UtilityTest(unittest.TestCase):
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("vim_register_prefix must be true or false", bad.stderr)
 
+    def test_extended_set_options_require_a_boolean(self):
+        self.assertNotIn("k1_set_options", self.cli("--print-config").stdout)
+        enabled = self.cli("--print-config", "-c", "k1_set_options=true")
+        self.assertIn("k1_set_options = true", enabled.stdout)
+        bad = self.cli("--check-config", "-c", "k1_set_options=1", check=False)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("k1_set_options must be true or false", bad.stderr)
+
     def test_inline_context_preview_is_opt_in(self):
         self.assertNotIn("inline_context_preview", self.cli("--print-config").stdout)
         opt_in = self.cli("--print-config", "-c", "inline_context_preview=true")

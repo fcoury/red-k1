@@ -112,7 +112,7 @@ class WorkspaceTest(unittest.TestCase):
         cfg = self.root / "config/red-k1/config.toml"
         cfg.parent.mkdir(parents=True)
         cfg.write_text('theme = "red-light.json"\nwrap = false\ntabstop = 3\n')
-        e = self.start("-c", "tabstop=8")
+        e = self.start("-c", "tabstop=8", "-c", "k1_set_options=true")
         self.assertIn(b"250;248;247", e.raw)
         cmd = subprocess.run(
             [BINARY, "--print-config", "-c", "tabstop=8"],
