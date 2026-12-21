@@ -83,6 +83,21 @@ results in the [port log](../docs/port-log.md).
   lists until the next reply. The [replacement test](../tests/signature-help.k1)
   checks 64 replacements and reads each label after reclaiming scratch.
 
+## 2026-12-21 · Lua bindings at ae9d285
+
+- **Decode into the consumer's storage.** K1's `std/json/text-decoder`
+  exposes object keys, array items and values separately. The
+  [plugin bridge](../services/lua-json.k1) can fill the Lua stack as it
+  reads the input. It needs no retained K1 copy of the JSON tree.
+  [A sanitizer test](../tests/plugin-json.k1) resets scratch between
+  calls and reads the previous Lua value for 64 rounds.
+- **Number conversion can affect compatibility.** K1 parses `-0` as
+  an integer. The Rust host decodes it as a negative floating-point zero.
+  K1's decoder exposes the token offsets, so the bridge can preserve
+  that distinction and match how the pinned host rounds decimal values.
+  The [comparison](../tests/parity/plugin_json.py) checks the Lua type
+  and the entire encoded string, including integers above 2⁵³.
+
 ## Source size and compile time
 
 | Revision | K1 lines | Native C/ObjC lines |
@@ -94,6 +109,7 @@ results in the [port log](../docs/port-log.md).
 | 8015e39 | 51,495 | 3,888 |
 | 2d0ff5c | 67,468 | 4,017 |
 | 09e19d2 | 70,510 | 4,051 |
+| 03dc752 | 74,580 | 4,051 |
 
 Count physical lines, including comments, blanks and tests. Use
 `git grep -c '^' REV -- '*.k1'` and sum the counts. For native code use
@@ -117,6 +133,8 @@ Count physical lines, including comments, blanks and tests. Use
 | 2d0ff5c | Desktop | 186 ms | 189 ms |
 | 09e19d2 | Terminal | 192 ms | 195 ms |
 | 09e19d2 | Desktop | 186 ms | 191 ms |
+| 03dc752 | Terminal | 202 ms | 207 ms |
+| 03dc752 | Desktop | 202 ms | 203 ms |
 
 Run [`python3 tools/check_time.py`](../tools/check_time.py) and repeat with
 `--desktop`. Each number is the median wall time of five `--no-cache` runs
@@ -153,7 +171,11 @@ a [broken asset manifest](k1_wishlist.md#language-gaps).
 | 09e19d2 | `./tools/k1 check .` | 6.69 s | 0.17 s | 0.16 s |
 | 09e19d2 | `./tools/k1 build .` | 6.75 s | 0.51 s | 0.51 s |
 | 09e19d2 | `./tools/k1 build . --optimize` | 10.29 s | 1.73 s | 2.77 s |
+| 03dc752 | `./tools/k1 check .` | 9.88 s | 0.22 s | 0.21 s |
+| 03dc752 | `./tools/k1 build .` | 8.26 s | 0.62 s | 0.59 s |
+| 03dc752 | `./tools/k1 build . --optimize` | 13.72 s | 2.44 s | 4.13 s |
 
+At `03dc752`, the three optimized edits took 7.66, 4.13 and 3.54 s.
 At `09e19d2`, the three optimized edits took 4.42, 2.69 and 2.77 s.
 At `2d0ff5c`, the three optimized edits took 4.14, 2.65 and 2.61 s.
 The spread matters when comparing the median with earlier revisions.
