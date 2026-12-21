@@ -213,3 +213,52 @@ fn(test-runtime) git-and-clock-sections() {
   assert-equals(format-size(1280), "1.2 KB")
   assert-equals(format-size(1073741824), "1.0 GB")
 }
+
+// The status-line label follows the last nearby declaration, including
+// plain text and incomplete code where a syntax tree may not exist.
+fn symbol-label(line: string): string {
+  let code = line.trim-ascii-space()
+  if code.starts-with("#") return code.drop-while(fn c. c == '#').trim-ascii-space()
+  for prefix in ["pub(crate) ", "pub(super) ", "pub ", "export ", "default "]: span[string] {
+    if code.starts-with(prefix) { code = code.drop(prefix.len()); break }
+  }
+  if code.starts-with("const fn ") { code = code.drop(6) }
+  else {
+    if code.starts-with("async ") { code = code.drop(6) }
+    if code.starts-with("unsafe ") { code = code.drop(7) }
+  }
+  for word in [
+    "fn ", "def ", "function ", "class ", "struct ", "enum ", "trait ", "interface ", "type ", "mod "
+  ]: span[string] {
+    if not code.starts-with(word) continue
+    let name = code.drop(word.len())
+    let at: size = 0
+    while at < name.len() {
+      let next = unicode/decode(name, at)
+      if not (keyword-char(next.value) or name.[at] == ':' or name.[at] == '-') break
+      at = next.end
+    }
+    return name.take(at)
+  }
+  if code.starts-with("impl ") {
+    let name = code.drop(5).take-while(fn c. c != '{' and c != '<' and not c.is-ascii-space())
+    return if name.non-empty() "impl $name" else ""
+  }
+  for prefix in ["const ", "let ", "var "]: span[string] {
+    if not code.starts-with(prefix) continue
+    let pair = code.drop(prefix.len()).split-once("=")
+    require pair.after is :some body else { return "" }
+    if body.contains-string("=>") or body.trim-ascii-space().starts-with("function") {
+      return pair.before.trim-ascii-space()
+    }
+  }
+  ""
+}
+
+fn current-symbol(t: *doc/text, row: size): string {
+  for i in 0.until((row + 1).min(200)) {
+    let name = symbol-label(t.line(row - i))
+    if name.non-empty() return name
+  }
+  ""
+}

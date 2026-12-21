@@ -11,6 +11,7 @@ type palette = {
   name: string,
   rgb: array[string, ROLE_COUNT],
   faces: array[face, ROLE_COUNT],
+  badges: array[{ error: string, warning: string }, 3],
   selection-foreground: bool
 }
 
@@ -479,19 +480,19 @@ fn status-accent(colors: json): string {
 ns for palette {
   fn status-colors(*self, colors: json, canvas: channel-color) {
     let inner = swatch(colors, ["statusBar.background"], .{ r = 67, g = 70, b = 89 })
-    let ink = swatch(colors, ["statusBar.foreground"], .{ r = 255, g = 255, b = 255 })
+    let ink = card-background(colors, "statusBar.foreground", canvas, .{ r = 255, g = 255, b = 255 })
     let key = status-accent(colors)
     let outer = channel-color.{ r = 184, g = 144, b = 243 }
     let text = channel-color.0
     if key == "editor.selectionBackground" {
       outer = card-background(colors, key, inner, outer)
-      text = ink.contrast(outer, 4.5)
+      text = card-background(colors, "statusBar.foreground", outer, ink).contrast(outer, 4.5)
     } else if key.non-empty() {
       let fg = if (key == "statusBarItem.prominentBackground") {
         "statusBarItem.prominentForeground"
       } else "statusBarItem.remoteForeground"
       outer = card-background(colors, key, canvas, outer)
-      text = swatch(colors, [fg, "statusBar.foreground"], .0)
+      text = card-background(colors, fg, canvas, card-background(colors, "statusBar.foreground", canvas, .0))
     }
     // The second slot has its own blend. Translucent accents use the
     // status bar underneath here, even when the editor canvas differs.
@@ -504,7 +505,16 @@ ns for palette {
     self.set-color(:status-outer-text, text)
     self.set-color(:status-context, middle)
     self.set-color(:status-context-text, contrast.contrast(middle, 3.0))
-    self.set-color(:status-error, swatch(colors, ["editorError.foreground"], .{ r = 242, g = 85, b = 90 }))
-    self.set-color(:status-warning, swatch(colors, ["editorWarning.foreground"], .{ r = 213, g = 164, b = 88 }))
+    // Diagnostic icons can move between all three slots. Blend their
+    // alpha against the actual band before adjusting contrast.
+    let alloc = self.memory.space()
+    for bg in [outer, middle, inner]: span[channel-color] {
+      let red = card-background(colors, "editorError.foreground", bg, .{ r = 242, g = 85, b = 90 })
+      let amber = card-background(colors, "editorWarning.foreground", bg, .{ r = 213, g = 164, b = 88 })
+      self.badges.[it-index] = .{
+        error = red.contrast(bg, 3.0).decimal().copied-in(alloc),
+        warning = amber.contrast(bg, 3.0).decimal().copied-in(alloc)
+      }
+    }
   }
 }

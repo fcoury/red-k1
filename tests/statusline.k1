@@ -33,3 +33,29 @@
     assert-equals(lifetime/census/live, baseline)
   }
 }
+
+#if k1/test ns test-statusline {
+  fn(test-runtime) current-symbol-stops-after-two-hundred-lines() {
+    let text = doc/text/new("pub(crate) async unsafe fn 雪_name() {}\n".concat(editor/repeated("row\n", 202)))
+    defer text.destroy()
+    assert-equals(editor/current-symbol(text.&, 199), "雪_name")
+    assert-equals(editor/current-symbol(text.&, 200), "")
+    assert-equals(editor/symbol-label("  impl Thing<T> {"), "impl Thing")
+    assert-equals(editor/symbol-label("const action = () => 1"), "action")
+    assert-equals(editor/symbol-label("const id = 1"), "")
+    assert-equals(editor/symbol-label("## Layout editor"), "Layout editor")
+  }
+
+  fn(test-runtime) translucent-badges-blend-against-their-own-slot() {
+    let palette = screen/palette.0
+    defer palette.clear()
+    let title = "nightfox.json"
+    let theme = "{\"colors\":{\"statusBar.background\":\"#131a24\",\"statusBarItem.prominentBackground\":\"#c94f6d\",\"editorError.foreground\":\"#c94f6d99\"}}"
+    let light = palette.load(title, theme).!
+    let f = screen/frame/new(1, 1, light)
+    f.palette = :some palette.&
+    let cell = screen/cell.0 | .{ fg = :status-error, bg = :status-context }
+    assert-equals(f.foreground(cell), "164;98;117")
+    assert-equals(f.foreground(cell | .{ bg = :status-bg }), "144;83;102")
+  }
+}

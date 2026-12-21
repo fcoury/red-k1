@@ -77,7 +77,7 @@ def first_launch(
             editor.sees("WELCOME TO RED")
             editor.sees("Take the guided tour")
             yield editor, directory
-            assert source.read_text() == content
+            assert source.read_bytes() == content.encode()
         finally:
             try:
                 if editor and editor.proc.poll() is None:

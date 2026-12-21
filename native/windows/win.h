@@ -15,7 +15,7 @@
 
 struct rk_stamp {
     uint64_t device, inode;
-    int64_t size, msec, mnsec, csec, cnsec;
+    int64_t size, msec, mnsec, csec, cnsec, readonly;
 };
 
 int rk_win_error(DWORD code);

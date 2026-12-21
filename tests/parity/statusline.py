@@ -3,6 +3,7 @@
 import argparse
 from dataclasses import dataclass
 import json
+import subprocess
 from pathlib import Path
 import sys
 
@@ -27,9 +28,55 @@ class Case:
     name: str = "sample.rs"
     content: str = "fn main() {\n    let n = 42;\n    let a = n;\n}\n"
     notes: bool = False
+    project: bool = False
+    readonly: bool = False
 
 
+SYMBOLS = layout("mode current_symbol", "position")
 CASES = {
+    "translucent": Case(("theme=synthwave-84.json",), ("l", (45, 13)), notes=True),
+    "tint-error": Case(
+        ("theme=community-material-theme.json", *layout("diagnostics mode", "syntax position")), ("l",), notes=True
+    ),
+    "tint-warning": Case(("theme=nightfox.json", *layout("position mode diagnostics", "syntax")), ("l",), notes=True),
+    "shell-permissions": Case(layout("mode read_only filename", "position"), ("j", "l"), readonly=True),
+    "readonly": Case(
+        ("statusline.icons.style=ascii", *layout("filename", "position read_only")), ("j",), readonly=True
+    ),
+    "index": Case(
+        layout("buffer_index window_index relative_path", "position file_size"),
+        ("l", "i雪", ESC, "u", ":vsplit\r", "\x17w"),
+    ),
+    "saved-size": Case(
+        layout("mode file_size", "indentation encoding line_endings"),
+        ("l", "i!", ESC, "u"),
+        content="abc def\r\nnext\r\n",
+    ),
+    "size-kib": Case(layout("filename file_size", ""), ("l", "x", "u"), content="a" * 1279 + "\n"),
+    "tabs": Case(("expandtab=false", "tabstop=6", *layout("mode indentation", "line_endings encoding")), ("l", "j")),
+    "lsp": Case(layout("filename lsp_status formatter", "position"), ("l", "j"), notes=True),
+    "symbols-rs": Case(
+        SYMBOLS,
+        ("l", "j", "j", "j", "j", "j", "j"),
+        content="pub struct A;\nimpl A {\n pub async fn go() {}\n}\n\nconst fn bye() {}\ntrait B {}\n",
+    ),
+    "symbols-md": Case(
+        SYMBOLS, ("l", "j", "j", "j", "j"), "note.md", "# Getting started\nbody\n## Test 雪\nok\n### Detail\n"
+    ),
+    "symbols-js": Case(
+        SYMBOLS,
+        ("l", "j", "j", "j", "j"),
+        "app.js",
+        "const arrow = () => 1;\nexport function render() {}\n\nclass Panel {}\nlet view = function() {}\n",
+    ),
+    "symbols-window": Case(SYMBOLS, ("l", "200G", "j", "k"), content="fn distant() {}\n" + "row\n" * 202),
+    "git": Case(layout("mode git_branch git_changes filename", "position"), ("l", "j"), project=True),
+    "workspace": Case(layout("workspace relative_path", "git_changes git_branch"), ("l", "j"), project=True),
+    "custom-icons": Case(
+        ("statusline.icons.style=ascii", *layout("mode git_branch git_changes filename", "position syntax file_size")),
+        ("l", "j"),
+        project=True,
+    ),
     "vim": Case(steps=("l", "j", "vll", ESC, "Vj", ESC, "i!", ESC, "u", ":", ESC, "/", ESC)),
     "helix": Case(("editing_model=helix",), ("l", "vj", ESC, "i!", ESC, "u", "x", "C", ESC)),
     "light": Case((LIGHT,)),
@@ -109,18 +156,38 @@ def run(exe, reference, case):
             f"lsp.servers.rust.command={json.dumps(sys.executable)}",
             f"lsp.servers.rust.args={json.dumps(args)}",
         ]
+
+    def prepare(root, env):
+        if case.readonly:
+            (root / case.name).chmod(0o444)
+        if case.notes:
+            diagnostics.prepare(root, env)
+        if case.project:
+            subprocess.run(["git", "init", "-q", "-b", "topic/status"], cwd=root, env=env, check=True)
+            (root / ".git/info/exclude").write_text("/*\n!/" + case.name + "\n")
+            subprocess.run(["git", "add", case.name], cwd=root, env=env, check=True)
+
     with first_launch(
         exe,
         reference,
         options=opts,
         name=case.name,
         content=case.content,
-        prepare=diagnostics.prepare if case.notes else None,
+        prepare=prepare,
     ) as (ed, _):
         if case.notes:
             events = Path(ed.env["HOME"]) / "events"
             ed.wait(lambda: events.exists() and "textDocument/didOpen" in events.read_text())
-        return capture(ed, case.steps, status)
+        rows = capture(ed, case.steps, status)
+        if not case.project:
+            return rows
+        # The fixture directories have unique names of the same length.
+        root = Path(ed.env["HOME"]).name
+        result = []
+        for line, cells in rows:
+            text = line.replace(root, "#" * len(root))
+            result.append((text, [(ch, *cell[1:]) for ch, cell in zip(text, cells, strict=True)]))
+        return result
 
 
 def compare(red, names):
@@ -149,6 +216,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("red", type=Path)
     parser.add_argument("cases", nargs="*", help="Compare just these named cases.")
+    parser.add_argument("--themes", nargs="*", help="Compare diagnostic badges in named themes or all bundled themes.")
     args = parser.parse_args()
+    if args.themes is not None:
+        folder = Path(__file__).resolve().parents[2] / "runtime/themes"
+        themes = args.themes or sorted(p.stem for p in folder.glob("*.json"))
+        for theme in themes:
+            assert (folder / f"{theme}.json").is_file(), theme
+            CASES[theme] = Case((f"theme={theme}.json",), ("l",), notes=True)
+        args.cases.extend(themes)
     if not compare(args.red.resolve(), args.cases or CASES):
         raise SystemExit(1)

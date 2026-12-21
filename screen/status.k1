@@ -64,12 +64,10 @@ fn section(
     "diagnostics" -> { return diagnostic-counts(a, b, style) },
     "lsp_status" -> {
       require b.language.server is :some server else { return "" }
-      disk/basename(server.command)
+      if server.failed return ""
+      server.lang
     },
-    "current_symbol" -> {
-      require syntax/enclosing(b.syntax.&, w.cursor, "f") is :some symbol else { return "" }
-      syntax/name-of(t, symbol)
-    },
+    "current_symbol" -> current-symbol(t, row),
     "selection" -> {
       if not a.visual() return ""
       let rows = (row - t.row(w.anchor)).abs() + 1
@@ -85,7 +83,7 @@ fn section(
     "encoding" -> "utf-8",
     "line_endings" -> if (t.newline(0) == "\r\n") "CRLF" else "LF",
     "indentation" -> if b.indentation.expandtab "spaces:${b.indentation.shiftwidth}" else "tabs:${b.indentation.tabs().at(0).width}",
-    "read_only" -> if b.readonly "RO" else "",
+    "read_only" -> if b.file.present and (not b.missing) and b.file.info.readonly != 0 "RO" else "",
     "modified" -> if b.missing "deleted on disk" else if b.conflict "conflict" else if b.data.dirty "modified" else "",
     "relative_path" -> if b.file.path.non-empty() path else "",
     "workspace" -> disk/basename(a.root),

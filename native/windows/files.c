@@ -32,7 +32,8 @@ static int stamp(HANDLE h, struct rk_stamp *out) {
         ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow,
         ((int64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow,
         write / 10000000 - epoch, (write % 10000000) * 100,
-        change / 10000000 - epoch, (change % 10000000) * 100
+        change / 10000000 - epoch, (change % 10000000) * 100,
+        (info.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0
     };
     return 0;
 }

@@ -25,7 +25,7 @@ int rk_local_minutes(void) {
 
 struct rk_stamp {
     uint64_t device, inode;
-    int64_t size, msec, mnsec, csec, cnsec;
+    int64_t size, msec, mnsec, csec, cnsec, readonly;
 };
 
 static int stamp(struct rk_stamp *out, const struct stat *st) {
@@ -36,7 +36,8 @@ static int stamp(struct rk_stamp *out, const struct stat *st) {
     struct timespec m = st->st_mtim, c = st->st_ctim;
 #endif
     *out = (struct rk_stamp){st->st_dev, st->st_ino, st->st_size,
-                             m.tv_sec, m.tv_nsec, c.tv_sec, c.tv_nsec};
+                             m.tv_sec, m.tv_nsec, c.tv_sec, c.tv_nsec,
+                             (st->st_mode & 0222) == 0};
     return 0;
 }
 /* Directory handles and regular files use the host's struct stat layout. */

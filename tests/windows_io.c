@@ -35,6 +35,11 @@ int main(void) {
     CHECK(rk_write_exact(fd, "start\r\n", 7) == 0);
     CHECK(rk_read_exact(fd, data, 7) == 0 && !memcmp(data, "start\r\n", 7));
     CHECK(rk_close(fd) == 0);
+    CHECK(!before.readonly);
+    CHECK(SetFileAttributesW(L"test-λ-💡.txt", FILE_ATTRIBUTE_READONLY));
+    CHECK(rk_lstat(absolute, &current) == 0 && current.readonly);
+    CHECK(SetFileAttributesW(L"test-λ-💡.txt", FILE_ATTRIBUTE_NORMAL));
+    CHECK(rk_lstat(absolute, &current) == 0 && !current.readonly);
     puts("Unicode path, lock, exclusive creation, truncation and byte restoration passed");
     int rc = rk_private_dir("state");
     printf("private dir %d\n", rc);
