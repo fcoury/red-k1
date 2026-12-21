@@ -1,0 +1,35 @@
+// Only a followed search can return an alias outside the workspace.
+// Keep the target private to the requesting plugin and verify the alias
+// again on preview and open. File operations retain their own checks.
+ns grep
+
+type link = { alias: string, target: string }
+type links = { memory: lifetime/region, request: size, entries: list[link] }
+
+ns for links {
+  fn clear(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn remember(*self, fields: span[string]) {
+    if fields.len() != 2 or self.entries.len >= ROW_LIMIT return
+    let alloc = self.memory.space()
+    self.entries.append-in(alloc, .{ alias = fields.[0].copied-in(alloc), target = fields.[1].copied-in(alloc) })
+  }
+
+  fn has(*self, path: string): bool {
+    for item in self.entries { if item.alias == path return true }
+    false
+  }
+
+  fn resolve(*self, root: string, path: string): ?string {
+    for item in self.entries {
+      if item.alias != path continue
+      if not path.starts-with(directory/join(root, "")) return :none
+      require disk/resolve(path) is :ok target and target == item.target else { return :none }
+      return :some target
+    }
+    disk/workspace-file(root, path)
+  }
+}

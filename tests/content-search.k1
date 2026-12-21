@@ -156,3 +156,52 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if (k1/test and not params.windows) ns test-content-search {
+  use std/files
+  fn(extern("symlink")) make-link(source: *u8, target: *u8): i32
+
+  fn(test-runtime) followed-matches-belong-to-one-request-and-target() {
+    let base = disk/temporary-directory("red-follow").!
+    defer { let _ = files/remove-dir(base) }
+    let root = "$base/project"
+    let outside = "$base/notes"
+    let alias = "$root/result"
+    let inside = "$root/local"
+    let _ = files/make-dir(root).!
+    defer { let _ = files/remove-dir(root) }
+    let _ = files/write-entire-file(outside, "found").!
+    defer { let _ = files/remove(outside) }
+    let _ = files/write-entire-file(inside, "other").!
+    defer { let _ = files/remove(inside) }
+    assert-equals(make-link(outside.to-c(), alias.to-c()), 0)
+    defer { let _ = files/remove(alias) }
+    let baseline = lifetime/census/live
+    let w = plugins/new-worker("one.lua", "one")
+    let other = plugins/new-worker("two.lua", "two")
+    let job = std/json/to-value(.{ pattern = "found", regex = false, follow = true })
+    for i in 0.until(24) {
+      let mark = mem/current-arena().mark()
+      let _ = grep/enqueue(w, root, i, job).!
+      let paths = w.search-links.&
+      paths.request = i
+      paths.remember([alias.copied(), outside.copied()])
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(paths.resolve(root, alias).!, outside)
+      assert(paths.resolve(root, outside).is-none())
+      assert(paths.resolve("$base/unrelated", alias).is-none())
+      assert(other.search-links.resolve(root, alias).is-none())
+      grep/cancel(w, i)
+      assert(paths.resolve(root, alias).is-none())
+      assert(paths.memory.memory.is-none())
+    }
+    w.search-links.remember([alias, outside])
+    let _ = files/remove(alias).!
+    assert-equals(make-link(inside.to-c(), alias.to-c()), 0)
+    assert(w.search-links.resolve(root, alias).is-none())
+    assert-equals(w.search-links.resolve(root, inside).!, inside)
+    other.destroy()
+    w.destroy()
+    assert-equals(lifetime/census/live, baseline)
+  }
+}

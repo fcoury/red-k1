@@ -15,6 +15,7 @@ type request = {
   options: string,
   generation: size,
   started: u64,
+  follow: bool,
   sent-first: bool
 }
 
@@ -44,7 +45,7 @@ fn item(root: string, row: match-row, preview: bool): string {
 fn enqueue(w: *worker, root: string, id: size, options: json): result[json, string] {
   require std/json/from-value[query](options) is :ok spec else { return :err "Invalid workspace search options" }
   if spec.pattern.len() > 4096 return :err "Invalid search pattern"
-  let job = request.0 | .{ id, generation = spec.generation ? 0 }
+  let job = request.0 | .{ id, generation = spec.generation ? 0, follow = spec.follow ? false }
   let alloc = job.memory.space()
   job.root = root.copied-in(alloc)
   job.options = std/json/to-string(spec).copied-in(alloc)
@@ -55,6 +56,7 @@ fn enqueue(w: *worker, root: string, id: size, options: json): result[json, stri
 fn cancel(w: *worker, id: size) {
   for job in w.searches {
     if job.id != id continue
+    if w.search-links.request == id w.search-links.clear()
     w.searches.[it-index].&.destroy()
     w.searches.remove(it-index)
     return
@@ -78,6 +80,8 @@ ns for request {
   fn poll(*self, a: *editor/app, w: *worker): ?string {
     let proc = self.process.&
     if proc.pid == 0 {
+      w.search-links.clear()
+      if self.follow { w.search-links.request = self.id }
       let args: span[string] = [std/sys/exe-path(), "--grep-plugin", self.options]
       proc.* = if child/spawn(args, self.root, :some plugins/environment()) is {
         :err reason -> return :some self.failure(reason),
@@ -90,8 +94,20 @@ ns for request {
     if std/time/elapsed-ms(self.started) > 30000 return :some self.failure("Search timed out")
     if proc.failed return :some self.failure("Cannot read search results")
     // Only consume a preview once it has a place in the plugin's inbox.
-    if (not self.sent-first) and proc.incoming.view().index-of-string("\n") is :some end {
-      let first = proc.incoming.view().take(end)
+    loop {
+      let raw = proc.incoming.view()
+      let linked = raw.starts-with("[")
+      if self.sent-first and not linked break
+      require raw.index-of-string("\n") is :some end else { break }
+      let first = raw.take(end)
+      if linked {
+        require self.follow and std/json/parse[span[string]](first) is :ok pair else {
+          return :some self.failure("Invalid search link")
+        }
+        w.search-links.remember(pair)
+        proc.incoming.consume(end + 1)
+        continue
+      }
       if first != "null" {
         let payload = `{"request_id":${self.id},"item":$first}`
         let event = `{"event":"workspace_search:first_match","payload":$payload}`

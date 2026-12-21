@@ -25,6 +25,10 @@ CASES = {
     "wheel": (96, 24, [], [OPEN, "orchid", ESC+"[<65;20;13M", ESC+"[<64;20;13M", ESC]),
     "hidden": (128, 29, [], [OPEN, "bluebell", ESC+"h", F6, ESC]),
     "ignored": (110, 25, [], [OPEN, "crocus", ESC+"i", F6, ESC]),
+    "outside": (107, 26, [], [OPEN, "magnolia", ESC+"f", F6, ESC]),
+    "outside-open": (117, 31, [], [OPEN, "magnolia", ESC+"f", "\r"]),
+    "outside-dir-open": (128, 32, [], [OPEN, "magnolia", ESC+"f", "\r"]),
+    "outside-dir": (97, 26, [], [OPEN, "magnolia", ESC+"f", ESC+"f", ESC]),
     "delete-word": (103, 23, [], [OPEN, "orchid grass", ESC+"\x7f", ESC]),
     "rapid": (95, 27, [], [OPEN, "orchid", DOWN, "z", "\x7f", ESC]),
     "endpoints": (126, 37, [], [OPEN, "orchid", UP, "\x0e", "\x0a", DOWN, "\x0b", ESC]),
@@ -75,6 +79,14 @@ def setup(root, reference, case):
     (root / ".ignore").write_text("config/\nstate/\ncache/\ndata/\nomit\n")
     (root / ".secret").write_text("bluebell\n")
     (root / "omit").write_text("crocus\n")
+    if case.startswith("outside"):
+        other = root.parent / "other"
+        other.mkdir(exist_ok=True)
+        (other / "notes.txt").write_text("before\n花 magnolia\nafter\n")
+        if case in ("outside", "outside-open"):
+            (root / "alias.txt").symlink_to(other / "notes.txt")
+        else:
+            (root / "linked").symlink_to(other, target_is_directory=True)
     (root / "src").mkdir()
     text = SOURCE
     if case in ("many", "scroll"):
@@ -105,7 +117,10 @@ def run(exe, reference, case, home):
             elif isinstance(step, str) and step.lower().endswith("orchid"):
                 ed.sees("matches")
             elif step in ("\r", "\x16", "\x13") and case != "help-run":
-                ed.wait(lambda: "Find in Files" not in ed.screen and "sample.rs" in ed.screen)
+                if case.startswith("outside"):
+                    ed.wait(lambda: "Find in Files" not in ed.screen and "花 magnolia" in ed.screen)
+                else:
+                    ed.wait(lambda: "Find in Files" not in ed.screen and "sample.rs" in ed.screen)
             elif step == ":w\r":
                 ed.saved(home / "demo.txt")
                 saves.append((home / "demo.txt").read_bytes())
@@ -124,6 +139,8 @@ def run(exe, reference, case, home):
                     assert saves[-1] == expected, (case, keys, saves)
                 settle(ed, 0.09)
                 frames.append((*grid(ed), styled_cells(ed)))
+        if case.startswith("outside"):
+            assert (home.parent / "other/notes.txt").read_text() == "before\n花 magnolia\nafter\n"
         assert source.read_bytes() == initial
     return frames, saves
 

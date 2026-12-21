@@ -26,6 +26,10 @@ CASES = {
     "none": [query("absent")],
     "error": [query("[", generation=107)],
     "hidden": [query("violet", hidden=True)],
+    "link-default": [query("magnolia")],
+    "link-file": [query("magnolia", follow=True)],
+    "link-folder": [query("tulip", follow=True)],
+    "link-scoped": [query("magnolia", follow=False), query("magnolia", follow=True), query("magnolia")],
     "ignored": [query("lilac", ignored=True)],
     "crlf": [query("lily")],
     "le": [query("rose")],
@@ -121,6 +125,14 @@ def setup(root, reference, case):
     (cfg / "config.toml").write_text(f"[plugins]\nscope={json.dumps(str(script))}\n")
     (root / ".ignore").write_text("config/\nstate/\ncache/\ndata/\n")
     (root / ".rgignore").write_text("skipped\n")
+    if case.startswith("link-"):
+        outside = root.parent / "surrounding"
+        outside.mkdir(exist_ok=True)
+        (outside / "other").mkdir(exist_ok=True)
+        (outside / "external.txt").write_text("not a match\n花 magnolia\n")
+        (outside / "other/notes.txt").write_text("tulip\n")
+        (root / "alias.txt").symlink_to(outside / "external.txt")
+        (root / "linked").symlink_to(outside / "other", target_is_directory=True)
     (root / ".hidden").write_text("violet\n")
     (root / "skipped").write_text("lilac\n")
     (root / "src").mkdir()
@@ -160,6 +172,11 @@ def run(exe, reference, home, case):
                 assert result["root"] == ("" if case == "error" else str(home)), result["root"]
                 expected = result["items"][0] if result["items"] else None
                 assert answer.get("first") == expected, (case, answer)
+                if case.startswith("link-"):
+                    assert result["total"] == int(opts.get("follow", False))
+                    if result["total"]:
+                        alias = "linked/notes.txt" if case == "link-folder" else "alias.txt"
+                        assert expected["data"]["location"]["path"] == str(home / alias)
                 if case in ("row-limit", "bytes", "no-preview-bytes"):
                     assert result["total"] == 500 and result["truncated"]
                     assert 0 < result["kept"] <= 500

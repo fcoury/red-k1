@@ -256,7 +256,7 @@ ns for app {
       "OpenLocation" -> {
         let target = value/prop(first, "path")
         if self.existing(target).is-none() {
-          let resolved = disk/workspace-file(self.root, target)
+          let resolved = w.search-links.resolve(self.root, target)
           // The Git dashboard can open a deleted path as an empty buffer.
           // Resolve the parent first and never follow a dangling link.
           if resolved.is-none() and w.path == "builtin:git" and target.starts-with("/") and
@@ -266,7 +266,8 @@ ns for app {
           }
           require resolved is :some local else { return :err "Location outside workspace" }
           let previous = self.active()
-          let _ = self.open-text(local).try
+          let name = if w.search-links.has(target) target else local
+          let _ = self.open-resolved(name, local, :none, allow-directory = false).try
           self.switch-to(previous)
           first = value/with-field(first, "path", :str local)
         }

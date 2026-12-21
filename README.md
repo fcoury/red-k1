@@ -154,6 +154,7 @@ Helix defaults to no wrapping and five rows of scrolloff. Vim mode leaves `"` un
 
 ## Coding tools
 
+- **Find in Files.** Press **Space g** in Vim, or run `:ProjectSearch` in either editing mode. **Alt-F** toggles following symbolic links. It starts off and the picker remembers your choice. Following links can include files outside the project. **F6** resets the filters. Lua plugins can also request this behavior per search with `red.workspace.search_content({pattern = "word", regex = false, follow = true})`.
 - **Language settings.** Use `:languages reload` after editing filetype, grammar, comment, indentation, server or formatter rules. Open buffers keep their unsaved text and undo history. To return a manual syntax choice to filetype detection, run `:syntax auto`.
 - **Language servers.** Installed servers can start when you open a supported document. Configure a trusted command under `[lsp.servers.rust]`, `[lsp.servers.k1]`, or another language. Configured servers can run project code. In Vim mode, try **gd** for definitions, **K** for hover, **Space f** to format and **Space r** to rename. In Helix, use **Space k** for hover and **Space =** to format. Both modes use **Ctrl-Space** for completion in Insert mode.
 - **Helix changed files.** Press **Space g** to list tracked changes and untracked files. Use **Ctrl-F** and **Ctrl-B** to page the preview, **F4** or **Alt-P** to hide or show it, and **Esc** to cancel. After opening a file, **Ctrl-O** returns to the previous selection.

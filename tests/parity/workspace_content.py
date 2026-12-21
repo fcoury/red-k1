@@ -66,7 +66,12 @@ def k1(root, env, query):
     if result.returncode:
         assert result.returncode == 2 and result.stderr, result
         return {"matches": [], "regex_error": result.stderr.decode().rstrip("\n"), "truncated": False, "total": 0}
-    first, result = rows
+    links = [line for line in rows if isinstance(line, list)]
+    first, result = (line for line in rows if not isinstance(line, list))
+    assert not links or query.get("follow") is True
+    for alias, target in links:
+        assert Path(alias).is_relative_to(root) and Path(alias).resolve() == Path(target)
+        assert any(item["data"]["location"]["path"] == alias for item in result["items"])
     assert (result["items"] or [None])[0] == first, query
     assert result["root"] == str(root) and result["generation"] == query.get("generation", 0)
     assert result["preview_enabled"] == query.get("preview", True)
@@ -158,7 +163,7 @@ def budget(root, matches, preview):
     raise AssertionError("fixture must exceed 2 MiB for both preview settings")
 
 
-def trial(driver, kind, strict):
+def trial(driver, kind):
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-content-") as tmp:
         home = Path(tmp).resolve()
         env = dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=str(home / "config"),
@@ -180,7 +185,7 @@ def trial(driver, kind, strict):
                         for h, i, f in itertools.product((False, True), repeat=3)]
         # Empty queries return before warming Red's index.
         results = reference(driver, root, env, queries, warm=kind != "extended")
-        failed = restricted = 0
+        failed = 0
         for query, expected in zip(queries, results, strict=True):
             actual = k1(root, env, query)
             total = len(expected["matches"])
@@ -188,23 +193,13 @@ def trial(driver, kind, strict):
                 expected["matches"] = budget(root, expected["matches"], query["preview"])
                 expected["truncated"] = True
                 print(f"preview={query['preview']}, {len(actual['matches'])}/{total} rows within the item budget.")
-            if not strict and query.get("follow") and query["pattern"] == "visibility":
-                # Keep the external-link discrepancy visible until access
-                # outside the workspace has an explicit policy decision.
-                safe = [row for row in expected["matches"] if row["path"] != "link"]
-                assert len(safe) == total - 1 and not expected["truncated"]
-                assert comparable(actual) == comparable(dict(expected, matches=safe))
-                assert actual["total"] == total - 1
-                restricted += 1
-                continue
             if comparable(actual) != comparable(expected) or total != actual["total"]:
                 failed += 1
                 print(kind, query)
                 for name, result in [("Red", expected), ("K1", actual)]:
                     error, truncated, rows = comparable(result)
                     print(f"  {name} {len(rows)} matches, {truncated=}, {error=!r} {str(rows[:2])[:350]}")
-        print(f"{kind} {len(queries)-failed-restricted}/{len(queries)} content searches matched, "
-              f"{restricted} external links restricted, {failed} unexpected differences.")
+        print(f"{kind} {len(queries)-failed}/{len(queries)} content searches matched.")
         return failed
 
 
@@ -212,8 +207,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("driver", type=Path, help="Pinned Red target/release/red-fff-parity")
     parser.add_argument("kinds", nargs="*")
-    parser.add_argument("--strict", action="store_true", help="Also require matches through external links")
     args = parser.parse_args()
     kinds = args.kinds or ["ordinary", "git", "linked", "extended", "limits"]
-    if sum(trial(args.driver.resolve(), kind, args.strict) for kind in kinds):
+    if sum(trial(args.driver.resolve(), kind) for kind in kinds):
         raise SystemExit(1)

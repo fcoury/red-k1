@@ -33,6 +33,7 @@ type scan = {
   total: size,
   truncated: bool,
   failed: bool,
+  last-link: string,
   issue: string
 }
 
@@ -100,7 +101,8 @@ ns for scan {
     found
   }
 
-  fn line(*self, path: string, number: size, raw: string): bool {
+  fn line(*self, entry: discovery/item, number: size, raw: string): bool {
+    let path = entry.relative
     let re = self.matcher.&
     require self.next(raw, 0) is :some first else {
       if re.error != 0 and self.issue.is-empty() self.report(pattern/message(re.error))
@@ -134,8 +136,15 @@ ns for scan {
     let encoded = item(self.root, result-row(path, number, raw, spans.as-span()), self.preview)
     self.bytes = self.bytes + encoded.len()
     if self.bytes > ITEM_BYTES { self.truncated = true; return true }
-    if self.total == 1 and not emit(encoded) { self.failed = true; return false }
     let alloc = self.memory.space()
+    // Internal pairs precede the corresponding row. They are consumed
+    // by the editor and never added to the public Lua result.
+    if self.root != "/" and path != self.last-link and not file-op/inside(entry.absolute, self.root) {
+      let alias = directory/join(self.root, path)
+      if not emit(std/json/to-string([alias, entry.absolute]: span[string])) { self.failed = true; return false }
+      self.last-link = path.copied-in(alloc)
+    }
+    if self.total == 1 and not emit(encoded) { self.failed = true; return false }
     self.items.append-in(alloc, encoded.copied-in(alloc))
     true
   }
@@ -170,9 +179,9 @@ ns for scan {
         let line = part.slice(start, it-index)
         if pending.peek().non-empty() {
           pending.write(line)
-          if not self.line(entry.relative, row, pending.build()) return false
+          if not self.line(entry, row, pending.build()) return false
           scratch.pop-to-mark(mark)
-        } else if not self.line(entry.relative, row, line) return false
+        } else if not self.line(entry, row, line) return false
         start = it-index + 1
         row = row + 1
       }
@@ -185,7 +194,7 @@ ns for scan {
       }
     }
     if decoder.incomplete() pending.write("�")
-    if pending.peek().non-empty() self.line(entry.relative, row, pending.build()) else true
+    if pending.peek().non-empty() self.line(entry, row, pending.build()) else true
   }
 }
 
