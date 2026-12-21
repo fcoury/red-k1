@@ -37,6 +37,21 @@ static int stamp(HANDLE h, struct rk_stamp *out) {
     return 0;
 }
 
+int rk_directory_identity(const char *name, uint64_t *device, uint64_t *inode) {
+    HANDLE h = file_handle(name, FILE_READ_ATTRIBUTES, OPEN_EXISTING,
+                           FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) return rk_win_error(GetLastError());
+    BY_HANDLE_FILE_INFORMATION info;
+    int rc = GetFileInformationByHandle(h, &info) ? 0 : rk_win_error(GetLastError());
+    CloseHandle(h);
+    if (rc) return rc;
+    if (!(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) return -EINVAL;
+    *device = info.dwVolumeSerialNumber;
+    *inode = ((uint64_t)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+    return 0;
+}
+
 int rk_fstat(int fd, struct rk_stamp *out) {
     return stamp((HANDLE)_get_osfhandle(fd), out);
 }

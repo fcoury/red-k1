@@ -6,6 +6,10 @@ type identity = { device: u64, inode: u64 }
 
 fn os-error(rc: i32): string { "${message(rc)} (os error ${rc.negated()})" }
 
+#if params.windows ns os {
+  fn(extern("rk_directory_identity")) identify-directory(path: *u8, device: *u64, inode: *u64): i32
+}
+
 #if (not params.windows) ns os {
   fn(extern("rk_handle_identity")) identify(fd: i32, device: *u64, inode: *u64): i32
   fn(extern("mkdirat")) mkdir-at(fd: i32, name: *u8, mode: u32): i32
@@ -21,7 +25,10 @@ fn os-error(rc: i32): string { "${message(rc)} (os error ${rc.negated()})" }
 fn identify-root(root: string): result[identity, string] {
   #if params.windows {
     if canonical(root).try != root return :err "Workspace changed"
-    :ok .0
+    let id = identity.0
+    let rc = os/identify-directory(root.to-c(), id.device.&, id.inode.&)
+    if rc < 0 return :err os-error(rc)
+    :ok id
   } else {
     let fd = beneath(root, "", DIRECTORY)
     if fd < 0 return :err os-error(fd)
@@ -86,6 +93,7 @@ ns for identity {
 
 fn create-directories(root: string, id: identity, relative: string): result[span[string], string] {
   #if params.windows {
+    if not id.current(root) return :err "Workspace changed"
     :err "LSP protocol error: workspace directory creation requires no-follow filesystem support: $root/$relative"
   } else {
     let created: list[string] = []

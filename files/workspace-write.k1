@@ -1,0 +1,107 @@
+// An editor tool publishes a complete file. The user's ordinary :write
+// keeps its own in-place and hard-link semantics.
+ns disk
+
+let WORKSPACE_LIMIT: size = 16 * 1024 * 1024
+
+fn matches-backing(root: string, name: string, prior: backing, baseline: string): bool {
+  if not prior.present return os/kind("$root/$name".to-c()) == -2
+  require read-beneath(root, name, LIMIT) is :ok image else { return false }
+  same(prior.info, image.info) and baseline == image.content
+}
+
+#if (not params.windows) ns unix {
+  let NEW_PRIVATE: i32 = 5
+  fn(extern("fchmod")) set-mode(fd: i32, mode: u32): i32
+  fn(extern("renameat")) rename-at(from: i32, old: *u8, to: i32, name: *u8): i32
+  fn(extern("linkat")) link-at(from: i32, old: *u8, to: i32, name: *u8, flags: i32): i32
+  fn(extern("unlinkat")) unlink-at(dir: i32, name: *u8, flags: i32): i32
+
+  fn publish(
+    root: string, id: identity, parent: string, leaf: string, prior: backing, baseline: string, contents: string
+  ): result[stamp, string] {
+    let made: list[string] = []
+    let dir = ensure-directory(root, id, parent, made.&).try
+    defer { let _ = os/close(dir) }
+    let name = leaf.to-c()
+    let source = os/open-at(dir, name, 0)
+    defer { if source >= 0 { let _ = os/close(source) } }
+    let mode: size = 384
+    let snapshot = stamp.0
+    if prior.present {
+      if source < 0 return :err CONFLICT
+      if os/lock(source) < 0 return :err "File is locked by another writer"
+      let previous = read-handle(source, WORKSPACE_LIMIT).try
+      if (not same(prior.info, previous.info)) or previous.content != baseline return :err CONFLICT
+      snapshot = previous.info
+      let key = identity.0
+      mode = os/identify(source, key.device.&, key.inode.&).as-size()
+      if mode < 0 return :err os-error(mode.low[i32])
+    } else if source != -2 return :err CONFLICT
+
+    let temp = ".red-lsp-${doc/transaction-id()}.tmp".to-c()
+    let fd = os/open-at(dir, temp, NEW_PRIVATE)
+    if fd < 0 return :err os-error(fd)
+    let remaining = true
+    defer {
+      let _ = os/close(fd)
+      if remaining { let _ = unlink-at(dir, temp, 0) }
+    }
+    let rc = write-handle(fd, contents)
+    if rc < 0 return :err os-error(rc)
+    if prior.present and set-mode(fd, mode.low[u32]) < 0 return :err std/libc/errno-k1-string()
+    if not still-here(root, id, parent, dir) return :err CONFLICT
+    if prior.present {
+      // An advisory lock protects the source descriptor, not its name.
+      // A concurrent rename or in-place edit must invalidate our snapshot.
+      let current = os/open-at(dir, name, 0)
+      if current < 0 return :err CONFLICT
+      defer { let _ = os/close(current) }
+      let latest = stamp.0
+      if os/stat-fd(current, latest.&) < 0 or not unchanged(snapshot, latest) return :err CONFLICT
+      if rename-at(dir, temp, dir, name) < 0 return :err std/libc/errno-k1-string()
+      remaining = false
+    } else {
+      // Linking a new file fails atomically if another writer got there first.
+      if link-at(dir, temp, dir, name, 0) < 0 return :err std/libc/errno-k1-string()
+      if unlink-at(dir, temp, 0) < 0 return :err std/libc/errno-k1-string()
+      remaining = false
+    }
+    let after = stamp.0
+    let current = stamp.0
+    if os/stat-fd(fd, after.&) < 0 or os/stat(prior.path.to-c(), current.&) < 0 or not unchanged(after, current) {
+      return :err CONFLICT
+    }
+    :ok after
+  }
+}
+
+fn write-beneath(
+  root: string, id: identity, name: string, prior: backing, baseline: string, contents: string
+): result[stamp, string] {
+  if (not valid-relative(name)) or prior.path != "$root/$name" return :err "Invalid workspace file"
+  if contents.len() > WORKSPACE_LIMIT return :err "LSP protocol error: workspace file exceeds $WORKSPACE_LIMIT bytes: ${prior.path}"
+  if not id.current(root) return :err "Workspace changed"
+  let leaf = basename(name)
+  let parent = name.take((name.len() - leaf.len() - 1).max(0))
+  #if params.windows {
+    let dir = if parent.is-empty() root else "$root/$parent"
+    if canonical(dir).try != dir or os/kind(dir.to-c()) != 1 return :err "Workspace directory unavailable"
+    if not matches-backing(root, name, prior, baseline) return :err CONFLICT
+    let stage = "$dir/.red-lsp-${doc/transaction-id()}.tmp"
+    let staged = write(stage, .0, "", contents, false).try
+    defer {
+      let now = stamp.0
+      if os/stat(stage.to-c(), now.&) == 0 and same(now, staged) { let _ = std/files/remove(stage) }
+    }
+    if (not id.current(root)) or canonical(dir).try != dir return :err CONFLICT
+    let before = prior.info
+    let rc = os/publish(prior.path.to-c(), stage.to-c(), if prior.present before.&.as[ptr] else ptr/null)
+    if rc < 0 return :err message(rc)
+    let actual = read-beneath(root, name, WORKSPACE_LIMIT).try
+    if actual.content != contents return :err CONFLICT
+    :ok actual.info
+  } else {
+    unix/publish(root, id, parent, leaf, prior, baseline, contents)
+  }
+}

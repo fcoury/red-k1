@@ -126,3 +126,65 @@
     assert(agent-tools/writable(.0 | .{ relative = "src/red.toml.sample" }).is-ok())
   }
 }
+
+#if k1/test ns agent-tool-tests {
+  #if (not params.windows) ns unix {
+    fn(extern("link")) link-file(name: *u8, extra: *u8): i32
+
+    fn(test-runtime) atomic-writes-preserve-hard-links-and-reject-stale-snapshots() {
+      let root = disk/temporary-directory("red-k1-atomic").!
+      defer { let _ = std/files/remove-dir(root) }
+      let workspace = disk/identify-root(root).!
+      let name = "folder/demo"
+      let path = "$root/$name"
+      let alias = "$root/other"
+      let prior = disk/backing.0 | .{ path }
+      let original = disk/write-beneath(root, workspace, name, prior, "", "first").!
+      defer {
+        let _ = std/files/remove(path)
+        let _ = std/files/remove-dir("$root/folder")
+      }
+      assert(disk/write-beneath(root, workspace, name, prior, "", "unexpected") is :err _)
+      let fd = disk/os/open(path.to-c(), 0)
+      assert(fd >= 0)
+      let info = disk/identity.0
+      assert-equals(disk/os/identify(fd, info.device.&, info.inode.&), 384)
+      assert-equals(disk/unix/set-mode(fd, 488), 0)
+      let _ = disk/os/close(fd)
+      assert-equals(link-file(path.to-c(), alias.to-c()), 0)
+      defer { let _ = std/files/remove(alias) }
+      prior = .{ path, info = original, present = true }
+      let next = disk/write-beneath(root, workspace, name, prior, "first", "hello\n").!
+      assert(not disk/same(original, next))
+      assert-equals(disk/read(alias, 512).!.content, "first")
+      assert-equals(disk/read(path, 512).!.content, "hello\n")
+      let current = disk/os/open(path.to-c(), 0)
+      assert(current >= 0)
+      assert-equals(disk/os/identify(current, info.device.&, info.inode.&), 488)
+      let _ = disk/os/close(current)
+      assert(disk/write-beneath(root, workspace, name, prior, "first", "unexpected") is :err _)
+      prior.info = next
+      let _ = std/files/write-entire-file(path, "other\n").!
+      assert(disk/write-beneath(root, workspace, name, prior, "hello\n", "unexpected") is :err _)
+      assert-equals(disk/read(path, 512).!.content, "other\n")
+    }
+
+    fn(test-runtime) parent-substitution-cannot-retarget-a-workspace-save() {
+      let root = disk/temporary-directory("red-k1-save").!
+      defer { let _ = std/files/remove-dir(root) }
+      let workspace = disk/identify-root(root).!
+      let nested = "$root/sub"
+      let moved = "$root/old"
+      let name = "sub/demo"
+      let file = disk/backing.0 | .{ path = "$root/$name" }
+      let saved = disk/write-beneath(root, workspace, name, file, "", "one").!
+      let _ = std/files/rename(nested, moved).!
+      defer { let _ = std/files/remove("$moved/demo"); let _ = std/files/remove-dir(moved) }
+      assert-equals(make-link(moved.to-c(), nested.to-c()), 0)
+      defer { let _ = std/files/remove(nested) }
+      file = file | .{ info = saved, present = true }
+      assert(disk/write-beneath(root, workspace, name, file, "one", "two") is :err _)
+      assert-equals(disk/read("$moved/demo", 512).!.content, "one")
+    }
+  }
+}
