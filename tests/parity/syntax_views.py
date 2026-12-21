@@ -30,7 +30,28 @@ impl<'a> Client<'a> {
     }
 }
 '''
+TOML = '''# Reproduce key, value and punctuation overlaps.
+[project]
+name = "orchid 🌺"
+enabled = true
+count = 12_340
+scale = 2.50
+release = 2026-11-21T07:32:00Z
+owner.email = "address@example.invalid"
+paths = ["one", "two"]
+item = { label = "line", active = false }
+'quoted key' = 'text'
+
+[[target]]
+script = """
+first
+last"""
+'''
+TOML_EDITS = ["j", "j", "j", "j", "$", "a7", ESC, "u", "2j", "2j", "j", "3j", "G", "gg"]
 CASES = {
+    "toml": ("test.toml", TOML, TOML_EDITS),
+    "toml-light": ("test.toml", TOML, TOML_EDITS),
+    "toml-nord": ("test.toml", TOML, TOML_EDITS),
     "ignore": (".ignore", "*.exclude\n# comment\n!Rescue.me\npackages/**/build/\n[0-9]*\n", [
         "l", "j", "j", "j", "w", "0", "x", "u", "gg",
     ]),
@@ -69,7 +90,9 @@ CASES = {
 
 def trial(exe, reference, case):
     name, content, steps = CASES[case]
-    options = ["theme=red-light.json"] if case == "light" else []
+    options = ["theme=red-light.json"] if case in ("light", "toml-light") else []
+    if case == "toml-nord":
+        options.append("theme=nord.json")
     if case in ("prefix", "burst", "paste", "tokens"):
         # An automatic completion popup can obscure the source colors.
         options.append("completion.auto_trigger=false")

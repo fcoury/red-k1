@@ -89,6 +89,9 @@ class SettingsEditorTest(unittest.TestCase):
     def test_bad_file_is_unchanged_and_the_preview_can_be_cancelled(self):
         self.settings.write_text("bad=[")
         e = self.start()
+        e.sees("Configuration diagnostics")
+        e.send("\x1b")
+        e.wait(lambda: "Configuration diagnostics" not in e.screen)
         e.send(":statusline\rlLs")
         e.sees("could not save status-line layout")
         self.assertIn("Statusline Layout", e.screen)

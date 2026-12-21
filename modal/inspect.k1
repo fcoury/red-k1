@@ -29,7 +29,7 @@ ns for app {
         if row != 0 and path.non-empty() {
           self.open-path(path)
           if not self.error self.moved(self.text().start((row - 1).min(self.text().rows() - 1)))
-        } else self.say(message)
+        } else self.notice(message)
       },
       :plugins -> self.say("$title: $detail"),
       :view -> {}
@@ -37,35 +37,32 @@ ns for app {
   }
 
   fn config-diagnostics(*self) {
-    self.messages.resolve-key("config")
     let data = self.startup
     let p = self.inspect(:config, "Configuration diagnostics", "config-diagnostics")
     for issue in data.problems {
-      let source = if issue.location.line > 0 {
-        "${data.file}:${issue.location.line}:${issue.location.column}"
-      } else data.file
-      let title = "${issue.code}  ${issue.key}"
-      let description = issue.message.split-once("\n").before
-      let text = "$title\n\n${issue.message}\n\nFallback: ${issue.fallback}\n\n$source"
+      let line = issue.location.line
+      let place = if line > 0 "${data.file}:$line" else data.file
+      let annotation = "${issue.code}  ${issue.key}"
+      let inline = issue.code == "CFG401" or line == 0
+      let label = if inline "${issue.key}  ${issue.message.split-once("\n").before}" else issue.message
+      let text = if inline "$annotation\n\n${issue.message}\n\nFallback: ${issue.fallback}\n\n$place" else ""
       p.add(.0 | .{
-        title,
-        detail  = description,
-        path    = data.file,
-        row     = issue.location.line,
-        payload = text
+        title = label, annotation, detail = place, category = if issue.warning() "Warning" else "Error",
+        path = data.file, row = line, inline-preview = text, payload = issue.fallback
       })
     }
     for flag in data.flags {
-      let text = flag.map(fn c. if c == '\n' or c == '\r' { ' ' } else c)
+      let text = value/replace(flag, "\n", " ")
+      let rules = "Precedence: embedded defaults < config.toml < -c/--config. Later flags win."
       p.add(.0 | .{
-        title   = "-c/--config  $text",
-        detail  = "highest precedence",
-        payload = "startup override -c $text (precedence: defaults < config file < -c/--config)"
+        title          = text,
+        category       = "cli override",
+        annotation     = "-c/--config",
+        detail         = "highest precedence",
+        inline-preview = "This process was started with:\n\n-c $text\n\n$rules",
+        payload        = "startup override -c $text (precedence: defaults < config file < -c/--config)"
       })
     }
-    let status = if p.entries.len == 0 { "No configuration problems" }
-      else { "${data.problems.len()} problems · ${data.flags.len()} CLI overrides" }
-    p.set-footer(status, "")
     p.rank("", true)
   }
 

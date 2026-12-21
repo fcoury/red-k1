@@ -1,0 +1,34 @@
+// A transparent match must keep the active line, search or source
+// background beneath it. The underline stands in for the border.
+ns screen
+
+type bracket-colors = { fg: ?theme-color, bg: ?theme-color }
+
+ns for bracket-colors {
+  fn read(colors: std/json/json): bracket-colors {
+    let fg = theme-swatch(colors, ["editorBracketMatch.foreground", "editorBracketMatch.border"])
+    let bg = theme-swatch(colors, ["editorBracketMatch.background"])
+    if fg.is-some() or bg.is-some() return .{ fg, bg }
+    let find = theme-swatch(colors, ["editor.findMatchHighlightBackground", "editor.findMatchBackground"])
+    if find.is-some() return .{ fg = :none, bg = find }
+    // A theme with token colors alone uses Red's default selection.
+    let ink = theme-swatch(colors, ["editor.selectionForeground"])
+    let fill = theme-swatch(colors, ["editor.selectionBackground"])
+    if ink.is-some() or fill.is-some() return .{ fg = ink, bg = fill }
+    .{ fg = :none, bg = :some theme-color/solid(.{ r = 255, g = 255, b = 255 }) }
+  }
+
+  fn over(self, content: channel-color, surface: channel-color): { fg: channel-color, bg: channel-color } {
+    let bg = if self.bg is :some fill fill.over(surface) else surface
+    let fg = if self.fg is :some ink ink.over(bg) else content
+    .{ fg = fg.contrast(bg, 4.5), bg }
+  }
+}
+
+ns for frame {
+  fn bracket-ink(*self, fg: role, bg: role): u8 {
+    require self.palette is :some theme else { return 0 }
+    let pair = theme.brackets.over(channels(self.rgb(fg)), channels(self.rgb(bg)))
+    self.ink-index(pair.fg.decimal(), pair.bg.decimal())
+  }
+}

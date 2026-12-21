@@ -23,8 +23,7 @@ def assets(red):
     # these sources so syntax highlighting works with an empty user cache.
     sources = json.loads((ROOT / "vendor/sources.json").read_text())
     locked = tomllib.loads((red / "Cargo.lock").read_text())["package"]
-    for lang in ("rust",):
-        name = f"tree-sitter-{lang}"
+    for lang, name in (("rust", "tree-sitter-rust"), ("toml", "tree-sitter-toml-ng")):
         dep = next(d for d in sources if d["name"] == name)
         assert any(p["name"] == name and p["version"] == dep["version"]
                    and p["checksum"] == dep["checksum"] for p in locked), name
@@ -33,8 +32,14 @@ def assets(red):
         if hashlib.sha256(archive.read_bytes()).hexdigest() != dep["checksum"]:
             raise SystemExit(f"Checksum mismatch for {package}")
         with tarfile.open(archive, "r:gz") as data:
-            license_text = data.extractfile(package + "/LICENSE").read()
-            assert license_text == (ROOT / "licenses" / (name + ".txt")).read_bytes()
+            notice = (ROOT / "licenses" / (name + ".txt")).read_bytes()
+            if name == "tree-sitter-toml-ng":
+                # The crate declares MIT but omits the license file. Red
+                # K1 ships the upstream notice with the parser.
+                manifest = tomllib.loads(data.extractfile(package + "/Cargo.toml").read().decode())
+                assert manifest["package"]["license"] == "MIT" and b"The MIT License" in notice
+            else:
+                assert data.extractfile(package + "/LICENSE").read() == notice
             yield f"queries/highlights/{lang}.scm", data.extractfile(package + "/queries/highlights.scm").read()
 
 

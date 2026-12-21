@@ -25,6 +25,7 @@ type choice = {
   diagnostic,
   payload: string,
   plugin-id: string,
+  inline-preview: string,
   marked: ?*file-match,
   glyph: string,
   category: string,
@@ -128,8 +129,10 @@ fn score(text: string, query: string): ?size {
 }
 
 ns for state {
+  fn config-picker(*self): bool { self.kind is :inspect and self.inspection is :config }
+
   fn location-picker(*self): bool {
-    self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or self.symbols() or self.file-search
+    self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or self.symbols() or self.file-search or self.config-picker()
   }
 
   fn compact(*self): bool {
@@ -177,6 +180,7 @@ ns for state {
     self.entries.append-in(a, c | .{
       payload = c.payload.copied-in(a),
       plugin-id = c.plugin-id.copied-in(a),
+      inline-preview = c.inline-preview.copied-in(a),
       glyph = c.glyph.copied-in(a),
       category = c.category.copied-in(a),
       annotation = c.annotation.copied-in(a),
@@ -194,15 +198,17 @@ ns for state {
     if self.kind is :outline { self.rank-headings(query); return }
     let paths = self.symbols() or self.kind is :changed
     let locations = self.location-picker()
-    let words: span[string] = if self.kind is :diagnostics { query.split-by-ascii-space().as-span() } else []
+    let words: span[string] = if self.config-picker() or self.kind is :diagnostics { query.split-by-ascii-space().as-span() } else []
     for i in 0.until(self.entries.len) {
       let c = self.entries.[i]
       let s: size = if self.kind is :grep or self.external-filter { 0 }
         else if paths {
           require c.match-path(query) is :some matched else { continue }
           matched.score
-        } else if self.kind is :diagnostics {
-          require diagnostic-score(c.payload, words) is :some n else { continue }
+        } else if self.config-picker() or self.kind is :diagnostics {
+          let filter = if (not self.config-picker()) c.payload else if (c.category == "cli override") "cli override ${c.title}"
+                       else "${c.title} ${c.annotation} ${c.detail}"
+          require diagnostic-score(filter, words) is :some n else { continue }
           n
         } else if self.kind is :themes {
           if not self.themes.includes(c.id) continue
