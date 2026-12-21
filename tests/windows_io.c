@@ -11,7 +11,6 @@ int rk_owner_lock(const char *);
 int rk_read_exact(int, char *, size_t);
 int rk_checkpoint(const char *, const char *, size_t);
 int rk_lstat(const char *, struct rk_stamp *);
-int rk_watch_stat(const char *, int64_t[3]);
 int rk_kind(const char *);
 int rk_resolve(const char *, char *, size_t);
 
@@ -28,8 +27,10 @@ int main(void) {
     CHECK(strstr(absolute, file));
     CHECK(rk_lstat(absolute, &before) == 0);
     CHECK(before.size == 7);
-    int64_t meta[3];
-    CHECK(rk_watch_stat(absolute, meta) == 0 && meta[0] == before.size && meta[1] == before.msec && meta[2] == before.mnsec);
+    int64_t meta[3], details[3];
+    CHECK(rk_watch_stat(absolute, meta, details) == 0);
+    CHECK(meta[0] == before.size && meta[1] == before.msec && meta[2] == before.mnsec);
+    CHECK((details[0] & 0222) != 0 && details[1] > 0 && details[2] >= 0 && details[2] < 1000000000);
     int peer = rk_open(absolute, 1);
     CHECK(peer >= 0 && rk_lock(peer) < 0);
     CHECK(rk_close(peer) == 0);
@@ -40,6 +41,7 @@ int main(void) {
     CHECK(rk_close(fd) == 0);
     CHECK(!before.readonly);
     CHECK(SetFileAttributesW(L"test-λ-💡.txt", FILE_ATTRIBUTE_READONLY));
+    CHECK(rk_watch_stat(absolute, meta, details) == 0 && (details[0] & 0222) == 0);
     CHECK(rk_lstat(absolute, &current) == 0 && current.readonly);
     CHECK(SetFileAttributesW(L"test-λ-💡.txt", FILE_ATTRIBUTE_NORMAL));
     CHECK(rk_lstat(absolute, &current) == 0 && !current.readonly);
@@ -47,7 +49,7 @@ int main(void) {
     int rc = rk_private_dir("state");
     printf("private dir %d\n", rc);
     CHECK(rc == 0 && rk_private_dir("state") == 0 && rk_kind("state") == 1);
-    CHECK(rk_watch_stat("state", meta) == 1);
+    CHECK(rk_watch_stat("state", meta, NULL) == 1);
     CHECK(rk_checkpoint("state/snapshot", "draft", 5) == 0);
     CHECK(rk_checkpoint("state/snapshot", "next", 4) == 0);
     fd = rk_open("state/snapshot", 0);

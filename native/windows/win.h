@@ -30,6 +30,7 @@ int rk_open(const char *path, int mode);
 int rk_lock(int fd);
 int rk_close(int fd);
 int rk_fstat(int fd, struct rk_stamp *out);
+int rk_watch_stat(const char *name, int64_t out[3], int64_t *details);
 int rk_write_exact(int fd, const char *data, size_t len);
 int rk_random(void *dest, size_t len);
 int rk_clipboard_set(HWND owner, const void *bytes, size_t n);
