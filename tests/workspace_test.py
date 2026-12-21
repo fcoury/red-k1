@@ -354,9 +354,12 @@ class WorkspaceTest(unittest.TestCase):
         (themes / "example.json").write_text(
             json.dumps(
                 {
+                    "name": "example",
                     "type": "dark",
+                    "tokenColors": [],
                     "colors": {
                         "editor.background": "#131724",
+                        "editor.foreground": "#cae5cf",
                         "terminal.ansiBrightRed": "#ed6377",
                     },
                 }
@@ -365,12 +368,11 @@ class WorkspaceTest(unittest.TestCase):
         e = self.start("a.txt")
         e.send(" texample\r")
         e.sees("example")
-        # Check the actual command-line accent and paper after the
-        # theme picker closes, independent of which bars are loaded.
-        e.send(":")
-        e.wait(lambda: e.lines.get(e.rows, "").startswith(":"))
-        self.assertIn(b"48;2;19;23;36", e.ansi_rows[e.rows])
-        self.assertIn(b"38;2;237;99;119", e.ansi_rows[e.rows])
+        # Red uses the editor foreground for both the prefix and the draft.
+        e.send(":echo")
+        e.wait(lambda: e.lines.get(e.rows, "") == ":echo")
+        self.assertIn(b"\x1b[0;38;2;202;229;207;48;2;19;23;36m:echo", e.ansi_rows[e.rows])
+        self.assertEqual(e.native_cursor, (6, e.rows))
         e.send("\x1b")
         e.quit()
 

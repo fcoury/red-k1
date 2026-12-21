@@ -1,10 +1,12 @@
 """Drive the same terminal appearance reports through the two v5 session owners."""
 
 import argparse
+import json
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from terminal_views import styled_cells
 from welcome import BINARY, first_launch
 
 
@@ -27,6 +29,30 @@ def appearance(exe, reference):
         ed.send("\x1b")
         ed.sees("NORMAL")
         assert not (cfg / "config.toml").exists()
+
+
+def command_prompt(exe, reference, foreground):
+    def install(root, env):
+        directory = root / "config" / ("red" if reference else "red-k1") / "themes"
+        directory.mkdir(parents=True)
+        colors = {"editor.background": "#131724", "terminal.ansiBrightRed": "#ed6377"}
+        if foreground:
+            colors["editor.foreground"] = foreground
+        data = {"name": "example", "type": "dark", "colors": colors, "tokenColors": []}
+        (directory / "example.json").write_text(json.dumps(data))
+
+    with first_launch(exe, reference, prepare=install) as (ed, _):
+        ed.send("q")
+        ed.send(" t")
+        ed.sees("135 themes")
+        ed.send("example")
+        ed.wait(lambda: b"48;2;19;23;36m" in ed.ansi_rows[ed.rows])
+        ed.send("\r", frame=False)
+        ed.wait(lambda: "135 themes" not in ed.screen and " NORMAL " in ed.lines.get(ed.rows - 1, "")
+                and ed.native_cursor is None)
+        ed.send(":echo", frame=False)
+        ed.wait(lambda: ed.lines.get(ed.rows) == ":echo" and ed.native_cursor == (6, ed.rows))
+        return [cell for cell in styled_cells(ed) if cell[0] == ed.rows]
 
 
 def choose(exe, reference):
@@ -91,6 +117,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("red", type=Path)
     args = parser.parse_args()
+    for ink in (None, "#cae5cf"):
+        assert command_prompt(args.red.resolve(), True, ink) == command_prompt(BINARY, False, ink)
+    print("Both custom themes matched the command row and caret after switching.")
     appearance(args.red.resolve(), True)
     appearance(BINARY, False)
     print("Both v5 sessions followed light and dark reports without consuming typed text.")
