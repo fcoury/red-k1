@@ -37,13 +37,24 @@ int rk_spawn(char *const argv[], int fds[3], const char *cwd, char *const env[])
         rc = posix_spawn_file_actions_adddup2(&actions, from, i);
         if (rc) goto done;
     }
+    /* Don't let a worker keep unrelated launcher or session pipes alive.
+     * The three dup2 actions above supply all the descriptors it needs. */
+    short flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF;
+#ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
+    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#elif defined(__GLIBC__)
+#if __GLIBC_PREREQ(2, 34)
+    rc = posix_spawn_file_actions_addclosefrom_np(&actions, 3);
+    if (rc) goto done;
+#endif
+#endif
     sigset_t defaults;
     sigemptyset(&defaults);
     sigaddset(&defaults, SIGPIPE);
     sigaddset(&defaults, SIGXFSZ);
     rc = posix_spawnattr_setsigdefault(&attr, &defaults);
     if (!rc) rc = posix_spawnattr_setpgroup(&attr, 0);
-    if (!rc) rc = posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF);
+    if (!rc) rc = posix_spawnattr_setflags(&attr, flags);
     if (!rc) rc = posix_spawnp(&pid, argv[0], &actions, &attr, argv, env ? env : environ);
 done:
     for (int i = 0; i < opened; ++i) {

@@ -55,7 +55,7 @@ def existing_user(root):
 class Editor:
     """Read successive frames and retain rows that did not change."""
 
-    def __init__(self, root, args, env=None, *, fresh=False, binary=BINARY):
+    def __init__(self, root, args, env=None, *, fresh=False, binary=BINARY, pass_fds=()):
         if not fresh and "--attach" not in args:
             existing_user(root)
         self.master, self.slave = pty.openpty()
@@ -77,6 +77,7 @@ class Editor:
             stderr=self.slave,
             cwd=root,
             env=self.env,
+            pass_fds=pass_fds,
             start_new_session=True,
         )
         self.pending = b""
