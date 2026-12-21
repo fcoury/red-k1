@@ -9,6 +9,19 @@ type bar-piece = { x: size, width: size, text: string, style: json, source: json
 type bar-colors = { ink: screen/override-color, face: screen/face }
 
 ns for app {
+  fn reserve-bar(*self, id: size): bool {
+    if self.plugin-bar(id).is-some() return true
+    // Reserve space during bootstrap so attaching a client cannot move
+    // the first line while the bundled worker sends its initial update.
+    if self.splash return false
+    for w in self.workers {
+      if w.path == "builtin:barbecue" and w.automatic and not (w.ready or w.failed) {
+        return value/yes(value/field(value/nested(self.config, "plugin_config", "barbecue"), "enabled"), true)
+      }
+    }
+    false
+  }
+
   fn plugin-bar(*self, id: size): ?window-bar {
     let public = self.panes.[id].view.public-id()
     let best: ?window-bar = :none
