@@ -29,13 +29,35 @@ fn method(action): string {
   }
 }
 
+// Completion, signature help and document requests can outlive a pane
+// slot. Capture its stable identity, and never retain a buffer pointer.
+type anchor = { document: size, generation: size, window: size, revision: size, caret: size, mode: editor/mode }
+
+ns for anchor {
+  fn capture(a: *editor/app): anchor {
+    let b = a.active()
+    .{
+      document   = b.data.id,
+      generation = b.generation,
+      window     = a.window-identity(),
+      revision   = b.data.revision,
+      caret      = a.view().cursor,
+      mode       = a.mode
+    }
+  }
+
+  fn current(self, a: *editor/app): bool {
+    let w = a.view()
+    if self.document == 0 or w.identity != self.window or w.buffer-id != self.document return false
+    let b = a.active()
+    b.generation == self.generation and b.data.revision == self.revision and
+      w.cursor == self.caret and a.mode == self.mode
+  }
+}
+
 type request = {
   id: size,
-  doc-id: size,
-  generation: size,
-  window: size,
-  revision: size,
-  cursor: size,
+  origin: anchor,
   selection: ?editor/hx-owner,
   action,
   started: u64

@@ -19,12 +19,8 @@ type item = {
 type hit = { index: size, rank: size, score: size }
 type state = {
   memory: lifetime/region,
-  document: size,
-  generation: size,
-  window: size,
-  revision: size,
+  origin: lsp/anchor,
   start: size,
-  caret: size,
   scheduled: ?u64,
   server: u64,
   request: size,
@@ -43,27 +39,18 @@ ns for state {
   }
 
   fn current(*self, a: *editor/app): bool {
-    if self.document == 0 or (not a.mode is :insert) or a.focus != self.window return false
-    let b = a.active()
-    if self.server != 0 {
-      require b.language.server is :some running else { return false }
-      if running.failed or running.started != self.server return false
-    }
-    b.data.id == self.document and b.generation == self.generation and
-      b.data.revision == self.revision and a.view().cursor == self.caret
+    if not (a.mode is :insert and self.origin.current(a)) return false
+    if self.server == 0 return true
+    require a.active().language.server is :some running else { return false }
+    running.started == self.server and not running.failed
   }
 
   fn visible(*self, a: *editor/app): bool { self.hits.non-empty() and self.current(a) }
 
   fn begin(*self, a: *editor/app, start: size) {
     self.close()
-    let b = a.active()
-    self.document = b.data.id
-    self.generation = b.generation
-    self.window = a.focus
-    self.revision = b.data.revision
+    self.origin = lsp/anchor/capture(a)
     self.start = start
-    self.caret = a.view().cursor
   }
 
   fn add-word(*self, word: string) {

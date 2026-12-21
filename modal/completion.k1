@@ -31,7 +31,7 @@ ns for app {
 
   fn poll-completion(*self): bool {
     let menu = self.completion.&
-    if menu.document == 0 return false
+    if menu.origin.document == 0 return false
     if not menu.current(self) { menu.close(); return true }
     require menu.scheduled is :some started else { return false }
     let delay = value/number(value/nested(self.config, "completion", "debounce_ms"), 0)
@@ -51,8 +51,8 @@ ns for app {
     }
     if menu.items.non-empty() {
       if at < menu.start { menu.close(); return }
-      menu.caret = at
-      menu.revision = self.active().data.revision
+      menu.origin.caret = at
+      menu.origin.revision = self.active().data.revision
       menu.rank(t.slice(menu.start, at), :none)
       // A zero-match filter is still the same completion session. Backspace
       // can restore the previous choices without scanning the buffers again.
@@ -80,7 +80,7 @@ ns for app {
 
   fn completion-key(*self, key: string): bool {
     let menu = self.completion.&
-    if menu.document == 0 return false
+    if menu.origin.document == 0 return false
     if not menu.current(self) { menu.close(); return false }
     if menu.items.non-empty() {
       if key is {
@@ -131,4 +131,26 @@ fn(test-runtime) completion-refuses-a-switch-or-revised-document() {
   a.accept-completion("")
   assert(a.text().matches("Alpha al"))
   assert(a.completion.memory.memory.is-none())
+}
+
+fn(test-runtime) replacing-a-split-cannot-revive-the-same-buffer-completion() {
+  let a = new()
+  defer destroy(a)
+  let _ = a.install("", "alpha al", :none)
+  assert(a.split(true))
+  a.start-insert(a.text().len())
+  a.request-completion()
+  assert(a.completion.visible(a))
+  let origin = a.completion.origin
+  let slot = a.focus
+  a.finish-insert()
+  a.close-view(false)
+  assert(a.split(true))
+  a.start-insert(a.text().len())
+  assert-equals(a.focus, slot)
+  assert-equals(a.view().cursor, origin.caret)
+  assert-equals(a.active().data.revision, origin.revision)
+  assert(not origin.current(a))
+  a.accept-completion("")
+  assert(a.text().matches("alpha al"))
 }

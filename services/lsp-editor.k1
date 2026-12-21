@@ -106,7 +106,7 @@ ns for app {
       if menu.request != id or menu.server != s.started or not menu.current(self) return
       menu.request = 0
       if msg.get("error").is-none() {
-        menu.merge(value/field(msg, "result"), self.text().slice(menu.start, menu.caret))
+        menu.merge(value/field(msg, "result"), self.text().slice(menu.start, menu.origin.caret))
       }
       if menu.items.is-empty() menu.close()
       return
@@ -116,9 +116,7 @@ ns for app {
       self.hx-language-result(request, msg)
       return
     }
-    if b.data.id != request.doc-id or request.generation != b.generation or self.view().identity != request.window or
-       b.data.revision != request.revision or
-       (not (self.mode is :normal or self.mode is :insert)) or self.view().cursor != request.cursor {
+    if (not request.origin.current(self)) or not (self.mode is :normal or self.mode is :insert) {
       if saving self.warn("Save cancelled. Document or cursor changed while formatting")
       else self.say("Ignored stale language server reply")
       return
@@ -298,11 +296,7 @@ ns for app {
     s.pending = .{
       id,
       action,
-      doc-id     = b.data.id,
-      revision   = b.data.revision,
-      generation = b.generation,
-      window     = self.window-identity(),
-      cursor     = self.view().cursor,
+      origin     = lsp/anchor/capture(self),
       selection  = if provider.non-empty() :some self.hx-owner() else :none,
       started    = std/time/read-cpu-counter()
     }
