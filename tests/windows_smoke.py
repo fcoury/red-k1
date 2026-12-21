@@ -47,9 +47,14 @@ def smoke(binaries, wine=None, capture=None):
                 timeout=60,
             )
             if result.returncode:
+                # The private console has its own handles. Preserve its
+                # last milestone before this temporary directory closes.
+                detail = ""
+                if name == "console.exe" and (root / "console.log").is_file():
+                    detail = (root / "console.log").read_text(errors="replace")[-512:]
                 raise RuntimeError(
                     f"{name} {args} exited {result.returncode}: "
-                    f"{result.stdout[-1000:]!r} {result.stderr[-1000:]!r}"
+                    f"{result.stdout[-1000:]!r} {result.stderr[-1000:]!r}\n{detail}"
                 )
             return result.stdout
 
