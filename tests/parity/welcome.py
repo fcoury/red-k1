@@ -26,7 +26,7 @@ OFFLINE = [
 @contextmanager
 def first_launch(
     exe, reference, scratch=None, *, options=(), name="demo.txt",
-    content="untouched\n", prepare=None, extra_env=None, enable_plugins=(), expect_welcome=True,
+    content="untouched\n", prepare=None, extra_env=None, enable_plugins=(), expect_welcome=True, owner_ready=None,
 ):
     with tempfile.TemporaryDirectory(prefix="rk-ui-", dir="/tmp") as tmp:
         root = Path(tmp).resolve()
@@ -64,7 +64,7 @@ def first_launch(
         editor = None
         try:
             deadline = time.monotonic() + 12
-            while not (endpoint / "tour.pid").is_file():
+            while not (endpoint / "tour.pid").is_file() or (owner_ready and not owner_ready(root)):
                 if proc.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError(f"Session startup failed in {exe}")
                 time.sleep(0.02)

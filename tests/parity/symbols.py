@@ -84,6 +84,12 @@ def server_options(provider):
     ]
 
 
+def requested_initial_symbols(root):
+    # Both activation and editor:ready ask for the initial symbol list.
+    # Attach after both requests so the first motion cannot race bar startup.
+    return sum(m.get("method") == "textDocument/documentSymbol" for m in records(root)) >= 2
+
+
 def run(exe, reference, case):
     provider = case.removesuffix("-picker")
     options = server_options(provider)
@@ -98,6 +104,7 @@ def run(exe, reference, case):
     text = SOURCE.replace("fn outer", "/*🌊*/ fn outer") if case == "utf16" else SOURCE
     with first_launch(
         exe, reference, options=options, name="sample.rs", content=text, enable_plugins=("barbecue", "indent_guides"),
+        owner_ready=requested_initial_symbols if provider == "invalid" else None,
     ) as (ed, cfg):
         root = cfg.parents[1]
         source = root / "sample.rs"
