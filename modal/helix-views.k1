@@ -1,0 +1,87 @@
+// A document can be visible in several panes. Give every window a
+// separate set of directed ranges, even while it visits another document.
+ns editor
+use doc/directed
+use doc/selections
+
+type view-selection = { identity: size, selected: selections }
+
+ns for item {
+  fn hx-selection(*self, identity: size): ?*selections {
+    for view in self.hx-views {
+      if view.identity == identity return :some self.hx-views.[it-index].selected.&
+    }
+    :none
+  }
+
+  fn hx-ranges(*self, identity: size): span[directed] {
+    if self.hx-selection(identity) is :some current return current.ranges.as-span()
+    []
+  }
+
+  fn add-hx-view(*self, identity: size, selected: selections): *selections {
+    // The table grows only to the maximum number of live windows. A
+    // caller must reacquire its slot after another split or a close.
+    self.hx-views.append-in(self.metadata.space(), .{ identity, selected })
+    self.hx-views.[self.hx-views.len - 1].selected.&
+  }
+
+  fn drop-hx-view(*self, identity: size) {
+    for view in self.hx-views {
+      if view.identity != identity continue
+      self.hx-views.[it-index].selected.destroy()
+      self.hx-views.remove(it-index)
+      return
+    }
+  }
+
+  // Undo and external edits can move several endpoints onto the same
+  // grapheme. Normalize and merge only after all the deltas are applied.
+  fn rebase-hx-views(*self, deltas: span[doc/delta]) {
+    for i in 0.until(self.hx-views.len) {
+      let s = self.hx-views.[i].selected.&
+      let next: list[directed] = []
+      for r in s.ranges {
+        let moved = r
+        for d in deltas { moved = map-range(moved, d) }
+        next.append(hx-aligned(self.data.text.&, moved))
+      }
+      s.set(next.as-span(), s.primary)
+    }
+  }
+}
+
+ns for app {
+  fn forget-hx-window(*self, identity: size) {
+    if identity == 0 return
+    for b in self.buffers { b.drop-hx-view(identity) }
+  }
+
+  fn restore-hx-cursor(*self) {
+    if not self.hx.enabled return
+    self.hx.goals.clear()
+    let w = self.view()
+    require self.active().hx-selection(w.identity) is :some s else { return }
+    w.cursor = caret(self.text(), s.active())
+    w.anchor = s.active().lo()
+  }
+
+  // The editing view receives explicit ranges from the plan. Carry the
+  // other windows across the same ordered replacements in one pass.
+  fn map-hx-views(*self, plan: *hx-plan) {
+    if not self.hx.enabled return
+    let b = self.active()
+    let current = self.view().identity
+    for i in 0.until(b.hx-views.len) {
+      let view = b.hx-views.[i].&
+      if view.identity == current continue
+      let s = view.selected.&
+      let mapped = hx-plan.0 | .{ edits = plan.edits }
+      mapped.map(s.ranges.as-span())
+      for j in 0.until(mapped.ranges.len) {
+        mapped.ranges.[j] = hx-aligned(b.data.text.&, mapped.ranges.[j])
+      }
+      s.set(mapped.ranges.as-span(), s.primary)
+    }
+  }
+}

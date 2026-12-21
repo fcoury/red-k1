@@ -51,7 +51,9 @@ ns for app {
     :none
   }
 
-  fn split(*self, vertical: bool): bool {
+  fn split(*self, vertical: bool): bool { self.split-window(vertical, true) }
+
+  fn split-window(*self, vertical: bool, same-buffer: bool): bool {
     self.unzoom()
     self.resize = .0
     if self.windows().len >= 32 { self.warn("Too many splits"); return false }
@@ -73,9 +75,14 @@ ns for app {
     self.panes.[id].vertical = vertical
     self.panes.[id].ratio = 0.5
     self.focus = b
-    let _ = self.window-identity()
+    let identity = self.window-identity()
+    if self.hx.enabled and same-buffer and self.active().hx-selection(w.identity) is :some selected {
+      let copy = selected.duplicate()
+      let _ = self.active().add-hx-view(identity, copy)
+    }
     self.last-focus = a
     self.normal()
+    self.restore-hx-cursor()
     self.layout()
     true
   }
@@ -118,6 +125,7 @@ ns for app {
     self.focus = index
     self.visit-buffer(self.view().buffer-id)
     self.normal()
+    self.restore-hx-cursor()
   }
 
   fn close-view(*self, force: bool) {
@@ -152,6 +160,7 @@ ns for app {
     let parent = self.panes.[p]
     let sibling = if self.focus == parent.first parent.second else parent.first
     let promoted = self.panes.[sibling] | .{ parent = parent.parent }
+    self.forget-hx-window(self.view().identity)
     self.hx.trails.[self.focus].clear()
     self.hx.trails.[p] = self.hx.trails.[sibling]
     self.hx.trails.[sibling] = .0
@@ -170,6 +179,7 @@ ns for app {
     self.last-focus = self.focus
     self.balance()
     self.normal()
+    self.restore-hx-cursor()
   }
 
   fn window-command(*self, key: string) {
@@ -194,6 +204,7 @@ ns for app {
         let v = self.view().*
         for id in self.windows() {
           let other = self.panes.[id].view
+          if id != self.focus self.forget-hx-window(other.identity)
           if other.buffer-id != v.buffer-id and self.lookup(other.buffer-id) is :some b {
             b.cursor = other.cursor
           }

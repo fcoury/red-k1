@@ -34,7 +34,7 @@ The check requires the original states to match before comparing extended data. 
 
 Use `python3 tests/parity/key_hints.py .cache/reference/target/release/red` for delayed popups, custom and inherited bindings, pointer movement, cancellation and disabled hints. The driver compares text, both cursor representations and every cell of each keymap popup. Check the host bindings and context lists against the pinned source with `python3 tools/actions.py .cache/reference --check`.
 
-Use `python3 tests/parity/helix_views.py .cache/reference/target/release/red` for Helix split and window commands, selection modes, searches, undo, wrapping and end-of-file carets. The driver also compares colors on each source row through the first cell after its last glyph. The [Felix suite](../felix.k1) separately checks directed ranges and document contents after individual keys.
+Use `python3 tests/parity/helix_views.py .cache/reference/target/release/red` for Helix split and window commands, selection modes, searches, undo, wrapping and end-of-file carets. The driver also compares colors on each source row through the first cell after its last glyph. A shared-document workflow compares the file bytes after four saves, including undo and redo from another window. The [Felix suite](../felix.k1) separately checks directed ranges and document contents after individual keys.
 
 Use `python3 tests/parity/windows.py .cache/reference/target/release/red` to compare 29 entire text grids and both drawn and native cursor positions. The script includes dragging a divider with the mouse, terminal resize, window zoom, edge moves, balancing and focus changes.
 

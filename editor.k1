@@ -28,6 +28,7 @@ type item = {
   save-generation: size,
   indentation,
   selected: doc/selections,
+  hx-views: list[view-selection],
   language: lsp/attachment,
   marks: array[?size, 26],
   special: array[?size, 7],
@@ -230,6 +231,7 @@ fn new(): *app {
 
 fn destroy-item(b: *item) {
   b.selected.destroy()
+  for i in 0.until(b.hx-views.len) { b.hx-views.[i].selected.destroy() }
   b.language.close()
   b.indentation.destroy()
   b.syntax.destroy()
@@ -393,6 +395,7 @@ ns for app {
   fn track(*self, b: *item, deltas: span[doc/delta]) {
     self.notes.track(b, deltas)
     for d in deltas { self.track-delta(b, d) }
+    if not self.hx.applying b.rebase-hx-views(deltas)
   }
 
   fn track-delta(*self, b: *item, d: doc/delta) {
@@ -577,5 +580,6 @@ ns for app {
     }
     self.splash = false
     self.normal()
+    self.restore-hx-cursor()
   }
 }

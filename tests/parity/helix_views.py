@@ -18,6 +18,8 @@ CASES = {
     "selection": ["v", "l", "l", "j", "k", ";", "v", "h", "h", "l", "g", "g", "i", "z", ESC],
     "pending": [" ", ESC, "g", ESC, "z", ESC, "]", ESC, "i", "F", ESC],
     "leader": [" w", ESC, " wv", WIN + "w", WIN + "q", " B", ESC, " o", ESC, " z", ESC],
+    "shared": ["%", "sfoo\r", WIN + "v", "j", WIN + "w", "cbar", ESC,
+               WIN + "w", "u", WIN + "w", "U", WIN + "o"],
     "split": [WIN + "n", "v", WIN + "h", WIN + "e", "l", WIN + "t", WIN + "o"],
     "query": [":", "w", ESC, "/", "foo", "\r", "n", "v", "l", ESC],
     "filter": ["s", "fo", ESC, "S", ESC, "?", ESC, "K", ESC],
@@ -44,13 +46,32 @@ def painted(ed):
 
 def trial(exe, reference, case):
     text = "abcdefghijklmnopqrstuvwxyz" * 6 + "\n" if case in ("wrap", "eof") else TEXT
-    options = ["editing_model=helix", "key_hints.delay_ms=45"]
+    options = ["editing_model=helix", "key_hints.delay_ms=0"]
     if case == "wrap":
         options.append("wrap=true")
     if case == "light":
         options.append("theme=red-light.json")
     with first_launch(exe, reference, options=options, content=text) as (ed, _):
         return capture(ed, CASES[case], painted)
+
+
+def saved_bytes(exe, reference):
+    with first_launch(exe, reference, options=["editing_model=helix"], content=TEXT) as (ed, directory):
+        path = directory.parents[1] / "demo.txt"
+        versions = []
+
+        def record(ed):
+            current = path.read_bytes()
+            if not versions or versions[-1] != current:
+                versions.append(current)
+            return grid(ed)
+
+        # Unit tests check directed ranges. Save from both panes too,
+        # so a matching selection count cannot hide a wrong replacement.
+        steps = ["%", "sfoo\r", WIN + "v", "j", WIN + "w", "cbar", ESC, ":w\r",
+                 WIN + "w", "u", ":w\r", "U", ":w\r", WIN + "o", "u", ":w\r"]
+        capture(ed, steps, record)
+        return versions
 
 
 def compare(red, cases):
@@ -63,6 +84,13 @@ def compare(red, cases):
             if diff := difference(a, b):
                 print(f"{case} {key!r} {diff}")
                 failed += 1
+    if "shared" in cases:
+        original = TEXT.encode()
+        edited = original.replace(b"foo", b"bar")
+        expected = [original, edited, original, edited, original]
+        assert saved_bytes(red, True) == expected
+        assert saved_bytes(BINARY, False) == expected
+        print("Both editors wrote matching bytes through four saves from two panes.")
     print(f"{total - failed}/{total} Helix screens, cursors and styled source cells matched.")
     return failed == 0
 

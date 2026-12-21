@@ -110,10 +110,15 @@ fn extension(t: *doc/text, s: directed, at: size): directed {
 ns for app {
   fn hx-set(*self): *selections {
     let b = self.active()
-    if b.selected.ranges.len == 0 {
-      b.selected.set([point(self.text(), self.view().cursor)], 0)
+    // Vim's multi-cursor command reuses the editing engine and has
+    // its own buffer-local lifetime.
+    let s = b.selected.&
+    if self.hx.enabled {
+      let id = self.window-identity()
+      s = b.hx-selection(id) ? b.add-hx-view(id, selections.0)
     }
-    b.selected.&
+    if s.ranges.len == 0 s.set([point(self.text(), self.view().cursor)], 0)
+    s
   }
 
   fn hx-cursor(*self) {

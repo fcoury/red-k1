@@ -1,0 +1,90 @@
+#if k1/test ns test-helix-views {
+  fn(test-runtime) each-window-keeps-its-own-matches-and-undo-restores-the-active-set() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let b = a.install("shared.txt", "foo 👋 foo\nsecond\nlast\n", :none)
+    let left = a.window-identity()
+    test-editor/keys(a, ["%", "s", "f", "o", "o", "<Enter>", "<C-w>", "v"])
+    let right = a.window-identity()
+    assert(left != right)
+    assert-equals(a.view().cursor, 2)
+    a.key("j")
+    let row = b.data.text.start(1)
+    assert-equals(b.hx-ranges(left).[0].lo(), 0)
+    assert-equals(b.hx-ranges(right).[0].lo(), row + 2)
+    test-editor/keys(a, ["<C-w>", "w", "c", "b", "a", "r", "<Esc>"])
+    assert(b.data.text.matches("bar 👋 bar\nsecond\nlast\n"))
+    assert-equals(b.hx-ranges(right).[0].lo(), row + 2)
+    test-editor/keys(a, ["<C-w>", "w"])
+    assert-equals(a.view().cursor, row + 2)
+    a.key("u")
+    assert(b.data.text.matches("foo 👋 foo\nsecond\nlast\n"))
+    assert-equals(a.hx-set().ranges.len, 2)
+    assert-equals(a.view().cursor, 2)
+    test-editor/keys(a, ["<C-w>", "w", "U", "<C-w>", "o"])
+    assert(b.data.text.matches("bar 👋 bar\nsecond\nlast\n"))
+    assert-equals(b.hx-views.len, 1)
+    assert(b.hx-selection(right).is-none())
+    assert-equals(a.window-identity(), left)
+  }
+
+  fn(test-runtime) external-replacement-rebases-every-window-in-utf8-bytes() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let b = a.install("shared.txt", "éfoo foo\n", :none)
+    let original = a.window-identity()
+    test-editor/keys(a, ["%", "s", "f", "o", "o", "<Enter>", "<C-w>", "v", ","])
+    let other = a.window-identity()
+    assert-equals(a.hx-set().ranges.len, 1)
+    a.begin(:user)
+    assert(a.edit(0, 2, "😀xx"))
+    assert(a.commit())
+    let left = b.hx-ranges(original)
+    assert-equals(left.len(), 2)
+    assert-equals(left.[0].lo(), 6)
+    assert-equals(left.[1].lo(), 10)
+    assert-equals(b.hx-ranges(other).[0].lo(), 6)
+    assert-equals(a.view().cursor, 8)
+    a.window-command("w")
+    assert-equals(a.view().cursor, 8)
+    assert(b.data.text.matches("😀xxfoo foo\n"))
+  }
+
+  fn(test-runtime) closed-and-reused-panes-release-hidden-documents-too() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.hx.enabled = true
+    let b = a.install("first.txt", "foo foo\n", :none)
+    let c = a.install("other.txt", "bar\n", :none)
+    a.switch-to(b)
+    test-editor/keys(a, ["%", "s", "f", "o", "o", "<Enter>"])
+    let live: size = 0
+    for i in 0.until(64) {
+      let mark = mem/current-arena().mark()
+      assert(a.split(i % 2 == 0))
+      let id = a.window-identity()
+      a.key(",")
+      a.switch-to(c)
+      a.key("l")
+      assert-equals(c.hx-views.len, 1)
+      a.switch-to(b)
+      assert-equals(a.hx-set().ranges.len, 1)
+      if i % 2 == 0 a.close-view(true)
+      else {
+        a.window-command("w")
+        a.window-command("o")
+      }
+      mem/current-arena().pop-to-mark(mark)
+      assert(b.hx-selection(id).is-none() and c.hx-selection(id).is-none())
+      assert-equals(b.hx-views.len, 1)
+      assert-equals(c.hx-views.len, 0)
+      assert-equals(a.hx-set().ranges.len, 2)
+      if i == 0 { live = lifetime/census/live }
+      assert-equals(lifetime/census/live, live)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}
