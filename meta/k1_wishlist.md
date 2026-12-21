@@ -7,6 +7,13 @@ toolchain upgrades and remove requests once Red can use the replacement.
 
 ## Language Gaps
 
+- **Add an x86-64 Windows GNU target to the compiler.** Red currently
+  [patches K1 v2026.12.02](../packaging/k1-windows.patch) for
+  `--target intel64-windows`. Keep setup and compile-time evaluation on
+  the Mac while emitting Windows code. The [cross-build](../tools/windows.py)
+  should produce AMD64 console and GUI executables that pass its import
+  and resource checks with an unmodified compiler.
+
 - **Support dots in module directory names during code generation.**
   The [command registry](../services/commands.k1) decodes a span of named
   records. With K1 v2026.12.02, `k1 check --no-cache` passes in `red-k1`
@@ -43,6 +50,16 @@ toolchain upgrades and remove requests once Red can use the replacement.
 
 ## Std Gaps
 
+- **Ship a Win64 runtime with K1.** Replace [Red’s runtime hooks](../native/windows/runtime.c)
+  for virtual memory, heap allocation and binary standard streams. Exercise
+  arena growth and reset on Windows and preserve CRLF bytes through stdout.
+- **Support Unicode arguments and paths on Windows.** The [local bindings](../native/windows/standard.c)
+  convert between UTF-16 and UTF-8. Pass `test-λ-💡.txt` as an argument,
+  open it through `std/files` and recover the same name in a directory listing.
+- **Implement `std/watch` on Windows.** Red’s [plugin watcher](../services/plugin-watch.k1)
+  polls directory listings because the directory timestamp can miss changes.
+  Watch a directory, create a file and report the change without rescanning
+  on a timer. Closing the watcher should release the directory handle.
 - **Expose the total bytes reserved by an arena.** [Our memory tests](../document/lifetime.k1)
   walk `extra-chunks` because `used-bytes()` measures only the active chunk.
   Count the first allocation and all chained regions, including headers.
