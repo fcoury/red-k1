@@ -34,6 +34,27 @@
     assert-equals(a.windows().len, 1)
   }
 
+  fn(test-runtime) viewport-prefix-never-substitutes-text() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let text = "first line · second half of the long line\n"
+    let b = a.install("", text, :none)
+    let at = text.index-of-string("second").!
+    a.cols = 25
+    a.rows = 12
+    for wrapping in [true, false]: span[bool] {
+      a.set-wrap(wrapping)
+      a.moved(at)
+      for command in ["s", "e", "l", "h", "L", "H", "z", "<Esc>"]: span[string] {
+        keys(a, ["z", command])
+        assert(a.mode is :normal)
+        assert-equals(a.view().cursor, at)
+        assert(b.data.text.matches(text))
+        assert(not b.data.dirty)
+      }
+    }
+  }
+
   fn(test-runtime) change-and-counted-dot() {
     let a = editor/new()
     defer editor/destroy(a)

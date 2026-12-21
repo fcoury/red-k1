@@ -177,6 +177,33 @@ ns for app {
     self.view().anchor = previous.anchor.min(self.text().len())
   }
 
+  fn scroll-view(*self, action: string) {
+    self.layout()
+    let w = self.view()
+    if w.area.height == 0 return
+    let view = measure(self, self.focus)
+    let t = self.text()
+    let row = t.row(w.cursor)
+    if action == "MoveLineToViewportCenter" {
+      let first = (row - view.height / 2).max(0).min((t.rows() - view.height).max(0))
+      w.top = t.start(first)
+      w.skip = 0
+      return
+    }
+    if (w.wrap ? self.options.wrap) return
+    let width = view.width
+    let col = w.left + view.cursor-column
+    w.left = if action is {
+      "ScrollViewLeft" -> (w.left - self.options.sidescroll).max(0),
+      "ScrollViewRight" -> w.left + self.options.sidescroll,
+      "ScrollViewHalfPageLeft" -> (w.left - width / 2).max(0),
+      "ScrollViewHalfPageRight" -> w.left + width / 2,
+      "ScrollCursorToViewStart" -> col,
+      "ScrollCursorToViewEnd" -> (col - width + 1).max(0),
+      _ -> w.left
+    }
+  }
+
   fn viewport-key(*self, key: string, count: size) {
     self.layout()
     if self.view().area.height == 0 return
@@ -208,7 +235,7 @@ ns for app {
           self.vertical(dest.row - current.row)
           return
         }
-        let pos = screen-byte(t, dest, dest.column + m.cursor-column, self.indent-options().tabs(), self.hx.enabled)
+        let pos = screen-byte(t, dest, dest.source-column(m.cursor-column, self.view().left), self.indent-options().tabs(), self.hx.enabled)
         self.moved(pos.min(dest.end))
       } else self.vertical(if down count else 0 - count)
     }

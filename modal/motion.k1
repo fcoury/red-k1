@@ -98,6 +98,34 @@ ns for app {
     pos
   }
 
+  fn move-sideways(*self, right: bool, count: size) {
+    let w = self.view()
+    let from = w.cursor
+    self.moved(self.sideways(right, count))
+    if count <= 1 or self.options.sidescroll <= 1 or (w.wrap ? self.options.wrap) return
+    // A count crosses the scroll margin one motion at a time. Replaying
+    // just the columns preserves the same view without repainting each step.
+    let t = self.text()
+    let row = t.row(from)
+    let line = t.line(row)
+    let tabs = self.indent-options().tabs()
+    let width = (w.area.width - self.gutter(w.area.width, t.rows())).max(1)
+    let at = from.min(w.cursor) - t.start(row)
+    let end = from.max(w.cursor) - t.start(row)
+    let column = unicode/column(line, at, tabs)
+    let previous: list[size] = []
+    while at < end {
+      let glyph = unicode/next(line, at, column, tabs)
+      if not right previous.append(column)
+      column = column + glyph.cells
+      at = glyph.end
+      if right self.reveal-column(w, width, column)
+    }
+    for i in 0.until(previous.len) {
+      self.reveal-column(w, width, previous.[previous.len - 1 - i])
+    }
+  }
+
   fn word(*self, key: string, count: size): size {
     let t = self.text()
     let p = self.view().cursor

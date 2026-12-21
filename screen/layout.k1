@@ -7,6 +7,7 @@ type segment = {
   start: size,
   end: size,
   column: size,
+  inset: size,
   clipped: bool,
   table: bool,
   continuation: bool,
@@ -24,7 +25,36 @@ type layout = {
   cursor-column: size
 }
 
-fn segments(t: *doc/text, row: size, width: size, tabs: unicode/stops, wrap: bool, helix: bool, result: *list[segment]) {
+ns for segment {
+  // The inset is padding, never a byte in the document. A click to the
+  // left of the continuation selects its first source character.
+  fn left(self, scroll: size): size { if self.clipped scroll else self.column - self.inset }
+
+  fn source-column(self, x: size, scroll: size): size {
+    self.left(scroll) + x.max(self.inset)
+  }
+}
+
+fn continuation-inset(line: string, width: size, tabs: unicode/stops): size {
+  // Red preserves at least twenty text cells on continuation rows.
+  let limit = (width - 20).max(0)
+  let column: size = 0
+  let at: size = 0
+  while column < limit and at < line.len() {
+    if not unicode/whitespace(unicode/decode(line, at).value) break
+    let glyph = unicode/next(line, at, column, tabs)
+    column = column + glyph.cells
+    at = glyph.end
+  }
+  column.min(limit)
+}
+
+fn segments(
+  a: *app, w: *window, b: *item, row: size, width: size, result: *list[segment]
+) {
+  let t = b.data.text.&
+  let tabs = b.indentation.tabs()
+  let wrap = w.wrap ? a.options.wrap
   let first = t.start(row)
   let end = t.end(row)
   if (not wrap) or end - first > 16384 {
@@ -32,31 +62,43 @@ fn segments(t: *doc/text, row: size, width: size, tabs: unicode/stops, wrap: boo
     return
   }
   let line = t.line(row)
+  let inset: size = 0
   let start: size = 0
   let byte: size = 0
   let col: size = 0
   let base: size = 0
   while byte < line.len() {
     let g = unicode/next(line, byte, col, tabs)
-    let cells = unicode/source-width(line, byte, g, helix)
-    if col > base and col + cells - base > width {
+    let cells = unicode/source-width(line, byte, g, a.hx.enabled)
+    if col > base and col + cells - base + inset > width {
       result.append(.0 | .{
         row,
         start   = first + start,
         end     = first + byte,
         column  = base,
+        inset,
         clipped = false
       })
+      if base == 0 and a.options.breakindent { inset = continuation-inset(line, width, tabs) }
       start = byte
       base = col
     }
     col = col + cells
     byte = g.end
   }
-  result.append(.0 | .{ row, start = first + start, end, column = base, clipped = false })
+  result.append(.0 | .{ row, start = first + start, end, column = base, inset, clipped = false })
 }
 
 ns for app {
+  fn reveal-column(*self, w: *window, width: size, column: size) {
+    let margin = self.options.sidescrolloff.min(width - 1)
+    let left = if self.hx.enabled self.options.scrolloff.min((width - 1) / 2) else margin
+    let right = if self.hx.enabled self.options.scrolloff.min(width / 2) else margin
+    let step = if self.hx.enabled 1 else self.options.sidescroll
+    if column < w.left + left { w.left = (column - left - step + 1).max(0) }
+    else if column >= w.left + width - right { w.left = (column + right + step - width).max(0) }
+  }
+
   fn gutter-width(*self, rows: size): size {
     if not self.options.number return 1
     if self.hx.enabled "${rows}".len().max(2) + 3 else "${rows + 1}".len() + 3
@@ -122,8 +164,9 @@ fn measure(a: *app, id: size): layout {
       continue
     }
     if markdown and a.display-line(b, w, i, active, width) is :some projected {
-      project-line(t, i, projected, width, lines.&)
-    } else segments(t, i, width, b.indentation.tabs(), w.wrap ? a.options.wrap, a.hx.enabled, lines.&)
+      let inset = if a.options.breakindent continuation-inset(t.line(i), width, tabs) else 0
+      project-line(t, i, projected, width, inset, lines.&)
+    } else segments(a, w, b, i, width, lines.&)
     i = i + 1
   }
   for line in lines {
@@ -149,11 +192,9 @@ fn measure(a: *app, id: size): layout {
     }
   }
   if current.clipped {
-    let pad = (width / 4).min(3)
-    if column < w.left { w.left = (column - pad).max(0) }
-    if column >= w.left + width { w.left = (column + 1 - width + pad).max(0) }
+    a.reveal-column(w, width, column)
   } else { w.left = 0 }
-  let offset = if current.clipped w.left else current.column
+  let offset = current.left(w.left)
   .{
     gutter,
     width,

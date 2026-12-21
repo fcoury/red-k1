@@ -56,22 +56,26 @@ ns for app {
   }
 }
 
-fn project-line(t: *doc/text, row: size, line: markdown/line, width: size, result: *list[segment]) {
+fn project-line(
+  t: *doc/text, row: size, line: markdown/line, width: size, indent: size, result: *list[segment]
+) {
+  let inset: size = 0
   let glyphs = line.glyphs.as-span()
   let first: size = 0
   let base: size = 0
   let start = t.start(row)
   for glyph in glyphs {
-    if glyph.column > base and glyph.column + glyph.width > base + width {
+    if glyph.column > base and glyph.column + glyph.width + inset > base + width {
       result.append(.0 | .{
-        row, start, end = glyph.at, column = base, projection = :some glyphs.slice(first, it-index)
+        row, start, end = glyph.at, column = base, inset, projection = :some glyphs.slice(first, it-index)
       })
       start = glyph.at
       first = it-index
       base = glyph.column
+      inset = indent
     }
   }
-  result.append(.0 | .{ row, start, end = t.end(row), column = base, projection = :some glyphs.drop(first) })
+  result.append(.0 | .{ row, start, end = t.end(row), column = base, inset, projection = :some glyphs.drop(first) })
 }
 
 fn screen-byte(t: *doc/text, part: segment, col: size, tabs: unicode/stops, helix: bool): size {
@@ -89,7 +93,7 @@ fn draw-markup(
   left: size, y: size, width: size, paper: role, highlights: *search-highlights, scroll: size
 ) {
   for cell in cells {
-    let col = cell.column - (if part.clipped scroll else part.column)
+    let col = cell.column - part.left(scroll)
     if col < 0 or col + cell.width > width continue
     let fg: role = if cell.style is {
       :link -> :blue, :strong -> :bright, :emphasis -> :violet, :code -> :green,
