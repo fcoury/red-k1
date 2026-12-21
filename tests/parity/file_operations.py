@@ -74,6 +74,14 @@ CASES = {
     "open-move": [transfer("lab/alias", "lab/new-link"), transfer("lab/src", "lab/sub")],
 }
 
+if sys.platform == "darwin":
+    CASES["no-restore"] = [{"kind": "undo_trash", "paths": ["lab/no"]}]
+elif sys.platform.startswith("linux"):
+    # The process home and XDG data directory both belong to this trial.
+    CASES["trash"] = [{"kind": kind, "paths": ["lab/src/file.txt"]} for kind in ("trash", "undo_trash")]
+    CASES["restore"] = [{"kind": kind, "paths": ["lab/src", "lab/link"]} for kind in ("trash", "restore")]
+    CASES["restore-missing"] = [{"kind": "restore", "paths": ["lab/missing"]}]
+
 
 PLUGIN = """
 local red = require("red")

@@ -1,0 +1,76 @@
+#if (k1/test and not params.windows) ns test-file-trash {
+  use std/files
+  use file-op/freedesktop
+
+  fn(test-runtime) trash-round-trip-keeps-the-new-occupant-and-restores-the-newest-match() {
+    let before = lifetime/census/live
+    let dir = disk/temporary-directory("red-trash").!
+    defer { let _ = files/remove-dir(dir) }
+    let root = file-op/workspace/open(dir).!
+    let _ = files/make-dir("$dir/work").!
+    defer { let _ = root.erase("work") }
+    let ws = file-op/workspace/open("$dir/work").!
+    let bin = freedesktop/storage("$dir/Trash", "", true).!
+    defer { let _ = root.erase("Trash") }
+    let name = "name # % + 海.txt"
+    let path = ws.absolute(name)
+    for content in ["first", "newest"]: span[string] {
+      let _ = files/write-entire-file(path, content).!
+      let _ = bin.put(ws, name).!
+      assert-equals(disk/os/kind(path.to-c()), -2)
+    }
+    let _ = files/write-entire-file(path, "occupied").!
+    let mark = mem/current-arena().mark()
+    let picked = freedesktop/newest([bin], path).!
+    assert-equals(picked.name, "$name.2")
+    assert-equals(picked.date.len(), 19)
+    assert(picked.restore(ws, name) is :err _)
+    assert-equals(disk/read(path, 64).!.content, "occupied")
+    let _ = files/remove(path).!
+    let _ = picked.restore(ws, name).!
+    assert-equals(disk/read(path, 64).!.content, "newest")
+    let _ = files/remove(path).!
+    mem/current-arena().pop-to-mark(mark)
+    let old = freedesktop/newest([bin], path).!
+    let _ = old.restore(ws, name).!
+    assert-equals(disk/read(path, 64).!.content, "first")
+    assert(freedesktop/newest([bin], path).is-none())
+    assert-equals(files/list-dir("$dir/Trash/info").!.len, 0)
+    assert-equals(files/list-dir("$dir/Trash/files").!.len, 0)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) trash-refuses-a-replaced-record-and-does-not-use-a-relative-escape() {
+    let dir = disk/temporary-directory("red-trash-info").!
+    defer { let _ = files/remove-dir(dir) }
+    let ws = file-op/workspace/open(dir).!
+    let bin = freedesktop/storage("$dir/Trash", "", true).!
+    defer { let _ = ws.erase("Trash") }
+    let _ = files/write-entire-file("$dir/note", "safe").!
+    defer { let _ = files/remove("$dir/note") }
+    let _ = bin.put(ws, "note").!
+    let original = freedesktop/newest([bin], "$dir/note").!
+    let _ = files/write-entire-file("$dir/Trash/info/note.trashinfo", "[Trash Info]\nPath=../other\n").!
+    assert(original.restore(ws, "note") is :err _)
+    assert(freedesktop/newest([bin], "$dir/note").is-none())
+    assert(freedesktop/details("[Trash Info]\nPath=..%2Fother\n", dir).is-none())
+    assert-equals(freedesktop/details("[Trash Info]\nPath=src/a%20b", dir).!.path, "$dir/src/a b")
+    assert-equals(disk/read("$dir/Trash/files/note", 32).!.content, "safe")
+    assert-equals(disk/os/kind("$dir/note".to-c()), -2)
+  }
+}
+
+#if (k1/test and k1/platform-macos) ns test-finder {
+  fn(test-runtime) finder-treats-each-file-as-an-argument() {
+    let name = "space and \"quotes\" \\ 雪\ntext"
+    let ws = file-op/workspace.0 | .{ root = "/work" }
+    let items: span[file-op/target] = [
+      .{ name, resolved = name }, .{ name = "alias/leaf", resolved = "sub/leaf" }
+    ]
+    let args = file-op/finder/arguments(ws, items)
+    assert-equals(args.len(), 4)
+    assert-equals(args.[1], file-op/finder/SCRIPT)
+    assert-equals(args.[2], "/work/$name")
+    assert-equals(args.[3], "/work/sub/leaf")
+  }
+}

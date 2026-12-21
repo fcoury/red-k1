@@ -1,0 +1,65 @@
+ns file-op
+use std/json/json
+
+#if k1/platform-macos ns finder {
+  // Paths are argv entries, including quotes or newlines. Only this fixed
+  // script is evaluated. Finder supplies the user's normal Put Back action.
+  let SCRIPT: string = `on run paths
+  set targets to {}
+  repeat with p in paths
+    set end of targets to POSIX file (contents of p)
+  end repeat
+  tell application "Finder" to delete targets
+end run`
+
+  fn arguments(ws: workspace, items: span[target]): span[string] {
+    let args: list[string] = ["-e", SCRIPT]
+    for item in items { args.append(ws.absolute(item.resolved)) }
+    args.as-span()
+  }
+
+  fn recycle(ws: workspace, items: span[target]): result[empty, string] {
+    if std/process/run("/usr/bin/osascript", arguments(ws, items)) is {
+      :ok _ -> :ok,
+      :err problem -> :err "could not move item to trash: $problem"
+    }
+  }
+}
+
+ns for workspace {
+  fn recycle(self, items: span[target]): result[empty, string] {
+    if not self.identity.current(self.root) return :err "workspace root is unavailable"
+    #if params.windows windows/recycle(self, items)
+    else #if k1/platform-macos finder/recycle(self, items)
+    else {
+      for item in items {
+        let name = item.resolved
+        let places = freedesktop/locations(self.absolute(name), true)
+        if places.is-empty() return :err "could not move item to trash: no writable Trash directory"
+        if places.[0].put(self, name) is :err reason return :err "could not move item to trash: $reason"
+      }
+      :ok
+    }
+  }
+
+  fn restore(self, operation: json): result[json, string] {
+    #if k1/platform-macos {
+      let _ = self
+      let _ = operation
+      :err "restoring items from the system trash is not supported on this platform"
+    } else {
+      let entries = self.targets(operation).try
+      let plans = list/new[target](entries.len())
+      for entry in entries {
+        if entry.resolved.is-empty() return :err ROOT_ERROR
+        plans.append(entry)
+      }
+      plans.sort-with(fn (a, b) compare-path(a.resolved, b.resolved))
+      #if params.windows { let _ = windows/restore(self, plans.as-span()).try }
+      else { let _ = freedesktop/restore(self, plans.as-span()).try }
+      let restored: list[string] = []
+      for plan in plans { restored.append(display(plan.name)) }
+      :ok std/json/to-value(.{ ok = true, error = json:null, restored = restored.as-span() })
+    }
+  }
+}

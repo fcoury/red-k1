@@ -1,0 +1,229 @@
+// The files and info directories form a pair. Claim a unique info file
+// before moving its entry. Restore only the newest matching original path
+// and remove its metadata only after the exclusive rename succeeds.
+#if (not params.windows) ns file-op/freedesktop {
+  use std/files
+  use std/url/percent
+
+  ns(lib("rk")) os {
+    fn(extern("rk_local_date")) date(out: ptr): i32
+    fn(extern("rk_directory_attributes")) attributes(fd: i32, owner: *u32, mode: *u32): i32
+  }
+  fn(extern("geteuid")) user-id(): u32
+
+  type bin = { area: workspace, mount: string }
+  type item = { bin, name: string, date: string, stamp: disk/stamp }
+  let EXT: string = ".trashinfo"
+
+  fn available(path: string, shared: bool): bool {
+    let fd = disk/beneath(path, "", disk/DIRECTORY)
+    if fd < 0 return false
+    defer { let _ = disk/os/close(fd) }
+    let owner: u32 = 0
+    let mode: u32 = 0
+    if os/attributes(fd, owner.&, mode.&) != 0 return false
+    if shared mode & 0x200 != 0 else owner == user-id() and mode & 0x12 == 0
+  }
+
+  fn storage(path: string, mount: string, create: bool): ?bin {
+    if not path.starts-with("/") return :none
+    if create and disk/os/kind(path.to-c()) == -2 {
+      if recovery/prepare(path) is :err _ return :none
+    }
+    if not available(path, false) return :none
+    for leaf in ["files", "info"]: span[string] {
+      let dir = directory/join(path, leaf)
+      if create and disk/os/kind(dir.to-c()) == -2 and disk/os/private-dir(dir.to-c()) < 0 return :none
+      if not available(dir, false) return :none
+    }
+    require workspace/open(path) is :ok area else { return :none }
+    :some .{ area, mount }
+  }
+
+  fn data-home(): ?string {
+    if std/sys/env("XDG_DATA_HOME") is :some path and path.starts-with("/") return :some path
+    require std/sys/env("HOME") is :some home and home.starts-with("/") else { return :none }
+    :some "$home/.local/share"
+  }
+
+  fn existing-parent(path: string): ?disk/identity {
+    let dir = path
+    while dir.len() > 1 and disk/os/kind(dir.to-c()) == -2 { dir = files/dir-of(dir) }
+    require disk/resolve(dir) is :ok actual and disk/identify-root(actual) is :ok id else { return :none }
+    :some id
+  }
+
+  fn locations(absolute: string, create: bool): span[bin] {
+    let places: list[bin] = []
+    let dir = files/dir-of(absolute)
+    if not create {
+      while dir.len() > 1 and disk/os/kind(dir.to-c()) == -2 { dir = files/dir-of(dir) }
+    }
+    require disk/identify-root(dir) is :ok original else { return [] }
+    if data-home() is :some home and existing-parent(home) is :some identity and identity.device == original.device {
+      if storage(directory/join(home, "Trash"), "", create) is :some trash places.append(trash)
+      if create return places.as-span()
+    }
+    // Other mounts can provide either a shared sticky .Trash directory
+    // with a private subfolder, or a private .Trash-UID at the mount root.
+    while dir.len() > 1 {
+      let parent = files/dir-of(dir)
+      require disk/identify-root(parent) is :ok id and id.device == original.device else { break }
+      dir = parent
+    }
+    let uid = user-id()
+    let shared = directory/join(dir, ".Trash")
+    if available(shared, true) and storage("$shared/$uid", dir, false) is :some trash {
+      places.append(trash)
+      if create return places.as-span()
+    }
+    if storage(directory/join(dir, ".Trash-$uid"), dir, create) is :some trash places.append(trash)
+    places.as-span()
+  }
+
+  fn local-date(): ?string {
+    let data: array[u8, 20] = .0
+    if os/date(data.data-ptr()) == 0 return :none
+    :some string/wrap-raw(data.data-ptr(), 19).copied()
+  }
+
+  ns for bin {
+    fn put(self, ws: workspace, name: string): result[empty, string] {
+      let absolute = ws.absolute(name)
+      if inside(self.area.root, absolute) return :err "A directory cannot contain its own trash destination"
+      require local-date() is :some date and folder/open(ws, parent(name)) is :some source else {
+        return :err "Source directory unavailable"
+      }
+      defer source.close()
+      require folder/open(self.area, "files") is :some dest else { return :err "Trash unavailable" }
+      defer dest.close()
+      require folder/open(self.area, "info") is :some info else { return :err "Trash information unavailable" }
+      defer info.close()
+      let components: list[string] = []
+      for part in absolute.split("/") { components.append(percent/encode(part, :unreserved)) }
+      let content = "[Trash Info]\nPath=${string/join(components, "/")}\nDeletionDate=$date\n"
+      let leaf = disk/basename(name)
+      let number: size = 0
+      loop {
+        let mark = mem/current-arena().mark()
+        defer mem/current-arena().pop-to-mark(mark)
+        number = number + 1
+        let slot = if number == 1 leaf else "$leaf.$number"
+        let file = "$slot$EXT"
+        let fd = disk/os/open-at(info.fd, file.to-c(), disk/unix/NEW_PRIVATE)
+        if fd == -17 continue
+        if fd < 0 return :err disk/os-error(fd)
+        let written = disk/os/write(fd, content.data-ptr(), content.len())
+        let closed = disk/os/close(fd)
+        if written < 0 or closed < 0 {
+          let _ = info.remove(file, false)
+          return :err "Could not write trash information"
+        }
+        if source.publish(leaf, dest, slot) return :ok
+        let occupied = disk/os/kind(dest.path(slot).to-c()) >= 0
+        let _ = info.remove(file, false)
+        if not occupied return :err "Could not move the file into the trash"
+      }
+    }
+  }
+}
+
+#if (not params.windows) ns file-op/freedesktop {
+  use std/files
+  use std/url/percent
+
+  fn details(contents: string, mount: string): ?{ path: string, date: string } {
+    let path = ""
+    let date = ""
+    for line in contents.split("\n") {
+      let row = if line.ends-with("\r") line.drop-right(1) else line
+      if it-index == 0 and row != "[Trash Info]" return :none
+      if row.starts-with("Path=") { path = percent/decode(row.drop(5)) }
+      if row.starts-with("DeletionDate=") { date = row.drop(13) }
+    }
+    if path.is-empty() or path.contains-string("\0") return :none
+    if not path.starts-with("/") {
+      if mount.is-empty() or not disk/valid-relative(path) return :none
+      path = directory/join(mount, path)
+    }
+    :some .{ path, date }
+  }
+
+  fn newer(date: string, stamp: disk/stamp, prior: item): bool {
+    if date != prior.date return date.compare(prior.date) is :greater
+    if stamp.mt != prior.stamp.mt return stamp.mt > prior.stamp.mt
+    stamp.mn > prior.stamp.mn
+  }
+
+  // The info file is an index, never an authority to choose a destination.
+  // Compare its original path to the validated request before moving anything.
+  fn newest(places: span[bin], absolute: string): ?item {
+    let keep = lifetime/region.0
+    defer keep.release()
+    let best: ?item = :none
+    for place in places {
+      require folder/open(place.area, "info") is :some info else { continue }
+      defer info.close()
+      require info.stream() is :some dir else { continue }
+      defer files/dir-close(dir)
+      while files/dir-next(dir) is :some name {
+        if not name.ends-with(EXT) continue
+        let slot = name.drop-right(EXT.len())
+        if slot.is-empty() or slot == "." or slot == ".." continue
+        let mark = mem/current-arena().mark()
+        defer mem/current-arena().pop-to-mark(mark)
+        require disk/read-beneath(place.area.root, "info/$name", 65536) is :ok image else { continue }
+        require details(image.content, place.mount) is :some data and data.path == absolute else { continue }
+        if best is :some old and not newer(data.date, image.info, old) continue
+        keep.reset()
+        let alloc = keep.space()
+        best = :some .{ bin = place, name = slot.copied-in(alloc), date = data.date.copied-in(alloc), stamp = image.info }
+      }
+    }
+    require best is :some chosen else { return :none }
+    :some(chosen | .{ name = chosen.name.copied(), date = chosen.date.copied() })
+  }
+
+  ns for item {
+    fn restore(self, ws: workspace, name: string): result[empty, string] {
+      let _ = ws.unused(name).try
+      let _ = ws.ensure(parent(name)).try
+      require folder/open(self.bin.area, "files") is :some source else { return :err "Trash unavailable" }
+      defer source.close()
+      require folder/open(self.bin.area, "info") is :some info else { return :err "Trash information unavailable" }
+      defer info.close()
+      require folder/open(ws, parent(name)) is :some dest else { return :err "Destination unavailable" }
+      defer dest.close()
+      let record = self.name.concat(EXT)
+      let stamp = disk/stamp.0
+      if disk/os/stat(info.path(record).to-c(), stamp.&) < 0 or not disk/unchanged(self.stamp, stamp) {
+        return :err "Trash item changed"
+      }
+      if not source.publish(self.name, dest, disk/basename(name)) return :err "Cannot restore ${display(name)}"
+      if disk/os/stat(info.path(record).to-c(), stamp.&) == 0 and disk/unchanged(self.stamp, stamp) {
+        let _ = info.remove(record, false)
+      }
+      :ok
+    }
+  }
+}
+
+#if (not params.windows) ns file-op/freedesktop {
+  fn restore(ws: workspace, entries: span[target]): result[empty, string] {
+    let restoring: list[item] = []
+    for entry in entries {
+      let absolute = ws.absolute(entry.resolved)
+      let places = locations(absolute, false)
+      require newest(places, absolute) is :some file else {
+        return :err "no matching trash item for ${display(entry.name)}"
+      }
+      restoring.append(file)
+    }
+    for file in restoring {
+      if file.restore(ws, entries.[it-index].resolved) is :err reason {
+        return :err "could not restore trash item: $reason"
+      }
+    }
+    :ok
+  }
+}

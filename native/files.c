@@ -19,6 +19,23 @@
 #include <time.h>
 #include <unistd.h>
 
+/* struct tm and the ownership fields on a directory handle have
+ * platform-dependent layouts. K1 chooses the trash location and policy. */
+int rk_local_date(char out[20]) {
+    time_t now = time(NULL);
+    struct tm local;
+    return localtime_r(&now, &local) && strftime(out, 20, "%Y-%m-%dT%H:%M:%S", &local) == 19;
+}
+
+int rk_directory_attributes(int fd, uint32_t *owner, uint32_t *mode) {
+    struct stat st;
+    if (fstat(fd, &st)) return -errno;
+    if (!S_ISDIR(st.st_mode)) return -ENOTDIR;
+    *owner = st.st_uid;
+    *mode = st.st_mode;
+    return 0;
+}
+
 int rk_local_minutes(void) {
     const time_t now = time(NULL);
     struct tm local;

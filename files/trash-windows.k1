@@ -1,0 +1,95 @@
+// COM owns enumerated shell items. Keep only the latest entry per exact
+// destination and release every interface before its apartment closes.
+#if params.windows ns file-op/windows {
+  use std/map
+
+  ns(lib("rk")) os {
+    fn(extern("rk_bin_open")) open(restore: i32): ptr
+    fn(extern("rk_bin_close")) close(bin: ptr)
+    fn(extern("rk_bin_trash")) queue(bin: ptr, path: *u8): i32
+    fn(extern("rk_bin_next")) next(bin: ptr, path: ptr, len: size, date: *i64, item: *ptr): i32
+    fn(extern("rk_bin_restore")) restore(bin: ptr, item: ptr, dir: *u8): i32
+    fn(extern("rk_bin_release")) release(item: ptr)
+    fn(extern("rk_bin_finish")) finish(bin: ptr): i32
+  }
+
+  fn recycle(ws: workspace, entries: span[target]): result[empty, string] {
+    let batch = os/open(0)
+    if batch.is-null() return :err "could not move item to trash: Recycle Bin unavailable"
+    defer os/close(batch)
+    for entry in entries {
+      if os/queue(batch, ws.absolute(entry.resolved).to-c()) == 0 {
+        return :err "could not move item to trash: ${display(entry.name)}"
+      }
+    }
+    if os/finish(batch) == 0 return :err "could not move item to trash: operation aborted"
+    :ok
+  }
+
+  type selected = { item: ptr, date: i64, stage: string }
+
+  fn choose(batch: ptr, wanted: *map[string, size], items: buffer[selected]): result[empty, string] {
+    let data = buffer/allocate[u8](65536)
+    loop {
+      let item = ptr/null
+      let date: i64 = 0
+      let count = os/next(batch, data.data, data.len, date.&, item.&)
+      if count < 0 return :err "could not inspect trash: Recycle Bin unavailable"
+      if count == 0 return :ok
+      let path = string/wrap-raw(data.data, count.as-size())
+      if wanted.get(path) is :some index {
+        let saved = items.[index].&
+        if saved.item.is-null() or saved.date < date {
+          if not saved.item.is-null() os/release(saved.item)
+          saved.item = item
+          saved.date = date
+          continue
+        }
+      }
+      os/release(item)
+    }
+  }
+
+  fn restore(ws: workspace, entries: span[target]): result[empty, string] {
+    let batch = os/open(1)
+    if batch.is-null() return :err "could not inspect trash: Recycle Bin unavailable"
+    defer os/close(batch)
+    let items = buffer/filled(entries.len(), selected.0)
+    defer {
+      for item in items {
+        if not item.item.is-null() os/release(item.item)
+        // Only remove an empty stage. A late destination collision can
+        // leave the sole copy of a restored file here.
+        if item.stage.non-empty() and folder/open(ws, parent(item.stage)) is :some dir {
+          let _ = dir.remove(disk/basename(item.stage), true)
+          dir.close()
+        }
+      }
+    }
+    let wanted = map/new[string, size]()
+    for entry in entries { wanted.insert(ws.absolute(entry.resolved), it-index) }
+    let _ = choose(batch, wanted.&, items).try
+    for entry in entries {
+      if items.[it-index].item.is-null() return :err "no matching trash item for ${display(entry.name)}"
+      let _ = ws.unused(entry.resolved).try
+    }
+    for entry in entries {
+      let name = parent(entry.resolved)
+      let _ = ws.ensure(name).try
+      require folder/open(ws, name) is :some dir else { return :err "Destination unavailable" }
+      defer dir.close()
+      let stage = ".red-restore-${doc/transaction-id()}"
+      if not dir.make(stage) return :err "Cannot stage restored file"
+      items.[it-index].stage = directory/join(name, stage)
+      if os/restore(batch, items.[it-index].item, dir.path(stage).to-c()) == 0 {
+        return :err "could not restore trash item: ${display(entry.name)}"
+      }
+    }
+    if os/finish(batch) == 0 return :err "could not restore trash item: operation aborted"
+    for entry in entries {
+      let path = directory/join(items.[it-index].stage, "entry")
+      if not ws.move(path, entry.resolved) return :err "Destination changed. Restored item kept at $path"
+    }
+    :ok
+  }
+}

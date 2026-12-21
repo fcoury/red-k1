@@ -158,6 +158,8 @@ The [recorded checks](compatibility.md#decisions-that-matter-when-switching) cov
 
 Run `python tests/windows_smoke.py bin/windows` in a Windows desktop login. The [smoke test](../tests/windows_smoke.py) copies all four executables into a fresh temporary directory, checks file operations and worker startup, sends Unicode input to a private console, starts and stops a session, and captures a hidden desktop frame. Use `--capture test.png` to keep the image. With a font covering U+1F4A1, check that each lightbulb occupies one two-cell slot in both the text and the tree. If running the test executables directly, use an empty directory because they create files in their working directory.
 
+The session owner loads a test Lua plugin to create, copy, rename, inspect and remove entries inside the temporary directory. Check the typed replies, original and copied bytes and the missing directory. This test does not use the system Recycle Bin.
+
 For an additional compatibility check, pass `--wine wine64` in an isolated Wine environment with an X display and the standard Z drive mapping. Keep native Windows results separate from Wine results.
 
 ### Package for Windows

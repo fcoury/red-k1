@@ -45,17 +45,29 @@ fn detached(a: *editor/app, ws: workspace, removed: target) {
   }
 }
 
-fn remove(a: *editor/app, ws: workspace, operation: json): result[json, string] {
+fn remove(a: *editor/app, ws: workspace, operation: json, trash: bool): result[json, string] {
   let targets = ws.targets(operation).try
   for entry in targets { let _ = ws.existing(entry).try }
-  let removed: list[string] = []
+  let names: list[string] = []
+  for entry in targets { names.append(display(entry.name)) }
+  let removed = names.as-span()
+  if trash {
+    let result = ws.recycle(targets)
+    let remaining = false
+    for entry in targets {
+      if disk/os/kind(ws.absolute(entry.resolved).to-c()) == -2 detached(a, ws, entry)
+      else { remaining = true }
+    }
+    let _ = result.try
+    if remaining return :err "could not move every selected item to the trash"
+    return :ok std/json/to-value(.{ ok = true, error = json:null, removed, undo_supported = not k1/platform-macos })
+  }
   for entry in targets {
     // Only detach names actually removed, even if a later entry fails.
     if not ws.erase(entry.resolved) return :err "could not remove ${display(entry.name)}"
     detached(a, ws, entry)
-    removed.append(display(entry.name))
   }
-  :ok std/json/to-value(.{ ok = true, error = json:null, removed = removed.as-span() })
+  :ok std/json/to-value(.{ ok = true, error = json:null, removed })
 }
 
 fn apply(a: *editor/app, operation: json): result[json, string] {
@@ -65,7 +77,8 @@ fn apply(a: *editor/app, operation: json): result[json, string] {
   defer { if kind != "stat" a.tree-paths.invalidate() }
   if kind is {
     "stat" -> ws.stat(operation),
-    "delete" -> remove(a, ws, operation),
+    "delete" or "trash" -> remove(a, ws, operation, kind == "trash"),
+    "restore" or "undo_trash" -> ws.restore(operation),
     "rename" or "move" or "copy" -> transfer(a, ws, operation, kind == "copy"),
     "create" or "create_file" or "create_directory" -> ws.create(operation, kind),
     _ -> :err "unsupported file operation `$kind`"

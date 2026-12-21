@@ -78,6 +78,30 @@ def smoke(binaries, wine=None, capture=None):
         draft = root / "draft.txt"
         contents = "seed\r\nλ + 💡 + ☆ = 💡\r\n".encode()
         draft.write_bytes(contents)
+        # Exercise the Lua worker from the real session owner. Use a private
+        # directory and check both the replies and the resulting file bytes.
+        (root / "tree").mkdir()
+        (root / "tree/leaf.txt").write_bytes(b"private\0bytes")
+        (cfg / "plugins").mkdir()
+        (cfg / "plugins/probe.lua").write_text("""
+local red = require("red")
+red.on("editor:ready", function()
+    local results = red.array()
+    local function apply(op)
+        local value, err = red.workspace.file_operation(op)
+        if err then value = err.result end
+        results[#results + 1] = value
+    end
+    apply {kind="create", path="tree/sub/{1..2}.txt"}
+    apply {kind="copy", source="tree/leaf.txt", destination="tree/copied"}
+    apply {kind="rename", source="tree/copied", destination="tree/copied.txt"}
+    apply {kind="stat", path="tree/copied.txt"}
+    apply {kind="delete", paths={"tree/sub"}}
+    red.storage.set("results", results)
+end)
+""")
+        cfg_file = cfg / "config.toml"
+        cfg_file.write_text('[plugins]\nprobe="probe.lua"\n')
         owner = subprocess.Popen(
             command("red-k1.exe", "--core-session", "smoke", draft.name),
             env=env,
@@ -91,6 +115,21 @@ def smoke(binaries, wine=None, capture=None):
                 if owner.poll() is not None or time.monotonic() > deadline:
                     raise RuntimeError("The session owner did not publish its endpoint")
                 time.sleep(0.1)
+            report = root / "state/red-k1/plugin-probe.results.json"
+            deadline = time.monotonic() + 35
+            while not report.is_file():
+                if owner.poll() is not None or time.monotonic() > deadline:
+                    found = [str(p.relative_to(root)) for p in root.rglob("plugin-*.json")]
+                    raise RuntimeError(f"No workspace file operation report, found {found}")
+                time.sleep(0.1)
+            results = json.loads(report.read_bytes())
+            assert len(results) == 5 and all(item["ok"] for item in results), results
+            assert results[3]["size"] == len(b"private\0bytes") and not results[3]["readonly"]
+            assert not (root / "tree/sub").exists()
+            assert (root / "tree/copied.txt").read_bytes() == b"private\0bytes"
+            assert (root / "tree/leaf.txt").read_bytes() == b"private\0bytes"
+            print("Win64 Lua file operations passed", flush=True)
+            cfg_file.unlink()
             run("red-k1.exe", "--stop", "smoke")
             if owner.wait(timeout=30):
                 raise RuntimeError("The session owner did not shut down cleanly")

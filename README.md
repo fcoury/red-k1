@@ -119,6 +119,10 @@ Run `:!command` for a shell job or `:%!command` to filter a document. **Esc** re
 
 Use `:NeoTreeDocumentDirectory` to start in the current file’s directory or `:NeoTreeFileWorkspace` to show its workspace. **Tab** marks a path. **Ctrl-R** clears the tree clipboard. Set `k1_file_tree = true` to use the original K1 sidebar with **Ctrl-E** and `:tree`.
 
+**/** searches for a path, **D** searches directories and **f** keeps a filter after Enter. **Ctrl-X** clears the filter. Use **a** to create a file, **A** for a directory, **r** to rename, **c** to copy and **m** to move. A trailing slash in a new name creates a directory. Brace lists like `src/{one,two}.rs` create several entries.
+
+**d** asks before permanently deleting files. **T** requests the system Trash. Cancel is selected by default. Choose Accept or type **y** to proceed. An open file keeps its text and undo history after removal. Save it under another name with `:w path`. Use Finder’s Put Back on macOS. On Linux and Windows, **u** requests restoration of the last batch sent to Trash.
+
 Panel placement is saved independently for each workspace. Use `:panel-layout-reset neotree` to restore the project tree’s default side and size, or `:panel-layout-reset` to reset all panels in that workspace.
 
 Use `:diffdisk` to compare unsaved text with the current file. **Enter** keeps both versions by default. **Tab** selects Overwrite. K1 checks the file again before writing. Use `:registers` to inspect recorded macros and `:undotree` to inspect changes. For example, `:register a iHi<Esc>` stores a macro you can play with **@a**.
