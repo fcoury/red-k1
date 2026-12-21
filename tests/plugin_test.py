@@ -60,6 +60,40 @@ red.command {
         e.quit()
         self.assertEqual(self.file.read_text(), "a👨‍👩‍👧‍👦b\n")
 
+    def test_external_change_points_to_the_dirty_document_and_resolves(self):
+        (self.root / "watch.lua").write_text("""
+local red = require("red")
+local seen = {}
+red.on("file:external_change", function(_, event)
+    local path = event.file:match("[^/]+$")
+    seen[#seen + 1] = table.concat({
+        path, event.document_id, event.buffer_index, event.change, tostring(event.dirty)
+    }, "/")
+end)
+red.command {
+    name = "Watched",
+    run = function(ctx) ctx.ui.message("watched " .. table.concat(seen, " ")) end,
+}
+""")
+        e = self.e
+        e.send(":PluginLoad watch.lua\r")
+        e.sees("Loaded watch")
+        e.send("iuser ")
+        e.send("\x1b")
+        e.sees("user a")
+        original = self.file.read_bytes()
+        self.file.write_bytes(b"other writer\n")
+        e.wait(lambda: "[CONFLICT] [+]" in e.screen and "needs attention" in e.screen)
+        e.send(":Watched\r", frame=False)
+        e.sees("watched one.txt/1/0/modified/true")
+        self.assertIn("user a", e.screen)
+        self.assertEqual(self.file.read_bytes(), b"other writer\n")
+        self.file.write_bytes(original)
+        e.wait(lambda: "[CONFLICT]" not in e.screen and "[+]" in e.screen)
+        e.send("0")
+        self.assertNotIn("needs attention", e.screen)
+        e.quit()
+
     def test_bundled_lua_picker_and_theme(self):
         e = self.e
         e.send(":BufferPicker\r")

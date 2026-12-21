@@ -1,0 +1,123 @@
+// A pending question owns a copy of the request, not a borrowed buffer.
+// An answer belongs to one live document and save in the current thread.
+ns agent-tools
+use std/json/json
+use editor/app
+use editor/item
+use conversation/session
+
+// The provider gives a file decision ten minutes. Check on input too,
+// since a late acceptance may arrive just before the next editor tick.
+let DECISION_MS: u64 = 600000
+
+fn now-ms(): u64 { std/time/counter-to-nanos(std/time/read-cpu-counter()) / 1000000 }
+
+type choice = either(u8) { keep, save, decline }
+type decision = { buffer: size, generation: size, save: size, answer: choice }
+type question = {
+  memory: lifetime/region, id: json, params: json, name: string,
+  target: decision, revision: size, deadline: u64, shown: u64, index: size, scroll: size
+}
+
+ns for decision {
+  fn for-buffer(b: *item, answer: choice): decision {
+    .{ buffer = b.data.id, generation = b.generation, save = b.save-generation, answer }
+  }
+
+  fn current(self, b: *item): bool {
+    self.buffer == b.data.id and self.generation == b.generation and self.save == b.save-generation
+  }
+}
+
+fn remembered(a: *app, session: *session, b: *item): ?choice {
+  // Remove closed, renamed or saved documents before adding more entries.
+  session.answers.filter-in-place(fn[a] answer. {
+    if a.lookup(answer.buffer) is :some open { answer.current(open) } else false
+  })
+  for answer in session.answers { if answer.current(b) return :some answer.answer }
+  :none
+}
+
+ns for question {
+  fn new(id: json, params: json, pending: proposal): *question {
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    alloc.new(question.0 | .{
+      memory, id = value/retained(id, alloc), params = value/retained(params, alloc),
+      target = decision/for-buffer(pending.buffer, :keep), revision = pending.buffer.data.revision,
+      deadline = now-ms() + DECISION_MS,
+      name = label(pending.file.relative).copied-in(alloc)
+    })
+  }
+
+  fn destroy(*self) {
+    let memory = self.memory
+    memory.release()
+  }
+
+  fn reject(*self, session: *session, why: failure): result[empty, string] {
+    respond(session, self.id, value/prop(self.params, "tool"), value/field(self.params, "arguments"), :err why)
+  }
+
+  fn invalidated(*self, a: *app): ?failure {
+    if now-ms() >= self.deadline return :some .{ code = "timeout", message = "the tool call ended before the edit" }
+    require a.lookup(self.target.buffer) is :some b and self.target.current(b) else {
+      return :some changed-target()
+    }
+    if self.revision != b.data.revision {
+      return :some stale("stale editor revision: expected ${self.revision}, current ${b.data.revision}")
+    }
+    :none
+  }
+
+  fn decide(*self, a: *app, session: *session, selected: choice): result[json, failure] {
+    let tool = value/prop(self.params, "tool")
+    let args = value/field(self.params, "arguments")
+    let _ = authorize(a, session, self.params, tool, args).try
+    if self.invalidated(a) is :some why return :err why
+    let pending = prepare-write(a, tool, args).try
+    if not self.target.current(pending.buffer) return :err changed-target()
+    let data = pending.resolve(a, session, selected).try
+    let answered = selected is :decline or value/yes(value/field(data, "applied"), false)
+    if answered and self.target.current(pending.buffer) {
+      session.answers.append-in(session.thread-memory.space(), self.target | .{ answer = selected })
+    }
+    :ok data
+  }
+}
+
+fn changed-target(): failure {
+  .{ code = "editor_conflict", message = "the buffer awaiting approval was closed or renamed" }
+}
+
+fn answer(a: *app, selected: choice) {
+  let session = a.chat.&
+  require session.question is :some pending else { return }
+  session.question = :none
+  session.started = std/time/read-cpu-counter()
+  defer pending.destroy()
+  let result = pending.decide(a, session, selected)
+  let tool = value/prop(pending.params, "tool")
+  let args = value/field(pending.params, "arguments")
+  if respond(session, pending.id, tool, args, result) is :err why session.fail(a, why)
+}
+
+fn service-question(a: *app, session: *session): bool {
+  require session.question is :some pending else { return false }
+  if pending.invalidated(a) is :some reason {
+    session.question = :none
+    session.started = std/time/read-cpu-counter()
+    defer pending.destroy()
+    if pending.reject(session, reason) is :err why session.fail(a, why)
+    return true
+  }
+  // Leave the user's current dialog or typing burst alone. The answer
+  // keys have a separate arming delay once the question is visible.
+  if pending.shown != 0 or a.shortcuts.open or a.comment-view.open or a.inline-form.open or
+     a.inline-browser.open or a.comparison.open or a.copilot.login.open() or a.browser.open or
+     a.status.open or not (a.mode is :normal or a.visual() or a.mode is :insert) return false
+  for w in a.workers { if (not w.failed) and w.dialog.non-empty() return false }
+  if a.clock.last-input != 0 and std/time/elapsed-ms(a.clock.last-input) < 700 return false
+  pending.shown = std/time/read-cpu-counter()
+  true
+}

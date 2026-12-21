@@ -90,9 +90,11 @@ ns for app {
   }
 
   fn saved-file(*self, b: *item, contents: string, stamp: disk/stamp) {
+    self.resolve-file-notice(b)
     b.file.info = stamp
     b.file.present = true
     b.data.mark-saved(contents)
+    b.save-generation = b.save-generation + 1
     self.notify-save(b)
     self.plugin-event("file:saved", std/json/to-string(.{
       file     = b.file.path,
@@ -178,6 +180,21 @@ ns for app {
     let _ = b.data.commit(if focused self.view().cursor else b.cursor.min(t.len()))
   }
 
+  fn resolve-file-notice(*self, b: *item) {
+    self.messages.resolve-key("external-file:${b.data.id}")
+  }
+
+  fn report-file-change(*self, b: *item, deleted: bool) {
+    let id = b.data.id
+    let verb = if deleted "was deleted" else if b.file.present "changed" else "was created"
+    let change = if deleted "deleted" else if b.file.present "modified" else "created"
+    let text = "${b.file.path} $verb on disk; :diffdisk compares, :e! reloads, :w <file> saves elsewhere, :w! overwrites"
+    self.messages.publish-keyed("external-file:$id", "Red", text, text, :warning)
+    self.plugin-event("file:external_change", std/json/to-string(.{
+      file = b.file.path, buffer_index = sdk/index-of(self, id), document_id = id, change, dirty = b.data.dirty
+    }))
+  }
+
   fn poll-file(*self, b: *item): bool {
     if b.file.path.is-empty() or b.readonly or (b.conflict and not b.file.present) return false
     let info = disk/stamp.0
@@ -186,30 +203,34 @@ ns for app {
       if (not b.file.present) or b.missing return false
       b.missing = true
       b.conflict = true
-      self.warn("File no longer accessible. Buffer retained")
+      self.report-file-change(b, true)
       return true
     }
     if b.file.present and (not b.missing) and disk/unchanged(info, b.file.info) return false
     require disk/read(b.file.path, disk/LIMIT) is :ok img else { return false }
+    let was-missing = b.missing
     b.missing = false
     if b.data.saved == img.content {
+      self.resolve-file-notice(b)
       b.file.present = true
       b.file.info = img.info
       b.conflict = false
       return true
     }
     if b.data.dirty or b.data.recording or not std/utf8/is-valid(img.content.span-bytes()) {
-      if b.conflict return false
+      if b.conflict and not was-missing return false
       b.conflict = true
-      self.warn(disk/CONFLICT)
+      self.report-file-change(b, false)
       return true
     }
+    self.resolve-file-notice(b)
     self.reconcile(b, img.content, :disk)
     b.data.mark-saved(img.content)
+    b.save-generation = b.save-generation + 1
     b.file.info = img.info
     b.file.present = true
+    if not b.conflict self.say("Reloaded ${disk/basename(b.file.path)} from disk. Use u to undo")
     b.conflict = false
-    self.say("Reloaded ${disk/basename(b.file.path)} from disk. Use u to undo")
     true
   }
 }

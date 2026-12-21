@@ -1,0 +1,90 @@
+// A line comparison supplies both the undo transaction and the private
+// Agent receipt. The plugin never derives change totals from model prose.
+ns agent-tools
+use editor/app
+use editor/item
+use std/json/json
+use line-diff/change
+
+type comparison = { old: line-diff/view, new: line-diff/view, edits: span[change] }
+
+fn compare(before: string, after: string): result[comparison, failure] {
+  require line-diff/view/new(before) is :some old and line-diff/view/new(after) is :some new else {
+    return :err limit("File exceeds line comparison limit")
+  }
+  :ok .{ old, new, edits = line-diff/edits(old, new) }
+}
+
+fn compact(name: string): string {
+  let text = label(name)
+  let length = std/utf8/count-code-points(text)
+  if length <= 52 return text
+  let start: size = 0
+  for 0.until(length - 49) { start = unicode/decode(text, start).end }
+  "…${text.drop(start)}"
+}
+
+fn map-row(row: size, edits: span[change]): size {
+  let shift: size = 0
+  for h in edits {
+    if row < h.left break
+    if row < h.left-end {
+      return h.right + (row - h.left).min((h.right-end - h.right - 1).max(0))
+    }
+    shift = h.right-end - h.left-end
+  }
+  (row + shift).max(0)
+}
+
+ns for comparison {
+  fn apply(*self, a: *app, b: *item, session: string, turn: string): bool {
+    if self.edits.is-empty() return false
+    let doc = b.data.&
+    let t = doc.text.&
+    let w = a.view()
+    let visible = w.buffer-id == doc.id
+    let cursor = if visible w.cursor else b.cursor
+    let row = t.row(cursor)
+    let column = unicode/grapheme-index(t.line(row), cursor - t.start(row))
+    let top = if visible t.row(w.top) else 0
+    a.begin-agent-edit(b, "agent edit ${b.file.path}", session, turn)
+
+    // The old view may borrow the document's gap. Only the scratch
+    // offsets and the independent proposal remain valid across edits.
+    let i = self.edits.len()
+    while i > 0 {
+      i = i - 1
+      let h = self.edits.[i]
+      let start = self.old.starts.[h.left]
+      let stop = self.old.starts.[h.left-end]
+      let insert = self.new.data.slice(self.new.starts.[h.right], self.new.starts.[h.right-end])
+      let _ = a.change(b, doc.revision, start, stop, insert)
+    }
+    let target = map-row(row, self.edits).min(t.rows() - 1)
+    let line = t.line(target)
+    let at = unicode/grapheme-byte(line, column)
+    b.cursor = t.start(target) + (if at == line.len() unicode/previous(line, at) else at)
+    if visible {
+      w.top = t.start(map-row(top, self.edits).min(target))
+      a.moved(b.cursor)
+      return a.commit()
+    }
+    doc.commit(b.cursor)
+  }
+
+  fn receipt(*self, file: file-target, last: size, saved: bool): json {
+    let added: size = 0
+    let removed: size = 0
+    let lines: list[size] = []
+    for h in self.edits {
+      added = added + h.right-end - h.right
+      removed = removed + h.left-end - h.left
+      if lines.len < 64 lines.append(h.right.min(last))
+    }
+    if lines.is-empty() lines.append(0)
+    std/json/to-value(.{
+      path = file.absolute, label = compact(file.relative), added, removed,
+      created = not file.exists, saved, lines = lines.as-span()
+    })
+  }
+}

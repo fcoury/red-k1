@@ -104,17 +104,23 @@ ns for store {
   // Plugin issue keys are private to their owner. Replacing an issue
   // keeps its ID so an open message browser still points to the remedy.
   fn publish-issue(*self, owner: string, name: string, key: string, summary: string, details: string) {
-    let id = std/json/to-string([owner, key]: span[string])
+    self.publish-keyed(std/json/to-string([owner, key]: span[string]), name, summary, details, :error)
+  }
+
+  // Editor keys are never JSON pairs, so a plugin cannot acknowledge
+  // or overwrite a warning raised by the file watcher.
+  fn publish-keyed(*self, id: string, name: string, summary: string, details: string, level: severity) {
+    let state: phase = if (level is :warning) :notice else :failed
     for i in 0.until(self.entries.len) {
       let row = self.entries.[i].&
       if row.issue != id continue
-      row.set(name, summary, details, :error, :failed)
+      row.set(name, summary, details, level, state)
       row.read = false
       row.dismissed = false
       row.persistent = true
       return
     }
-    let next = self.push(name, summary, details, :error, :failed)
+    let next = self.push(name, summary, details, level, state)
     if self.get(next) is :some row {
       row.issue = id.copied-in(row.content.space())
       row.persistent = true
@@ -122,7 +128,10 @@ ns for store {
   }
 
   fn resolve-issue(*self, owner: string, key: string) {
-    let id = std/json/to-string([owner, key]: span[string])
+    self.resolve-key(std/json/to-string([owner, key]: span[string]))
+  }
+
+  fn resolve-key(*self, id: string) {
     for i in 0.until(self.entries.len) {
       let row = self.entries.[i].&
       if row.issue != id continue

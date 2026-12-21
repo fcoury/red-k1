@@ -125,3 +125,25 @@ fn draw-dialog-bar(f: *frame, x: size, y: size, width: size, choices: span[dialo
   let start = width - layout.suffix.len()
   let _ = f.label(x + start, y, width - start, layout.suffix, :dialog-key, :dialog, true)
 }
+
+// Dialog text wraps at grapheme boundaries, preserving the spaces
+// that fall at the start of a new display row.
+fn cell-rows(text: string, width: size): span[string] {
+  let rows: list[string] = []
+  let start: size = 0
+  let at: size = 0
+  let used: size = 0
+  while at < text.len() {
+    let glyph = unicode/next(text, at, used, 1)
+    if used > 0 and used + glyph.cells > width {
+      rows.append(text.slice(start, at))
+      used = 0
+      start = at
+    }
+    if glyph.cells > width { start = glyph.end }
+    else { used = used + glyph.cells }
+    at = glyph.end
+  }
+  rows.append(text.drop(start))
+  rows.as-span()
+}

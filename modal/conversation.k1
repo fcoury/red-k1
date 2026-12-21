@@ -57,23 +57,48 @@ ns for app {
     :ok :null
   }
 
-  fn trust-input(*self, s: stroke) {
+  fn confirm-agent(*self, s: stroke) {
     if s.paste or self.vim.depth > 0 or self.mapping.running return
-    if s.value == "<Esc>" or s.value == "<C-c>" { self.chat.confirm(self, false); return }
-    // The dialog can open during a batch of input. Like Red, allow
-    // immediate cancellation but give other keys 350 ms to drain.
-    if std/time/elapsed-ms(self.chat.started) < 350 return
-    if s.value == "n" { self.chat.confirm(self, false); return }
-    require trust-dialog(self.chat.root, self.cols, self.rows) is :some dialog else { return }
-    let scroll = self.chat.scroll.min(dialog.limit)
-    if s.value is {
-      "<Left>" or "<S-Tab>" or "h" or "k" -> { self.chat.allow = false },
-      "<Right>" or "<Tab>" or "j" or "l" -> { self.chat.allow = true },
-      "<Up>" -> { self.chat.scroll = (scroll - 1).max(0) },
-      "<Down>" -> { self.chat.scroll = (scroll + 1).min(dialog.limit) },
-      "<Enter>" -> self.chat.confirm(self, self.chat.allow),
-      _ -> {}
+    let trust = self.chat.stage is :trust
+    let cancel = s.value == "<Esc>" or s.value == "<C-c>"
+    let opened = if trust self.chat.started else self.chat.question.!.shown
+    // These dialogs can appear between two strokes. Always accept
+    // cancellation, then arm confirmation after queued keys drain.
+    if cancel { self.decline-agent(); return }
+    if std/time/elapsed-ms(opened) < 350 return
+    require agent-dialog(self) is :some dialog else {
+      if s.value == "n" self.decline-agent()
+      return
     }
+    let index = dialog.index
+    let scroll = dialog.scroll.min(dialog.limit)
+    if s.value is {
+      "n" -> { self.decline-agent(); return },
+      "u" -> { if not trust agent-tools/answer(self, :keep); return },
+      "<Left>" or "<S-Tab>" or "h" or "k" -> { index = (index - 1).max(0) },
+      "<Right>" or "<Tab>" or "j" or "l" -> { index = (index + 1).min(dialog.choices.len() - 1) },
+      "<Up>" -> { scroll = (scroll - 1).max(0) },
+      "<Down>" -> { scroll = (scroll + 1).min(dialog.limit) },
+      "<Enter>" -> {
+        if trust self.chat.confirm(self, index == 1)
+        else agent-tools/answer(self, if index is { 0 -> :keep, 1 -> :save, _ -> :decline })
+        return
+      },
+      _ -> return
+    }
+    if trust {
+      self.chat.allow = index == 1
+      self.chat.scroll = scroll
+    } else {
+      let pending = self.chat.question.!
+      pending.index = index
+      pending.scroll = scroll
+    }
+  }
+
+  fn decline-agent(*self) {
+    if (self.chat.stage is :trust) self.chat.confirm(self, false)
+    else agent-tools/answer(self, :decline)
   }
 
   fn compose-panel(*self, w: *worker, layer: *view, key: string, paste: bool) {
@@ -217,7 +242,7 @@ fn transcript-motion(layer: *view, key: string) {
 
 ns for app {
   fn prompt-active(*self): bool {
-    if self.chat.stage is :trust or self.inline-form.open or self.inline-browser.open return true
+    if self.chat.asking() or self.inline-form.open or self.inline-browser.open return true
     for w in self.workers {
       if (not w.failed) and (w.opening-composer or w.dialog.non-empty()) return true
     }
@@ -227,7 +252,7 @@ ns for app {
   // The native menu belongs to the focused input, even though the
   // document owns the outer window and remains visible behind the draft.
   fn prompt-menu(*self, cmd: string) {
-    if self.chat.stage is :trust return
+    if self.chat.asking() return
     if self.inline-form.open or self.inline-browser.open {
       if cmd == "close" or cmd == "quit" self.key("<Esc>")
       return

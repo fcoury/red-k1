@@ -7,7 +7,7 @@ use editor/app
 let LIMIT: size = 960 * 1024
 let CATALOG: span[json] = std/json/parse[span[json]](catalog/read("agent-tools.json")).!
 
-type operation = either(u8) { read, state, files, search, navigate, annotate, dismiss, mkdir }
+type operation = either(u8) { read, state, files, search, navigate, annotate, dismiss, mkdir, write }
 type failure = { code: string, message: string }
 
 fn invalid(message: string): failure { .{ code = "invalid_argument", message } }
@@ -17,6 +17,7 @@ fn limit(message: string): failure { .{ code = "limit_exceeded", message } }
 
 fn resolve(name: string): ?operation {
   if name is {
+    "apply_edits" or "write_file" -> :some :write,
     "create_directory" -> :some :mkdir,
     "add_annotations" -> :some :annotate,
     "dismiss_annotations" -> :some :dismiss,
@@ -75,7 +76,10 @@ ns for failure {
 fn respond(connection: *conversation/session, id: json, tool: string, args: json, reply: result[json, failure]): result[empty, string] {
   let success = reply is :ok _
   let text = if reply is {
-    :ok data -> std/json/to-string(data),
+    :ok data -> {
+      success = value/yes(value/field(data, "ok"), true)
+      std/json/to-string(data)
+    },
     :err error -> error.encoded(tool, args)
   }
   if text.len() > LIMIT {
@@ -92,7 +96,7 @@ fn authorize(a: *app, connection: *conversation/session, params: json, name: str
   if connection.thread.is-empty() or value/prop(params, "threadId") != connection.thread {
     return :err failed("unknown Codex session")
   }
-  if (not connection.stage is :working) or connection.turn.is-empty() or
+  if connection.child.ended or connection.child.failed or (not connection.stage is :working) or connection.turn.is-empty() or
      value/prop(params, "turnId") != connection.turn {
     return :err .{ code = "cancelled", message = "inactive Codex turn" }
   }
@@ -113,6 +117,13 @@ fn handle(a: *app, connection: *conversation/session, id: json, params: json): r
     :err why -> :err why,
     :ok :read -> read-file(a, args),
     :ok :state -> editor-state(a, args),
+    :ok :write -> {
+      if write(a, connection, id, params, name, args) is {
+        :ok :none -> return :ok,
+        :ok :some data -> :ok data,
+        :err why -> :err why
+      }
+    },
     :ok :mkdir -> create-directory(a, connection.root-id, args),
     :ok :annotate -> annotate(a, connection, args),
     :ok :dismiss -> dismiss(a, args),

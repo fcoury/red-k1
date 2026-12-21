@@ -1,0 +1,84 @@
+// Assemble the proposal against one revision before opening a transaction.
+// The provider's ranges are exclusive UTF-16 pairs in the original text.
+ns agent-tools
+use std/json/json
+
+fn edit-offset(t: *doc/text, pos: lsp/position): result[size, failure] {
+  // Unlike a selection, an edit may insert after the final newline.
+  if pos.line == t.rows() and pos.line < t.starts.len {
+    if pos.character == 0 return :ok t.len()
+    return :err invalid("editor position character is out of bounds")
+  }
+  offset(t, pos)
+}
+
+fn apply-edits(t: *doc/text, rows: span[json]): result[string, failure] {
+  if rows.is-empty() return :err failed("editor edit list cannot be empty")
+  if rows.len() > 128 return :err limit("editor edit list exceeds 128 entries")
+  let edits: list[lsp/patch] = []
+  for item in rows {
+    let _ = keys("apply_edits", item, ["start", "end", "new_text"]).try
+    let first = point("apply_edits", item, "start").try
+    let last = point("apply_edits", item, "end").try
+    require item.get("new_text") is :some raw else { return :err missing("apply_edits", "new_text") }
+    require raw is :str text else { return :err invalid("invalid apply_edits arguments: expected a string") }
+    if text.contains-string("\0") return :err failed("editor edit text cannot contain NUL bytes")
+    let start = edit-offset(t, first).try
+    let stop = edit-offset(t, last).try
+    if start > stop return :err failed("editor edit end precedes its start")
+    edits.append(.{ start, stop, text })
+  }
+  // An insertion at the left edge precedes a replacement there. Two
+  // insertions at the same point have no unambiguous order on this wire.
+  edits.as-buffer().sort-with(fn (a, b) {
+    if a.start != b.start a.start.compare(b.start) else a.stop.compare(b.stop)
+  })
+  let out = string-builder/new()
+  let previous: size = 0
+  let last-start: size = -1
+  for patch in edits {
+    if patch.start < previous or (patch.start == last-start and patch.stop == previous) {
+      return :err failed("editor edits overlap or share an ambiguous insertion point")
+    }
+    out.write(t.slice(previous, patch.start))
+    out.write(patch.text)
+    previous = patch.stop
+    last-start = patch.start
+  }
+  out.write(t.slice(previous, t.len()))
+  :ok out.build()
+}
+
+type proposal = {
+  file: file-target,
+  buffer: *editor/item,
+  text: string
+}
+
+fn prepare-write(a: *editor/app, tool: string, args: json): result[proposal, failure] {
+  let replace = tool == "write_file"
+  let revision = value/number(value/field(args, "expected_revision"), -1)
+  let text = ""
+  if replace {
+    if not value/field(args, "path") is :str _ return :err failed("missing string argument path")
+    if revision < 0 return :err invalid("write_file requires expected_revision")
+    require value/field(args, "content") is :str source else { return :err failed("missing string argument content") }
+    text = source
+  } else {
+    let _ = keys(tool, args, ["path", "expected_revision", "edits"]).try
+    if args.get("path").is-none() return :err missing(tool, "path")
+    revision = coordinate(tool, args, "expected_revision", true).try
+    if args.get("edits").is-none() return :err missing(tool, "edits")
+  }
+  let file = target(a, args).try
+  let _ = writable(file).try
+  let b = document(a, file).try
+  let _ = check-revision(b, revision).try
+  if b.file.path != file.absolute or b.data.recording or b.readonly {
+    return :err .{ code = "editor_conflict", message = "Editor buffer is busy or no longer matches this path" }
+  }
+  if not replace { text = apply-edits(b.data.text.&, value/elements(value/field(args, "edits"))).try }
+  if text.contains-string("\0") return :err failed("agent file contents cannot contain NUL bytes")
+  if text.len() > disk/WORKSPACE_LIMIT return :err limit("workspace file exceeds ${disk/WORKSPACE_LIMIT} bytes: ${file.absolute}")
+  :ok .{ buffer = b, file, text }
+}

@@ -34,3 +34,96 @@ fn create-directory(a: *app, root: disk/identity, args: json): result[json, fail
     }
   }
 }
+
+ns for proposal {
+  fn refused(self, reason: string): json {
+    std/json/to-value(.{
+      ok = false, applied = false, saved = false, path = self.file.absolute,
+      revision = self.buffer.data.revision, error = reason
+    })
+  }
+
+  fn save(self, a: *app, id: disk/identity): result[string, string] {
+    let b = self.buffer
+    let _ = a.checkpoint(b).try
+    let stamp = disk/write-beneath(a.root, id, self.file.relative, b.file, b.data.saved, self.text).try
+    a.saved-file(b, self.text, stamp)
+    let count = if self.text.is-empty() 0 else b.data.text.rows()
+    :ok "${value/quote(b.file.path)} ${count}L, ${self.text.len()}B written"
+  }
+
+  fn apply(self, a: *app, session: *conversation/session, save: bool): result[json, failure] {
+    let b = self.buffer
+    let path = self.file.absolute
+    let t = b.data.text.&
+    if b.conflict or not disk/matches-backing(a.root, self.file.relative, b.file, b.data.saved) {
+      b.conflict = true
+      b.missing = b.file.present and not self.file.exists
+      let reason = "File changed on disk since Red last read or saved it: ${value/quote(path)}; use :diffdisk to compare, :e! to reload, :w <file> to save elsewhere, or :w! to overwrite; reread the file before retrying"
+      return :ok self.refused(reason)
+    }
+    require session.current is :some turn else { return :err failed("Agent edit has no active turn") }
+    if t.len() > disk/WORKSPACE_LIMIT return :err limit("workspace file exceeds ${disk/WORKSPACE_LIMIT} bytes: $path")
+    let changes = compare(t.contents(), self.text).try
+    // Undo restores the placeholder newline for a missing file. The
+    // change summary compares with the actual empty disk history.
+    let created = not self.file.exists
+    let placeholder = created and (not b.data.dirty) and t.matches("\n")
+    let review = if placeholder compare("", self.text).try else changes
+    let committed = changes.apply(a, b, session.thread, turn.id)
+    let saved = false
+    let message = json:null
+    let error = json:null
+    if save {
+      if self.save(a, session.root-id) is {
+        :ok text -> { saved = true; message = :str text },
+        :err why -> { error = :str why }
+      }
+    } else {
+      message = :str "Applied; left unsaved at the user's request because the buffer also holds the user's unsaved changes"
+    }
+    let changed = committed or (created and saved)
+    if changed {
+      let receipt = review.receipt(self.file, t.rows() - 1, saved)
+      conversation/emit(a, "agent:changes", std/json/to-value(.{
+        session_id = session.thread, turn_id = session.turn, changes = [receipt]: span[json]
+      }))
+    }
+    :ok std/json/to-value(.{
+      ok = (not save) or saved, applied = true, saved, changed, created = created and changed,
+      message, error, path, revision = b.data.revision
+    })
+  }
+}
+
+ns for proposal {
+  fn resolve(self, a: *app, session: *conversation/session, selected: choice): result[json, failure] {
+    if selected is :decline {
+      let name = value/quote(self.file.absolute)
+      let why = "The user chose not to apply agent edits to $name while it has unsaved changes. Do not retry; describe the change you wanted to make instead"
+      return :ok value/with-field(self.refused(why), "declined", std/json/to-value(true))
+    }
+    self.apply(a, session, selected is :save)
+  }
+}
+
+fn write(
+  a: *app, session: *conversation/session, id: json, params: json, tool: string, args: json
+): result[?json, failure] {
+  let pending = prepare-write(a, tool, args).try
+  let doc = pending.buffer.data.&
+  if not doc.dirty return :ok :some pending.apply(a, session, true).try
+  if not preserves(doc.saved, doc.text.contents(), pending.text) {
+    let name = value/quote(pending.file.absolute)
+    return :ok :some pending.refused("Refusing to overwrite unsaved editor changes in $name; ask the user to save or discard them before retrying")
+  }
+  if remembered(a, session, pending.buffer) is :some selected {
+    return :ok :some pending.resolve(a, session, selected).try
+  }
+  if doc.text.matches(pending.text) return :ok :some pending.apply(a, session, false).try
+  if session.question.is-some() {
+    return :err .{ code = "editor_conflict", message = "A previous edit is waiting for your answer" }
+  }
+  session.question = :some question/new(id, params, pending)
+  :ok :none
+}

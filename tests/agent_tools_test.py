@@ -254,7 +254,7 @@ def replies(root):
     return results
 
 
-class AgentToolsTest(unittest.TestCase):
+class AgentFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="red-agent-tools-")
         self.addCleanup(tmp.cleanup)
@@ -287,9 +287,12 @@ class AgentToolsTest(unittest.TestCase):
         for i, msg in enumerate(data):
             self.assertEqual(msg["id"], f"request-1-{i}")
             result = msg["result"]
-            self.assertEqual(result["success"], "error" not in result["contentItems"][0]["text"])
+            payload = result["contentItems"][0]["text"]
+            self.assertEqual(result["success"], payload.get("ok", True))
         return [m["result"]["contentItems"][0]["text"] for m in data]
 
+
+class AgentToolsTest(AgentFixture):
     def test_reads_leave_the_active_view_and_unsaved_selection_alone(self):
         ed = self.editor
         ed.send("i雪")

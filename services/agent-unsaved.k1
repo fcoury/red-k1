@@ -1,0 +1,72 @@
+// Compare both sets of changes in the coordinate space they share,
+// the current unsaved buffer. A deletion protects the gap it left.
+ns agent-tools
+
+type interval = { start: size, end: size }
+type side = either(u8) { before, after }
+
+ns for interval {
+  fn conflicts(self, proposed: interval): bool {
+    if self.start == self.end {
+      if proposed.start == proposed.end return self.start == proposed.start
+      return proposed.start <= self.start and self.start < proposed.end
+    }
+    if proposed.start == proposed.end {
+      return self.start < proposed.start and proposed.start < self.end
+    }
+    self.start < proposed.end and proposed.start < self.end
+  }
+}
+
+// The same bounded diff used for line edits can compare Unicode scalars
+// when its view indexes scalar boundaries. Trim the common bytes first
+// so a small change in a large file still has a small index.
+fn scalars(text: string, from: size, to: size): ?line-diff/view {
+  let at = from
+  let offsets: list[size] = [from]
+  while at < to {
+    if offsets.len > line-diff/MAX_LINES return :none
+    at = unicode/decode(text, at).end
+    offsets.append(at)
+  }
+  :some .{ data = text, starts = offsets.as-span() }
+}
+
+fn changed-ranges(old: string, new: string, side): span[interval] {
+  let common = old.len().min(new.len())
+  let start: size = 0
+  while start < common and old.[start] == new.[start] { start = start + 1 }
+  while start > 0 and not pattern/boundary(old, start) { start = start - 1 }
+  let suffix: size = 0
+  while suffix < common - start and old.[old.len() - 1 - suffix] == new.[new.len() - 1 - suffix] {
+    suffix = suffix + 1
+  }
+  while suffix > 0 and not pattern/boundary(old, old.len() - suffix) { suffix = suffix - 1 }
+  require scalars(old, start, old.len() - suffix) is :some a and
+          scalars(new, start, new.len() - suffix) is :some b else {
+    // A coarse range may refuse a benign edit. It must never permit an
+    // overlap merely because the detailed diff exceeded its budget.
+    return [.{ start, end = (if side is :before { old.len() } else new.len()) - suffix }]
+  }
+  let ranges: list[interval] = []
+  for h in line-diff/edits(a, b) {
+    if (side is :before) ranges.append(.{ start = a.starts.[h.left], end = a.starts.[h.left-end] })
+    else ranges.append(.{ start = b.starts.[h.right], end = b.starts.[h.right-end] })
+  }
+  ranges.as-span()
+}
+
+fn preserves(saved: string, current: string, proposed: string): bool {
+  if current == saved or current == proposed return true
+  let mark = mem/current-arena().mark()
+  defer mem/current-arena().pop-to-mark(mark)
+  let user = changed-ranges(saved, current, :after)
+  let agent = changed-ranges(current, proposed, :before)
+  for prior in user {
+    for change in agent {
+      if change.start > prior.end break
+      if prior.conflicts(change) return false
+    }
+  }
+  true
+}

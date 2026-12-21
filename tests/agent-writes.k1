@@ -1,0 +1,121 @@
+#if k1/test ns agent-write-tests {
+  use agent-tools/preserves
+  use std/json/json
+
+  fn(test-runtime) user-deletions-and-insertions-have-distinct-boundaries() {
+    let original = "first\nsecond\n"
+    let current = "human first\nsecond\n"
+    assert(preserves(original, current, "human first\nagent second\n"))
+    assert(not preserves(original, current, "agent first\nsecond\n"))
+    assert(not preserves(original, current, original))
+    assert(not preserves("remove\nkeep\n", "keep\n", "remove\nkeep\n"))
+    assert(preserves("remove\nkeep\n", "keep\n", "keep\nagent\n"))
+    assert(preserves("a", "雪a", "☺雪a"))
+    assert(not preserves("a", "雪a", "☀a"))
+    assert(not preserves("a", "雪λa", "雪!λa"))
+    assert(preserves("a b c", "A b C", "A B C"))
+    assert(not preserves("a b c", "A b C", "A b c"))
+  }
+
+  fn(test-runtime) a-hidden-write-keeps-focus-and-attributes-the-whole-undo-node() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let b = a.install("source.txt", "red\nsame\nfirst\n", :none)
+    let shown = a.install("visible.txt", "stay here\n", :none)
+    a.moved(4)
+    let mark = mem/current-arena().mark()
+    let changes = agent-tools/compare(b.data.text.contents(), "blue\nsame\nlast\n").!
+    assert(changes.apply(a, b, "session".copied(), "turn".copied()))
+    mem/current-arena().pop-to-mark(mark)
+    assert-equals(a.view().buffer-id, shown.data.id)
+    assert-equals(a.view().cursor, 4)
+    assert-equals(b.data.revision, 2)
+    let transaction = b.data.nodes.[b.data.current].&
+    assert(transaction.origin is :agent)
+    assert-equals(transaction.changes.len, 2)
+    assert-equals(transaction.label, "agent edit source.txt")
+    let origin = history/origin(transaction)
+    assert-equals(value/prop(origin, "session_id"), "session")
+    assert-equals(value/prop(origin, "turn_id"), "turn")
+    assert-equals(transaction.changes.[0].replacement, "last\n")
+    a.switch-to(b)
+    a.undo(false)
+    assert(b.data.text.matches("red\nsame\nfirst\n"))
+    a.undo(true)
+    assert(b.data.text.matches("blue\nsame\nlast\n"))
+  }
+
+  fn(test-runtime) active-line-hunks-preserve-the-grapheme-column-and-scroll() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let b = a.install("notes.txt", "a\nstable\n雪😀kept\nlast\n", :none)
+    let t = b.data.text.&
+    a.moved(t.start(2) + "雪😀".len())
+    a.view().top = t.start(1)
+    let changes = agent-tools/compare(t.contents(), "new\na\nstable\n雪😀kept\n").!
+    assert(changes.apply(a, b, "session", "turn"))
+    assert-equals(a.view().cursor, t.start(3) + "雪😀".len())
+    assert-equals(a.view().top, t.start(2))
+    let receipt = changes.receipt(.0 | .{ exists = true, relative = "notes.txt" }, 3, false)
+    let lines = value/elements(value/field(receipt, "lines"))
+    assert-equals(value/number(lines.[0], -1), 0)
+    assert-equals(value/number(lines.[1], -1), 3)
+    assert-equals(value/number(value/field(receipt, "added"), -1), 1)
+    assert-equals(value/number(value/field(receipt, "removed"), -1), 1)
+    a.undo(false)
+    assert(t.matches("a\nstable\n雪😀kept\nlast\n"))
+  }
+
+  fn(test-runtime) held-write-owns-arguments-and-cannot-follow-a-reopened-buffer() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let b = a.install("demo.txt", "user text", :none)
+    let file = agent-tools/file-target.0 | .{ relative = "demo.txt" }
+    let draft: agent-tools/proposal = .{ file, buffer = b, text = "user text!" }
+    let count: size = 0
+    for n in 0.until(64) {
+      let mark = mem/current-arena().mark()
+      let params = std/json/to-value(.{
+        tool = "write_file", arguments = .{ path = "demo.txt", content = "user text $n" }
+      })
+      let q = agent-tools/question/new(:str "request-$n", params, draft)
+      a.chat.question = :some q
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(value/str(q.id, ""), "request-$n")
+      assert-equals(value/str(value/nested(q.params, "arguments", "content"), ""), "user text $n")
+      assert(q.invalidated(a).is-none())
+      q.deadline = 0
+      assert-equals(q.invalidated(a).!.code, "timeout")
+      a.chat.cancel-tools()
+      assert(a.chat.question.is-none())
+      if n == 0 { count = lifetime/census/live }
+      assert-equals(lifetime/census/live, count)
+    }
+    let held = agent-tools/question/new(:int 4, :object [], draft)
+    a.delete-buffer(true)
+    let _ = a.install("demo.txt", "user text", :none)
+    assert-equals(held.invalidated(a).!.code, "editor_conflict")
+    held.destroy()
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) choices-expire-on-save-rename-and-new-thread() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let b = a.install("a.txt", "notes", :none)
+    let session = a.chat.&
+    for i in 0.until(3) {
+      session.answers.append-in(session.thread-memory.space(), agent-tools/decision/for-buffer(b, :keep))
+      assert(agent-tools/remembered(a, session, b) is :some :keep)
+      if i == 0 a.saved-file(b, "notes", .0)
+      else if i == 1 a.rebind(b, "b.txt")
+      else session.reset(a, false)
+      assert(agent-tools/remembered(a, session, b).is-none())
+    }
+  }
+}

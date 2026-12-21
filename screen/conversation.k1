@@ -4,42 +4,58 @@ use screen/role
 use plugins/view
 use std/json/json
 
-let CANCEL: string = "[ n · Cancel ]"
-let TRUST: string = "[ Trust workspace ]"
-type trust-layout = { area: rect, lines: span[string], limit: size, buttons: size }
-
-fn trust-dialog(root: string, cols: size, rows: size): ?trust-layout {
-  let width = cols.min(78)
-  let buttons = display-cells(CANCEL) + 2 + display-cells(TRUST)
-  if width < buttons + 2 or rows < 6 return :none
-  let source = [
-    "Allow native Codex in ${value/quote(root)}?",
-    "",
-    "Commands can run automatically and change files outside Red undo. Codex may remember trust for the whole Git repository, including other worktrees.",
-    "",
-    "For editor-only tools, restart with -c agent.native_codex=false."
-  ]: span[string]
-  let lines = wrap-guidance(source, width - 2)
-  let height = (lines.len() + 3).min(rows - 2)
-  let area: rect = .{ x = (cols - width) / 2, y = (rows - 2 - height) / 2, width, height }
-  :some .{ area, lines, limit = lines.len() + 3 - height, buttons }
+let TRUST_CHOICES: span[string] = ["[ n · Cancel ]", "[ Trust workspace ]"]
+let EDIT_CHOICES: span[string] = ["[ u · Apply, keep unsaved ]", "[ Apply and save ]", "[ n · Don't apply ]"]
+type agent-dialog-layout = {
+  area: rect, title: string, lines: span[string], limit: size, buttons: size,
+  choices: span[string], index: size, scroll: size
 }
 
-fn draw-agent-trust(a: *app, f: *frame) {
+fn agent-dialog(a: *app): ?agent-dialog-layout {
+  let width = a.cols.min(78)
+  let choices = TRUST_CHOICES
+  let title = "Trust this workspace?"
+  let text = "Allow native Codex in ${value/quote(a.chat.root)}?\n\nCommands can run automatically and change files outside Red undo. Codex may remember trust for the whole Git repository, including other worktrees.\n\nFor editor-only tools, restart with -c agent.native_codex=false."
+  let index: size = if a.chat.allow 1 else 0
+  let scroll = a.chat.scroll
+  if a.chat.question is :some pending and pending.shown != 0 {
+    choices = EDIT_CHOICES
+    title = "Unsaved changes in ${pending.name}"
+    text = "The agent wants to edit ${pending.name}, which has changes you haven't saved. Your changes stay in the buffer either way.\n\nRed remembers your answer for this file until you save it."
+    index = pending.index
+    scroll = pending.scroll
+  }
+  let buttons = (choices.len() - 1) * 2
+  for choice in choices { buttons = buttons + display-cells(choice) }
+  if width < buttons + 2 or a.rows < 6 return :none
+  let wrapped: list[string] = []
+  for line in text.split("\n") {
+    for row in cell-rows(line, width - 2) { wrapped.append(row) }
+  }
+  let lines = wrapped.as-span()
+  let height = (lines.len() + 3).min(a.rows - 2)
+  let area: rect = .{ x = (a.cols - width) / 2, y = (a.rows - 2 - height) / 2, width, height }
+  :some .{ area, title, lines, limit = lines.len() + 3 - height, buttons, choices, index, scroll }
+}
+
+fn draw-agent-dialog(a: *app, f: *frame) {
   f.hide = true
-  require trust-dialog(a.chat.root, f.cols, f.rows) is :some dialog else {
+  require agent-dialog(a) is :some dialog else {
     centered(f, 0, "Resize or Esc to cancel", :accent)
     return
   }
   let area = dialog.area
-  picker-box(f, area, "Trust this workspace?")
-  for line in dialog.lines.drop(a.chat.scroll.min(dialog.limit)).take(area.height - 3) {
+  picker-box(f, area, dialog.title)
+  for line in dialog.lines.drop(dialog.scroll.min(dialog.limit)).take(area.height - 3) {
     let _ = f.label(area.x + 1, area.y + it-index + 1, area.width - 2, line, :choice, :active, false)
   }
   let x = area.x + (area.width - dialog.buttons) / 2
   let y = area.y + area.height - 2
-  let n = f.label(x, y, area.width - 2, CANCEL, :bright, if a.chat.allow :active else :selection, not a.chat.allow)
-  let _ = f.label(x + n + 2, y, display-cells(TRUST), TRUST, :bright, if a.chat.allow :selection else :active, a.chat.allow)
+  for choice in dialog.choices {
+    let selected = dialog.index == it-index
+    let bg: role = if selected :selection else :active
+    x = x + f.label(x, y, display-cells(choice), choice, :bright, bg, selected) + 2
+  }
 }
 
 type transcript-line = { text: string, user: bool, content: string }
@@ -50,12 +66,22 @@ fn panel-lines(blocks: span[json], width: size, stream: bool): span[transcript-l
   if stream {
     if blocks.non-empty() and value/prop(blocks.[blocks.len() - 1], "kind") == "agent" { last = blocks.len() - 1 }
   }
+  let prior-action = false
   for block in blocks {
     let text = sdk/text-of(block)
     if it-index == last { text = text.concat("▌") }
     if text.is-empty() continue
-    if output.non-empty() output.append(.0)
     let kind = value/prop(block, "kind")
+    let action = kind == "action"
+    if output.non-empty() and not (action and prior-action) output.append(.0)
+    prior-action = action
+    if action {
+      // Consecutive actions form one compact list. Preserve its
+      // indentation and keep one hit target per transcript row.
+      let line = elide-right(text, width - 2)
+      output.append(.{ text = line, content = line, user = false })
+      continue
+    }
     let user = width >= 8 and (kind == "user" or kind == "queued")
     if kind == "error" output.append(.0 | .{ text = "⚠ Error" })
     let room = width - (if user 6 else 2)

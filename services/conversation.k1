@@ -30,6 +30,8 @@ type session = {
   settings-memory: lifetime/bytes,
   requests: queries,
   scans: list[agent-tools/scan],
+  question: ?*agent-tools/question,
+  answers: list[agent-tools/decision],
   settings: string,
   turn-start: u64,
   started: u64
@@ -52,7 +54,7 @@ fn native(cfg: json): bool {
 
 ns for session {
   fn destroy(*self) {
-    self.cancel-scans()
+    self.cancel-tools()
     self.child.destroy()
     self.restoring.clear()
     self.settings-memory.release()
@@ -61,6 +63,7 @@ ns for session {
     if self.current is :some p p.destroy()
     for p in self.queue { p.destroy() }
     self.turn-memory.release()
+    self.answers = .0
     self.thread-memory.release()
     self.memory.release()
     self.* = .0
@@ -245,7 +248,7 @@ ns for session {
   }
 
   fn finish(*self, a: *app, status: string) {
-    self.cancel-scans()
+    self.cancel-tools()
     let elapsed = std/time/elapsed-ms(self.turn-start).i()
     emit(a, "agent:completed", std/json/to-value(.{
       session_id = self.thread, turn_id = self.turn, stop_reason = status, elapsed_ms = elapsed
@@ -270,7 +273,7 @@ ns for session {
   }
 
   fn stop(*self, a: *app) {
-    self.cancel-scans()
+    self.cancel-tools()
     if self.stage is :stopping return
     if self.stage is :working {
       let params = std/json/to-value(.{ threadId = self.thread, turnId = self.turn })
@@ -425,10 +428,14 @@ ns for session {
       self.fail(a, "Agent process stopped")
       return true
     }
+    if agent-tools/service-question(a, self) {
+      if self.child.pid == 0 return true
+      changed = true
+    }
     if self.requests.expire(a) { changed = true }
     if self.poll-scans() is :err why { self.fail(a, why); return true }
     if not (self.stage is :ready or self.stage is :trust or self.stage is :idle) {
-      if std/time/elapsed-ms(self.started) <= 180000 return changed
+      if self.question.is-some() or std/time/elapsed-ms(self.started) <= 180000 return changed
       self.fail(a, "Agent request timed out")
       return true
     }
@@ -441,7 +448,7 @@ ns for session {
   // provider thread. Keep request IDs monotonic on a reused connection.
   fn reset(*self, a: *app, start: bool) {
     if self.restoring.active() { a.warn("Wait for the selected session to open"); return }
-    self.cancel-scans()
+    self.cancel-tools()
     if self.stage is :working {
       let args = std/json/to-value(.{ threadId = self.thread, turnId = self.turn })
       if self.dispatch("turn/interrupt", args) is :err _ self.destroy()
@@ -466,6 +473,7 @@ ns for session {
     self.thread = ""
     self.turn = ""
     self.turn-memory.release()
+    self.answers = .0
     self.thread-memory.release()
     self.settings = ""
     self.settings-memory.release()
@@ -483,6 +491,19 @@ ns for session {
 }
 
 ns for session {
+  fn cancel-tools(*self) {
+    if self.question is :some pending {
+      self.question = :none
+      let _ = pending.reject(self, .{ code = "cancelled", message = "inactive Codex turn" })
+      pending.destroy()
+    }
+    self.cancel-scans()
+  }
+
+  fn asking(*self): bool {
+    self.stage is :trust or (self.question is :some pending and pending.shown != 0)
+  }
+
   fn cancel-scans(*self) {
     for i in 0.until(self.scans.len) { self.scans.[i].&.close() }
     self.scans.clear()

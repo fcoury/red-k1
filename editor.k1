@@ -25,6 +25,7 @@ type item = {
   generated-indent: ?size,
   last-area: ?visual-area,
   generation: size,
+  save-generation: size,
   indentation,
   selected: doc/selections,
   language: lsp/attachment,
@@ -366,6 +367,19 @@ ns for app {
     if label.non-empty() { d.pending.label = label.copied-in(d.editing.space()) }
   }
 
+  // Both Agent surfaces attach the stable local turn to the undo node.
+  // The provider's transport ID lasts only for the running process.
+  fn begin-agent-edit(*self, b: *item, label: string, session: string, turn: string) {
+    let d = b.data.&
+    if self.view().buffer-id == d.id self.begin-labeled(:agent, label)
+    else {
+      d.begin(b.cursor, :agent)
+      d.pending.label = label.copied-in(d.editing.space())
+    }
+    let origin = history/agent-origin(session, turn)
+    d.pending.attribution = std/json/to-string(origin).copied-in(d.editing.space())
+  }
+
   // An edit can move marks and jumps even in windows showing another buffer.
   // Helix updates its own ranges while applying a multi-selection edit.
   fn track(*self, b: *item, deltas: span[doc/delta]) {
@@ -488,8 +502,9 @@ ns for app {
         let tx = b.data.nodes.[if redo b.data.current else previous]
         if tx.origin is :agent { self.inline-history.replayed(self, b, tx.id, redo, result.deltas) }
         self.moved(result.cursor)
+        if b.conflict and not b.data.dirty { let _ = self.poll-file(b) }
       },
-      :none -> self.say(if redo "Already at newest change" else "Already at oldest change")
+      :none -> self.warn(if redo "! already at newest change" else "! already at oldest change")
     }
   }
 

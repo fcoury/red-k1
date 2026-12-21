@@ -135,6 +135,9 @@ fn read-file(a: *app, args: json): result[json, failure] {
     }
     source = image.content
     if not std/utf8/is-valid(source.span-bytes()) return :err failed("File is not valid UTF-8")
+    // Rust loads an unopened file into a temporary document. Its ID
+    // stays consumed even though no buffer or window survives this read.
+    let _ = a.allocate-buffer-id()
     revision = disk-revision(source)
   }
   if source.contains-string("\0") return :err failed("Cannot read binary data")
@@ -142,4 +145,10 @@ fn read-file(a: *app, args: json): result[json, failure] {
     return :err stale("editor revision changed during paged read; restart from line 1")
   }
   page(source, file.exists, revision, start, count)
+}
+
+fn check-revision(b: *editor/item, expected: size): result[empty, failure] {
+  if expected == b.data.revision return :ok
+  if expected >= DISK_BIT and expected == disk-revision(b.data.text.contents()) return :ok
+  :err stale("stale editor revision: expected $expected, current ${b.data.revision}")
 }

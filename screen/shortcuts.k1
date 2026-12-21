@@ -10,26 +10,6 @@ fn shortcut-box(cols: size, rows: size): rect {
   .{ x = (cols - width) / 2, y = (rows - height) / 2, width, height }
 }
 
-fn shortcut-chunks(text: string, width: size): span[string] {
-  let rows: list[string] = []
-  let start: size = 0
-  let at: size = 0
-  let used: size = 0
-  while at < text.len() {
-    let glyph = unicode/next(text, at, used, 1)
-    if used > 0 and used + glyph.cells > width {
-      rows.append(text.slice(start, at))
-      used = 0
-      start = at
-    }
-    if glyph.cells > width { start = glyph.end }
-    else { used = used + glyph.cells }
-    at = glyph.end
-  }
-  rows.append(text.drop(start))
-  rows.as-span()
-}
-
 type shortcut-line = { index: ?size, key: string, label: string }
 
 fn draw-shortcuts(a: *app, f: *frame) {
@@ -77,8 +57,8 @@ fn draw-shortcuts(a: *app, f: *frame) {
       last = item.group
       lines.append(.{ index = :none, key = "", label = last })
     }
-    let keys = shortcut-chunks(item.key, key-width.max(1))
-    let labels = shortcut-chunks(item.label, label-width)
+    let keys = cell-rows(item.key, key-width.max(1))
+    let labels = cell-rows(item.label, label-width)
     let start = lines.len
     for part in 0.until(keys.len().max(labels.len())) {
       lines.append(.{
