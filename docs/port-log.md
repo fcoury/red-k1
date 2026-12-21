@@ -14,7 +14,19 @@ At `69d8195`, plugin confirmations default to **Cancel**. Pressing Enter without
 
 The [NeoTree file comparison](../tests/parity/neotree_files.py) matched 159 screens and disk snapshots across 33 temporary workspaces. It exercised creation, renaming, copying, moving, cancellation and deliberate deletion. The only system trash case cancelled the request. The run also checked 100 tree events, 24 focused sanitizer cases, 13 plugin scenarios with 39 bundled tests, and 44 process tests.
 
-The first full Mac run passed 351 of 352 tests. The symbol picker lost its branch guides after callback ownership changed. At `50cfe32`, the [picker](../services/picker-symbols.k1) tracks the list type separately from the callback owner. The integrated retest was still pending.
+The first full Mac run passed 351 of 352 tests. The symbol picker lost its branch guides after callback ownership changed. At `50cfe32`, the [picker](../services/picker-symbols.k1) tracks the list type separately from the callback owner. All 30 integrated comparison groups then passed.
+
+| Rerun at `50cfe32` | Matching screens | Other checks that matched |
+| --- | ---: | --- |
+| Symbols | 231 | 142 messages and two saves |
+| Find References | 167 | 73 messages |
+| Plugin dialogs | 163 | 40 replies |
+| Custom trees | 101 | 100 events |
+| Symbol rename | 122 | 10 requests and 16 saves |
+
+**Language pack picker timing.** At `50cfe32`, both ordinary and optimized builds passed 352 runtime tests each and all 63 terminal replays passed. One process test timed out when the picker received `qa!` before it closed. The failure recurred on the 15th repeat. At `c5b60a6`, only the [test](../tests/package_test.py) changed. It now waits for the picker to close and Normal mode to return before sending `:qa!`.
+
+The same `50cfe32` binary passed 40 consecutive repeats and three runs of all 13 package tests. A frozen Apple Silicon export at `c5b60a6` passed 352 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. Of 400 process tests, 399 passed and the invalid filename test was skipped. The desktop build, hidden AppKit smoke test and benchmarks passed.
 
 ### Creating, inspecting and moving files from Lua
 
