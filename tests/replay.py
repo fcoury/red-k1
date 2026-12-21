@@ -22,6 +22,7 @@ import time
 from pathlib import Path
 
 CASES = Path(__file__).with_name("red-k1-pty.json")
+FRAME_END = b"\x1b[?2026l"
 CONFIG = """disabled_plugins = [
   "agent", "barbecue", "buffer_picker", "cool_search", "fidget", "git",
   "indent_guides", "inlay_hints", "lsp_symbols", "neotree", "project_search",
@@ -53,14 +54,25 @@ def read_chunk(master, trace):
     return chunk
 
 
-def drain(master, seconds, trace=None):
-    """Drain output without interpreting or echoing it on the caller's terminal."""
+def drain(master, seconds, trace=None, *, frame=False):
+    """Keep the inter-key pause and wait for K1 to finish processing a key."""
     end = time.monotonic() + seconds
-    while (remaining := end - time.monotonic()) > 0:
-        if not select.select([master], [], [], remaining)[0]:
+    deadline = end + 8
+    tail = b""
+    while True:
+        remaining = (deadline if frame else end) - time.monotonic()
+        if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
             break
-        if not read_chunk(master, trace):
+        chunk = read_chunk(master, trace)
+        if not chunk:
             break
+        if frame:
+            # The synchronized-output terminator can span two PTY reads.
+            received = tail + chunk
+            frame = FRAME_END not in received
+            tail = received[1 - len(FRAME_END):]
+    if frame:
+        raise RuntimeError("editor did not finish the input frame")
 
 
 def check_file(path, text):
@@ -71,8 +83,8 @@ def check_file(path, text):
 
 
 def drive(proc, master, slave, path, steps, log, pause, trace=None):
-    # Rust Red exposes a startup span. The K1 editor only needs to enter raw
-    # mode and draw on the alternate screen. No test protocol is required.
+    # Rust Red exposes a startup span. K1 enters raw mode before its first
+    # draw, which can still be parsing the source on a slow machine.
     deadline = time.monotonic() + 12
     output = b""
     while True:
@@ -83,7 +95,7 @@ def drive(proc, master, slave, path, steps, log, pause, trace=None):
         if log is not None:
             if log.exists() and b"startup:interactive:" in log.read_bytes():
                 break
-        elif b"\x1b[?1049h" in output and not termios.tcgetattr(slave)[3] & (
+        elif b"\x1b[?1049h" in output and FRAME_END in output and not termios.tcgetattr(slave)[3] & (
             termios.ECHO | termios.ICANON
         ):
             break
@@ -98,7 +110,9 @@ def drive(proc, master, slave, path, steps, log, pause, trace=None):
             if os.write(master, chunk) != len(chunk):
                 raise RuntimeError(f"short terminal write in step {n}")
         if n < len(steps):
-            drain(master, pause, trace)
+            # A lone Escape needs its own input frame. If the next command
+            # arrives first, a terminal decoder can treat it as an Alt key.
+            drain(master, pause, trace, frame=log is None and isinstance(step, str))
     deadline = time.monotonic() + 8
     while proc.poll() is None:
         if time.monotonic() > deadline:
