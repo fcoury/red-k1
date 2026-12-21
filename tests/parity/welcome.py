@@ -56,7 +56,16 @@ def first_launch(exe, reference, scratch=None, *, options=()):
                 if proc.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError(f"Session startup failed in {exe}")
                 time.sleep(0.02)
-            assert not (directory / "preferences.json").exists()
+            prefs = directory / "preferences.json"
+            if reference and "disable_ai=false" in options and prefs.exists():
+                # With a discoverable provider Red can write its hint during
+                # the interval between opening the socket and first attach.
+                saved = json.loads(prefs.read_bytes())
+                assert saved.get("copilot_setup_hint_seen"), saved
+                assert not saved.get("welcome_completed"), saved
+                print("Red recorded Copilot availability before first attach.")
+            else:
+                assert not prefs.exists()
             editor = Editor(root, ["--attach", "tour"], env, fresh=True)
             editor.sees("WELCOME TO RED")
             editor.sees("Take the guided tour")

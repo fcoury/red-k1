@@ -67,11 +67,46 @@ def run(exe, reference, tmp):
         }
 
 
+def signin(exe, reference, tmp):
+    log = tmp / ("auth-reference" if reference else "auth-port")
+    flags = [
+        "disable_ai=false", f"copilot.command={json.dumps(sys.executable)}",
+        f"copilot.args={json.dumps([str(FIXTURE), str(log)])}",
+    ]
+    with first_launch(exe, reference, options=flags) as (ed, cfg):
+        ed.send("q")
+        ed.send(":Copilot signin\r")
+        ed.sees("Enable GitHub Copilot?")
+        ed.send("\x1b")
+        ed.wait(lambda: "Enable GitHub Copilot?" not in ed.screen)
+        config = cfg / "config.toml"
+        assert not log.exists() and not config.exists()
+        ed.send(":Copilot signin\r")
+        ed.sees("Enable GitHub Copilot?")
+        ed.send("\x1b[D\r")
+        ed.sees("FAKE-1234")
+        ed.sees("Open GitHub")
+        assert "workspace/executeCommand" not in log.read_text()
+        ed.send("\r")
+        ed.sees("Copilot signed in")
+        ed.send(":Copilot signout\r")
+        ed.wait(lambda: '"signOut"' in log.read_text())
+        messages = [json.loads(line) for line in log.read_text().split("\n")[:-1]]
+        assert not any(m.get("method") == "textDocument/didOpen" for m in messages)
+        controls = [(m["method"], m.get("params")) for m in messages
+                    if m.get("method") in ("signIn", "signOut", "workspace/executeCommand")]
+        assert len(controls) == 3
+        return controls, config.read_bytes()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("red", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="rk-copilot-") as work:
+        auth = signin(args.red.resolve(), True, Path(work))
+        assert auth == signin(BINARY, False, Path(work))
+        print("Offline device flow, cancelled opt-in, explicit confirmation and sign-out matched.")
         old = run(args.red.resolve(), True, Path(work))
         new = run(BINARY, False, Path(work))
     differences = {key: (old[key], new[key]) for key in old if old[key] != new[key]}

@@ -208,3 +208,70 @@ class CopilotTest(unittest.TestCase):
         e.quit(":wq\r")
         self.assertEqual(self.source.read_text(), "suggestedtext\n")
         self.assertFalse(self.records("workspace/executeCommand"))
+
+    def test_signin_needs_consent_and_does_not_sync_text(self):
+        e = self.start()
+        e.send(":Copilot signin\r")
+        e.sees("Enable GitHub Copilot?")
+        e.send("\r")
+        e.wait(lambda: "Enable GitHub Copilot?" not in e.screen)
+        self.assertFalse(self.log.exists())
+        self.assertFalse(self.cfg.exists())
+        e.send(":Copilot signin\r")
+        e.sees("Enable GitHub Copilot?")
+        e.send("\x1b[D\r")
+        e.sees("FAKE-1234")
+        self.assertFalse(self.records("workspace/executeCommand"))
+        e.send("\x1b")
+        e.wait(lambda: "FAKE-1234" not in e.screen)
+        e.send(":Copilot signin\r")
+        e.sees("FAKE-1234")
+        e.send("\r")
+        e.sees("Copilot signed in")
+        self.assertEqual(
+            self.expect(e, "workspace/executeCommand")["command"],
+            "github.copilot.finishDeviceFlow",
+        )
+        e.send(":Copilot signout\r")
+        self.expect(e, "signOut")
+        e.quit()
+        self.assertIn("enabled = true", self.cfg.read_text())
+        self.assertFalse(self.records("textDocument/didOpen"))
+        for path in (self.cfg.parent / "preferences.json", self.cfg, self.cfg.parent / "red.log"):
+            self.assertNotIn("FAKE-1234", path.read_text())
+
+    def test_invalid_device_flow_never_executes_unrecognized_commands(self):
+        e = self.start(None, "copilot.enabled=true", mode="bad")
+        e.send(":Copilot signin\r")
+        e.sees("Invalid device authorization response")
+        e.send("y")
+        self.expect(e, "signIn", 2)
+        e.sees("Invalid device authorization response")
+        self.assertFalse(self.records("workspace/executeCommand"))
+        e.send("\x1b")
+        e.quit()
+
+    def test_available_hint_is_shown_once_without_starting_the_server(self):
+        e = self.start()
+        e.sees("GitHub Copilot is available")
+        self.assertFalse(self.log.exists())
+        e.quit()
+        path = self.cfg.parent / "preferences.json"
+        self.assertTrue(json.loads(path.read_text())["copilot_setup_hint_seen"])
+        e = self.start()
+        e.send("iX")
+        e.send("\x1b")
+        e.quit()
+        self.assertNotIn(b"GitHub Copilot is available", e.raw)
+        self.assertFalse(self.log.exists())
+
+    def test_global_ai_disable_prevents_consent_and_launch(self):
+        e = self.start(None, "disable_ai=true")
+        for operation in ("enable", "signin", "complete"):
+            e.send(f":Copilot {operation}\r")
+            e.sees("Copilot is disabled by disable_ai")
+        e.send("\x1b")
+        e.quit()
+        self.assertFalse(self.cfg.exists())
+        self.assertFalse(self.log.exists())
+        self.assertFalse(json.loads((self.cfg.parent / "preferences.json").read_text())["copilot_setup_hint_seen"])

@@ -1,0 +1,47 @@
+ns editor
+
+fn draw-sign-in(a: *app, f: *screen/frame) {
+  let login = a.copilot.login.&
+  let title = if (login.phase is :consent) "Enable GitHub Copilot?" else "Sign in to GitHub Copilot"
+  f.hide = true
+  if f.cols < 26 or f.rows < 7 { centered(f, 0, "Esc  Cancel", :accent); return }
+  let width = (f.cols - 4).min(78)
+  let prompt = if login.phase is {
+    :consent -> "Eligible source files may be sent to GitHub for inline suggestions. Red will remember that Copilot is enabled.",
+    :requesting -> "Requesting a device code from GitHub Copilot...",
+    :code -> {
+      if login.copied "Code ${login.code} was sent to the clipboard. Open GitHub and paste it to continue."
+      else "Enter code ${login.code} on GitHub's device activation page. Clipboard copy is unavailable."
+    },
+    :waiting -> "Waiting for GitHub authorization...\n\nCode: ${login.code}",
+    :failed -> "Sign-in failed: ${login.error}",
+    :idle -> { return }
+  }
+  let lines = wrap-guidance(prompt.split("\n").to-list().as-span(), width - 4)
+  let height = (lines.len() + 5).min(f.rows - 1)
+  let box: rect = .{ x = (f.cols - width) / 2, y = (f.rows - height) / 2, width, height }
+  let hint = if login.code.non-empty() "c Copy · Tab Select · Enter Confirm · Esc Dismiss" else "Tab Select · Enter Confirm · Esc Cancel"
+  overlay(f, box, title, hint)
+  for line in lines.take(height - 4) {
+    let _ = f.label(box.x + 2, box.y + 1 + it-index, width - 4, line, :text, :active, false)
+  }
+  let approve = if login.phase is {
+    :consent -> "Enable and sign in",
+    :waiting -> "Copy again",
+    :failed -> "Try again",
+    :code -> "Open GitHub",
+    _ -> ""
+  }
+  let cancel = if (login.phase is :consent) "Cancel" else "Dismiss"
+  let size = approve.len() + cancel.len() + 10
+  let x = box.x + ((width - size) / 2).max(1)
+  for title in [approve, cancel]: span[string] {
+    if title.is-empty() continue
+    let label = "[ $title ]"
+    let current = login.accept == (it-index == 0)
+    if width < size + 2 and not current continue
+    let _ = f.label(x, box.y + height - 2, (box.x + width - x - 1).max(0), label,
+                    if current :bright else :text, if current :selection else :active, current)
+    x = x + label.len() + 2
+  }
+}

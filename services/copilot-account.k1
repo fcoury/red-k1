@@ -1,0 +1,173 @@
+// Device authorization belongs to the live provider. Never put the code
+// or continuation command in session snapshots, registers or message history.
+ns editor
+use std/json/json
+use std/time
+
+type sign-in-phase = either(u8) { idle, consent, requesting, code, waiting, failed }
+type sign-in = {
+  memory: lifetime/region,
+  phase: sign-in-phase,
+  id: size,
+  started: u64,
+  accept: bool,
+  copied: bool,
+  code: string,
+  command: string,
+  error: string
+}
+
+ns for sign-in {
+  fn close(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn fail(*self, why: string) {
+    self.phase = :failed
+    self.id = 0
+    self.accept = true
+    self.error = messages/bounded(why, 512).copied-in(self.memory.space())
+  }
+
+  fn open(*self): bool { not self.phase is :idle }
+}
+
+ns for app {
+  fn mark-copilot-seen(*self) {
+    if self.copilot.hint-seen return
+    self.copilot.hint-seen = true
+    if self.prompts.persist { let _ = preferences/save(std/json/to-value(.{ copilot_setup_hint_seen = true })) }
+  }
+
+  fn suggest-copilot(*self): bool {
+    let c = self.copilot.&
+    if self.detached or not self.guide.pending is :none return false
+    if c.hint-seen or c.enabled or (not self.prompts.persist) or self.error or self.msg.non-empty() return false
+    if value/yes(value/field(self.config, "disable_ai"), false) return false
+    if (not self.mode is :normal) or (not self.guide.page is :none) or self.guide.practice.is-some() return false
+    if time/elapsed-ms(c.hint-checked) < 3000 and c.hint-checked != 0 return false
+    c.hint-checked = time/read-cpu-counter()
+    let name = value/prop(value/field(self.config, "copilot"), "command")
+    if diagnostics/executable(name).is-none() or not provider-path/eligible(self, self.active()) return false
+    self.mark-copilot-seen()
+    self.say("GitHub Copilot is available. Run :Copilot signin to enable inline suggestions.")
+    true
+  }
+
+  fn start-sign-in(*self) {
+    if self.vim.depth != 0 or value/yes(value/field(self.config, "disable_ai"), false) return
+    let app = value/prop(value/field(self.config, "copilot"), "command")
+    if diagnostics/executable(app).is-none() {
+      self.warn("Copilot language server not found: $app")
+      return
+    }
+    self.mark-copilot-seen()
+    if not self.copilot-allowed() {
+      self.copilot.login.phase = :consent
+      self.copilot.login.accept = false
+    } else self.confirm-sign-in()
+  }
+
+  fn confirm-sign-in(*self) {
+    let c = self.copilot.&
+    if self.vim.depth != 0 or value/yes(value/field(self.config, "disable_ai"), false) return
+    c.login.close()
+    self.copilot-enabled(true)
+    if c.server.is-none() { self.warn("Copilot: ${c.status}"); return }
+    c.login.phase = :requesting
+    if not self.error self.say("Contacting GitHub Copilot...")
+  }
+
+  fn copy-device-code(*self) {
+    let login = self.copilot.login.&
+    if self.detached or login.code.is-empty() or clipboard/backend(self.config) == "none" return
+    self.copy-text(login.code)
+    login.copied = true
+  }
+
+  fn sign-in-key(*self, key: string) {
+    let c = self.copilot.&
+    let login = c.login.&
+    if key == "<Esc>" or key == "<C-c>" or key == "n" or key == "N" or
+       (key == "<Enter>" and not login.accept) {
+      if login.id != 0 and c.server is :some srv {
+        srv.notify("\$/cancelRequest", std/json/to-string(.{ id = login.id }))
+      }
+      login.close()
+      self.say("")
+      return
+    }
+    if key is {
+      "<Left>" or "<S-Tab>" or "h" or "k" -> { login.accept = true },
+      "<Right>" or "<Tab>" or "l" or "j" -> { login.accept = false },
+      "c" -> self.copy-device-code(),
+      "y" or "Y" or "<Enter>" -> {
+        if login.phase is {
+          :consent or :failed -> self.confirm-sign-in(),
+          :code -> {
+            require c.server is :some srv and srv.ready else { return }
+            login.phase = :waiting
+            login.started = time/read-cpu-counter()
+            login.id = srv.request("workspace/executeCommand", login.command)
+          },
+          :waiting -> self.copy-device-code(),
+          _ -> {}
+        }
+      },
+      _ -> {}
+    }
+  }
+
+  fn account-request(*self, srv: *lsp/server) {
+    let c = self.copilot.&
+    if c.sign-out {
+      c.sign-out = false
+      let _ = srv.request("signOut", "{}")
+      c.report("Signed out")
+    }
+    let login = c.login.&
+    if login.phase is :requesting and login.id == 0 {
+      login.id = srv.request("signIn", "{}")
+      login.started = time/read-cpu-counter()
+    }
+  }
+
+  fn sign-in-result(*self, msg: json) {
+    let c = self.copilot.&
+    let login = c.login.&
+    login.id = 0
+    if msg.get("error") is :some err {
+      let reason = value/str(value/field(err, "message"), "Sign-in failed")
+      login.fail(reason)
+      c.report("Sign-in failed: $reason")
+      return
+    }
+    let result = value/field(msg, "result")
+    if login.phase is :requesting and result.get("userCode") is :some :str code {
+      let command = value/field(result, "command")
+      if code.is-empty() or code.len() > 128 or value/prop(command, "command") != "github.copilot.finishDeviceFlow" {
+        login.fail("Invalid device authorization response")
+        return
+      }
+      for ch in code {
+        if ch.as-u8() < 32 or ch.as-u8() == 127 {
+          login.fail("Invalid device authorization code")
+          return
+        }
+      }
+      let data = std/json/to-string(command)
+      if data.len() > 65536 { login.fail("Device authorization response is too large"); return }
+      let memory = login.memory.space()
+      login.phase = :code
+      login.code = code.copied-in(memory)
+      login.command = data.copied-in(memory)
+      login.accept = true
+      self.copy-device-code()
+    } else {
+      login.close()
+      c.report("Signed in")
+      self.say("Copilot signed in")
+    }
+  }
+}

@@ -53,6 +53,10 @@ python3 tests/parity/settings.py .cache/reference/target/release/red --group the
 - The catalog compares all 155 shipped settings from a user file and from `-c`, with both `--check-config` and `--print-config`. The theme comparison reads the resolved JSON of all 134 bundled themes.
 - Red serializes hash-map keys in a different order between invocations. Compare the actual TOML and JSON values and the stable precedence comments. A theme error still leaves the effective TOML on stdout.
 
+## Exercise the offline Copilot server
+
+Run `python3 tests/parity/copilot.py .cache/reference/target/release/red`. The [local fixture](../copilot_fixture.py) is the only provider in both sessions. The script compares saved settings, cancelled sign-in, device authorization and sign-out. It checks the actual source bytes, UTF-16 position, telemetry settings, displayed completion and acceptance message. The [local tests](../copilot_test.py) exercise malformed suggestions, blocked files, remapped keys and late responses. Live service behavior requires a separate authorized check.
+
 ## Compare a fresh installation
 
 Run `python3 tests/parity/welcome.py .cache/reference/target/release/red` to open both session owners with fresh homes. The same v5 client exercises each owner, checks that the starter file is byte-identical, protects an existing config and compares all nine snapshots of quick-tour progress. It also checks that the source file remains unchanged.

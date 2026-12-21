@@ -10,6 +10,10 @@ type copilot = {
   status: string,
   enabled: bool,
   failed: bool,
+  hint-seen: bool,
+  hint-checked: u64,
+  sign-out: bool,
+  login: sign-in,
   server: ?*lsp/server,
   document: lsp/attachment,
   attached: size,
@@ -51,9 +55,12 @@ ns for copilot {
   fn close(*self) {
     self.clear()
     self.document.close()
+    self.login.close()
     if self.server is :some s { s.shutdown() }
     self.feedback.release()
+    let seen = self.hint-seen
     self.* = .0
+    self.hint-seen = seen
   }
 
   fn capture(*self, a: *app) {
@@ -83,7 +90,7 @@ ns for app {
     if not enable { c.close() }
     c.enabled = enable
     c.failed = false
-    if self.prompts.persist { let _ = preferences/save(std/json/to-value(.{ copilot_setup_hint_seen = true })) }
+    self.mark-copilot-seen()
     let saved = self.persist-settings([.{ path = ["copilot", "enabled"], value = :bool enable }])
     if enable {
       let _ = self.ensure-copilot()
@@ -131,6 +138,7 @@ ns for app {
       self.warn("Copilot is disabled by disable_ai = true")
       return
     }
+    if cmd == "signin" { self.start-sign-in(); return }
     if cmd != "request" and cmd != "complete" and cmd != "restart" and cmd != "signout" {
       self.say("Usage: Copilot enable|disable|signin|signout|status|restart|complete")
       return
@@ -144,7 +152,8 @@ ns for app {
     }
     if cmd == "signout" {
       c.clear()
-      if self.ensure-copilot() { let _ = c.server.!.request("signOut", "{}") }
+      c.login.close()
+      if self.ensure-copilot() { c.sign-out = true }
       return
     }
     self.request-copilot(false)
@@ -276,7 +285,7 @@ ns for app {
 
   fn poll-copilot(*self): bool {
     let c = self.copilot.&
-    let changed = false
+    let changed = self.suggest-copilot()
     if c.attached != 0 and self.lookup(c.attached).is-none() {
       c.document.close()
       c.attached = 0
@@ -296,6 +305,7 @@ ns for app {
       }
     }
     require c.server is :some srv else { return changed }
+    if srv.ready self.account-request(srv)
     if c.wanted and srv.ready self.publish-copilot(srv)
     srv.child.pump()
     for 0.until(32) {
@@ -318,6 +328,9 @@ ns for app {
         srv.sync = 1
         srv.notify("workspace/didChangeConfiguration", "{\"settings\":${srv.settings}}")
         c.report("Ready")
+      } else if id != 0 and id == c.login.id {
+        self.sign-in-result(msg)
+        changed = true
       } else if id != 0 and id == c.message-id {
         c.message-id = 0
         if msg.get("error") is :some err self.warn(value/prop(err, "message"))
@@ -332,6 +345,11 @@ ns for app {
       c.failed = true
       c.report("Stopped")
       self.warn("Copilot stopped or timed out. Use :Copilot restart")
+      return true
+    }
+    if c.login.id != 0 and time/elapsed-ms(c.login.started) > 300000 {
+      srv.notify("\$/cancelRequest", std/json/to-string(.{ id = c.login.id }))
+      c.login.fail("Authorization timed out")
       return true
     }
     if c.message-id != 0 and time/elapsed-ms(c.since) > 15000 {
