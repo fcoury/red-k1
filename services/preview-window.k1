@@ -1,0 +1,93 @@
+// A picker must remain usable on large files. Keep one display page and
+// limit how far a single request can scan to reach its first line.
+ns picker
+
+let PREVIEW_BYTES: size = 256 * 1024
+let PREVIEW_SCAN: size = 8 * 1024 * 1024
+type excerpt = { contents: string, first: size, height: size }
+
+fn preview-text(bytes: string, clipped: bool): result[string, string] {
+  if std/utf8/is-valid(bytes.span-bytes()) return :ok bytes
+  let points = std/utf8/code-points(bytes)
+  let at: size = 0
+  while points.next() is :some cp {
+    let n = points.pos - at
+    if cp == 0xfffd and bytes.slice(at, points.pos) != "�" {
+      let lead = bytes.[at].as-u8()
+      if points.pos == bytes.len() and lead >= 0xc2 and lead <= 0xf4 {
+        if clipped return :ok bytes.take(at)
+        return :err "incomplete utf-8 byte sequence from index $at"
+      }
+      let unit = if n == 1 "byte" else "bytes"
+      return :err "invalid utf-8 sequence of $n $unit from index $at"
+    }
+    at = points.pos
+  }
+  :ok bytes
+}
+
+// The last page may straddle EOF. A circular buffer lets us back up to
+// the last full page without reopening the path or keeping earlier lines.
+fn read-page(fd: i32, length: size, start: size, height: size): result[excerpt, string] {
+  let stride = PREVIEW_BYTES / height
+  let lines = buffer/allocate[u8](stride * height)
+  let lengths = buffer/filled(height, 0i64)
+  let block = buffer/allocate[u8](32 * 1024)
+  let line: size = 0
+  let offset: size = 0
+  let partial = false
+  while offset < length and line < start + height {
+    if offset == PREVIEW_SCAN return :err "location preview scan exceeds $PREVIEW_SCAN bytes"
+    // disk/os/read always starts at byte zero. This descriptor belongs
+    // to the scan, so sequential reads can advance it between chunks.
+    let room = block.len.min(length - offset).min(PREVIEW_SCAN - offset)
+    let n = std/fd/read(.{ raw = fd }, block.data, room).raw
+    if n < 0 return :err disk/os-error(n.low[i32])
+    if n == 0 return :err "File changed while reading"
+    offset = offset + n
+    let rest = string/wrap-raw(block.data, n)
+    while rest.non-empty() and line < start + height {
+      let slot = line % height
+      if not partial { lengths.[slot] = 0 }
+      let count = rest.index-of-string("\n") ? rest.len()
+      let used = lengths.[slot]
+      let take = count.min(stride - used - 1)
+      if take > 0 mem/copy(lines.data.add-bytes(slot * stride + used), rest.data-ptr(), take)
+      lengths.[slot] = used + take
+      partial = count == rest.len()
+      if partial break
+      line = line + 1
+      rest = rest.drop(count + 1)
+    }
+  }
+  if partial { line = line + 1 }
+  let first = (line - height).max(0)
+  let page = string-builder/with-capacity(PREVIEW_BYTES)
+  for i in first.until(line) {
+    let slot = i % height
+    let bytes = string/wrap-raw(lines.data.add-bytes(slot * stride), lengths.[slot])
+    page.write(preview-text(bytes, true).try)
+    if i + 1 < line or not partial page.write("\n")
+  }
+  :ok .{ contents = page.build(), first, height }
+}
+
+fn read-preview(path: string, start: size, height: size): result[excerpt, string] {
+  let fd = disk/os/open(path.to-c(), 0)
+  if fd < 0 {
+    if fd == -22 return :err "location preview target is not a regular file: $path"
+    return :err disk/os-error(fd)
+  }
+  defer { let _ = disk/os/close(fd) }
+  let info = disk/stamp.0
+  let rc = disk/os/stat-fd(fd, info.&)
+  if rc < 0 return :err disk/os-error(rc)
+  if info.bytes <= 32 * 1024 {
+    let data = disk/read-handle(fd, PREVIEW_BYTES).try
+    return :ok .{ contents = preview-text(data.content, false).try, first = 0, height = 0 }
+  }
+  let page = read-page(fd, info.bytes, start, height).try
+  let after = disk/stamp.0
+  if disk/os/stat-fd(fd, after.&) < 0 or not disk/unchanged(info, after) return :err "File changed while reading"
+  :ok page
+}

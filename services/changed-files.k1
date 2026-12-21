@@ -1,0 +1,45 @@
+ns picker
+
+ns for state {
+  // The picker owns its subprocess. Escape and replacement destroy it
+  // along with the preview, so a late scan cannot fill a newer picker.
+  fn changed-files(*self, cwd: string) {
+    self.history-key = "felix_changed_files"
+    require editor/git-root(cwd) is :some root else {
+      self.set-footer("No Git repository for changed files", "")
+      return
+    }
+    if git-status/scan(root, false) is {
+      :err reason -> self.set-footer(reason, ""),
+      :ok proc -> {
+        self.job = proc
+        self.git-root = root.copied-in(self.results.space())
+        self.touched = std/time/read-cpu-counter()
+        self.set-footer("Reading Git status…", "")
+        self.busy = true
+      }
+    }
+  }
+
+  fn poll-changes(*self, query: string): bool {
+    if not self.busy return false
+    self.job.pump()
+    let timeout = std/time/elapsed-ms(self.touched) > 30000
+    if (not timeout) and (not self.job.failed) and not self.job.done() return self.advance-spinner()
+    defer self.job.destroy()
+    self.busy = false
+    if timeout { self.set-footer("Git status timed out", ""); return true }
+    if self.job.failed or self.job.status != 0 {
+      self.set-footer(self.job.stderr().trim-ascii-space(), "")
+      return true
+    }
+    self.set-footer("", "")
+    for row in git-status/parse(self.job.incoming.view()) {
+      if self.entries.len >= MAX_ENTRIES break
+      let path = "${self.git-root}/${row.path}"
+      self.add(.0 | .{ path, title = row.path, annotation = row.label(), search-path = path })
+    }
+    self.rank(query, true)
+    true
+  }
+}

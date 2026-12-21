@@ -12,6 +12,7 @@ ns for app {
     self.start-prompt(:picker, query)
     if kind is {
       :files -> p.find-files(),
+      :changed -> p.changed-files(self.root),
       :grep -> {
         p.use-rg = value/str(value/nested(self.config, "search", "backend"), "") == "rg"
         p.queue-search()
@@ -109,6 +110,9 @@ ns for app {
       :recovery -> { if self.recover(path) is :err err self.warn(err) },
       _ -> {
         let from = self.view().buffer-id
+        // A picker can be the first Helix command. Materialize the
+        // origin before opening the file so Ctrl-O can return to it.
+        if self.hx.enabled { let _ = self.hx-set() }
         if split.non-empty() and not self.split(split == "v") return
         if entry.id != 0 and self.lookup(entry.id) is :some b self.switch-to(b)
         else if self.open(path) is :err err { self.warn(err); return }
@@ -176,11 +180,32 @@ ns for app {
         }
       }
     }
-    // Only a picker that declares a split action consumes that shortcut.
-    if p.symbols() and (key == "<C-s>" or key == "<C-v>" or key == "<C-w>") return
     if p.history-key.non-empty() and (key == "<C-h>" or key == "<C-l>") {
       self.recall-picker(key == "<C-h>")
       return
+    }
+    if p.location-picker() {
+      // A location filter is append-only. Ctrl-F and Ctrl-B page the
+      // preview when visible, otherwise they page the results.
+      if key is {
+        "<A-p>" or "<F4>" -> {
+          p.preview-hidden = not p.preview-hidden
+          p.preview-location()
+          return
+        },
+        "<C-f>" or "<C-b>" -> {
+          let sign: size = if key == "<C-f>" 1 else -1
+          if p.preview-height > 0 and not p.preview-hidden {
+            p.preview-offset = p.preview-offset + sign * p.preview-height
+            p.preview-location()
+          } else p.move(sign * p.display-rows.max(1))
+          return
+        },
+        "<C-d>" or "<C-u>" -> { p.preview-offset = 0 },
+        "<C-s>" or "<C-v>" -> { if p.symbols() or p.kind is :changed return },
+        "<Tab>" or "<S-Tab>" or "<Left>" or "<Right>" or "<Home>" or "<End>" or "<Delete>" or "<C-w>" -> return,
+        _ -> {}
+      }
     }
     if (p.kind is :git) and key == "<C-d>" and p.current() is :some item {
       let path = item.path.copied()

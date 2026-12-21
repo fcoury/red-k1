@@ -1,7 +1,7 @@
 """Compare first launch and saved tutorial progress through real session clients."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 from pathlib import Path
 import subprocess
@@ -26,9 +26,11 @@ OFFLINE = [
 @contextmanager
 def first_launch(
     exe, reference, scratch=None, *, options=(), name="demo.txt",
-    content="untouched\n", prepare=None, extra_env=None, enable_plugins=(), expect_welcome=True, owner_ready=None,
+    content="untouched\n", prepare=None, extra_env=None, enable_plugins=(), expect_welcome=True, owner_ready=None, home=None,
 ):
-    with tempfile.TemporaryDirectory(prefix="rk-ui-", dir="/tmp") as tmp:
+    if home is not None:
+        home.mkdir()
+    with (nullcontext(home) if home is not None else tempfile.TemporaryDirectory(prefix="rk-ui-", dir="/tmp")) as tmp:
         root = Path(tmp).resolve()
         env = dict(
             HOME=str(root),

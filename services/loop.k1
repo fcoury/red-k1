@@ -2,7 +2,7 @@
 ns editor
 use std/time
 
-type clock = { checked: u64, checkpoint: u64, last-input: u64 }
+type clock = { checked: u64, checkpoint: u64, last-input: u64, view-changed: bool }
 
 ns for app {
   fn tick(*self): bool {
@@ -14,8 +14,14 @@ ns for app {
         if self.poll-file(b) { changed = true }
         mem/current-arena().pop-to-mark(mark)
       }
-      if self.refresh-indicators() { changed = true }
       clock.checked = time/read-cpu-counter()
+      clock.view-changed = true
+    }
+    // A switch needs the new branch and formatter immediately, without
+    // checking every open file on disk between two buffer jumps.
+    if clock.view-changed {
+      clock.view-changed = false
+      if self.refresh-indicators() { changed = true }
     }
     // Prefer idle gaps, but still checkpoint during uninterrupted typing.
     if time/elapsed-ms(clock.checkpoint) >= 200 and

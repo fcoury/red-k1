@@ -6,11 +6,19 @@ type run = { first: size, last: size, color: role }
 
 let RUST: string = catalog/read("queries/highlights/rust.scm")
 
+// Raw Markdown keeps its source markers. Only the document projection
+// may conceal them. Diff and location previews use this same query.
+let MARKDOWN: string = "(atx_heading (_) @punctuation.bracket (inline) @markup.heading) (setext_heading (paragraph) @markup.heading) [(setext_h1_underline) (setext_h2_underline)] @punctuation.bracket"
+
 // Compile only on first use in a visible buffer. User-provided queries
 // own their capture names, and a shared library may use a different ABI.
 fn prepare(s: *syntax/state) {
-  if s.highlights != ptr/null or s.library != ptr/null or s.lang != "rust" or s.language != ts/rust() return
-  s.highlights = grammar/compile(s.language, RUST, "highlight").!
+  if s.highlights != ptr/null or s.library != ptr/null or s.language == ptr/null return
+  let query = if s.lang == "rust" and s.language == ts/rust() RUST
+              else if s.lang == "markdown" and s.language == ts/markdown() MARKDOWN
+              else { return }
+  require grammar/compile(s.language, query, "highlight") is :ok result else { return }
+  s.highlights = result
   s.builtin-highlights = true
 }
 

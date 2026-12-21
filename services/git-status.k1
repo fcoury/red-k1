@@ -1,0 +1,50 @@
+// Porcelain v1 with -z puts the destination first and follows it with
+// the original name for copies and renames. Never split a path on spaces.
+ns git-status
+
+type change = { flags: string, path: string }
+
+ns for change {
+  fn label(self): string {
+    let flags = self.flags
+    if flags == "??" return "untracked"
+    if flags == "!!" return "ignored"
+    if "UAD".contains(flags.[0]) and "UAD".contains(flags.[1]) return "conflict"
+    if flags.contains('R') or flags.contains('C') return "renamed"
+    if flags.contains('D') return "deleted"
+    if flags.contains('A') return "added"
+    if flags.contains('M') or flags.contains('T') or flags.[0] == ' ' return "modified"
+    "staged"
+  }
+}
+
+fn parse(data: string): span[change] {
+  let rows: list[change] = []
+  let original = false
+  for record in data.split("\0") {
+    if record.is-empty() continue
+    if original { original = false; continue }
+    if record.len() < 4 continue
+    let flags = record.take(2)
+    original = flags.contains('R') or flags.contains('C')
+    let path = record.drop(3)
+    // A directory summary from --untracked-files=normal ends in a slash.
+    let relative = if path.ends-with("/") path.take(path.len() - 1) else path
+    if not disk/valid-relative(relative) continue
+    if not std/utf8/is-valid(record.span-bytes()) continue
+    rows.append(.{ flags, path })
+  }
+  rows.as-span()
+}
+
+fn scan(root: string, ignored: bool): result[child/process, string] {
+  let args: list[string] = [
+    "git", "-C", root, "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z"
+  ]
+  if ignored args.append-span(["--ignored=matching", "--untracked-files=normal"])
+  else args.append("--untracked-files=all")
+  let env = child/environment(std/json/to-value(.{ GIT_OPTIONAL_LOCKS = "0" }), fn text. text).try
+  let task = child/spawn(args.as-span(), root, env).try
+  task.close-after-write = true
+  :ok task
+}

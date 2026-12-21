@@ -1,0 +1,79 @@
+#if k1/test ns test-changed-files {
+  fn(test-runtime) porcelain-keeps-paths-and-skips-the-old-name() {
+    let rows = git-status/parse(
+      " M one two.rs\0R  new.md\0old.md\0C  other.md\0old.md\0UU merge\0AD both\0?? aa../雪\0!! cache/\0"
+    )
+    assert-equals(rows.len(), 7)
+    assert-equals(rows.[0].path, "one two.rs")
+    assert-equals(rows.[1].path, "new.md")
+    assert-equals(rows.[2].path, "other.md")
+    assert-equals(rows.[5].path, "aa../雪")
+    for status in ["modified", "renamed", "renamed", "conflict", "conflict", "untracked", "ignored"]: span[string] {
+      assert-equals(rows.[it-index].label(), status)
+    }
+    assert(git-status/parse(" M ../sibling\0?? /absolute\0?? a/../b\0?? a/..\0?? ..\0").is-empty())
+  }
+
+  fn(test-runtime) replacing-a-changed-files-picker-reaps-the-scan() {
+    let baseline = lifetime/census/live
+    let p = picker/state.0
+    for i in 0.until(12) {
+      let mark = mem/current-arena().mark()
+      p.begin(:changed)
+      p.job = child/start(["cat"]).!
+      p.busy = true
+      p.set-footer("reading $i", "")
+      let pid = p.job.pid
+      assert(pid > 0)
+      p.begin(:changed)
+      assert-equals(disk/os/alive(pid), 0)
+      assert(not p.busy)
+      assert(p.status.is-empty())
+      p.close()
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(lifetime/census/live, baseline)
+    }
+  }
+
+  fn(test-runtime) preview-reuses-one-window-and-backs-up-at-eof() {
+    let baseline = lifetime/census/live
+    let temp = std/sys/env("TMPDIR") ? "/tmp"
+    let path = "$temp/red-preview-${disk/os/pid()}-${std/sys/random(1000000)}"
+    let text = string-builder/new()
+    for i in 0.until(4096) { text.writeln("row $i 雪") }
+    text.write("tail")
+    let _ = disk/write(path, .0, "", text.build(), false).!
+    defer { let _ = std/files/remove(path) }
+    let p = picker/state.0
+    p.begin(:changed)
+    p.preview-height = 7
+    p.add(.0 | .{ path, title = path })
+    p.rank("", true)
+    assert-equals(p.location.!.data.text.line(0), "row 0 雪")
+    let retained = lifetime/census/live
+    let capacity = p.preview-memory.reserved()
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      p.preview-offset = if i % 2 == 0 5000 else 2345
+      p.preview-location()
+      mem/current-arena().pop-to-mark(mark)
+      let file = p.location.!
+      assert-equals(file.data.text.rows(), 7)
+      if i % 2 == 0 {
+        assert-equals(file.first, 4090)
+        assert-equals(file.data.text.line(6), "tail")
+      } else {
+        assert-equals(file.first, 2345)
+        assert-equals(file.data.text.line(0), "row 2345 雪")
+      }
+      assert-equals(lifetime/census/live, retained)
+      assert-equals(p.preview-memory.reserved(), capacity)
+    }
+    p.preview-height = 12
+    assert(p.refresh-preview-size())
+    assert-equals(p.location.!.data.text.rows(), 12)
+    assert(not p.refresh-preview-size())
+    p.close()
+    assert-equals(lifetime/census/live, baseline)
+  }
+}

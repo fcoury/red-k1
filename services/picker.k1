@@ -17,6 +17,7 @@ type kind = either(u8) {
   packs,
   inspect,
   annotations,
+  changed,
   git
 }
 type inspection = either(u8) { view, syntax, config, plugins }
@@ -71,11 +72,15 @@ type state = {
   inspection,
   pack-page: packages/page,
   job: child/process,
+  git-root: string,
   outside-git: bool,
   pending: bool,
   touched: u64,
   preview: string,
   preview-key: string,
+  preview-hidden: bool,
+  preview-height: size,
+  preview-offset: size,
   issue: string
 }
 let MAX_ENTRIES: size = 50000
@@ -83,7 +88,7 @@ let MAX_HITS: size = 500
 
 fn title(k: kind): string {
   if k is {
-    :files -> "Find files", :buffers -> "Open buffers", :commands -> "Commands",
+    :changed -> "Changed files", :files -> "Find files", :buffers -> "Open buffers", :commands -> "Commands",
     :outline -> "Markdown outline", :copilot -> "GitHub Copilot", :themes -> "Themes", :recovery -> "Recover edits", :grep -> "Search project",
     :annotations -> "Inline items here",
     :destinations -> "LSP destinations", :diagnostics -> "Diagnostics",
@@ -116,8 +121,8 @@ fn score(text: string, query: string): ?size {
 }
 
 ns for state {
-  fn language(*self): bool {
-    self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.symbols()
+  fn location-picker(*self): bool {
+    self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or self.symbols()
   }
 
   fn compact(*self): bool {
@@ -161,16 +166,17 @@ ns for state {
   fn add(*self, c: choice) {
     if self.entries.len >= MAX_ENTRIES return
     let a = self.results.space()
+    let path = c.path.copied-in(a)
     self.entries.append-in(a, c | .{
       payload = c.payload.copied-in(a),
       glyph = c.glyph.copied-in(a),
       category = c.category.copied-in(a),
       annotation = c.annotation.copied-in(a),
       guide = c.guide.copied-in(a),
-      search-path = c.search-path.copied-in(a),
+      search-path = if c.path == c.search-path path else c.search-path.copied-in(a),
       title   = c.title.copied-in(a),
       detail  = c.detail.copied-in(a),
-      path    = c.path.copied-in(a)
+      path    = path
     })
   }
 
@@ -178,12 +184,13 @@ ns for state {
     self.hits.clear()
     self.total = 0
     if self.kind is :outline { self.rank-headings(query); return }
-    let symbols = self.symbols()
+    let paths = self.symbols() or self.kind is :changed
+    let locations = self.location-picker()
     let words: span[string] = if self.kind is :diagnostics { query.split-by-ascii-space().as-span() } else []
     for i in 0.until(self.entries.len) {
       let c = self.entries.[i]
       let s: size = if self.kind is :grep or self.external-filter { 0 }
-        else if symbols {
+        else if paths {
           require c.match-path(query) is :some matched else { continue }
           matched.score
         } else if self.kind is :diagnostics {
@@ -203,6 +210,12 @@ ns for state {
           if score(text, query) is :some n n else continue
         } else if score(c.title, query) is :some n n else continue
       self.total = self.total + 1
+      // The count in a location dialog is navigable all the way to
+      // the last item. Preserve input order for equal fuzzy scores.
+      if locations {
+        self.hits.append-in(self.results.space(), .{ index = i, score = s })
+        continue
+      }
       if self.hits.len >= MAX_HITS and self.hits.[MAX_HITS - 1].score >= s continue
       if self.hits.len < MAX_HITS self.hits.append-in(self.results.space(), hit.0)
       let j = self.hits.len - 1
@@ -212,7 +225,12 @@ ns for state {
       }
       self.hits.[j] = .{ index = i, score = s }
     }
-    if reset { self.index = 0; self.first = 0 }
+    if locations and query.non-empty() {
+      self.hits.sort-with(fn (a, b) {
+        if a.score == b.score a.index.compare(b.index) else b.score.compare(a.score)
+      })
+    }
+    if reset { self.index = 0; self.first = 0; self.preview-offset = 0 }
     self.index = self.index.min((self.hits.len - 1).max(0))
     self.preview-location()
   }
@@ -223,7 +241,13 @@ ns for state {
 
   fn move(*self, amount: size) {
     if self.hits.len > 0 {
-      self.index = (self.index + amount % self.hits.len + self.hits.len) % self.hits.len
+      let old = self.index
+      if self.location-picker() or self.commands.non-empty() {
+        self.index = (self.index + amount).max(0).min(self.hits.len - 1)
+      } else {
+        self.index = (self.index + amount % self.hits.len + self.hits.len) % self.hits.len
+      }
+      if self.index != old { self.preview-offset = 0 }
       self.preview-location()
     }
   }
@@ -333,13 +357,17 @@ ns for state {
     })
   }
 
+  fn advance-spinner(*self): bool {
+    let next = std/time/elapsed-ms(self.touched).i() / 120 % screen/SPINNER.len()
+    if next == self.spinner return false
+    self.spinner = next
+    true
+  }
+
   fn poll(*self, query: string): bool {
-    if self.busy and (self.kind is :actions or self.symbols()) {
-      let next = std/time/elapsed-ms(self.touched).i() / 120 % screen/SPINNER.len()
-      if next == self.spinner return false
-      self.spinner = next
-      return true
-    }
+    if self.refresh-preview-size() return true
+    if self.kind is :changed { return self.poll-changes(query) }
+    if self.busy and (self.kind is :actions or self.symbols()) return self.advance-spinner()
     if self.pending and std/time/elapsed-ms(self.touched) >= 150 {
       self.pending = false
       if query.is-empty() return true

@@ -96,19 +96,11 @@ ns for app {
   fn git-files(*self, data: string) {
     self.begin-picker(:git, "")
     let p = self.chooser.&
-    let skip = false
-    for record in data.split("\0") {
-      if skip { skip = false; continue }
-      if record.len() < 4 continue
-      let flags = record.take(2)
-      skip = flags.contains('R') or flags.contains('C')
-      let path = record.drop(3)
-      if path.is-empty() or path.starts-with("/") or path.contains-string("../") continue
-      let full = "${self.git-job.root}/$path"
+    for row in git-status/parse(data) {
       p.add(.0 | .{
-        title  = "$flags  $path",
-        path   = full,
-        detail = if (flags == "??") "untracked" else ""
+        title  = "${row.flags}  ${row.path}",
+        path   = "${self.git-job.root}/${row.path}",
+        detail = if (row.flags == "??") "untracked" else ""
       })
     }
     p.rank("", true)

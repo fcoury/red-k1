@@ -1,8 +1,14 @@
 ns picker
 
-// Keep one read-only file and its parser while the user moves through
-// locations. The text index owns its bytes independently of the disk read.
-type location-preview = { data: doc/document, syntax: syntax/state }
+// The picker owns exactly one parser and document. Small files are kept
+// whole. A window from a larger file starts at a zero-based source line.
+type location-preview = {
+  data: doc/document,
+  syntax: syntax/state,
+  first: size,
+  height: size,
+  requested: size
+}
 
 ns for location-preview {
   fn destroy(*self) {
@@ -12,23 +18,46 @@ ns for location-preview {
 }
 
 ns for state {
+  fn refresh-preview-size(*self): bool {
+    if self.preview-hidden or self.preview-height <= 0 return false
+    require self.location is :some file and file.height > 0 and file.height != self.preview-height else { return false }
+    require self.current() is :some item and item.id == 0 else { return false }
+    self.preview-location()
+    true
+  }
+
   fn preview-location(*self) {
-    if not (self.symbols() or self.kind is :diagnostics or (self.kind is :destinations and self.entries.len >= 2)) return
-    require self.current() is :some item else { return }
-    if item.id > 0 return
-    if self.preview-key == item.path return
+    if self.preview-hidden or (not self.location-picker()) or (self.kind is :actions) return
+    if self.kind is :destinations and self.entries.len < 2 return
+    require self.current() is :some item and item.id == 0 else { return }
+    // The first results can arrive before the first layout. The next
+    // tick reconciles a windowed excerpt with the measured height.
+    let height = if self.preview-height > 0 self.preview-height.min(PREVIEW_BYTES) else 24
+    let start = ((item.row - 1 - height / 2).max(0) + self.preview-offset).max(0)
+    if self.preview-key == item.path and self.location is :some file {
+      if file.height == 0 or (file.height == height and file.requested == start) return
+    }
     if self.location is :some old old.destroy()
     self.location = :none
     self.preview-memory.reset()
     self.preview-key = item.path
-    require disk/read(item.path, 2 * 1024 * 1024) is :ok image else { return }
-    let contents = image.content
-    if (not std/utf8/is-valid(contents.span-bytes())) or contents.contains-string("\0") return
-    let found = language/resolve(item.path, contents, :null, false)
+    self.preview = ""
+    let alloc = self.preview-memory.space()
+    let page = if read-preview(item.path, start, height) is {
+      :err reason -> {
+        self.preview = "Unable to preview ${item.path}: $reason".copied-in(alloc)
+        return
+      },
+      :ok page -> page
+    }
+    let found = language/resolve(item.path, page.contents, :null, false)
     let lang = if found.syntax.non-empty() found.syntax else found.name
-    let preview = self.preview-memory.space().new(location-preview.{
-      data   = doc/document.0 | .{ text = doc/text/new(contents) },
-      syntax = syntax/state/create(language/highlighter(lang))
+    let preview = alloc.new(location-preview.{
+      data      = doc/document.0 | .{ text = doc/text/new(page.contents) },
+      syntax    = syntax/state/create(language/highlighter(lang)),
+      first     = page.first,
+      height    = page.height,
+      requested = start
     })
     preview.syntax.sync-view(preview.data.&, false)
     self.location = :some preview

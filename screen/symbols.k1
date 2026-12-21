@@ -67,12 +67,7 @@ fn draw-symbol-row(
     note-width = f.label(next, y, widths.annotation, item.annotation, :gutter, bg, false)
     next = next + widths.annotation + 2
   }
-  if item.search-path.non-empty() and query.non-empty() and item.match-path(query) is :some hit {
-    let path = if hit.full item.search-path else item.title
-    let offset = (std/utf8/count-code-points(path) - std/utf8/count-code-points(item.title)).max(0)
-    mark-path(f, start + used, y, label-width, path, query, offset)
-    if hit.full { mark-path(f, annotation-x, y, note-width, path, query, 0) }
-  }
+  mark-location(f, item, query, y, start + used, label-width, annotation-x, note-width)
   if item.column > 0 and widths.line > 0 {
     let line = "${item.row}"
     let col = "${item.column}"
@@ -81,6 +76,20 @@ fn draw-symbol-row(
   } else if widths.detail > 0 {
     let _ = f.label(next, y, widths.detail, item.detail, :hint, bg, false)
   }
+}
+
+// A query can start in the hidden directory and end in the visible
+// filename. Use the same path for ranking and painting both columns.
+fn mark-location(
+  f: *frame, item: picker/choice, query: string, y: size,
+  x: size, width: size, note-x: size, note-width: size
+) {
+  if item.search-path.is-empty() or query.is-empty() return
+  require item.match-path(query) is :some hit else { return }
+  let path = if hit.full item.search-path else item.title
+  let offset = (std/utf8/count-code-points(path) - std/utf8/count-code-points(item.title)).max(0)
+  mark-path(f, x, y, width, path, query, offset)
+  if hit.full { mark-path(f, note-x, y, note-width, path, query, 0) }
 }
 
 // Match positions are Unicode scalars. Paint the whole grapheme when a
