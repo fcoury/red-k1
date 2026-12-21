@@ -90,6 +90,10 @@ def run(exe, reference, name):
         saved = []
         ed.send("q")
         ed.wait(lambda: "Take the guided tour" not in ed.screen)
+        if "barbecue" in plugins:
+            # Dismissing the tour and receiving the initial Lua bar can
+            # arrive in separate frames on a busy machine.
+            ed.wait(lambda: source.name in ed.lines.get(1, ""))
         result = []
         for step in ["", *CASES[name]]:
             if isinstance(step, tuple):

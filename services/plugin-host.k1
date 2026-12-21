@@ -171,11 +171,15 @@ ns for app {
             if direction.non-empty() and not self.split(direction == "vertical") return :err "Cannot split"
             let same = self.view().buffer-id == b.data.id
             self.switch-to(b)
+            // The outer OpenLocation owns the jump. Its inner MoveTo
+            // has its own plugin notification, but no second history entry.
+            let before = self.observe-input()
             self.land-at(row, at, false, same)
             self.layout()
             let height = measure(self, self.focus).height
             self.view().top = t.start((row - height / 2).max(0))
             self.view().skip = 0
+            if before is :some state self.notify-input(self.motion-origin(state), "MoveTo", local = false)
           },
           _ -> { return :err "Unsupported Lua effect" }
         }

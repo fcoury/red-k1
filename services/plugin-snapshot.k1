@@ -1,5 +1,5 @@
-// SDK snapshots use character positions. File storage and layout use bytes
-// so we convert only at the boundary and retain the LSP UTF-16 column too.
+// The cursor counts graphemes. A buffer summary reports a byte column
+// for opening a location. Language servers use UTF-16 code units.
 ns sdk
 use std/json/json
 use editor/app
@@ -52,19 +52,21 @@ fn theme(a: *app): json {
   })
 }
 
-fn editor-info(a: *app, request: size): json {
+fn editor-info(a: *app, request: size): json { info-at(a, request, :none) }
+
+fn info-at(a: *app, request: size, saved: ?view-state): json {
   a.layout()
-  let v = a.view()
+  let v = active-view(a, saved)
   let t = a.text()
-  let pos = t.position(v.cursor)
-  let layout = editor/measure(a, a.focus)
+  let pos = editor/event-point/at(t, v.cursor)
+  let layout = editor/measure-window(a, a.focus, v.&, true)
   let buffers: list[json] = []
   let alternate = a.alternate-id()
   for b in a.buffers {
     let id = b.data.id
     let active = id == v.buffer-id
     let cursor = if active v.cursor else b.cursor
-    let position = b.data.text.position(cursor)
+    let line = b.data.text.row(cursor)
     let path: json = if b.file.path.is-empty() :null else :str b.file.path
     let title = name(a, b)
     buffers.append(value/record(.{
@@ -72,8 +74,8 @@ fn editor-info(a: *app, request: size): json {
       name         = title,
       path,
       display_path = title,
-      line         = position.row,
-      column       = position.scalar,
+      line,
+      column       = cursor - b.data.text.start(line),
       active,
       alternate    = id == alternate,
       dirty        = b.data.dirty,
@@ -83,8 +85,8 @@ fn editor-info(a: *app, request: size): json {
   value/record(.{
     request_id = request,
     buffers    = buffers.as-span(),
-    cx         = pos.scalar,
-    cy         = pos.row,
+    cx         = pos.x,
+    cy         = (pos.y - t.row(v.top)).max(0),
     vtop       = t.row(v.top),
     vleft      = v.left,
     vx         = layout.gutter,
@@ -95,17 +97,19 @@ fn editor-info(a: *app, request: size): json {
   })
 }
 
-fn windows(a: *app): json {
+fn windows(a: *app): json { windows-at(a, :none) }
+
+fn windows-at(a: *app, saved: ?view-state): json {
   let result: list[json] = []
   a.layout()
   for id in a.windows() {
-    let v = a.panes.[id].view
+    let v = if id == a.focus active-view(a, saved) else a.panes.[id].view
     require a.lookup(v.buffer-id) is :some b else { continue }
     let t = b.data.text.&
-    let pos = t.position(v.cursor)
+    let pos = editor/event-point/at(t, v.cursor)
     let lsp-pos = lsp/locate(t, v.cursor)
     let title = name(a, b)
-    let layout = editor/measure(a, id)
+    let layout = editor/measure-window(a, id, v.&, true)
     let components = title.split("/").to-list()
     // Internally the last row belongs to the status line or split border.
     let bounds = v.area | .{ height = v.area.height - (if v.area.height >= 2 1 else 0) }
@@ -129,7 +133,7 @@ fn windows(a: *app): json {
       document_id           = v.buffer-id,
       breadcrumb_components = components.as-span(),
       revision              = b.data.revision,
-      cursor                = .{ x = pos.scalar, y = pos.row, lsp_character = lsp-pos.character },
+      cursor                = .{ x = pos.x, y = pos.y, lsp_character = lsp-pos.character },
       lsp_position          = lsp-pos,
       viewport              = .{ top = t.row(v.top), left = v.left },
       vleft                 = v.left,
@@ -141,18 +145,40 @@ fn windows(a: *app): json {
 
 // Keep only scalar geometry across callbacks. Borrow the document for
 // the snapshot if it still belongs to this window at the same revision.
-type initial-viewport = {
-  window: size, document: size, revision: size, area: editor/rect,
-  cursor: size, top: size, left: size, skip: size
+type view-state = {
+  window: size, document: size, generation: size, revision: size,
+  area: editor/rect, cursor: size, preferred: size, top: size, left: size, skip: size,
+  initial: bool
 }
 
-ns for initial-viewport {
-  fn capture(a: *app): initial-viewport {
+ns for view-state {
+  fn capture(a: *app, initial: bool): view-state {
     let v = a.view()
+    let b = a.active()
     .{
-      window = v.identity, document = v.buffer-id, revision = a.active().data.revision,
-      area = v.area, cursor = v.cursor, top = v.top, left = v.left, skip = v.skip
+      window = v.identity, document = v.buffer-id, generation = b.generation, revision = b.data.revision,
+      area = v.area, cursor = v.cursor, preferred = v.preferred, top = v.top, left = v.left, skip = v.skip,
+      initial
     }
+  }
+
+  fn current(self, a: *app): bool {
+    let v = a.view()
+    if self.window != v.identity or self.document != v.buffer-id return false
+    let b = a.active()
+    self.generation == b.generation and self.revision == b.data.revision and
+      ((not self.initial) or self.cursor == v.cursor)
+  }
+}
+
+// Measure a copy so a delayed reader cannot move the editor back to an
+// earlier cursor or scroll origin after more input has been processed.
+fn active-view(a: *app, saved: ?view-state): editor/window {
+  let v = a.view().*
+  require saved is :some state and state.current(a) else { return v }
+  v | .{
+    cursor = state.cursor, preferred = state.preferred, area = state.area,
+    left = state.left, top = state.top, skip = state.skip
   }
 }
 
@@ -178,21 +204,13 @@ fn blank-row(text: string): bool {
 
 fn viewport(a: *app, request: size): json { viewport-for(a, request, :none) }
 
-fn viewport-for(a: *app, request: size, launch: ?initial-viewport): json {
+fn viewport-for(a: *app, request: size, saved: ?view-state): json {
   a.layout()
-  let v = a.view().*
+  let v = active-view(a, saved)
   let t = a.text()
   let b = a.active()
-  let bars = true
-  if launch is :some initial and initial.window == v.identity and initial.document == v.buffer-id and
-     initial.revision == b.data.revision and initial.cursor == v.cursor {
-    v.area = initial.area
-    v.top = initial.top
-    v.left = initial.left
-    v.skip = initial.skip
-    bars = false
-  }
-  let pos = t.position(v.cursor)
+  let bars = not (saved is :some state and state.initial and state.current(a))
+  let pos = editor/event-point/at(t, v.cursor)
   let lsp-pos = lsp/locate(t, v.cursor)
   let layout = editor/measure-window(a, a.focus, v.&, bars)
   let rows: list[json] = []
@@ -250,8 +268,8 @@ fn viewport-for(a: *app, request: size, launch: ?initial-viewport): json {
     indentation_key = key.build(),
     indentation,
     cursor          = .{
-      x             = pos.scalar,
-      y             = pos.row,
+      x             = pos.x,
+      y             = pos.y,
       lsp_character = lsp-pos.character,
       screen_row    = layout.cursor-line
     },

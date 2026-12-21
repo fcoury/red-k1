@@ -589,7 +589,7 @@
     for 0.until(50) { text.write("fn name() {}\n") }
     let _ = a.install("example.rs", text.build(), :none)
     a.layout()
-    let start = sdk/initial-viewport/capture(a)
+    let start = sdk/view-state/capture(a, initial = true)
     let w = plugins/new-worker("builtin:barbecue", "barbecue")
     w.automatic = true
     a.workers.append-in(a.registry.space(), w)
@@ -700,5 +700,48 @@
     }
     editor/destroy(a)
     assert-equals(lifetime/census/live, before)
+  }
+}
+
+#if k1/test ns test-editor {
+  fn(test-runtime) queued-cursor-events-read-their-own-position-and-expire-at-the-next-edit() {
+    let initial = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("letters.txt", "é🌊wave\n", :none)
+    let _ = a.window-identity()
+    a.layout()
+    let w = plugins/new-worker("fixture", "moves")
+    a.workers.append-in(a.registry.space(), w)
+    w.events.append-in(w.memory.space(), "cursor:moved")
+    w.ready = true
+    w.pending = 1
+    keys(a, ["l", "l", "l"])
+    assert-equals(w.inbox.len, 3)
+    let at = a.view().cursor
+    let units: span[size] = [2, 4, 5]
+    let bytes: span[size] = [3, 7, 8]
+    for message in w.inbox {
+      let mark = mem/current-arena().mark()
+      let saved = message.snapshot
+      assert(saved.!.current(a))
+      let port = sdk/viewport-for(a, 1, saved)
+      assert-equals(value/number(value/nested(port, "cursor", "x"), -1), it-index + 1)
+      assert-equals(value/number(value/nested(port, "cursor", "lsp_character"), -1), units.[it-index])
+      let info = sdk/info-at(a, 2, saved)
+      let buffer = value/elements(value/field(info, "buffers")).[0]
+      assert-equals(value/number(value/field(buffer, "column"), -1), bytes.[it-index])
+      assert-equals(a.view().cursor, at)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    a.begin(:user)
+    assert(a.edit(0, at, "x"))
+    assert(a.commit())
+    w.pending = 0
+    a.dispatch-next(w)
+    assert(w.inbox.is-empty())
+    assert(not w.failed)
+    assert(a.text().matches("xave\n"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, initial)
   }
 }

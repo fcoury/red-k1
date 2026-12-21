@@ -5,6 +5,13 @@ ns editor
 type event-point = { x: size, y: size }
 type event-state = { point: event-point, id: size, top: size, mode, serial: size }
 
+ns for event-point {
+  fn at(t: *doc/text, byte: size): event-point {
+    let y = t.row(byte)
+    .{ x = unicode/grapheme-index(t.line(y), byte - t.start(y)), y }
+  }
+}
+
 fn event-mode(m: mode): string {
   let index = m.enum-value().as-size()
   if index < bindings/MODES.len() bindings/MODES.[index] else "Normal"
@@ -14,10 +21,8 @@ ns for app {
   fn input-state(*self): event-state {
     let v = self.view()
     let t = self.text()
-    let y = t.row(v.cursor)
-    let x = unicode/grapheme-index(t.line(y), v.cursor - t.start(y))
     .{
-      point  = .{ x, y },
+      point  = event-point/at(t, v.cursor),
       id     = v.buffer-id,
       top    = t.row(v.top),
       mode   = self.mode,
@@ -33,20 +38,26 @@ ns for app {
     :none
   }
 
-  // Felix can move several times before the next host action. Publish
-  // the intervening movement first, even for a same-line destination.
-  fn sync-plugin-cursor(*self, cause: string) {
-    require self.observed.motion is :some motion else { return }
+  // Felix can move several times before the next host action. Plugin
+  // snapshots still describe the point before those local movements.
+  fn motion-origin(*self, before: event-state): event-state {
+    require self.observed.motion is :some motion else { return before }
     self.observed.motion = :none
     let b = self.active()
     if (not self.hx.enabled) or b.data.id != motion.document or b.data.revision != motion.revision or
-       self.view().identity != motion.window return
-    self.notify-input(self.input-state() | .{ point = motion.point }, cause, local = false)
+       self.view().identity != motion.window return before
+    before | .{ point = motion.point }
+  }
+
+  fn sync-plugin-cursor(*self) {
+    if self.observed.motion.is-none() return
+    self.notify-input(self.motion-origin(self.input-state()), "NotifyPlugins", local = false)
   }
 
   fn notify-input(*self, before: event-state, cause: string, local: bool) {
     // Macros and mappings publish their inner actions. Skip the outer key.
-    if before.serial != self.input-events return
+    if local and before.serial != self.input-events return
+    if local and (self.mode is :command) and not (before.mode is :command) { self.sync-plugin-cursor() }
     let after = self.input-state()
     // Felix owns its local selection movements. Rust publishes host
     // viewport and edit changes separately from that selection stream.

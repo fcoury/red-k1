@@ -18,6 +18,13 @@ ns for app {
   fn enqueue-step(
     *self, w: *worker, data: string, scope: plugins/scope, ticket: size, submission: ?*conversation/prompt
   ): bool {
+    self.enqueue-at(w, data, scope, ticket, submission, :none)
+  }
+
+  fn enqueue-at(
+    *self, w: *worker, data: string, scope: plugins/scope, ticket: size,
+    submission: ?*conversation/prompt, snapshot: ?sdk/view-state
+  ): bool {
     if w.failed { self.cancel-playback(ticket); return false }
     let guarded = scope is :document
     if w.pending > 0 {
@@ -31,7 +38,7 @@ ns for app {
       let storage = lifetime/bytes.0
       let copy = storage.store(data)
       w.inbox.append-in(w.memory.space(), .{
-        storage, ticket, submission, scope,
+        storage, ticket, submission, scope, snapshot,
         data       = copy,
         query      = false,
         document   = if guarded self.view().buffer-id else 0,
@@ -42,6 +49,7 @@ ns for app {
     }
     w.ticket = ticket
     w.scope = scope
+    w.snapshot = snapshot
     w.input-at-dispatch = self.clock.last-input
     w.from-id = self.view().buffer-id
     w.from-revision = self.active().data.revision
@@ -72,10 +80,12 @@ ns for app {
       for i in 1.until(w.inbox.len) { w.inbox.[i - 1] = w.inbox.[i] }
       w.inbox.len = w.inbox.len - 1
       let accepted = false
-      if self.playback-current(item.ticket) {
+      if item.snapshot is :some state and not state.current(self) {
+        self.cancel-playback(item.ticket)
+      } else if self.playback-current(item.ticket) {
         if item.document == 0 or
            (item.document == self.view().buffer-id and item.revision == self.active().data.revision) {
-          accepted = self.enqueue-step(w, item.data, item.scope, item.ticket, item.submission)
+          accepted = self.enqueue-at(w, item.data, item.scope, item.ticket, item.submission, item.snapshot)
           w.from-search = item.generation
         } else {
           self.cancel-playback(item.ticket)
@@ -98,7 +108,6 @@ ns for app {
     if not w.rpc { w.generation = self.lua-number(w.path) }
     w.ready = true
     w.activating = false
-    w.initial-viewport = :none
     if w.announce and w.launch.is-empty() self.say("Loaded ${w.name} · ${w.commands.len} commands")
     if w.rpc and plugins/matches(w.events, "editor:ready") {
       w.notify("event/notify", "{\"name\":\"editor:ready\",\"payload\":{}}")
@@ -123,7 +132,6 @@ ns for app {
     // A callback can move the cursor without a key. Let sibling plugins
     // observe the resolved destination, including jumps from a bar.
     let navigation = method == "OpenLocation" or method == "SetCursorPosition"
-    if navigation self.sync-plugin-cursor(method)
     let before = if navigation self.observe-input() else :none
     defer { if before is :some state self.notify-input(state, method, local = false) }
     if method is {
@@ -298,7 +306,9 @@ ns for app {
   fn runtime-step(*self, w: *worker, result: json) {
     let method = value/prop(result, "method")
     let unchanged = self.view().buffer-id == w.from-id and self.active().data.revision == w.from-revision
+    if w.snapshot is :some state and not state.initial { unchanged = unchanged and state.current(self) }
     if method.is-empty() {
+      w.snapshot = :none
       w.retire-prompt()
       if unchanged and value/yes(value/field(result, "finished"), false) self.plugin-complete(w.ticket)
       else self.cancel-playback(w.ticket)

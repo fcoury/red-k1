@@ -90,8 +90,8 @@ ns for app {
     // receive the same initial layout, before any window bars exist.
     if self.workers.non-empty() {
       self.layout()
-      let initial = sdk/initial-viewport/capture(self)
-      for w in self.workers { w.initial-viewport = :some initial }
+      let initial = sdk/view-state/capture(self, initial = true)
+      for w in self.workers { w.snapshot = :some initial }
     }
   }
 
@@ -103,7 +103,13 @@ ns for app {
     for w in self.workers {
       if w.subscribed(name) {
         if w.rpc w.notify("event/notify", "{\"name\":${value/quote(name)},\"payload\":$payload}")
-        else self.send-step(w, "{\"event\":${value/quote(name)},\"payload\":$payload}", false)
+        else {
+          let snapshot: ?sdk/view-state = if name == "cursor:moved" {
+            :some sdk/view-state/capture(self, initial = false)
+          } else :none
+          let packet = "{\"event\":${value/quote(name)},\"payload\":$payload}"
+          let _ = self.enqueue-at(w, packet, :event, 0, :none, snapshot)
+        }
       }
     }
   }
@@ -255,7 +261,7 @@ ns for app {
     let owner = picker.owner.copied()
     let tag = picker.tag.copied()
     let message = "{\"dialog\":${value/quote(event)},\"id\":${value/quote(tag)},\"value\":$data}"
-    if close { picker.close(); self.normal() }
+    if close { picker.close(); self.normal(); self.sync-plugin-cursor() }
     for w in self.workers {
       if w.path == owner and w.ready and not (w.failed or w.rpc) {
         // Multiple keystrokes can arrive in one terminal read. A queued
@@ -337,12 +343,15 @@ ns for app {
           }
         }
       }
-      if w.rpc self.publish-plugin(w)
-      else {
-        self.send-step(w, std/json/to-string(.{
+      if w.rpc {
+        w.snapshot = :none
+        self.publish-plugin(w)
+      } else {
+        let start = std/json/to-string(.{
           activate = true,
           pane     = .{ phase = "idle", queued = json:array [], backend = "codex" }
-        }), false)
+        })
+        let _ = self.enqueue-at(w, start, :event, 0, :none, w.snapshot)
       }
       return
     }
