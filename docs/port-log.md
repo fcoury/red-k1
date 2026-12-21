@@ -8,6 +8,15 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Status line colors and labels
+
+The first 125 [status line comparisons](../tests/parity/statusline.py) all differed from Rust Red. At `fa13e21`, all 147 matched, including characters, foregrounds, backgrounds and styling on blank cells. Hiding one section now keeps the other sections in their original color slots. The run also checked saving the layout to TOML, cancelling changes and all 42 diagnostic screens.
+
+At `c4e911b`, translucent diagnostic badges blend against their own section’s background. The diagnostic status line then matched in **all 134 bundled themes**, up from 120. The expanded suite matched 198 lines including the earlier 147. It also covered read-only files, language-server and formatter names and nearby declarations.
+
+- **At `fa13e21`**, Apple Silicon passed 287 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed.
+- **At `c4e911b`**, 55 process tests and four [status line tests](../tests/statusline.k1) under the sanitizer passed. The Windows x64 build passed its Wine checks, including the read-only attribute.
+
 ### Jumping to diagnostics in another file
 
 At `e7e3e3d`, use `]d` and `[d` to move between diagnostics. In Vim, `Space d` opens workspace diagnostics, `Space D` filters to errors and `D` shows details for the current line. The details card is limited to 128 KiB.
