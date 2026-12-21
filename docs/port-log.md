@@ -8,6 +8,12 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Listing and watching directories in Lua
+
+At `03dc752`, directory listings and nonrecursive watches share filtering, ordering and file types. When a plugin watches a directory through a symlink, callbacks keep the path the plugin used. Each worker starts at most four scans at a time.
+
+On Apple Silicon, 25 [directory cases](../tests/parity/plugin_directory.py) matched Rust Red on 26 Lua replies. One reply summarized 12 simultaneous requests. Thirteen focused sanitizer checks and 57 process tests passed. The [invalid filename test](../tests/plugin_directory_test.py) was skipped on Mac because the APFS volume rejected the invalid UTF-8 name at creation.
+
 ### Git status in Lua plugins
 
 At `dd41f27`, a Lua worker owns each Git status request. A separate helper indexes the result. Cancelling a request or reloading the plugin stops both the helper and Git. After rechecking the checkout and index, K1 can reuse up to 16 successful listings for 250 ms. Large checkouts skip the cache.
@@ -19,6 +25,8 @@ On Apple Silicon, 17 [Git status cases](../tests/parity/git_status.py) matched R
 Each run checked the 1,200 file and index key counts, the first and last paths, one middle entry’s status and the use of a single Git process. This measures the local fixture only. Physical display time and the full NeoTree workflow remain outside this comparison.
 
 **Platform checks at `dd41f27`.** Apple Silicon passed 328 tests per runtime configuration, 395 process tests, 22 keyboard cases, 63 terminal replays, the desktop build and benchmarks. The hidden AppKit test checked the caret, draft, undo, accessibility and a 1080×680 frame. The Windows x64 build passed file, worker, private console, authenticated session and desktop checks under Wine 8, including undo, the project tree and a 1072×634 frame. Separately, 31 pinned Rust tests passed for Git status, Lua JSON and location previews.
+
+The packaged GTK app passed under Xvfb in Debian x86-64 under QEMU. The run checked the packaged binary against the build (SHA-256 prefix `c54bdf1d`), then exercised input, clipboard, save, resize, undo, redo and frame capture.
 
 ### Preserving JSON values in Lua plugins
 
@@ -42,7 +50,9 @@ One [terminal run](testing.md#measure-interactive-work) per viewport typed 64 ch
 
 **Debian at `0cf81d3`.** The first process run passed 392 of 393 tests. One timed out at “Loading agent” before sending events. The same binary (SHA-256 prefix `91f73478`) passed eight unchanged retries on Debian. The case also passed 12 times on Mac.
 
-The Agent check passed on the first full retry. A separate release-notes test read the mock browser’s log before it had written the URL. At `6daae0e`, only the [test](../tests/release_notes_test.py) changed. It now waits for the complete line. Two release checks passed eight times on Mac and four times on Debian. The second full retry was still pending.
+The Agent check passed on the first full retry. A separate release-notes test read the mock browser’s log before it had written the URL. At `6daae0e`, only the [test](../tests/release_notes_test.py) changed. It now waits for the complete line. Two release checks passed eight times on Mac and four times on Debian.
+
+The second full Debian retry used the same `0cf81d3` binary and only that updated test file. After four repetitions of the two release checks, it passed 63 terminal replays, all 393 process tests in 297.805 seconds and 323 sanitized tests. Package verification and all 63 installed replays passed.
 
 ### Waiting for the RPC picker to finish
 
@@ -648,6 +658,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `cd936f6` | 6,172 | 1,742 | 4,426 | 4 |
 | `5bbf7fc` | 6,172 | 1,706 | 4,462 | 4 |
 | `a90ce0f` | 6,172 | 1,626 | 4,542 | 4 |
 | `1e8e467` | 6,172 | 1,556 | 4,612 | 4 |
@@ -719,10 +730,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `09e19d2` took **0.16 seconds to check and 0.51 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `03dc752` took **0.21 seconds to check and 0.59 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `03dc752` | 0.21 s | 0.59 s | 4.13 s |
 | K1 `09e19d2` | 0.16 s | 0.51 s | 2.77 s |
 | K1 `2d0ff5c` | 0.16 s | 0.49 s | 2.65 s |
 | K1 `8015e39` | 0.13 s | 0.40 s | 1.98 s |
@@ -732,12 +744,13 @@ After a one-line version change, the K1 terminal at `09e19d2` took **0.16 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. The optimized builds took 4.42, 2.69 and 2.77 seconds at `09e19d2`, compared with 4.14, 2.65 and 2.61 seconds at `2d0ff5c`. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. At `03dc752`, the optimized builds took 7.66, 4.13 and 3.54 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
 **Full checks used a separate method.** The [uncached K1 checks](../tools/check_time.py) below exclude native setup. Each time is the median of five runs. Physical line counts include tests, comments and blank lines.
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `03dc752` | 74,580 | 4,051 | 202 ms | 202 ms |
 | `09e19d2` | 70,510 | 4,051 | 192 ms | 186 ms |
 | `2d0ff5c` | 67,468 | 4,017 | 183 ms | 186 ms |
 | `8015e39` | 51,495 | 3,888 | 160 ms | 166 ms |
