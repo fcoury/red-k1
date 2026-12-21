@@ -80,13 +80,20 @@ Start with [editor.k1](../editor.k1) and [build.k1](../build.k1). Give the long 
 
 ## Milestone 2 · Full parity with Rust Red
 
-**Match what users, scripts, plugins and clients observe.** Keep one K1 editor behind the terminal, desktop and session clients. Use Rust Red for comparison only. Include embedded tools exposed through Red, existing user data and every platform Red ships. Independent development tools outside the product need no rewrite.
+**Make Red K1 indistinguishable from Rust Red and Revide in every in-scope workflow.** Compare the same inputs, settings, files and project state on every supported platform. Keep one K1 editor behind the terminal, desktop and session clients. Use Rust Red for comparison only.
+
+**Scope agreed on 21 December 2026**
+
+- Match Rust defaults. Keep K1-specific behavior opt-in. In Vim mode the double quote is unbound unless `vim_register_prefix = true`.
+- Stop migrating the Husk toolchain and legacy Husk plugins. Keep earlier implementations and their regression tests, including the import fix that preserves unrelated code. Exclude dedicated Husk work from acceptance. Shared behavior such as opening files, editing Markdown, language packs, Lua and RPC remains in scope.
+- Require side-by-side automated comparisons, native platform checks and real workflow trials before sign-off. Record untested hardware or integrations as blocked. A passing Linux run or Windows emulation alone cannot establish native behavior on another platform.
+- Integrate tested changes in the primary K1 checkout on `main`. Keep the local issue monitor responsible for issues opened by `kolemannix` and their author’s follow-ups. The fleet delivers patches. Keep Git pushes and pull requests outside this workflow.
 
 ### 1. Make missing behavior visible
 
 Create a machine-readable checklist in `tests/parity/`. Each row needs a stable feature ID, Rust source or scenario, mode and platform, expected behavior, K1 owner, test or manual procedure, result and tested revisions. Start unverified. Track missing, partial, blocked and verified items separately.
 
-Generate entries from the CLI, action and command registries, default keymaps, config, bundled assets, plugin schema, grammar queries and release matrix. Supplement them with parser-only commands, Rust integration and inline tests, shipped help, [preview limitations](compatibility.md) and workflows that cross subsystems. Review each reference test for a K1 equivalent or document why it only exercises Rust internals. Fail CI if a catalog entry has no row or a verified row loses its evidence.
+Generate entries from the CLI, action and command registries, default keymaps, config, bundled assets, plugin schema, grammar queries and release matrix. Supplement them with parser-only commands, Rust integration and inline tests, shipped help, [preview limitations](compatibility.md) and workflows that cross subsystems. Review each in-scope reference test for a K1 equivalent or document why it only exercises Rust internals. Fail CI if a catalog entry has no row or a verified row loses its evidence.
 
 **Resolve platform feasibility early.** The [Red release workflow](https://github.com/codersauce/red/blob/705bf1bd203f49d99aeedd9468bad19a1ffa54bd/.github/workflows/release.yml) ships terminal and desktop builds for macOS ARM64 and x86-64, Linux x86-64 and Windows x86-64. The pinned K1 compiler needs [local patches](testing.md#cross-build-for-intel-macs-and-windows) for Windows and Intel Macs. K1 now cross-builds both. GTK passed in an isolated Linux guest. The Windows GNU binaries passed under Wine, and Intel Mac packages passed static checks. Verify launch and input on both native platforms. If compiler, native libraries or desktop support need porting, track that work explicitly and revalidate any new toolchain. A blocked platform keeps the milestone open.
 
@@ -104,18 +111,18 @@ For each slice, reproduce a gap in Rust Red, add a failing K1 test, implement it
 
 | Order and scope | Reference sources | Evidence required |
 |---|---|---|
-| 1. Startup, settings and commands | `src/main.rs`, `src/cli.rs`, `src/config*.rs`, `default_config.toml`, `src/command*.rs`, `src/action*` | Flags, subcommands including `red husk`, aliases, precedence, defaults, errors, completions, help, onboarding, tutorials and updates. Test existing scripts, configuration and runtime paths in an isolated installation. |
+| 1. Startup, settings and commands | `src/main.rs`, `src/cli.rs`, `src/config*.rs`, `default_config.toml`, `src/command*.rs`, `src/action*` | Flags, in-scope subcommands, aliases, precedence, defaults, errors, completions, help, onboarding, tutorials and updates. Test existing scripts, configuration and runtime paths in an isolated installation. |
 | 2. Documents, windows and editing | `src/editor/file_vim*`, `src/editor/felix*`, `scripts/felix/`, `src/buffer*`, `src/undo.rs` | Both editing models, prompts, motions, operators, macros, repeat, multiple selections, clipboard, splits, undo, file conflicts and saves. Run the 240 additional Felix scenarios through Red’s editor integration, including all 5,556 events. Check limits on large files and long lines. |
 | 3. Rendering and input | `src/terminal_*.rs`, `src/text_layout.rs`, `src/ui/`, `src/theme/` | Terminal negotiation, keyboard and mouse, Unicode, wrapping, resizing, themes, icons, panels, notifications, Markdown, links, images and diagrams. Compare real input and rendered output at multiple sizes. |
 | 4. Languages and services | `crates/red-filetype/`, `src/queries/`, `src/lsp/`, `src/formatter.rs` | Reuse 2,751 filetype fixtures. Check language packs, syntax, indentation, text objects, diagnostics, completions and snippets, navigation, edits, commands, format-on-save, server restarts and timeouts. Use fixtures and real servers. |
-| 5. Plugins and project tools | `src/plugin/host_api.json`, `src/plugin_contract/`, `plugins/`, `tools/fff-parity/` | Cover API 0.23.0’s 149 calls, 50 events and 59 Lua helpers, RPC v1, legacy Husk, package trust, overrides and reload failure. Run all 13 bundled plugins. Compare shipped search ranking, Git workflows and NeoTree restoration of expanded folders. |
+| 5. Plugins and project tools | `src/plugin/host_api.json`, `src/plugin_contract/`, `plugins/`, `tools/fff-parity/` | Cover API 0.23.0’s 149 calls, 50 events and 59 Lua helpers, RPC v1, package trust, overrides and reload failure. Run all 13 bundled plugins. Compare shipped search ranking, Git workflows and NeoTree restoration of expanded folders. |
 | 6. Agents and inline assistance | `src/agent_backend/`, `src/codex/`, `src/claude/`, `src/copilot.rs`, `src/inline_*` | Conversations, streaming, tool approvals, cancellation, history, reconnect, inline review and sign-in. Use deterministic providers in CI and authorized live smoke tests before sign-off. |
 | 7. Recovery and live sessions | `src/session*`, `src/headless/`, `docs/DETACH.md` | Round-trip copied schema 2 snapshots and older supported data. Test both directions of protocol v5, authentication, crash recovery and reconnect after SSH loss on the same host. Verify background jobs, plugins and providers survive detach. |
 | 8. Revide and distribution | `crates/revide/`, `packaging/`, `.github/workflows/release.yml` | Native menus, dialogs, associations, IME, accessibility, clipboard, rendering, effects, settings and updates. Install and launch each required package, including Mac ZIPs and DMGs. Verify signatures and checksums where applicable. |
 
 ### 4. Accept the port
 
-- Every supported feature on each applicable platform has passing evidence against the final Rust revision. No missing, partial, blocked, untested or waived differences remain. Record the counts in the local verification report.
+- Every in-scope feature on each applicable platform has passing evidence against the final Rust revision. No missing, partial, blocked, untested or waived differences remain. Record the counts in the local verification report.
 - Re-run the comparison suite on release builds. Exercise installed packages, old user data, real terminal and desktop sessions, and required live integrations. Record any unavailable environment as blocked.
 - Measure startup, visible typing, scrolling, search, large-file editing, memory and shutdown on equivalent workloads. Set budgets from repeated reference runs before optimizing. Investigate regressions outside measured variation.
 - Test switching to K1 and back with copies of existing projects and state. Document installation, compatibility and rollback. Confirm the shipped editor runs without Rust Red installed.

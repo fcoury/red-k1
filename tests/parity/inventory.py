@@ -326,6 +326,56 @@ def fingerprint(groups):
     }
 
 
+# Keep the pinned catalog and its historical evidence intact. A test that
+# mentions Husk can still cover shared editor behavior, so classify by owner
+# or a reviewed test name instead of dropping every matching substring.
+LEGACY_HUSK = {
+    "cli-RootCommand/husk",
+    "flag/--no-typecheck",
+    "setting/commenting.languages.husk",
+    "workflow/legacy-husk-plugin",
+}
+LEGACY_HUSK_TESTS = {
+    "src/main.rs": {
+        "forwards_only_the_husk_subcommand",
+        "structured_husk_errors_do_not_get_a_rust_error_prefix",
+    },
+    "src/highlighter.rs": {
+        "specialized_husk_token_edits_match_fresh_lexer_captures",
+        "markdown_fenced_husk_tokens_preserve_fresh_specialized_lexer_captures",
+        "husk_highlights_tokens_from_lexer",
+        "markdown_highlights_husk_fenced_code",
+    },
+    "src/plugin/registry.rs": {
+        "pending_husk_command_takes_precedence_over_pending_rpc",
+        "executes_husk_command",
+        "lazily_activates_external_package_with_nested_husk_manifest",
+        "single_file_husk_install_activates_and_reloads",
+    },
+    "src/plugin/runtime.rs": {
+        "husk_can_request_correlated_buffer_text",
+        "installed_native_husk_picker_survives_failed_reloads",
+        "husk_can_replace_text_panel_composer_history",
+        "executes_husk_command_through_host",
+        "annotation_validation_remains_safe_without_static_typechecking",
+        "husk_can_drive_the_native_agent_bridge",
+    },
+}
+
+
+def scope(feature, source):
+    if feature in LEGACY_HUSK or source == "crates/husk-cli/src/lib.rs":
+        return "legacy-husk"
+    if feature.startswith(("tests-crates/crates/husk/", "tests-crates/crates/husk-")):
+        return "legacy-husk"
+    if feature.startswith("tests-src/"):
+        file = feature.removeprefix("tests-src/").split(":", 1)[0]
+        name = feature.rsplit("/", 1)[-1]
+        if name in LEGACY_HUSK_TESTS.get(file, ()):
+            return "legacy-husk"
+    return "editor"
+
+
 def rows(catalog, evidence):
     remaining = set(evidence)
     for key, group in catalog["groups"].items():
@@ -380,6 +430,7 @@ def rows(catalog, evidence):
                     raise ValueError(f"lost test {check} for {feature}")
             yield dict(
                 id=feature,
+                scope=scope(feature, group["source"]),
                 source=group["source"],
                 mode=group["mode"],
                 platforms=item if key in ("red", "revide") else "all applicable",
@@ -429,9 +480,11 @@ def main():
             writer = csv.DictWriter(f, fieldnames=results[0].keys())
             writer.writeheader()
             writer.writerows(results)
-    counts = collections.Counter(row["status"] for row in results)
-    print(f"Red {RED[:8]}: {len(results)} items", dict(counts))
-    if args.accept and counts["verified"] + counts["internal"] != len(results):
+    active = [row for row in results if row["scope"] == "editor"]
+    counts = collections.Counter(row["status"] for row in active)
+    print(f"Red {RED[:8]}: {len(active)} editor items", dict(counts))
+    print(f"Excluded {len(results) - len(active)} dedicated Husk items from {len(results)} catalog rows.")
+    if args.accept and counts["verified"] + counts["internal"] != len(active):
         raise SystemExit("Parity remains open")
 
 
