@@ -1,0 +1,64 @@
+// The All tab is a read-only reference. It includes the current
+// surface as well as commands and controls from inactive contexts.
+ns editor
+
+let COMPLETION_KEYS: span[composer/reference] = [
+  .{ group = "Navigation", key = "↑ / ↓ / Ctrl+p / Ctrl+n", label = "Previous / next completion" },
+  .{ group = "Navigation", key = "PageUp / PageDown", label = "Previous / next completion page" },
+  .{ group = "Completion", key = "Tab / Enter", label = "Accept selected completion" },
+  .{ group = "Completion", key = "Ctrl+e", label = "Close completions" },
+  .{ group = "Completion", key = "Esc", label = "Close completions and enter Normal mode" },
+  .{ group = "Search", key = "Type / Backspace", label = "Edit text and filter completions" }
+]
+
+ns for shortcut-browser {
+  fn build-catalog(*self) {
+    let entries: list[help-entry] = []
+    let prefix = "${self.surface} · "
+    for item in self.rows {
+      let group = item.group
+      if item.here and group != self.surface and not group.starts-with(prefix) {
+        group = prefix.concat(group)
+      }
+      entries.append(.0 | .{ group, key = item.key, label = item.label, description = item.description })
+    }
+    for item in picker/REFERENCE {
+      entries.append(.0 | .{
+        group = if (item.group == "Picker") "Picker" else "Picker · ${item.group}",
+        key = item.key, label = item.label
+      })
+    }
+    for item in COMPLETION_KEYS {
+      entries.append(.0 | .{ group = "Completions · ${item.group}", key = item.key, label = item.label })
+    }
+    for mode in ["Insert", "Normal", "Visual"]: span[string] {
+      for item in composer/references(mode.to-ascii-upper()) {
+        entries.append(.0 | .{ group = "Composer · $mode · ${item.group}", key = item.key, label = item.label })
+      }
+    }
+    let modes: span[string] = [
+      "NAV", "SCROLLBACK NORMAL", "SCROLLBACK VISUAL", "NORMAL", "VISUAL", "SEARCH", "REVERSE SEARCH", "INSERT"
+    ]
+    for mode in modes {
+      for item in composer/panel-hints(mode) {
+        entries.append(.0 | .{ group = "Text panel · $mode · ${item.group}", key = item.key, label = item.label })
+      }
+      for item in composer/surface-references(mode) {
+        entries.append(.0 | .{ group = "Text panel · $mode · ${item.group}", key = item.key, label = item.label })
+      }
+    }
+
+    // A plugin or active panel can repeat a reference shortcut. Merge
+    // identical rows after qualifying their groups, never by key alone.
+    entries.sort-by(fn item. "${item.group}\0${item.label}\0${item.key}")
+    self.catalog-start = :some self.rows.len
+    let alloc = self.memory.space()
+    for item in entries {
+      if it-index > 0 {
+        let last = entries.[it-index - 1]
+        if item.key == last.key and item.group == last.group and item.label == last.label continue
+      }
+      self.add(item | .{ group = item.group.copied-in(alloc) })
+    }
+  }
+}

@@ -49,6 +49,7 @@ CASES = {
     "ref-dir": ["j", FIND, "src/ex", "\r", "\x0f"],
     "ref-path": ["j", FIND, "xt3", "\r", "\x0f"],
     "ref-disabled": ["j", FIND, ESC, ":LspReferences\r", ESC],
+    "ref-burst": ["j", FIND+"iZ", ESC],
     "ref-reject": ["j", FIND, ESC],
     "ref-light": ["j", ":LspReferences\r", NEXT, ESC],
     "ref-narrow": [(34, 13), "j", FIND, NEXT, ESC],
@@ -101,6 +102,14 @@ def capture(ed, root, case, step):
         ed.sees("Reading files (50%) Index")
         ed.sees("rust " + {"": "⠹", "j": "⠦", "partial": "⠇"}.get(step, "⠼"))
     else:
+        if step == FIND + "iZ":
+            ed.sees("› iZ")
+        if case == "ref-disabled" and step in (FIND, ":LspReferences\r"):
+            ed.sees("References unavailable")
+        if case in ("ref-cross", "ref-parent", "ref-dir", "ref-path") and step == FIND:
+            # Filter the published list. Sending a query during plugin
+            # startup is a different workflow from path ranking.
+            ed.sees("2 references")
         if case in ("ref-large", "ref-big-batch") and step == FIND:
             ed.sees("99 references")
         if step == ":OnlyUses\r":

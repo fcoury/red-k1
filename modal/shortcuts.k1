@@ -26,12 +26,15 @@ type shortcut-browser = {
   workspace-version: size,
   mode: mode,
   picker: picker/kind,
+  picker-owner: string,
+  picker-tag: string,
   all: bool,
   searching: bool,
   query: string,
   index: size,
   visible: array[?size, 21],
   rows: list[help-entry],
+  catalog-start: ?size,
   hits: list[size]
 }
 
@@ -57,7 +60,11 @@ ns for shortcut-browser {
   fn filter(*self) {
     self.hits.clear()
     let words = transformed(self.query, "gu").split-by-ascii-space().to-list()
-    for i in 0.until(self.rows.len) {
+    if self.all and self.catalog-start.is-none() self.build-catalog()
+    let start = self.catalog-start ? self.rows.len
+    let first = if self.all start else 0
+    let last = if self.all self.rows.len else start
+    for i in first.until(last) {
       let item = self.rows.[i].&
       if (not self.all) and not item.here continue
       let matched = true
@@ -87,10 +94,13 @@ fn explore-binding(action: json): bool {
   value/field(action, "ExploreCommand") is :str _
 }
 
-ns for app {
-  fn open-shortcuts(*self) { self.open-shortcuts-for(false) }
+type shortcut-source = either { current, explore, picker-bar }
 
-  fn open-shortcuts-for(*self, exploring: bool) {
+ns for app {
+  fn open-shortcuts(*self) { self.open-shortcuts-for(:current) }
+
+  fn open-shortcuts-for(*self, source: shortcut-source) {
+    let exploring = source is :explore
     let help = self.shortcuts.&
     help.close()
     help.open = true
@@ -126,6 +136,8 @@ ns for app {
       let actions = inline-actions(self.inline-form)
       actions.sort-by(fn item. "${item.label} ${item.key}")
       for item in actions { help.local(item.key, item.label, item.token) }
+    } else if self.mode is :picker and self.chooser.file-search {
+      help.picker-actions(self.chooser.&, source is :picker-bar)
     } else if self.visible-workspace() is :some target {
       index = -1
       help.workspace-actions(target.layer)
@@ -184,6 +196,9 @@ ns for app {
     if help.composer-id.is-empty() and help.workspace-id.is-empty() and help.dialog-id.is-empty() help.add(.0 | .{
       group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true
     })
+    if help.picker-owner.non-empty() {
+      help.rows.sort-by(fn item. "${item.group}\0${item.label}\0${item.key}")
+    }
     if self.rename.open {
       help.local("Esc", "Cancel", "<Esc>")
       help.local("Enter", "Submit", "<Enter>")
@@ -197,7 +212,9 @@ ns for app {
     if help.index >= help.hits.len return
     let item = help.rows.[help.hits.[help.index]]
     if not item.runnable() return
-    if self.mode != help.mode or (self.mode is :picker and self.chooser.kind != help.picker) {
+    let replaced = help.picker-owner.non-empty() and
+      (help.picker-owner != self.chooser.owner or help.picker-tag != self.chooser.tag)
+    if replaced or self.mode != help.mode or (self.mode is :picker and self.chooser.kind != help.picker) {
       help.close()
       self.warn("The active context changed")
       return
@@ -378,5 +395,28 @@ ns for shortcut-browser {
 ns for help-entry {
   fn runnable(self): bool {
     self.here and (self.workspace.is-some() or self.token.non-empty() or not self.action is :null)
+  }
+}
+
+ns for shortcut-browser {
+  // A search reply can replace the picker rows and bindings while the
+  // shortcut browser is open. Retain the command keys in its own arena.
+  fn picker-actions(*self, p: *picker/state, bar: bool) {
+    let a = self.memory.space()
+    self.surface = p.title.copied-in(a)
+    self.picker-owner = p.owner.copied-in(a)
+    self.picker-tag = p.tag.copied-in(a)
+    // Clicking the bar opens a reference for that region. Its reset
+    // button is separate and only keyboard help can run an action.
+    self.local("Enter", "select", if bar "" else "<Enter>")
+    self.local("Esc", "cancel", if bar "" else "<Esc>")
+    for action in p.bindings {
+      if bar and action.name == "reset_filters" continue
+      let token = if bar "" else action.tokens.[0].copied-in(a)
+      self.local(action.key.copied-in(a), action.label.copied-in(a), token)
+    }
+    for entry in picker/REFERENCE {
+      self.add(.0 | .{ group = entry.group, key = entry.key, label = entry.label, here = true })
+    }
   }
 }

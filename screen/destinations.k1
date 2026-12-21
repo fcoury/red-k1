@@ -25,12 +25,14 @@ fn location-layout(a: *app, f: *frame, area: rect): { list: rect, preview: rect 
   .{ list, preview }
 }
 
-fn draw-locations-file(f: *frame, box: rect, file: *picker/location-preview, row: size, scroll: size) {
-  draw-location-source(f, box, file.data.&, file.syntax.&, row - file.first, .0, if file.height > 0 0 else scroll)
+fn draw-locations-file(
+  f: *frame, box: rect, file: *picker/location-preview, row: size, marks: span[pattern/hit], scroll: size
+) {
+  draw-location-source(f, box, file.data.&, file.syntax.&, row - file.first, marks, if file.height > 0 0 else scroll)
 }
 
 fn draw-location-source(
-  f: *frame, box: rect, doc: *doc/document, parser: *syntax/state, row: size, mark: picker/diagnostic, scroll: size
+  f: *frame, box: rect, doc: *doc/document, parser: *syntax/state, row: size, marks: span[pattern/hit], scroll: size
 ) {
   if box.height == 0 return
   let t = doc.text.&
@@ -54,6 +56,7 @@ fn draw-location-source(
     let at: size = 0
     let col: size = 0
     let token = highlight/token.0
+    let mark: size = 0
     while at < text.len() and col < box.width {
       if at >= token.end {
         token = highlight/override(runs, t.start(line), at, .{ color = fg, end = text.len() })
@@ -62,7 +65,8 @@ fn draw-location-source(
       if glyph.cells + col > box.width break
       if not glyph.printable { at = glyph.end; continue }
       let bytes = text.slice(at, glyph.end)
-      let hit = focus and at >= mark.from and at < mark.to
+      while mark < marks.len() and marks.[mark].to <= at { mark = mark + 1 }
+      let hit = focus and mark < marks.len() and at >= marks.[mark].from
       let face = if hit screen/face.0 else f.syntax-face(token.color)
       f.put(box.x + col, y, bytes, glyph.cells, if hit :chosen-text else token.color, if hit :match else bg, face.bold)
       let cell = f.cells.[f.cols * y + box.x + col].&
@@ -81,16 +85,16 @@ fn draw-location-picker(a: *app, f: *frame) {
   let diagnostics = p.kind is :diagnostics
   let changed = p.kind is :changed
   let status = if (p.kind is :destinations) "${p.total}/${p.entries.len}" else ""
-  if symbols or changed { status = p.status }
+  if symbols or changed or p.file-search { status = p.status }
   if changed and p.hits.non-empty() { status = "${p.total}/${p.entries.len}" }
   if p.busy {
     let label = if actions "Loading actions..." else status
     status = "${screen/SPINNER.[p.spinner]} $label"
   }
-  let label = if diagnostics or symbols p.title else picker/title(p.kind)
+  let label = if diagnostics or symbols or p.file-search p.title else picker/title(p.kind)
   let errors = p.diagnostic-scope is :errors
   let hint = if diagnostics { if errors "Filter errors" else "Filter diagnostics" } else ""
-  if symbols { hint = value/prop(p.options.data, "placeholder") }
+  if symbols or p.file-search { hint = value/prop(p.options.data, "placeholder") }
   let area = draw-filter(a, f, label, hint, status, false)
   if changed and p.hits.is-empty() {
     let _ = f.label(area.x + 1, area.y, area.width - 1, "No changed files", :choice, :popup, false)
@@ -105,24 +109,26 @@ fn draw-location-picker(a: *app, f: *frame) {
     let _ = f.label(area.x + 1, area.y, area.width - 1, "Fetching available code actions...", :choice, :popup, false)
     return
   }
-  let layout = if actions or p.preview-hidden .{ list = area, preview = rect.0 } else location-layout(a, f, area)
+  let layout = if not p.visible-preview() .{ list = area, preview = rect.0 } else location-layout(a, f, area)
   p.preview-height = layout.preview.height
   let list = layout.list
   p.row-start = list.y
   p.display-rows = list.height
   p.first = p.first.min(p.index).max(p.index + 1 - list.height).max(0)
   if p.current() is :some entry {
-    if symbols and entry.id != 0 {
+    let marks: span[pattern/hit] = if entry.marked is :some hits hits.preview else []
+    if (symbols or p.file-search) and entry.id != 0 {
       if a.lookup(entry.id) is :some b {
-        draw-location-source(f, layout.preview, b.data.&, b.syntax.&, entry.row, .0, p.preview-offset)
+        draw-location-source(f, layout.preview, b.data.&, b.syntax.&, entry.row, marks, p.preview-offset)
       }
     } else if diagnostics and entry.id != 0 {
       if a.lookup(entry.id) is :some b and b.data.revision == entry.diagnostic.revision and
          b.generation == entry.diagnostic.generation {
-        draw-location-source(f, layout.preview, b.data.&, b.syntax.&, entry.row, entry.diagnostic, p.preview-offset)
+        let range = pattern/hit.{ from = entry.diagnostic.from, to = entry.diagnostic.to }
+        draw-location-source(f, layout.preview, b.data.&, b.syntax.&, entry.row, [range], p.preview-offset)
       }
     } else if p.location is :some file {
-      draw-locations-file(f, layout.preview, file, entry.row, p.preview-offset)
+      draw-locations-file(f, layout.preview, file, entry.row, marks, p.preview-offset)
     }
     else if layout.preview.height > 0 and p.preview.non-empty() {
       let box = layout.preview
@@ -161,7 +167,7 @@ fn draw-location-picker(a: *app, f: *frame) {
       let tone: role = if not icons fg else if diagnostics diagnostic-icon-color(item.diagnostic.level, fg)
                        else if not actions :surface-accent else if item.category == "Preferred" :added else :text
       let _ = f.label(list.x + 2, y, 2, "$icon ", tone, bg, false)
-      if changed and icons {
+      if (changed or p.file-search) and icons {
         if badge.ink.non-empty() {
           let color = screen/channels(badge.ink)
           if selected { color = color.contrast(screen/channels(f.rgb(bg)), 4.5) }
@@ -172,6 +178,10 @@ fn draw-location-picker(a: *app, f: *frame) {
     }
     let x = list.x + prefix
     let width = list.width - prefix
+    if p.file-search {
+      draw-file-result(f, x, y, width.max(0), item, fg, bg)
+      continue
+    }
     let used = f.label(x, y, width, item.title, fg, bg, false)
     if changed {
       let note = if width > used + 1 f.label(x + used + 1, y, width - used - 1, item.annotation, :gutter, bg, false) else 0

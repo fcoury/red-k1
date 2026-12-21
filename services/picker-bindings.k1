@@ -1,0 +1,43 @@
+// Read each action once so the bar, keyboard help and dispatch use the
+// same keys. The plugin can give one action more than one binding.
+ns picker
+use std/json/json
+
+type binding = { name: string, key: string, label: string, tokens: span[string] }
+
+fn bindings(options: json, alloc: *arena): span[binding] {
+  let items: list[binding] = []
+  for spec in value/elements(value/field(options, "actions")) {
+    let name = value/prop(spec, "action")
+    let label = value/str(value/field(spec, "label"), name)
+    let key = value/prop(spec, "key")
+    let tokens: list[string] = []
+    for part in key.split(" / ") {
+      let k = part.trim-ascii-space()
+      if k.is-empty() continue
+      let token = if k.starts-with("Ctrl-") "<C-${k.drop(5)}>"
+                  else if k.starts-with("Alt-") "<A-${k.drop(4)}>"
+                  else "<$k>"
+      tokens.append-in(alloc, token.copied-in(alloc))
+    }
+    if tokens.is-empty() continue
+    let display = value/replace(value/replace(key, "Ctrl-", "Ctrl+"), "Alt-", "Alt+")
+    items.append-in(alloc, .{
+      name = name.copied-in(alloc), label = label.copied-in(alloc),
+      key = display.copied-in(alloc), tokens = tokens.as-span()
+    })
+  }
+  items.as-span()
+}
+
+let REFERENCE: span[{ group: string, key: string, label: string }] = [
+  .{ group = "Navigation", key = "↑ / ↓ / Ctrl+k / Ctrl+j", label = "Previous / next result" },
+  .{ group = "Navigation", key = "Ctrl+p / Ctrl+n", label = "Previous / next result" },
+  .{ group = "Navigation", key = "PageUp / PageDown / Ctrl+u / Ctrl+d", label = "Previous / next result page" },
+  .{ group = "Preview", key = "Ctrl+b / Ctrl+f", label = "Previous / next preview or result page" },
+  .{ group = "Preview", key = "Alt+p / F4", label = "Toggle preview" },
+  .{ group = "History", key = "Ctrl+h / Ctrl+l", label = "Previous / next picker query" },
+  .{ group = "Search", key = "Type / Backspace", label = "Filter results / remove a character" },
+  .{ group = "Search", key = "Alt+Backspace / Ctrl+Backspace", label = "Delete the previous query word" },
+  .{ group = "Picker", key = "Ctrl+c", label = "Cancel the picker" }
+]

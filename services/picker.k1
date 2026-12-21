@@ -24,6 +24,8 @@ type inspection = either(u8) { view, syntax, config, plugins }
 type choice = {
   diagnostic,
   payload: string,
+  plugin-id: string,
+  marked: ?*file-match,
   glyph: string,
   category: string,
   annotation: string,
@@ -42,6 +44,10 @@ type state = {
   use-rg: bool,
   owner: string,
   symbol-list: bool,
+  file-search: bool,
+  bindings: span[binding],
+  help-button: editor/rect,
+  reset-button: editor/rect,
   title: string,
   tag: string,
   status: string,
@@ -123,7 +129,7 @@ fn score(text: string, query: string): ?size {
 
 ns for state {
   fn location-picker(*self): bool {
-    self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or self.symbols()
+    self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or self.symbols() or self.file-search
   }
 
   fn compact(*self): bool {
@@ -170,6 +176,7 @@ ns for state {
     let path = c.path.copied-in(a)
     self.entries.append-in(a, c | .{
       payload = c.payload.copied-in(a),
+      plugin-id = c.plugin-id.copied-in(a),
       glyph = c.glyph.copied-in(a),
       category = c.category.copied-in(a),
       annotation = c.annotation.copied-in(a),

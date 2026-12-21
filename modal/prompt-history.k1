@@ -218,3 +218,26 @@ ns for app {
     if (p.kind is :plugin) self.plugin-dialog("query", value/quote(self.prompt), false)
   }
 }
+
+// A picker deletes one whitespace-delimited word, including punctuation
+// in paths and regular expressions. Never split a grapheme at the boundary.
+fn filter-word-start(text: string): size {
+  let at = text.len()
+  let word = false
+  while at > 0 {
+    let before = unicode/previous(text, at)
+    let pos = before
+    while pos < at and prompt-class(text, pos) == 0 { pos = unicode/decode(text, pos).end }
+    if word and pos == at break
+    if pos != at { word = true }
+    at = before
+  }
+  at
+}
+
+fn(test-runtime) picker-deletes-whole-query-words() {
+  for suffix in ["src/main.rs", "é-🎵.txt　", "[a-z]+   ", " ́"]: span[string] {
+    assert-equals(filter-word-start("abc $suffix"), 4)
+  }
+  assert-equals(filter-word-start("　 \t"), 0)
+}

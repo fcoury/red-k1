@@ -210,7 +210,7 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       let p = a.chooser.&
       if a.mode is :picker and p.tag == picker-tag(first) and p.owner == w.instance {
         if method == "UpdatePickerStatus" p.set-footer(value/str(second, ""), p.badges)
-        else if method == "UpdatePickerBadges" p.set-footer(p.status, lines(second, " "))
+        else if method == "UpdatePickerBadges" p.set-footer(p.status, lines(second, if p.file-search "  " else " "))
         else {
           if not p.busy { p.touched = std/time/read-cpu-counter(); p.spinner = 0 }
           p.busy = value/yes(second, false)
@@ -226,21 +226,23 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
           })
           let options = a.chooser.options.data.merge(update)
           let params = value/record(.{ id = a.chooser.tag, title = a.chooser.title, items = second, options })
+          // The first row and the completed result can arrive on different
+          // ticks. Retain only its stable ID across the old arena's release.
+          let selected = if a.chooser.current() is :some row row.plugin-id.copied() else ""
+          let scroll = a.chooser.preview-offset
           let before = a.prompt.copied()
           a.plugin-picker(w, params)
           a.start-prompt(:picker, before)
           a.filter-picker()
+          if a.chooser.select-plugin-id(selected) {
+            a.chooser.preview-offset = scroll
+            if scroll != 0 a.chooser.preview-location()
+          }
         } else if method == "UpdatePickerQuery" {
           a.start-prompt(:picker, value/str(second, ""))
           a.filter-picker()
         } else {
-          for hit in a.chooser.hits {
-            let item = a.chooser.entries.[hit.index]
-            if std/json/parse[json](item.payload) is :ok row and value/prop(row, "id") == value/str(second, "") {
-              a.chooser.index = it-index
-              break
-            }
-          }
+          let _ = a.chooser.select-plugin-id(value/str(second, ""))
         }
       }
     },

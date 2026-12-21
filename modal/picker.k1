@@ -168,13 +168,10 @@ ns for app {
       return
     }
     if p.kind is :plugin and key.starts-with("<") {
-      for spec in value/elements(value/field(p.options.data, "actions")) {
-        for label in value/prop(spec, "key").split(" / ") {
-          let binding = if label.starts-with("Ctrl-") "<C-${label.drop(5)}>"
-                        else if label.starts-with("Alt-") "<A-${label.drop(4)}>"
-                        else "<$label>"
-          if binding == key {
-            self.plugin-choice("action", value/prop(spec, "action"))
+      for action in p.bindings {
+        for token in action.tokens {
+          if token == key {
+            self.plugin-choice("action", action.name)
             return
           }
         }
@@ -225,7 +222,9 @@ ns for app {
       _ -> {
         let old = self.prompt.copied()
         if self.prompt.is-empty() and (key == "<BS>" or key == "<C-h>") return
-        self.prompt-key(key)
+        if key == "<A-BS>" or key == "<C-BS>" {
+          self.prompt-edit(filter-word-start(self.prompt), self.prompt.len(), "")
+        } else self.prompt-key(key)
         if old != self.prompt {
           self.filter-picker()
           if p.kind is :plugin {
@@ -247,13 +246,12 @@ ns for app {
       "H" -> self.open-history(),
       "N" -> self.last-inline(),
       "[" or "]" -> { self.pending = if (key == "[") "Space [" else "Space ]" },
-      "C" or "X" or "v" or "x" or "w" or "k" -> {
+      "C" or "X" or "v" or "x" or "w" or "k" or "g" -> {
         let normal = value/nested(config/BUILTIN, "keys", "normal")
         self.mapped-action(value/nested(normal, " ", key), 0)
       },
       "b" -> self.begin-picker(:buffers, ""),
       "t" -> self.begin-picker(:themes, ""),
-      "g" -> self.begin-picker(:grep, ""),
       "i" -> self.prepare-agent(true, ""),
       "A" -> self.agent-prompt("Agent"),
       "G" -> self.git-shortcut("GitDashboard"),

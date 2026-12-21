@@ -1,0 +1,60 @@
+// Plugin detail ranges count Unicode scalars. Preview ranges count bytes
+// in the matching source line. Convert the detail once, while the original
+// (untruncated) row and its nested arrays are still available.
+ns picker
+use std/json/json
+
+type file-match = {
+  detail: span[pattern/hit],
+  preview: span[pattern/hit]
+}
+
+fn marked-ranges(data: json, text: ?string, alloc: *arena): span[pattern/hit] {
+  let ranges: list[pattern/hit] = []
+  let at: size = 0
+  let scalar: size = 0
+  for raw in value/elements(data) {
+    let pair = value/elements(raw)
+    if pair.len() != 2 continue
+    let from = value/number(pair.[0], -1)
+    let to = value/number(pair.[1], -1)
+    if from < 0 or to <= from continue
+    if text is :some s {
+      if from < scalar { at = 0; scalar = 0 }
+      while at < s.len() and scalar < from { at = unicode/decode(s, at).end; scalar = scalar + 1 }
+      from = at
+      while at < s.len() and scalar < to { at = unicode/decode(s, at).end; scalar = scalar + 1 }
+      to = at
+    }
+    if from < to ranges.append-in(alloc, .{ from, to })
+  }
+  ranges.as-span()
+}
+
+fn marked-file(entry: json, alloc: *arena): ?*file-match {
+  if value/prop(entry, "kind") != "FileMatch" return :none
+  let detail = value/prop(entry, "detail")
+  :some alloc.new(file-match.{
+    detail = marked-ranges(value/field(entry, "detail_matches"), :some detail, alloc),
+    preview = marked-ranges(value/nested(entry, "preview", "matches"), :none, alloc)
+  })
+}
+
+ns for state {
+  fn visible-preview(*self): bool {
+    if self.preview-hidden or self.kind is :actions return false
+    if not self.file-search return true
+    if self.current() is :some item item.path.non-empty() else false
+  }
+
+  fn select-plugin-id(*self, id: string): bool {
+    if id.is-empty() return false
+    for hit in self.hits {
+      if self.entries.[hit.index].plugin-id != id continue
+      self.index = it-index
+      self.preview-location()
+      return true
+    }
+    false
+  }
+}

@@ -1,0 +1,71 @@
+ns editor
+use screen/frame
+use screen/role
+
+let RESET_LABEL: string = " F6 Reset filters "
+
+fn picker-bar(p: *picker/state, width: size): { layout: bar-layout, reset: bool } {
+  let items: list[bar-item] = [bar-action("Enter select", 0)]
+  let reset = false
+  for action in p.bindings {
+    if action.name == "reset_filters" {
+      reset = p.badges.non-empty() and width >= RESET_LABEL.len()
+      continue
+    }
+    items.append(bar-action("${action.key} ${action.label}", 2))
+  }
+  items.append(bar-action("Esc cancel", 0))
+  // Reference rows appear in the shortcut counter, never in the bar.
+  for picker/REFERENCE { items.append(bar-action("", 3)) }
+  let room = if reset width - RESET_LABEL.len() else width
+  .{ layout = pack-bar(room, "", items.as-span()), reset }
+}
+
+fn draw-picker-actions(p: *picker/state, f: *frame, x: size, y: size, width: size) {
+  let bar = picker-bar(p, width)
+  let room = if bar.reset width - RESET_LABEL.len() else width
+  draw-key-bar(f, x, y, room, bar.layout, :popup)
+  let start = room - bar.layout.suffix.len()
+  p.help-button = .{ x = x + start, y, width = room - start, height = 1 }
+  if bar.reset {
+    p.reset-button = .{ x = x + room, y, width = RESET_LABEL.len(), height = 1 }
+    let _ = f.label(x + room, y, RESET_LABEL.len(), RESET_LABEL, :picker-prompt, :popup, true)
+  }
+}
+
+fn draw-picker-badges(f: *frame, x: size, y: size, space: size, badges: string) {
+  let text = ""
+  for label in badges.split("  ") {
+    let next = if text.is-empty() " $label " else "$text $label "
+    if display-cells(next) > space break
+    text = next
+  }
+  if text.non-empty() { let _ = f.label(x, y, space, text, :diagnostic-warning, :popup, true) }
+}
+
+fn draw-file-result(
+  f: *frame, x: size, y: size, width: size, item: picker/choice, fg: role, bg: role
+) {
+  let primary = (width * 2 / 5).max(display-cells(item.title)).min((width - 10).max(0))
+  let detail = display-cells(item.detail).min((width - primary - 2).max(0))
+  let label = if detail > 0 width - detail - 2 else width
+  let used = f.label(x, y, label, item.title, fg, bg, false)
+  if used + 1 < label {
+    let _ = f.label(x + used + 1, y, label - used - 1, item.annotation, :gutter, bg, false)
+  }
+  if detail == 0 return
+  let left = x + width - detail
+  let _ = f.label(left, y, detail, item.detail, :result-detail, bg, false)
+  if item.marked is :some hits {
+    for hit in hits.detail {
+      let at = unicode/column(item.detail, hit.from, 1)
+      if at >= detail break
+      let shown = f.label(left + at, y, detail - at, item.detail.slice(hit.from, hit.to), :result-detail, :other-match, false)
+      // A match changes the background but keeps the row's resolved ink.
+      if bg is :result-selection {
+        let ink = f.foreground(screen/cell.0 | .{ fg = :result-detail, bg })
+        f.tint(left + at, y, shown, ink)
+      }
+    }
+  }
+}

@@ -169,7 +169,7 @@ class WorkspaceTest(unittest.TestCase):
     def test_project_search(self):
         e = self.start()
         e.send(" gvalue")
-        e.sees("src/main.rs:2")
+        e.sees("main.rs src/:2:9")
         e.send("\r")
         e.sees("2:9")
         e.quit()

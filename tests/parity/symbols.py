@@ -56,6 +56,7 @@ PICKERS = {
     "empty-picker": ["j", DOCUMENT, ESC, WORKSPACE, ESC],
     "cmd": ["j", WORKSPACE, ESC, ":LspDocumentSymbols\r", ESC, ":LspWorkspaceSymbols\r", ESC],
     "unsupported-picker": ["j", WORKSPACE, ESC, ":LspDocumentSymbols\r", ESC],
+    "work-burst": ["j", WORKSPACE+"ou", ESC],
 }
 CASES.update(PICKERS)
 
@@ -121,6 +122,23 @@ def run(exe, reference, case):
                 ed.wait((root / "sent").exists)
             elif step:
                 ed.send(step, frame=False)
+            # Wait for the surface that will receive the next key. A
+            # server's initial document outline can precede activation
+            # of the plugin that owns the interactive picker.
+            if step in (DOCUMENT, " s", ":LspDocumentSymbols\r"):
+                if provider == "unsupported":
+                    ed.sees("Document symbols unavailable")
+                elif provider == "empty":
+                    ed.sees("No document symbols found")
+                else:
+                    ed.sees("Document Sym" if case == "thin" else "Document Symbols")
+            if step in (WORKSPACE, " S", ":LspWorkspaceSymbols\r"):
+                if provider == "unsupported":
+                    ed.sees("Workspace symbols unavailable")
+                else:
+                    ed.sees("Workspace Sy" if case == "thin" else "Workspace Symbols")
+            if step == WORKSPACE + "ou":
+                ed.sees("› ou")
             if step == "A!" and case in ("hold", "reordered"):
                 ed.wait((root / "blocked").exists)
             if step == SAVE:

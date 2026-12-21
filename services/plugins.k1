@@ -37,6 +37,10 @@ type packet = {
   ticket: size
 }
 
+// Keystrokes following a lazy plugin command belong to its opening
+// surface. A worker owns exactly one such queue.
+type opening = either(u8) { idle, composer, tree, picker }
+
 type worker = {
   owner: lifetime/region,
   memory: lifetime/region,
@@ -95,8 +99,7 @@ type worker = {
   dialog: string,
   dialog-title: string,
   composer: composer/state,
-  opening-composer: bool,
-  opening-tree: bool,
+  opening,
   submitted: ?*conversation/prompt,
   early-input: editor/tape,
   confirm: bool,
@@ -376,4 +379,13 @@ fn start(name: string, rpc: bool, launch: string, unchecked: bool): result[*work
     return :err "Cannot initialize plugin"
   }
   :ok w
+}
+
+ns for worker {
+  fn expect-picker(*self, command: string) {
+    let project = self.path == "builtin:project_search" and command == "ProjectSearch"
+    let symbols = self.path == "builtin:lsp_symbols" and
+                  (command == "LspWorkspaceSymbols" or command == "LspReferences")
+    if project or symbols { self.opening = :picker }
+  }
 }

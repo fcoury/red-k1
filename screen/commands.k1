@@ -75,7 +75,8 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
   }
   let popup = p.location-picker() or p.commands.non-empty()
   let bottom = value/str(value/nested(a.config, "picker", "input_position"), "bottom") != "top"
-  let input = if bottom y + height - 1 else y + 1
+  let controls = if p.file-search and p.bindings.non-empty() and height >= 6 1 else 0
+  let input = if bottom y + height - 1 - controls else y + 1
   let divider = if bottom input - 1 else input + 1
   let start = if bottom y + 1 else y + 3
   let box: rect = .{ x, y, width = width + 2, height = height + 1 }
@@ -88,11 +89,16 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
     box-title(f, box, title, :choice, :popup-frame)
   } else picker-box(f, box, title)
   filter-divider(f, x, divider, width, edge, bg)
+  let reserved: size = 0
   if status.non-empty() {
-    let footer = status.take(unicode/at-column(status, (width - 4).max(0), 1))
+    let message = if p.file-search value/replace(status, "\n", "") else status
+    let footer = message.take(unicode/at-column(message, (width - 4).max(0), 1))
     let actual = display-cells(footer) + 2
+    reserved = actual
     let _ = f.label(x + width + 1 - actual, divider, actual, " $footer ", ink, panel, false)
   }
+  if p.file-search and p.badges.non-empty() draw-picker-badges(f, x + 2, divider, width - 2 - reserved, p.badges)
+  if controls != 0 draw-picker-actions(p, f, x + 1, y + height - 1, width)
   f.put(x + 1, input, "›", 1, if popup :picker-prompt else :accent, panel, not popup)
   let col = unicode/column(a.prompt, a.prompt-at, 1)
   // Round the clipped prefix up to a complete grapheme. Keeping half
@@ -113,7 +119,7 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
   f.cursor-y = input
   f.hide = false
   f.bar = true
-  p.display-rows = height - 3
+  p.display-rows = height - 3 - controls
   p.row-start = start
   p.first = p.first.min(p.index).max(p.index + 1 - p.display-rows).max(0)
   .{ x = x + 1, y = start, width, height = p.display-rows }

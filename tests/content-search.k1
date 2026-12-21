@@ -88,3 +88,71 @@
     assert-equals(lifetime/census/live, baseline)
   }
 }
+
+#if k1/test ns test-content-search {
+  use std/json/json
+
+  fn picker-data(id: size): json {
+    let rows: span[json] = [std/json/to-value(.{
+      id = "key-$id", kind = "FileMatch", label = "file-$id", detail = "花 word",
+      detail_matches = [[2, 6]]: span[span[size]], annotation = "src/:1:5",
+      preview = .{ matches = [[4, 8]]: span[span[size]] }
+    })]
+    let keys: span[json] = [std/json/to-value(.{ action = "toggle_preview", label = "Toggle preview", key = "Alt-p / F4" })]
+    std/json/to-value(.{
+      id = "picker-7", title = "Test results", items = rows,
+      options = .{ actions = keys, external_filter = true }
+    })
+  }
+
+  fn(test-runtime) picker-shortcuts-survive-replacement-but-never-retarget() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("", "untouched\n", :none)
+    a.cols = 96
+    a.rows = 24
+    let old = plugins/new-worker("builtin:project_search", "project_search")
+    let other = plugins/new-worker("builtin:project_search", "project_search")
+    let baseline: size = 0
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      a.plugin-picker(old, picker-data(i))
+      mem/current-arena().pop-to-mark(mark)
+      let p = a.chooser.&
+      assert-equals(p.current().!.marked.!.detail.[0].from, 4)
+      assert-equals(p.current().!.marked.!.preview.[0].to, 8)
+      assert-equals(p.bindings.[0].tokens.[1], "<F4>")
+      let _ = editor/paint(a)
+      a.key("<F1>")
+      a.key("<Tab>")
+      let count = a.shortcuts.hits.len
+      assert(count > 400)
+      let reserve = a.shortcuts.memory.reserved()
+      for 0.until(4) {
+        a.key("<Tab>")
+        a.key("<Tab>")
+        assert-equals(a.shortcuts.hits.len, count)
+        assert-equals(a.shortcuts.memory.reserved(), reserve)
+      }
+      a.key("<Tab>")
+      a.shortcuts.edit("test results toggle preview")
+      assert-equals(a.shortcuts.hits.len, 1)
+      a.plugin-picker(other, picker-data(i + 1))
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(a.shortcuts.surface, "Test results")
+      a.key("<Enter>")
+      assert(not a.shortcuts.open)
+      assert-equals(a.msg, "The active context changed")
+      assert-equals(a.chooser.owner, other.instance)
+      assert-equals(a.chooser.current().!.title, "file-${i + 1}")
+      if i == 0 { baseline = lifetime/census/live }
+      assert-equals(lifetime/census/live, baseline)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    old.destroy()
+    other.destroy()
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

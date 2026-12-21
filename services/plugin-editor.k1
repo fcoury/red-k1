@@ -17,7 +17,8 @@ ns for app {
       :ok w -> {
         if launch.non-empty() {
           w.launch-ticket = self.plugin-ticket()
-          w.opening-tree = w.path == "builtin:neotree" and launch.starts-with("NeoTree")
+          if w.path == workspace/TREE and launch.starts-with("NeoTree") { w.opening = :tree }
+          w.expect-picker(launch.split-once(" ").before)
         }
         self.workers.append-in(self.registry.space(), w)
         w.announce = announce and not w.automatic
@@ -134,10 +135,11 @@ ns for app {
 
   fn plugin-command(*self, w: *worker, cmd: string, arg: string, ticket: size) {
     if not self.playback-current(ticket) return
+    w.expect-picker(cmd)
     if w.path == workspace/TREE and cmd.starts-with("NeoTree") {
       self.session.sidebar.scoped = cmd != "NeoTree"
       self.session.sidebar.restoring = false
-      if w.lookup(:panel, "neotree", 0).is-none() { w.opening-tree = true }
+      if w.lookup(:panel, "neotree", 0).is-none() { w.opening = :tree }
     }
     let params = app/plugin-input(w, cmd, arg)
     if not w.rpc { self.issue-step(w, params, true, ticket); return }
@@ -199,6 +201,7 @@ ns for app {
       if w.launch.is-empty() {
         w.set-text(w.launch.&, launch)
         w.launch-ticket = self.plugin-ticket()
+        w.expect-picker(command)
       } else self.warn("Plugin still starting")
       return
     }
@@ -241,6 +244,7 @@ ns for app {
     // selection must never be delivered to its replacement.
     p.owner = w.instance.copied-in(results)
     p.symbol-list = w.path == "builtin:lsp_symbols"
+    p.file-search = w.path == "builtin:project_search"
     p.title = value/prop(params, "title").copied-in(results)
     if p.title.trim-ascii-space().non-empty() {
       p.history-key = "picker:${p.title}".copied-in(results)
@@ -248,9 +252,10 @@ ns for app {
     p.tag = value/prop(params, "id").copied-in(results)
     let options = value/field(params, "options")
     let _ = p.options.set(options)
+    p.bindings = picker/bindings(options, results)
     if p.compact() self.say("")
     let initial = value/prop(options, "initial_selection")
-    p.set-footer(value/prop(options, "status"), sdk/lines(value/field(options, "badges"), " "))
+    p.set-footer(value/prop(options, "status"), sdk/lines(value/field(options, "badges"), if p.file-search "  " else " "))
     p.busy = value/yes(value/field(options, "busy"), false)
     if p.busy { p.touched = std/time/read-cpu-counter() }
     p.external-filter = value/yes(value/field(options, "external_filter"), false)
@@ -262,7 +267,7 @@ ns for app {
       let id = value/prop(entry, "id")
       if id == initial { selected = p.entries.len }
       let label = value/prop(entry, "label")
-      if value/prop(entry, "kind") == "FileMatch" {
+      if (not p.file-search) and value/prop(entry, "kind") == "FileMatch" {
         let annotation = value/prop(entry, "annotation")
         let parts = annotation.split-once(":")
         if parts.after is :some coords { label = "${parts.before}$label:$coords" }
@@ -277,6 +282,8 @@ ns for app {
       let tree-position = value/yes(value/nested(entry, "data", "tree"), false)
       p.add(.0 | .{
         title = label, detail, id = number, row, path = local,
+        plugin-id   = id,
+        marked      = picker/marked-file(entry, results),
         guide       = if tree guides.[it-index] else "",
         search-path = value/str(value/nested(entry, "data", "search_path"), ""),
         column      = if tree-position value/number(value/nested(entry, "preview", "column"), 0) + 1 else 0,
@@ -288,6 +295,7 @@ ns for app {
     }
     p.rank("", true)
     p.index = selected
+    if selected > 0 p.preview-location()
   }
 
   fn plugin-dialog(*self, event: string, data: string, close: bool) {
@@ -410,7 +418,7 @@ ns for app {
     // Registration has no visible rows yet. Like an empty callback,
     // it needs no frame until the next update or editor action.
     let method = value/prop(result, "method")
-    let redraw = w.activating or w.staged.non-empty() or w.opening-composer or w.ticket != 0 or
+    let redraw = w.activating or w.staged.non-empty() or w.opening is :composer or w.ticket != 0 or
                  (method.non-empty() and method != "CreateOverlay")
     self.runtime-step(w, result)
     redraw or w.failed
@@ -460,7 +468,7 @@ ns for app {
     let panel = w.lookup(:panel, "neotree", 0)
     let active = panel is :some layer and layer.visible and layer.focused and layer.row-count() > 0
     if (not active) and (w.inbox.non-empty() or w.directories.non-empty()) return
-    w.opening-tree = false
+    w.opening = :idle
     let input = w.early-input
     w.early-input = .0
     defer input.release()
@@ -473,10 +481,27 @@ ns for app {
     }
   }
 
+  fn finish-picker-opening(*self, w: *worker) {
+    if (not w.ready) or w.pending != 0 or w.inbox.non-empty() or w.launch.non-empty() return
+    w.opening = :idle
+    let input = w.early-input
+    w.early-input = .0
+    defer input.release()
+    if input.truncated { self.warn("Picker input exceeded the recording limit"); return }
+    // Stop when a key dismisses the picker. The rest of its query must
+    // never become Normal-mode commands in the underlying document.
+    let owner = w.instance.copied()
+    let tag = self.chooser.tag.copied()
+    for s in input.strokes {
+      if (not self.mode is :picker) or self.chooser.owner != owner or self.chooser.tag != tag break
+      self.deliver(s)
+    }
+  }
+
   fn finish-opening(*self, w: *worker) {
     let active = w.composer.area.is-some() and w.dialog.non-empty()
     if (not active) and (w.pending != 0 or w.inbox.non-empty()) return
-    w.opening-composer = false
+    w.opening = :idle
     let input = w.early-input
     w.early-input = .0
     defer input.release()
@@ -511,8 +536,8 @@ ns for app {
       }
       if self.drain-plugin(w) { changed = true }
       if (not w.failed) and w.symbols.non-empty() plugin-symbols/poll(self, w)
-      if w.opening-tree and (not w.failed) self.finish-tree-opening(w)
-      if (not w.failed) and w.directories.non-empty() and not (w.opening-tree and w.pending != 0) {
+      if w.opening is :tree and (not w.failed) self.finish-tree-opening(w)
+      if (not w.failed) and w.directories.non-empty() and not (w.opening is :tree and w.pending != 0) {
         directory/poll(self, w)
       }
       if (not w.failed) and w.git-requests.non-empty() git-status/poll(self, w)
@@ -520,7 +545,13 @@ ns for app {
       self.dispatch-next(w)
       if (not w.failed) and w.ready and w.processes.non-empty() plugin-process/poll(self, w)
       if (not w.rpc) and w.child.outgoing.view().non-empty() w.child.pump()
-      if w.opening-composer and (not w.failed) self.finish-opening(w)
+      if not w.failed {
+        if w.opening is {
+          :composer -> self.finish-opening(w),
+          :picker -> self.finish-picker-opening(w),
+          _ -> {}
+        }
+      }
       if (not w.failed) and self.drain-panel-input(w) { changed = true }
       let timeout = w.pending > 0 and std/time/elapsed-ms(w.started) > (if w.rpc and w.ready 30000 else 5000)
       if w.failed or w.child.ended or w.child.failed or timeout or w.child.incoming.view().len() > plugins/FRAME_LIMIT {
