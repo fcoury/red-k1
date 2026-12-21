@@ -7,6 +7,11 @@ toolchain upgrades and remove requests once Red can use the replacement.
 
 ## Language Gaps
 
+- **Track files read at compile time in submodule cache keys.** Let a module
+  declare inputs or track reads automatically. With [asset loading](../services/assets.k1)
+  in a submodule, check once, then add a missing path to `runtime/assets.txt`.
+  A cached check should report the missing file just like `--no-cache`.
+  Editing a listed asset should also update the embedded bytes.
 - **Allow a type to opt into move-only ownership.** A [lifetime region](../document/lifetime.k1)
   owns an arena. After assigning the region to a new owner, the compiler should
   reject `release()` on the old value. Passing a pointer to a helper should

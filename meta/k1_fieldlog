@@ -29,7 +29,26 @@ Count physical lines, including comments, blanks and tests. Use
 `git grep -c '^' REV -- '*.k1'` and sum the counts. For native code use
 `'native/*.c' 'desktop/*.c' 'desktop/*.m'` with the same command.
 
-| Revision | Command | First run | Unchanged | After edit |
+### Full checks with native setup excluded
+
+| Revision | macOS target | `check .` | `test . --skip-runtime` |
+|---|---|---:|---:|
+| 8998cbe | Terminal | 200 ms | 161 ms |
+| 8998cbe | Desktop | 190 ms | 183 ms |
+
+Run [`python3 tools/check_time.py`](../tools/check_time.py) and repeat with
+`--desktop`. Each number is the median wall time of five `--no-cache` runs
+after `k1 setup .`. This rechecks dependencies, `document` and the app.
+The test column also checks test-only code and runs the static test.
+
+Keep embedded assets in the app for now. In seven paired checks after a
+one-line edit, medians were 140 ms with the current layout and 136 ms with
+an asset submodule. The ranges overlapped and the submodule cache missed
+a [broken asset manifest](k1_wishlist.md#language-gaps).
+
+### End-to-end commands with normal caching
+
+| Revision | Command | First run including setup | Unchanged | After edit |
 |---|---|---:|---:|---:|
 | 8998cbe | `./tools/k1 check .` | 7.87 s | 0.18 s | 0.13 s |
 | 8998cbe | `./tools/k1 build .` | 7.78 s | 0.38 s | 0.38 s |
@@ -40,4 +59,5 @@ Apple M5 Max, macOS 27.3, K1 v2026.12.02. Measure wall time with
 `.cache/sources` cache. Each first run includes native setup. Repeat three
 times unchanged, then three times changing the `--version` string in
 `main.k1` before each run. Check each built binary prints the edit.
-Both repeat columns report medians.
+Both repeat columns report medians. In a separate fresh export at 8998cbe,
+`./tools/k1 setup .` alone took 6.75 s.
