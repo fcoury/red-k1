@@ -8,6 +8,16 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Keeping Document Symbols input out of the file
+
+At `5261bb7`, Vim’s `Ctrl-T` and `:LspDocumentSymbols` reserve typed input for the picker while the language server is working. Pressing `Esc` discards the filter and cancels only that request. A late reply cannot reopen the picker.
+
+The [held-response comparison](../tests/parity/symbol_input.py) reproduced [Rust Red #546](https://github.com/codersauce/red/issues/546) with both shortcuts. In Rust, typing `dd` before the response deleted a line. The saved copy shrank from 108 to 91 bytes, then undo restored all 108. K1 displayed `dd` as the filter when the response arrived. It left the file unchanged and sent no document change.
+
+All 12 K1 workflows passed with 13 verified saves. The cancellation test allows Escape to arrive before the request starts. If it has started, the test checks the cancellation ID before releasing the late reply. Fourteen repeats passed.
+
+All 25 paired groups passed, including 235 symbol screens with 147 protocol messages and 171 reference screens with 75 messages. Seven sanitizer checks, including 40 stale reply cycles, and 55 process tests passed.
+
 ### Following symbolic links in Find in Files
 
 At `529b13f`, **following links is off by default**. Press `Alt-F` to toggle it in the picker, which remembers the choice. Any Lua plugin can request `follow = true` for a search. This can include files outside the workspace. K1 [rechecks the linked target](../services/search-links.k1) before previewing or opening a result.
@@ -28,7 +38,7 @@ The first [picker comparison](../tests/parity/project_search.py) matched two of 
 
 The broad run passed 87 of 90 groups. After adjusting the symbol queue, all 48 focused groups passed. Alongside the picker and help cases, these checks covered 235 symbol screens, 147 messages and two saves, 171 reference screens and 75 messages, and the content API cases below. The 25 sanitizer checks and 107 process tests ran before the queue adjustment.
 
-**Separate Document Symbols issue.** In [Rust Red #546](https://github.com/codersauce/red/issues/546), typing a filter immediately after `Ctrl-T` could edit the document before the server replied. K1 verification of that input sequence was still pending at this checkpoint.
+The separate [Document Symbols check](#keeping-document-symbols-input-out-of-the-file) at `5261bb7` covers typing immediately after `Ctrl-T` while the server is still working.
 
 The Apple Silicon archive at `44ec59e` passed 373 runtime tests per configuration, 22 keyboard cases and 63 terminal replays. The process suite took 157.952 seconds, with 407 passes and two skips. Desktop signature verification passed. The benchmark recorded 100,000 moves and redraws in 2,134 ms. Both Windows x64 binaries passed resource and DLL checks. The virtual machine failed to start, so this run produced no Wine result.
 
