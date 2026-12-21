@@ -52,7 +52,7 @@ static NSColor *color(uint32_t rgb) {
 @property NSRange markSelection;
 @property CGFloat pitch, line, fontSize;
 @property NSInteger cx, cy;
-@property BOOL cursorVisible, cursorBar;
+@property BOOL cursorVisible, cursorBar, interpretingMarkedText;
 - (void)resizeFont:(CGFloat)size;
 @end
 
@@ -116,7 +116,13 @@ static Canvas *canvas;
 }
 
 - (void)keyDown:(NSEvent *)event {
-    if (_marked.length) { [self interpretKeyEvents:@[event]]; return; }
+    if (_marked.length) {
+        // Some input methods unmark the text immediately before insertText.
+        _interpretingMarkedText = YES;
+        [self interpretKeyEvents:@[event]];
+        _interpretingMarkedText = NO;
+        return;
+    }
     NSString *special = nil;
     switch (event.keyCode) {
         case 53: special = @"Esc"; break;
@@ -152,8 +158,9 @@ static Canvas *canvas;
 - (void)insertText:(id)text replacementRange:(NSRange)range {
     (void)range;
     NSString *value = [text isKindOfClass:[NSAttributedString class]] ? [text string] : text;
+    BOOL composition = self.hasMarkedText || _interpretingMarkedText;
     [self unmarkText];
-    if (value.length) push(2, value);
+    if (value.length) push(composition ? RK_IME_COMMIT : 2, value);
 }
 - (void)setMarkedText:(id)text selectedRange:(NSRange)selection replacementRange:(NSRange)replacement {
     (void)replacement;
@@ -404,6 +411,20 @@ void rk_gui_test_key(const char *text) {
         NSEvent *e = [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:0
           windowNumber:window.windowNumber context:nil characters:s charactersIgnoringModifiers:s isARepeat:NO keyCode:0];
         [canvas keyDown:e];
+    }
+}
+int rk_gui_test_commit(const char *text) {
+    @autoreleasepool {
+        NSUInteger pending = events.count;
+        NSRange insertion = NSMakeRange(NSNotFound, 0);
+        [canvas setMarkedText:@"to" selectedRange:NSMakeRange(2, 0) replacementRange:insertion];
+        [canvas setMarkedText:@"tou" selectedRange:NSMakeRange(3, 0) replacementRange:insertion];
+        NSRect target = [canvas firstRectForCharacterRange:canvas.selectedRange actualRange:NULL];
+        if (!canvas.hasMarkedText || canvas.markedRange.length != 3 || events.count != pending ||
+            NSIsEmptyRect(target)) return 0;
+        if (!text) [canvas doCommandBySelector:@selector(cancelOperation:)];
+        else [canvas insertText:[NSString stringWithUTF8String:text] replacementRange:insertion];
+        return !canvas.hasMarkedText && events.count == pending + (text ? 1 : 0);
     }
 }
 void rk_gui_end(void) { [window orderOut:nil]; [window close]; }

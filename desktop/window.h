@@ -23,6 +23,9 @@ static inline int rk_powerline(const void *data, size_t length) {
 }
 
 enum { RK_BOLD = 1, RK_ITALIC = 2, RK_FACE_COUNT = 4 };
+// A committed composition can contain just one ASCII character. Keep it
+// distinct from a direct key even in that case.
+enum { RK_IME_COMMIT = 9 };
 
 int rk_gui_start(int hidden, int font);
 int rk_gui_icons(void);
@@ -39,3 +42,4 @@ const char *rk_gui_destination(const char *suggested);
 int rk_gui_close_decision(void);
 int rk_gui_capture(const char *destination);
 void rk_gui_test_key(const char *text);
+int rk_gui_test_commit(const char *text);

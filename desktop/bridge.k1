@@ -34,6 +34,7 @@
     fn(extern("rk_gui_close_decision")) decision(): i32
     fn(extern("rk_gui_capture")) capture(dest: *u8): i32
     fn(extern("rk_gui_test_key")) test-key(text: *u8)
+    fn(extern("rk_gui_test_commit")) test-commit(text: ?*u8): i32
   }
 
   fn color(f: *screen/frame, role: screen/role): u32 {
@@ -197,13 +198,7 @@
     if e.kind != 3 and e.kind != 8 { a.clip.reading = false }
     if e.kind is {
       1 -> a.event(:key text),
-      2 -> {
-        if std/utf8/count-code-points(text) == 1 a.event(:key text)
-        else if a.guide.practice.is-some() or a.mode is :insert or a.mode is :command or
-                a.mode is :search or a.mode is :picker or a.mode is :agent {
-          a.event(:paste text)
-        }
-      },
+      2 or 9 -> type-input(a, text, e.kind == 9),
       3 -> {
         let c = a.clip.&
         if e.x != c.request or not c.reading return
@@ -239,6 +234,28 @@
     }
   }
 
+  fn check-composition(): bool {
+    // Use a separate document. A committed ASCII "i" is text even in
+    // Normal mode, where the physical key would begin an Insert command.
+    let probe = editor/new()
+    defer editor/destroy(probe)
+    probe.config = config/BUILTIN
+    let b = probe.install("", "draft", :none)
+    let e = input.0
+    if os/test-commit(:none) == 0 return false
+    for commit in ["i", "東京", "👩‍💻é"]: span[string] {
+      if os/test-commit(:some commit.to-c()) == 0 return false
+      while os/event(e.&, 0) != 0 { handle(probe, e) }
+      if (not probe.mode is :normal) or not b.data.text.matches("${commit}draft") {
+        eprintln("Input method commit changed mode or text: $commit")
+        return false
+      }
+      probe.key("u")
+      if not b.data.text.matches("draft") return false
+    }
+    true
+  }
+
   fn smoke(a: *editor/app, path: string, cache: *screen/cache): i32 {
     let e = input.0
     let initial = a.text().contents().copied()
@@ -258,11 +275,13 @@
     a.key("<Esc>")
     a.key("u")
     if not a.text().matches(initial) return 1
+    if not check-composition() return 1
     a.toggle-tree()
     a.key("<Esc>")
     a.key("j")
     draw(a, cache)
     if os/capture(path.to-c()) == 0 return 1
+    println("Committed text and literal input passed")
     println("Native key input, undo, project tree and frame capture passed")
     0
   }

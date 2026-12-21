@@ -1,0 +1,40 @@
+ns desktop
+
+// A text service can commit a single letter, a whole phrase, or a string
+// that looks like key notation. Only direct keys participate in bindings.
+fn type-input(a: *editor/app, text: string, composed: bool) {
+  if text.is-empty() return
+  if text.len() > terminal/MAX_PASTE or text.contains-string("\0") or not std/utf8/is-valid(text.span-bytes()) {
+    a.warn("Invalid or oversized text input")
+    return
+  }
+  if (not composed) and std/utf8/count-code-points(text) == 1 a.event(:key text)
+  else a.event(:paste text)
+}
+
+fn(test-runtime) compose-text-once-without-running-keys() {
+  let a = editor/new()
+  defer editor/destroy(a)
+  a.config = config/BUILTIN
+  let b = a.install("draft.txt", "source", :none)
+  for text in ["i", "東京", "dd", "<Esc>", "👩‍💻é"]: span[string] {
+    type-input(a, text, true)
+    assert(a.mode is :normal)
+    assert(b.data.text.matches(text.concat("source")))
+    a.key("u")
+    assert(b.data.text.matches("source"))
+  }
+  type-input(a, "i", false)
+  assert(a.mode is :insert)
+  type-input(a, "東京", true)
+  type-input(a, "語", true)
+  a.key("<Esc>")
+  assert(b.data.text.matches("東京語source"))
+  a.key("u")
+  assert(b.data.text.matches("source"))
+  a.prepare-agent(true, "")
+  type-input(a, "東京\n:w", true)
+  assert-equals(a.prompt, "東京")
+  assert(a.inline-form.open and a.assist.child.pid == 0)
+  assert(b.data.text.matches("source"))
+}

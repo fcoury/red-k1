@@ -10,6 +10,7 @@ enum { INSET = 6 };
 static struct {
     GtkWidget *window, *canvas;
     GtkIMContext *ime;
+    gboolean composing, filtered_composition;
     GtkAccelGroup *shortcuts;
     PangoLayout *layout;
     PangoFontDescription *font;
@@ -195,10 +196,24 @@ void rk_gui_cursor(int64_t x, int64_t y, int bar, int visible) {
     gtk_widget_queue_draw(view.canvas);
 }
 
+static void composition(GtkIMContext *im, gpointer active) {
+    (void)im;
+    view.composing = active != NULL;
+}
+
 static void commit(GtkIMContext *im, char *text, gpointer user) {
     (void)im;
     (void)user;
-    if (*text) push(TEXT, text);
+    if (*text) push(view.composing || view.filtered_composition ? RK_IME_COMMIT : TEXT, text);
+}
+
+// GTK also uses the commit signal for ordinary keys. A preedit may end
+// during filtering, immediately before its final text arrives.
+static gboolean filter_input(GdkEventKey *key) {
+    view.filtered_composition = view.composing;
+    gboolean used = gtk_im_context_filter_keypress(view.ime, key);
+    view.filtered_composition = FALSE;
+    return used;
 }
 
 static void preedit(GtkIMContext *im, gpointer user) {
@@ -238,7 +253,7 @@ static const char *special(guint key) {
 static gboolean keyboard(GtkWidget *widget, GdkEventKey *e, gpointer user) {
     (void)widget;
     (void)user;
-    if (e->type == GDK_KEY_RELEASE) return gtk_im_context_filter_keypress(view.ime, e);
+    if (e->type == GDK_KEY_RELEASE) return filter_input(e);
     if (e->is_modifier) return FALSE;
     if (e->state & GDK_CONTROL_MASK && gtk_window_activate_key(GTK_WINDOW(view.window), e))
         return TRUE;
@@ -251,7 +266,7 @@ static gboolean keyboard(GtkWidget *widget, GdkEventKey *e, gpointer user) {
         key = name;
     }
     if ((view.marked && *view.marked) || (!key && !ctrl && !alt)) {
-        if (gtk_im_context_filter_keypress(view.ime, e)) return TRUE;
+        if (filter_input(e)) return TRUE;
     }
     if (key || ctrl || alt) {
         char code[48];
@@ -481,6 +496,8 @@ int rk_gui_start(int hidden, int font) {
     gtk_widget_add_events(view.canvas, GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
         GDK_BUTTON1_MOTION_MASK | GDK_SCROLL_MASK | GDK_SMOOTH_SCROLL_MASK | GDK_FOCUS_CHANGE_MASK);
     view.ime = gtk_im_multicontext_new();
+    g_signal_connect(view.ime, "preedit-start", G_CALLBACK(composition), GINT_TO_POINTER(1));
+    g_signal_connect(view.ime, "preedit-end", G_CALLBACK(composition), NULL);
     g_signal_connect(view.ime, "commit", G_CALLBACK(commit), NULL);
     g_signal_connect(view.ime, "preedit-changed", G_CALLBACK(preedit), NULL);
     g_signal_connect(view.window, "delete-event", G_CALLBACK(request_close), NULL);
@@ -532,6 +549,14 @@ int rk_gui_event(RKInput *input, int timeout) {
     if (!view.last) return 0;
     *input = *view.last;
     return 1;
+}
+
+int rk_gui_test_commit(const char *text) {
+    guint count = view.pending.length;
+    g_signal_emit_by_name(view.ime, "preedit-start");
+    if (text) g_signal_emit_by_name(view.ime, "commit", text);
+    g_signal_emit_by_name(view.ime, "preedit-end");
+    return !view.composing && view.pending.length == count + (text ? 1U : 0U);
 }
 
 void rk_gui_test_key(const char *text) {

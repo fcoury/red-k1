@@ -56,9 +56,9 @@ static void push(int type, const char *text) {
     enqueue((RKInput){.type = type, .text = text, .length = text ? (int64_t)strlen(text) : 0});
 }
 
-static void push_text(const wchar_t *s) {
+static void push_text(int type, const wchar_t *s) {
     char *text = rk_utf8(s);
-    if (text && *text) push(TEXT, text);
+    if (text && *text) push(type, text);
     free(text);
 }
 
@@ -428,12 +428,30 @@ static LRESULT CALLBACK window_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp)
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
         if (key_down(wp, lp)) return 0;
         break;
+    case WM_IME_COMPOSITION: {
+        if (!(lp & GCS_RESULTSTR)) break;
+        // Deliver one complete UTF-16 result. Default processing would
+        // send the same characters again through WM_CHAR.
+        HIMC im = ImmGetContext(window);
+        if (!im) break;
+        LONG bytes = ImmGetCompositionStringW(im, GCS_RESULTSTR, NULL, 0);
+        if (bytes > 0 && bytes <= 16777216 && bytes % sizeof(wchar_t) == 0) {
+            wchar_t *result = calloc((size_t)bytes / sizeof(wchar_t) + 1, sizeof(wchar_t));
+            if (result && ImmGetCompositionStringW(im, GCS_RESULTSTR, result, (DWORD)bytes) == bytes) {
+                gui.high = 0;
+                push_text(RK_IME_COMMIT, result);
+            }
+            free(result);
+        }
+        ImmReleaseContext(window, im);
+        return 0;
+    }
     case WM_CHAR: {
         wchar_t c = (wchar_t)wp;
         if (c >= 0xd800 && c <= 0xdbff) { gui.high = c; return 0; }
         if (c >= 32 && c != 127) {
             wchar_t text[3] = {gui.high, c, 0};
-            push_text(gui.high ? text : text + 1);
+            push_text(TEXT, gui.high ? text : text + 1);
         }
         gui.high = 0;
         return 0;
@@ -493,6 +511,16 @@ int rk_gui_event(RKInput *input, int timeout) {
     gui.head = (gui.head + 1) % MAX_EVENTS;
     gui.count--;
     return 1;
+}
+
+int rk_gui_test_commit(const char *text) {
+    if (!text) return 1;
+    wchar_t *wide = rk_utf16(text);
+    if (!wide) return 0;
+    unsigned count = gui.count;
+    push_text(RK_IME_COMMIT, wide);
+    free(wide);
+    return gui.count == count + 1;
 }
 
 void rk_gui_test_key(const char *text) {
