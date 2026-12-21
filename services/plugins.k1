@@ -28,6 +28,7 @@ type packet = {
   data: string,
   document: size,
   revision: size,
+  generation: size,
   query: bool
 }
 
@@ -42,6 +43,7 @@ type worker = {
   child: child/process,
   ready: bool,
   activating: bool,
+  automatic: bool,
   staged: string,
   staged-warning: bool,
   fatal: string,
@@ -55,6 +57,7 @@ type worker = {
   pending: size,
   from-id: size,
   from-revision: size,
+  from-search: size,
   started: u64,
   commands: list[string],
   specifications: json,
@@ -102,6 +105,19 @@ fn matches(names: list[string], target: string): bool {
 }
 
 ns for worker {
+  fn subscribed(*self, event: string): bool {
+    if self.failed return false
+    if self.ready return matches(self.events, event)
+    // An event can start a bundled worker. Queue it behind initialization
+    // using the same declarations that supply the command palette.
+    if self.automatic {
+      for declared in value/elements(value/nested(catalog/PLUGINS, self.name, "events")) {
+        if value/str(declared, "") == event return true
+      }
+    }
+    false
+  }
+
   fn destroy(*self) {
     self.child.destroy()
     self.search.close()
@@ -275,6 +291,7 @@ fn start(name: string, rpc: bool, launch: string, unchecked: bool): result[*work
   let w = new-worker(path, id)
   w.child = job
   w.rpc = rpc
+  w.automatic = bundled and launch.is-empty()
   w.set-text(w.launch.&, launch)
   let a = w.memory.space()
   for name in declared { w.declared.append-in(a, name.copied-in(a)) }

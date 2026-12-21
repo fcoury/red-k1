@@ -350,6 +350,32 @@
 }
 
 #if k1/test ns test-lifetimes {
+  fn(test-runtime) queued-motion-cannot-clear-a-newer-search() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("scratch", "one two one\n", :none)
+    let w = plugins/new-worker("fixture:observer", "observer")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    w.child = child/start(["cat"]).!
+    let clear = std/json/to-value(.{ method = "ClearSearchHighlight", id = 1 })
+    a.search.generation = 1
+    w.pending = 1
+    a.send-step(w, "{}", false)
+    a.search.generation = 2
+    w.pending = 0
+    a.dispatch-next(w)
+    assert-equals(w.from-search, 1)
+    a.runtime-step(w, clear)
+    assert(not a.search.hidden)
+    assert(not w.failed)
+    w.pending = 0
+    a.send-step(w, "{}", false)
+    a.runtime-step(w, clear)
+    assert(a.search.hidden)
+    assert(not w.failed)
+  }
+
   fn(test-runtime) plugin-churn-and-queued-cancellation() {
     let before = lifetime/census/live
     let a = editor/new()

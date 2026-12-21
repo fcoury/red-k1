@@ -23,6 +23,43 @@ class PluginsTest(unittest.TestCase):
         self.addCleanup(self.e.close)
         self.e.sees("NORMAL")
 
+    def test_search_events_report_motion_and_utf16_in_order(self):
+        (self.root / "observe.lua").write_text("""
+local red = require("red")
+local seen = {}
+local function record(s) seen[#seen + 1] = s end
+
+red.on("search:highlighted", function(ctx, event)
+    record(event.term .. "/" .. event.direction .. "/" .. event.source)
+end)
+red.on("search:cleared", function(ctx, event)
+    record("clear:" .. event.term)
+end)
+red.on("mode:changed", function(ctx, event)
+    if event.to == "Insert" then record(event.from .. "->" .. event.to) end
+end)
+red.on("cursor:moved", function(ctx, event)
+    if event.mode == "Normal" and event.cause == "MoveRight" then
+        record(event.x .. "/" .. event.lsp_character)
+    end
+end)
+red.command {
+    name = "Observed",
+    run = function(ctx) ctx.ui.message(table.concat(seen, " ")) end,
+}
+""")
+        e = self.e
+        e.send(":PluginLoad observe.lua\r")
+        e.sees("Loaded observe")
+        e.send("ll0/b\r:noh\ri")
+        e.sees("INSERT")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        e.send(":Observed\r")
+        e.sees("1/1 2/12 b/Forward/CommitSearch clear:b Normal->Insert")
+        e.quit()
+        self.assertEqual(self.file.read_text(), "a👨‍👩‍👧‍👦b\n")
+
     def test_bundled_lua_picker_and_theme(self):
         e = self.e
         e.send(":BufferPicker\r")

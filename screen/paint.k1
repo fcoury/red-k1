@@ -51,6 +51,37 @@ fn draw-header(a: *app, f: *frame, w: *window, b: *item, active: bool, id: size)
   }
 }
 
+// Keep the document offsets from navigation. A match can cross a wrap or
+// a newline, and a Markdown glyph can conceal part of the matched source.
+type search-highlights = { ranges: span[pattern/hit], index: size, current: size }
+
+fn visible-hits(a: *app, b: *item, cursor: size): search-highlights {
+  let preview = a.mode is :search and a.prompt.non-empty()
+  if (not preview) and (a.search.hidden or not a.search-setting("hlsearch")) return .0
+  // Incremental search defers a whole-document scan on large buffers.
+  if preview and b.data.text.len() > SEARCH_PREVIEW_LIMIT return .0
+  let current = if (a.mode is :search) { a.search.preview ? -1 } else cursor
+  .{ ranges = a.search-hits(b), index = 0, current }
+}
+
+ns for search-highlights {
+  fn start(*self, at: size) {
+    self.index = match-index(self.ranges, at + 1, fn hit. hit.to)
+  }
+
+  fn background(*self, from: size, to: size, paper: role): role {
+    while self.index < self.ranges.len() {
+      let hit = self.ranges.[self.index]
+      if hit.from >= to return paper
+      if hit.to > from and hit.from < hit.to {
+        return if hit.from == self.current :match else :other-match
+      }
+      self.index = self.index + 1
+    }
+    paper
+  }
+}
+
 fn draw-source(
   a: *app,
   f: *frame,
@@ -59,7 +90,8 @@ fn draw-source(
   l: layout,
   part: segment,
   y: size,
-  focus: bool
+  focus: bool,
+  highlights: *search-highlights
 ) {
   let t = b.data.text.&
   let area = w.area
@@ -81,8 +113,9 @@ fn draw-source(
             else area.x + l.gutter - 1 - (if part.column > 0 1 else label.len())
     let _ = f.label(x, y, l.gutter - 2, label, if active :dim else :edge, paper, active)
   }
+  highlights.start(part.start)
   if part.projection is :some cells {
-    draw-markup(a, f, t, part, cells, area.x + l.gutter, y, l.width, paper, focus, w.left)
+    draw-markup(a, f, part, cells, area.x + l.gutter, y, l.width, paper, highlights, w.left)
     return
   }
   let left = if part.clipped w.left else part.column
@@ -91,25 +124,17 @@ fn draw-source(
   let at: size = 0
   let token = highlight/token.0
   let spans = highlight/runs(b.syntax.&, t, part.start, part.end)
-  let regex = a.search.regex.&
-  let searching = a.mode is :search and a.prompt.non-empty()
-  let visible = searching or ((not a.search.hidden) and a.search-setting("hlsearch"))
-  let match: ?pattern/hit = if focus and visible and regex.code != ptr/null regex.find(text, 0) else :none
   while at < text.len() and col < left + l.width {
     let g = unicode/next(text, at, col, b.indentation.tabs())
     let end = col + unicode/source-width(text, at, g, a.hx.enabled)
-    let matched = false
-    while match is :some h {
-      if h.to > at { matched = h.from < g.end; break }
-      match = regex.find(text, pattern/advance(text, h))
-    }
     if end > left {
       if at >= token.end {
         let fallback = highlight/classify(b.syntax.&, text, part.start, at)
         token = highlight/override(spans, part.start, at, fallback)
       }
       let sel = focus and selected(a, t, part.start + at, part.row, col)
-      let bg: role = if sel :selection else if matched :match else paper
+      let bg: role = if sel :selection
+                     else highlights.background(part.start + at, part.start + g.end, paper)
       let x = area.x + l.gutter + (col - left).max(0)
       let cells = end.min(left + l.width) - col.max(left)
       if text.[at] == '\t' or cells < g.cells {
@@ -143,7 +168,8 @@ fn draw-pane(a: *app, f: *frame, id: size) {
   b.syntax.sync-view(b.data.&, focus and a.explore.enabled and explore/deferred(b))
   let l = measure(a, id)
   if l.header draw-header(a, f, w, b, focus, id)
-  for part in l.lines { draw-source(a, f, w, b, l, part, l.y + it-index, focus) }
+  let highlights = if focus visible-hits(a, b, w.cursor) else search-highlights.0
+  for part in l.lines { draw-source(a, f, w, b, l, part, l.y + it-index, focus, highlights.&) }
   for worker in a.workers {
     for layer in worker.views {
       if layer.visible and (layer.kind is :decorations or layer.kind is :gutter) {
@@ -260,7 +286,6 @@ fn paint(a: *app): frame {
     return f
   }
   a.layout()
-  let _ = a.regex()
   let theme = a.displayed-theme()
   let f = frame/new(a.cols, a.rows, theme.light)
   if theme.colors.name.non-empty() { f.palette = :some theme.colors }

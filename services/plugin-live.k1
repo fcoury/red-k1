@@ -18,15 +18,17 @@ ns for app {
       let copy = storage.store(data)
       w.inbox.append-in(w.memory.space(), .{
         storage,
-        data     = copy,
-        query    = false,
-        document = if guarded self.view().buffer-id else 0,
-        revision = self.active().data.revision
+        data       = copy,
+        query      = false,
+        document   = if guarded self.view().buffer-id else 0,
+        revision   = self.active().data.revision,
+        generation = self.search.generation
       })
       return
     }
     w.from-id = self.view().buffer-id
     w.from-revision = self.active().data.revision
+    w.from-search = self.search.generation
     if not w.request("runtime/step", data) { w.failed = true }
   }
 
@@ -52,6 +54,7 @@ ns for app {
       if item.document == 0 or
          (item.document == self.view().buffer-id and item.revision == self.active().data.revision) {
         self.send-step(w, item.data, true)
+        w.from-search = item.generation
       } else self.warn("Document changed. Cancelled queued plugin command")
       item.storage.release()
     }
@@ -67,7 +70,7 @@ ns for app {
     self.failures.replace(w.path, w.name, "")
     w.ready = true
     w.activating = false
-    self.say("Loaded ${w.name} · ${w.commands.len} commands")
+    if not w.automatic self.say("Loaded ${w.name} · ${w.commands.len} commands")
     if w.rpc and plugins/matches(w.events, "editor:ready") {
       w.notify("event/notify", "{\"name\":\"editor:ready\",\"payload\":{}}")
     }
@@ -159,8 +162,13 @@ ns for app {
     }
     let args = value/elements(value/field(result, "args"))
     let id = value/number(value/field(result, "id"), -1)
-    let reply: result[json, string] = if unchanged self.live-action(w, method, args, id)
-                                    else :err "Plugin command context changed"
+    // A motion can be followed by a new search or typing before its callback
+    // arrives. Clearing highlights belongs to the search that sent the event.
+    let reply: result[json, string] = if method == "ClearSearchHighlight" {
+      if w.from-search == self.search.generation self.clear-search()
+      :ok :null
+    } else if unchanged self.live-action(w, method, args, id)
+    else :err "Plugin command context changed"
     let message = if reply is {
       :ok data -> std/json/to-string(.{ value = data }),
       :err reason -> {

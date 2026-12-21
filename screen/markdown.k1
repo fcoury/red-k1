@@ -85,14 +85,9 @@ fn screen-byte(t: *doc/text, part: segment, col: size, tabs: unicode/stops, heli
 }
 
 fn draw-markup(
-  a: *app, f: *frame, t: *doc/text, part: segment, cells: span[markdown/glyph],
-  left: size, y: size, width: size, paper: role, focus: bool, scroll: size
+  a: *app, f: *frame, part: segment, cells: span[markdown/glyph],
+  left: size, y: size, width: size, paper: role, highlights: *search-highlights, scroll: size
 ) {
-  let regex = a.search.regex.&
-  let searching = a.mode is :search and a.prompt.non-empty()
-  let visible = searching or ((not a.search.hidden) and a.search-setting("hlsearch"))
-  let text = t.slice(part.start, part.end)
-  let hit: ?pattern/hit = if focus and visible and regex.code != ptr/null regex.find(text, 0) else :none
   for cell in cells {
     let col = cell.column - (if part.clipped scroll else part.column)
     if col < 0 or col + cell.width > width continue
@@ -101,12 +96,8 @@ fn draw-markup(
       :strike or :edge -> :dim, :mark -> :amber, :note -> :cyan, _ -> :text
     }
     let bold = cell.style is :strong or cell.style is :note
-    let bg = if (cell.style is :mark) role:match else paper
-    let at = cell.at - part.start
-    while hit is :some h {
-      if h.to > at { if h.from <= at { bg = :match }; break }
-      hit = regex.find(text, pattern/advance(text, h))
-    }
+    let base = if (cell.style is :mark) role:other-match else paper
+    let bg = highlights.background(cell.at, cell.at + 1, base)
     if cell.text.non-empty() f.put(left + col, y, cell.text, cell.width, fg, bg, bold)
     else f.fill(left + col, y, cell.width, bg)
   }

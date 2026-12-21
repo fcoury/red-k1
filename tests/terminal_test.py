@@ -23,8 +23,10 @@ POSITION = re.compile(rb"\x1b\[(\d+);(\d+)H")
 
 
 # The default editor palette draws its Normal-mode caret in the text grid.
-# Match the cell's actual paper, independently of the native cursor position.
-CURSOR_PAPER = re.compile(rb"\x1b\[[\d;]*48;2;(?:229;72;77|217;58;64)m")
+# The second pair includes contrast-adjusted carets over the active match.
+CURSOR_PAPER = re.compile(
+    rb"\x1b\[[\d;]*48;2;(?:229;72;77|217;58;64|230;83;87|215;58;64)m"
+)
 
 
 def visible_columns(text):
@@ -83,6 +85,7 @@ class Editor:
         self.pending = b""
         self.raw = b""
         self.lines = {}
+        self.ansi_rows = {}
         self.cursor = None
         self.native_cursor = None
         self.blocks = {}
@@ -114,6 +117,7 @@ class Editor:
                 if rest.startswith(b"\x1b[?25h"):
                     self.native_cursor = (x, y)
                 elif x == 1:
+                    self.ansi_rows[y] = rest
                     self.blocks.pop(y, None)
                     for block in CURSOR_PAPER.finditer(rest):
                         # Markdown keyboard labels can share the caret paper.

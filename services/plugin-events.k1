@@ -1,0 +1,83 @@
+ns editor
+
+// Capture points before an edit invalidates the old byte offsets. Editor
+// columns count graphemes. LSP positions count UTF-16 units.
+type event-point = { x: size, y: size }
+type event-state = { point: event-point, id: size, top: size, mode }
+
+fn event-mode(m: mode): string {
+  let index = m.enum-value().as-size()
+  if index < bindings/MODES.len() bindings/MODES.[index] else "Normal"
+}
+
+fn input-cause(a: *app, m: mode, key: string): string {
+  if a.search.cause.non-empty() return a.search.cause
+  if m is :search {
+    if key == "<Esc>" return "CancelSearch"
+    if key == "<C-g>" return "FindNext"
+    if key == "<C-t>" return "FindPrevious"
+    return "SearchInput"
+  }
+  let index = m.enum-value().as-size()
+  if index < commands/MODES.len() {
+    let bindings = value/nested(a.config, "keys", commands/MODES.[index])
+    let action = value/field(bindings, setting-key(key))
+    if action is :str name return name
+    if action is :object fields and fields.len() == 1 return fields.[0].key
+  }
+  if (m is :insert) "InsertChar" else "Action"
+}
+
+ns for app {
+  fn input-state(*self): event-state {
+    let v = self.view()
+    let t = self.text()
+    let y = t.row(v.cursor)
+    let line = t.line(y)
+    let end = (v.cursor - t.start(y)).min(line.len())
+    let byte: size = 0
+    let x: size = 0
+    while byte < end {
+      byte = unicode/next(line, byte, x, 1).end
+      x = x + 1
+    }
+    .{ point = .{ x, y }, id = v.buffer-id, top = t.row(v.top), mode = self.mode }
+  }
+
+  fn observe-input(*self): ?event-state {
+    for w in self.workers {
+      if self.search.hidden and w.path == "builtin:cool_search" continue
+      if w.subscribed("mode:changed") or w.subscribed("cursor:moved") return :some self.input-state()
+    }
+    :none
+  }
+
+  fn notify-input(*self, before: event-state, key: string) {
+    let after = self.input-state()
+    let from = event-mode(before.mode)
+    let to = event-mode(after.mode)
+    let changed = before.point.x != after.point.x or before.point.y != after.point.y or
+                  before.top != after.top or before.id != after.id
+    if from == to and not changed return
+    let cause = input-cause(self, before.mode, key)
+    if from != to {
+      self.plugin-event("mode:changed", std/json/to-string(.{
+        from, to, old_mode = from, new_mode = to, cause
+      }))
+    }
+    if changed {
+      self.plugin-event("cursor:moved", std/json/to-string(.{
+        from          = before.point,
+        to            = after.point,
+        x             = after.point.x,
+        y             = after.point.y,
+        mode          = to,
+        cause,
+        viewport_top  = after.top,
+        buffer_index  = sdk/index-of(self, after.id),
+        window_id     = self.focus,
+        lsp_character = lsp/locate(self.text(), self.view().cursor).character
+      }))
+    }
+  }
+}

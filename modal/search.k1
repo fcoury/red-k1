@@ -1,12 +1,14 @@
 ns editor
 
+let SEARCH_PREVIEW_LIMIT: size = 2 * 1024 * 1024
+
 // The compiled pattern belongs to the prompt. Match offsets belong to the
 // buffer, so split windows share one scan and edits invalidate only that file.
 type search-results = {
   memory: lifetime/region,
   serial: size,
   revision: size,
-  offsets: span[size],
+  ranges: span[pattern/hit],
   error: string
 }
 
@@ -20,7 +22,11 @@ type search-state = {
   term: string,
   nocase: bool,
   hidden: bool,
+  activate-plugin: bool,
+  generation: size,
+  cause: string,
   before: size,
+  preview: ?size,
   error: string,
   old-direction: bool
 }
@@ -62,6 +68,7 @@ ns for app {
   }
 
   fn restore-search(*self) {
+    self.search.preview = :none
     self.moved(self.search.before)
     let w = self.view()
     w.top = self.search.top
@@ -69,18 +76,18 @@ ns for app {
     w.left = self.search.left
   }
 
-  fn search-hits(*self, b: *item): span[size] {
+  fn search-hits(*self, b: *item): span[pattern/hit] {
     let regex = self.regex()
     if regex.code == ptr/null return []
     let cache = b.matches.&
-    if cache.serial == self.search.serial and cache.revision == b.data.revision return cache.offsets
+    if cache.serial == self.search.serial and cache.revision == b.data.revision return cache.ranges
     cache.memory.reset()
     cache.serial = self.search.serial
     cache.revision = b.data.revision
-    cache.offsets = []
+    cache.ranges = []
     cache.error = ""
     let source = b.data.text.contents()
-    let hits: list[size] = []
+    let hits: list[pattern/hit] = []
     let pos: size = 0
     while pos <= source.len() {
       require regex.find(source, pos) is :some h else { break }
@@ -88,29 +95,37 @@ ns for app {
         cache.error = "Too many matches. Narrow the search"
         return []
       }
-      hits.append-in(cache.memory.space(), h.from)
+      hits.append-in(cache.memory.space(), h)
       pos = pattern/advance(source, h)
     }
     if regex.error != 0 {
       cache.error = pattern/message(regex.error).copied-in(cache.memory.space())
       return []
     }
-    cache.offsets = hits.as-span()
-    cache.offsets
+    cache.ranges = hits.as-span()
+    cache.ranges
   }
 
   fn search-position(*self, b: *item, caret: size): string {
     let hits = self.search-hits(b)
     if hits.is-empty() return ""
-    let index = match-index(hits, caret).min(hits.len() - 1)
+    let index = match-index(hits, caret, fn hit. hit.from).min(hits.len() - 1)
     "${index + 1}/${hits.len()}"
   }
 
-  fn find-match(*self, backwards: bool, count: size) {
-    self.seek-pattern(backwards, count, false)
+  fn clear-search(*self) {
+    let s = self.search.&
+    if s.hidden return
+    s.hidden = true
+    s.generation = s.generation + 1
+    self.plugin-event("search:cleared", std/json/to-string(.{ term = self.pattern }))
   }
 
-  fn seek-pattern(*self, backwards: bool, count: size, preview: bool) {
+  fn find-match(*self, backwards: bool, count: size, cause: string) {
+    self.seek-pattern(backwards, count, false, cause)
+  }
+
+  fn seek-pattern(*self, backwards: bool, count: size, preview: bool, cause: string) {
     let b = self.active()
     let hits = self.search-hits(b)
     let s = self.search.&
@@ -124,18 +139,34 @@ ns for app {
       return
     }
     let editing = self.mode is :search
-    if not editing { s.hidden = false }
     let w = self.view()
     let at = w.cursor
-    let before = match-index(hits, if backwards at else at + 1)
+    let before = match-index(hits, if backwards at else at + 1, fn hit. hit.from)
     let wrapped = if backwards count > before else count > hits.len() - before
     if hits.is-empty() or (wrapped and not self.search-setting("wrapscan")) {
       if not preview self.warn("Pattern not found: ${s.term}")
       return
     }
     let delta = if backwards hits.len() - count % hits.len() else count - 1
-    let target = hits.[(before + delta) % hits.len()]
-    if editing self.moved(target) else self.jump(target)
+    let target = hits.[(before + delta) % hits.len()].from
+    if editing {
+      s.preview = :some target
+      self.moved(target)
+    } else {
+      self.jump(target)
+      s.hidden = false
+      s.generation = s.generation + 1
+      s.cause = cause
+      if s.activate-plugin {
+        s.activate-plugin = false
+        self.load-plugin("builtin:cool_search", false, "")
+      }
+      self.plugin-event("search:highlighted", std/json/to-string(.{
+        term      = self.pattern,
+        direction = if self.backward "Backward" else "Forward",
+        source    = cause
+      }))
+    }
     w.top = b.data.text.start((b.data.text.row(w.cursor) - (w.area.height - 1).max(1) / 2).max(0))
     w.skip = 0
     if wrapped and not preview {
@@ -152,17 +183,17 @@ ns for app {
     if text.len() > 2000 return
     self.pattern = self.pattern-storage.store("\\b${text}\\b")
     self.backward = back
-    self.find-match(back, 1)
+    self.find-match(back, 1, "SearchWordUnderCursor")
   }
 }
 
 // Return the first match at or after the given byte offset.
-fn match-index(hits: span[size], byte: size): size {
+fn match-index[t](hits: span[t], byte: size, offset: some fn t -> size): size {
   let lo: size = 0
   let hi = hits.len()
   while lo < hi {
     let mid = lo + (hi - lo) / 2
-    if hits.[mid] < byte { lo = mid + 1 } else { hi = mid }
+    if offset(hits.[mid]) < byte { lo = mid + 1 } else { hi = mid }
   }
   lo
 }
