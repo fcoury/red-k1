@@ -18,6 +18,12 @@ The focused checks also passed 1,263 per-key states, 117 Vim completion screens,
 
 **Full Mac run.** Four failures led to `b7dfa5b`, which exposed visual selections to accessibility and removed empty rows when the bar plugin was inactive. Eight focused sanitizer checks and two process tests passed. The full rerun uncovered additional Agent split and draft regressions.
 
+**Window bars at `9a85b20`.** Both editors matched on 87 [styled Lua bar screens](../tests/parity/window_bars.py), including clicks on clipped text and both cells of a wide glyph. The sanitizer run exercised 32 split cycles. The [inline comparison](../tests/parity/inline_prompt.py) matched 145 screens, including a reopened draft, plus 12 style checks. The four earlier regressions passed six consecutive reruns. All 1,263 per-key states, 49 related tests and 31 plugin tests passed.
+
+The [version 5 session checks](../tests/parity/wire.py) passed in both directions. The Rust client Alt-clicked the first source row with and without a breadcrumb bar. After reconnecting, edits reached both carets and left disk bytes unchanged. AppKit input and accessibility checks passed.
+
+**Follow-up at `a6bece0`.** A full run caught a startup message change and a split check that ran before both bars appeared. Restricting quiet startup to Lua sources and waiting for both bars fixed those cases across six reruns. A frozen Apple Silicon build passed 300 tests per runtime configuration, 389 process tests, 22 keyboard cases and 63 terminal replays, plus the desktop build and benchmarks.
+
 ### Inspecting and staging local Git changes
 
 At `ca1efcf`, open the bundled dashboard with `Space G` or `:GitDashboard`. Press `Tab` to inspect the patch. In the file list, `s` stages a file. In the diff it stages a line. Use `u` to unstage the corresponding change. Set `k1_git_commands = true` to restore the earlier K1 picker and shortcuts.
