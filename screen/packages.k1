@@ -1,0 +1,117 @@
+ns editor
+use screen/frame
+use screen/role
+
+fn package-box(f: *frame, area: rect, title: string) {
+  let bottom = area.y + area.height - 1
+  let last = area.x + area.width - 1
+  for y in area.y.until(bottom + 1) {
+    f.fill(area.x, y, area.width, :active)
+    if y == area.y or y == bottom {
+      for x in (area.x + 1).until(last) { f.put(x, y, "─", 1, :edge, :active, false) }
+      f.put(area.x, y, if y == bottom "└" else "┌", 1, :edge, :active, false)
+      f.put(last, y, if y == bottom "┘" else "┐", 1, :edge, :active, false)
+    } else {
+      f.put(area.x, y, "│", 1, :edge, :active, false)
+      f.put(last, y, "│", 1, :edge, :active, false)
+    }
+  }
+  let heading = " $title "
+  let x = area.x + ((area.width - display-cells(heading)) / 2).max(1)
+  let _ = f.label(x, area.y, last - x, heading, :cyan, :active, true)
+}
+
+fn draw-approval(p: *picker/state, f: *frame) {
+  f.hide = true
+  let w = (f.cols - 6).min(90)
+  let lines = wrap-guidance(p.status.split("\n").to-list().as-span(), w - 4)
+  let h = (lines.len() + 4).min(f.rows - 2)
+  let x = (f.cols - w) / 2
+  let y = (f.rows - h) / 2
+  package-box(f, .{ x, y, width = w, height = h }, p.title)
+  p.display-rows = (h - 4).max(0)
+  p.total = lines.len()
+  p.first = p.first.min((p.total - p.display-rows).max(0))
+  for line in lines.drop(p.first) {
+    if it-index >= p.display-rows break
+    let _ = f.label(x + 2, y + 1 + it-index, w - 4, line, :text, :active, false)
+  }
+  let hint = if p.total > p.display-rows "y Approve · Esc cancel · ↑↓ inspect" else "y Approve · Esc cancel"
+  let _ = f.label(x + 2, y + h - 2, w - 4, hint, :amber, :active, true)
+}
+
+fn draw-packs(a: *app, f: *frame) {
+  let p = a.chooser.&
+  if p.pack-page is :approval { draw-approval(p, f); return }
+  let input = p.pack-page is :source
+  let list = p.pack-page is :list
+  let height = (f.rows - 2).max(3)
+  let size = if input 60 else if list 57.max(f.cols * 3 / 5).min(88) else 84
+  if list {
+    for row in p.entries {
+      size = size.max((display-cells(row.title) + display-cells(row.detail) + 10).min(88))
+    }
+  }
+  let width = size.min((f.cols - 4).max(8))
+  let n = if input 0 else p.entries.len.max(4).min(if list 14 else 8).min((height - 4).max(0))
+  let h = if input 3 else n + 4
+  let x = (f.cols - width - 2) / 2
+  let y = (height - h) / 2
+  package-box(f, .{ x, y, width = width + 2, height = h }, p.title)
+  p.row-start = y + 1
+  p.display-rows = n
+  if p.index < p.first { p.first = p.index }
+  if p.index >= p.first + n { p.first = (p.index + 1 - n).max(0) }
+  for line in 0.until(n) {
+    let i = line + p.first
+    if i >= p.hits.len break
+    let choice = p.entries.[p.hits.[i].index]
+    let selected = p.index == i
+    let bg: role = if selected :selection else :active
+    let row = p.row-start + line
+    if selected {
+      f.fill(x + 1, row, width, bg)
+      f.put(x + 1, row, "›", 1, :cyan, bg, true)
+    }
+    let room = width - 5
+    let annotation = display-cells(choice.detail)
+    let align = if list and choice.path.non-empty() and choice.detail.non-empty() (room - annotation - 2).max(1)
+                else room
+    let shown = f.label(x + 5, row, align, choice.title, :bright, bg, selected)
+    let at = if align == room shown + 1 else align + 1
+    if at < room { let _ = f.label(x + 5 + at, row, room - at, choice.detail, :dim, bg, false) }
+  }
+  let query-y = y + h - 2
+  let query-x = x + (if input 1 else 3)
+  let room = width - (if input 0 else 3)
+  if not input {
+    let edge = query-y - 1
+    f.put(x, edge, "├", 1, :edge, :active, false)
+    for col in 1.until(width + 1) { f.put(x + col, edge, "─", 1, :edge, :active, false) }
+    f.put(x + width + 1, edge, "┤", 1, :edge, :active, false)
+    f.put(x + 1, query-y, "›", 1, :cyan, :active, true)
+    let status = if p.busy "⠋ ${p.status}" else p.status
+    let actual = display-cells(status)
+    let minimum = if a.prompt.is-empty() 21 else display-cells(a.prompt).max(8)
+    let max-width = if list (room - minimum - 1).max(0) else (width - 2).max(0)
+    let used = actual.min(max-width)
+    if used > 0 {
+      let pos = x + width - used
+      let line = if list query-y else edge
+      let text = if used < actual status.take(unicode/at-column(status, used - 1, 1)).concat("…") else status
+      let _ = f.label(pos - 1, line, used + 2, " $text ", :dim, :active, false)
+      if list { room = room - used - 1 }
+    }
+  }
+  let empty = if p.pack-page is {
+    :list -> "Search language packs", :actions -> "Filter actions",
+    :install -> "Filter install options", _ -> ""
+  }
+  let at = unicode/column(a.prompt, a.prompt-at, 1)
+  let skip = unicode/at-column(a.prompt, (at - room + 1).max(0), 1)
+  let prompt = if a.prompt.is-empty() empty else a.prompt.drop(skip)
+  let _ = f.label(query-x, query-y, room.max(0), prompt, if a.prompt.is-empty() :dim else :bright, :active, false)
+  f.cursor-x = (query-x + at - unicode/column(a.prompt, skip, 1)).min(x + width)
+  f.cursor-y = query-y
+  f.bar = true
+}

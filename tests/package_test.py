@@ -120,6 +120,159 @@ class PackageTest(unittest.TestCase):
             "https://github.com/example/demo/test-catalog.json"
         )
 
+    def manager(self):
+        (self.root / "active.demo").write_text("{}\n")
+        ed = Editor(self.root, ["-c", "lsp.enabled=false", "active.demo"], self.env)
+        self.addCleanup(ed.close)
+        ed.sees("NORMAL")
+        ed.send(":plugins\r")
+        ed.sees("Language packs")
+        return ed
+
+    def test_manager_installs_catalog_and_reloads_the_language(self):
+        self.catalog()
+        ed = self.manager()
+        ed.sees("1 pack")
+        ed.send("curated\r")
+        ed.sees("Install language pack")
+        ed.send("\r")
+        ed.sees("Language definitions reloaded.")
+        record = self.dir / "language-test/.red-install.json"
+        self.assertEqual(json.loads(record.read_text())["source"]["kind"], "catalog")
+        ed.send("\x1b")
+        ed.wait(lambda: "Language packs" not in ed.screen)
+        self.assertIn("demo", ed.lines[25])
+        ed.quit()
+
+    def test_manager_rejects_changed_release_after_choosing(self):
+        self.catalog()
+        ed = self.manager()
+        ed.sees("1 pack")
+        ed.send("language-test\r")
+        ed.sees("No native grammar approval required")
+        file = self.root / "catalog.json"
+        changed = json.loads(file.read_text())
+        changed["packages"][0]["resolved_commit"] = "a" * 40
+        file.write_text(json.dumps(changed))
+        ed.send("\r")
+        ed.sees("Catalog entry changed")
+        self.assertFalse((self.dir / "language-test").exists())
+        ed.send("\x1b")
+        ed.quit()
+
+    def test_manager_confirmation_only_covers_the_displayed_grammar(self):
+        self.catalog()
+        self.manifest.write_text(
+            '[plugin]\nid="local-grammar"\nname="Local grammar"\nversion="0.1.0"\nred_api="^0.23.0"\n'
+            '[languages.extra]\nextensions=["extra"]\n'
+            '[languages.extra.grammar]\npath="grammar.so"\n'
+        )
+        native = self.lua / "grammar.so"
+        native.write_bytes(b"fixture text, not a binary")
+        digest = hashlib.sha256(native.read_bytes()).hexdigest()
+        self.cli("install", "--path", self.lua)
+        ed = self.manager()
+        ed.sees("1 pack")
+        ed.send("local-grammar\r")
+        ed.sees("Approve native grammar")
+        ed.send("approve\r")
+        ed.sees("Current SHA-256")
+        ed.sees(digest)
+        trust = self.dir.parent / "trusted-grammars.json"
+        ed.send("\r")
+        ed.sees("Current SHA-256")
+        self.assertFalse(trust.exists())
+        native.write_bytes(b"changed between review and confirmation")
+        ed.send("y")
+        ed.sees("Native grammar changed")
+        self.assertFalse(trust.exists())
+        ed.send("\x1b")
+        ed.quit()
+
+    def test_finished_install_does_not_replace_a_new_command(self):
+        self.catalog()
+        curl = self.root / "curl"
+        curl.write_text(curl.read_text().replace(
+            '*) cat "$HOME/package.tgz"',
+            '*) touch "$HOME/downloading"; while [ ! -e "$HOME/ready" ]; do sleep 0.05; done; cat "$HOME/package.tgz"',
+        ))
+        ed = self.manager()
+        ed.sees("1 pack")
+        ed.send("curated language-test\r")
+        ed.sees("Install language pack")
+        ed.send("\r")
+        ed.wait(lambda: (self.root / "downloading").exists(), timeout=10)
+        ed.send(":file draft")
+        ed.sees(":file draft")
+        (self.root / "ready").touch()
+        ed.wait(lambda: (self.dir / "language-test/.red-install.json").exists(), timeout=10)
+        ed.wait(lambda: "demo" in ed.lines[25] and ":file draft" in ed.screen)
+        ed.send("-still-typing")
+        ed.sees(":file draft-still-typing")
+        ed.send("\x1b")
+        ed.sees("NORMAL")
+        ed.send(":messages\r")
+        ed.sees("Installed Language")
+        ed.send("\x1b")
+        ed.quit()
+
+    def test_manager_unavailable_target_and_prior_api(self):
+        self.catalog()
+        data = json.loads((self.root / "catalog.json").read_text())
+        package = data["packages"][0]
+        package["red_api"] = "^0.19.0"
+        package["artifacts"] = {"unsupported": next(iter(package["artifacts"].values()))}
+        (self.root / "catalog.json").write_text(json.dumps(data))
+        ed = self.manager()
+        ed.sees("1 pack")
+        ed.send("language-test\r")
+        ed.sees("Unavailable for")
+        self.assertFalse((self.dir / "language-test").exists())
+        ed.send("\x1b")
+        ed.quit()
+
+    def test_manager_cancel_never_installs_or_prompts_again(self):
+        self.catalog()
+        ed = self.manager()
+        ed.sees("1 pack")
+        ed.send("curated\r")
+        ed.sees("Install language pack")
+        ed.send("cancel\r")
+        ed.sees("Language packs")
+        ed.send("\x1b")
+        ed.wait(lambda: "Language packs" not in ed.screen)
+        ed.send("iTyped")
+        ed.sees("Typed{}")
+        self.assertFalse((self.dir / "language-test").exists())
+        ed.send("\x1b")
+        ed.quit()
+
+    def test_manager_distinguishes_catalog_upgrades_from_local_id_collisions(self):
+        self.catalog()
+        self.cli("install", "--catalog", "language-test")
+        catalog = self.root / "catalog.json"
+        data = json.loads(catalog.read_text())
+        data["packages"][0]["version"] = "1.12.0"
+        catalog.write_text(json.dumps(data))
+        ed = self.manager()
+        ed.sees("1 pack")
+        ed.sees("Curated · v1.2.3 → v1.12.0")
+        ed.send("\x1b")
+        ed.quit()
+        self.cli("remove", "language-test")
+        self.manifest.write_text(
+            '[plugin]\nid="language-test"\nname="Local"\nversion="0.1.0"\nred_api="^0.23.0"\n'
+            '[languages.local]\nextensions=["local"]\n'
+        )
+        self.cli("install", "--path", self.lua)
+        ed = self.manager()
+        ed.sees("1 pack")
+        ed.sees("Custom · v0.1.0 · Enabled")
+        ed.sees("Custom v0.1.0 installed")
+        self.assertNotIn("→ v1.12.0", ed.screen)
+        ed.send("\x1b")
+        ed.quit()
+
     def test_catalog_update_fails_closed_on_bad_archives(self):
         self.catalog()
         self.assertIn("language-test", self.cli("catalog").stdout)

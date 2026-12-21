@@ -55,6 +55,7 @@ ns for app {
   fn choose(*self, split: string) {
     let p = self.chooser.&
     let kind = p.kind
+    if kind is :packs { if split.is-empty() self.choose-package(); return }
     require p.current() is :some entry else { return }
     if self.prompts.persist and p.history-key.non-empty() and self.prompt.trim-ascii-space().non-empty() {
       let _ = preferences/append-history("picker_history", p.history-key, self.prompt)
@@ -111,6 +112,7 @@ ns for app {
   }
 
   fn cancel-picker(*self) {
+    if self.chooser.kind is :packs and self.manager.fetching self.manager.stop()
     if self.chooser.kind is :themes { self.close-themes(false); return }
     if self.chooser.kind is :copilot { self.answer-provider("null"); return }
     if self.chooser.kind is :plugin { self.plugin-choice("cancelled", ""); return }
@@ -123,6 +125,13 @@ ns for app {
   fn picker-key(*self, key: string) {
     let p = self.chooser.&
     if p.kind is :themes { self.theme-key(key); return }
+    if p.kind is :packs and p.pack-page is :approval {
+      if key == "<Down>" or key == "j" { p.first = p.first + 1 }
+      else if key == "<Up>" or key == "k" { p.first = (p.first - 1).max(0) }
+      else if key == "y" { self.choose-package() }
+      else if key == "<Esc>" or key == "n" or key == "<C-c>" self.cancel-picker()
+      return
+    }
     if p.kind is :plugin and key.starts-with("<") {
       for spec in value/elements(value/field(p.options.data, "actions")) {
         for label in value/prop(spec, "key").split(" / ") {

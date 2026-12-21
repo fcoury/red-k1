@@ -1,0 +1,176 @@
+ns editor
+use packages/operation
+use std/json/json
+
+ns for app {
+  fn pack-picker(*self, page: packages/page, title: string, query: string): *picker/state {
+    self.begin-picker(:packs, query)
+    let p = self.chooser.&
+    p.pack-page = page
+    p.title = title.copied-in(p.results.space())
+    p
+  }
+
+  fn pack-list(*self, message: string, query: string) {
+    let state = self.manager.&
+    let p = self.pack-picker(:list, "Language packs", query)
+    p.busy = state.fetching
+    if packages/choices(p, state) is :err why {
+      p.set-footer(why, "")
+      packages/offer(p, "+ Add custom source…", "", "local path", .0 | .{ name = "custom" })
+    } else p.set-footer(message, "")
+    p.rank(self.prompt, true)
+  }
+
+  fn list-plugins(*self) {
+    let state = self.manager.&
+    if state.proc.pid > 0 {
+      if state.fetching { state.stop() }
+      else { self.say("A plugin operation is already running"); return }
+    }
+    let url = packages/catalog-url()
+    if state.run(.0 | .{ name = "fetch", source = url }) is :err why {
+      state.failed = true
+      self.pack-list("Catalog unavailable: $why · Enter to retry", "")
+    } else self.pack-list("Loading official catalog…", "")
+  }
+
+  fn show-actions(*self, id: string) {
+    if packages/installed(id) is {
+      :ok pkg -> {
+        let p = self.pack-picker(:actions, pkg.title(), "")
+        packages/actions(p, pkg)
+        p.rank("", true)
+      },
+      :err why -> self.pack-list(why, "")
+    }
+  }
+
+  fn review-native(*self, op: operation): result[empty, string] {
+    let details = string-builder/new()
+    details.writeln("Native Tree-sitter grammars execute inside Red.")
+    let pending = op
+    if op.trust {
+      let item = op.shown
+      let artifact = value/nested(item, "artifacts", packages/target())
+      details.writeln("${op.id} · v${value/prop(item, "version")} · ${value/prop(item, "repository")}")
+      details.writeln("Archive SHA-256")
+      details.writeln(value/prop(artifact, "sha256"))
+      require value/field(artifact, "grammars") is :object grammars and grammars.non-empty() else {
+        return :err "No native grammars in this release"
+      }
+      for entry in grammars {
+        details.writeln(entry.key)
+        details.writeln(value/str(entry.value, ""))
+      }
+      pending.name = "catalog"
+    } else {
+      let pkg = packages/installed(op.id).try
+      let records = packages/native-approvals(pkg).try
+      if records.is-empty() return :err "No installed native grammar"
+      details.writeln("${pkg.title()} · v${pkg.version}")
+      details.writeln("Current SHA-256")
+      for record in records {
+        details.writeln(record.path)
+        details.writeln(record.digest)
+      }
+      pending = op | .{ name = "trust", trust = true, shown = std/json/to-value(records) }
+    }
+    let p = self.pack-picker(:approval, "Approve native grammars for ${op.id}", "")
+    p.set-footer(details.build(), "")
+    packages/offer(p, "Approve", "", "", pending)
+    p.rank("", true)
+    :ok
+  }
+
+  fn choose-package(*self) {
+    let p = self.chooser.&
+    if self.vim.depth > 0 or self.mapping.running { self.warn("Choose a package action directly"); return }
+    let op = operation.0
+    if p.pack-page is :source {
+      op = operation.0 | .{ name = "source", source = self.prompt.trim-ascii-space().copied() }
+      if op.source.is-empty() { self.cancel-picker(); self.say("plugin source cannot be empty"); return }
+    } else {
+      require p.current() is :some pick else { return }
+      // String values decoded by the JSON reader can borrow the input.
+      // Copy before the page and its list of choices are released.
+      require std/json/parse[operation](pick.payload.copied()) is :ok next else { return }
+      op = next
+    }
+    let approval = p.pack-page is :approval
+    self.cancel-picker()
+    if op.name is {
+      "cancel" or "retry" -> self.list-plugins(),
+      "custom" -> { let _ = self.pack-picker(:source, "GitHub owner/repo[@ref] or local path", "") },
+      "installed" -> self.show-actions(op.id),
+      "release" -> {
+        let issue = packages/availability(op.shown)
+        if issue.non-empty() { self.pack-list(issue, ""); return }
+        let picker = self.pack-picker(:install, "Install ${value/prop(op.shown, "name")}", "")
+        packages/releases(picker, op)
+        picker.rank("", true)
+      },
+      "review" -> {
+        if self.review-native(op) is :err why self.pack-list(why, "")
+      },
+      _ -> {
+        if op.trust and not approval { self.warn("Approve native grammars first"); return }
+        if self.manager.run(op) is :err why { self.warn(why); return }
+        if (op.name == "source") self.say("Installing plugin from ${op.source}…")
+        else self.say("Updating plugin installation…")
+      }
+    }
+  }
+
+  fn poll-packages(*self): bool {
+    let state = self.manager.&
+    let proc = state.proc.&
+    if proc.pid == 0 return false
+    proc.pump()
+    let timed-out = std/time/elapsed-ms(state.started) > 180000
+    if not (proc.done() or proc.failed or timed-out) return false
+    let catalog = state.fetching
+    let issue = if timed-out "Package request timed out" else if proc.failed "Invalid package response"
+                else if proc.status != 0 proc.stderr().copied() else ""
+    let data = proc.incoming.view()
+    if catalog {
+      if issue.is-empty() and not state.update(data) { issue = "Invalid package catalog" }
+      state.stop()
+      state.failed = issue.non-empty()
+      if not (self.mode is :picker and self.chooser.kind is :packs and self.chooser.pack-page is :list) return false
+      let query = self.prompt.copied()
+      let n = state.items.len()
+      let count = if n == 1 "1 pack" else "$n packs"
+      let label = if state.failed "Catalog unavailable: $issue · Enter to retry" else "$count · Enter open"
+      self.pack-list(label, query)
+      return true
+    }
+    let message = "Plugin operation failed: $issue"
+    let fail = true
+    if issue.is-empty() and std/json/parse[packages/outcome](data) is :ok result {
+      message = result.message.copied()
+      fail = false
+      if result.reload {
+        if self.update-languages() is {
+          :ok _ -> { message = "$message Language definitions reloaded." },
+          :err reason -> {
+            fail = true
+            message = "$message Language reload failed: $reason. Fix configuration and run :languages reload."
+          }
+        }
+      }
+      if result.restart { message = "$message Restart Red to refresh plugin code." }
+    }
+    let active = self.clock.last-input <= state.started and self.mode is :normal and
+                 (not self.inline-browser.open) and not self.shortcuts.open
+    state.stop()
+    // A background task cannot take the next keystroke away from an edit
+    // or another picker. Its result remains available in :messages.
+    if active {
+      if fail self.warn(message) else self.say(message)
+      self.pack-list(message, "")
+    } else self.messages.notice(if fail :error else :success, message, "")
+
+    true
+  }
+}

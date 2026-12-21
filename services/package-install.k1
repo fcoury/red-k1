@@ -20,7 +20,7 @@ fn publish(dir: string, record: json): result[empty, string] {
   if rc < 0 :err disk/message(rc) else :ok
 }
 
-fn approve(pkg: entry): result[empty, string] {
+fn native-approvals(pkg: entry): result[span[grammar/approval], string] {
   let data = language-data(pkg).try
   let pending: list[grammar/approval] = []
   if data is :object languages {
@@ -36,8 +36,13 @@ fn approve(pkg: entry): result[empty, string] {
       }
     }
   }
-  if pending.len == 0 return :ok
-  grammar/change(pending.as-span(), true)
+  :ok pending.as-span()
+}
+
+fn approve(pkg: entry): result[empty, string] {
+  let pending = native-approvals(pkg).try
+  if pending.is-empty() return :ok
+  grammar/change(pending, true)
 }
 
 fn validate(pkg: entry): result[empty, string] {

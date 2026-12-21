@@ -1,0 +1,102 @@
+// Package transfers and validation run away from the input loop. The
+// worker receives the exact selection on stdin and returns one JSON value.
+ns packages
+use std/json/json
+
+type operation = { name: string, id: string, source: string, shown: json, trust: bool }
+type outcome = { message: string, reload: bool, restart: bool }
+
+ns for entry {
+  fn title(self): string { value/str(value/nested(self.manifest, "plugin", "name"), self.id) }
+
+  fn languages(self): span[string] {
+    let names: list[string] = []
+    if value/field(self.manifest, "languages") is :object languages {
+      for item in languages { names.append(item.key) }
+    }
+    names.sort()
+    names.as-span()
+  }
+
+  fn native(self): bool {
+    if value/field(self.manifest, "languages") is :object languages {
+      for item in languages {
+        let grammar = value/field(item.value, "grammar")
+        if value/prop(grammar, "path").non-empty() or value/field(grammar, "targets").get(target()).is-some() {
+          return true
+        }
+      }
+    }
+    false
+  }
+
+  fn outcome(self, verb: string, trusted: bool): outcome {
+    let needs-approval = self.native() and self.enabled and not trusted
+    let version = if (verb == "Installed" or verb == "Updated") " ${self.version}" else ""
+    let note = if needs-approval " Its native grammar remains disabled until you approve it." else ""
+    .{
+      message = "$verb ${self.title()}$version.$note",
+      reload  = self.languages().non-empty() and not needs-approval,
+      restart = self.lua or self.husk or self.rpc or self.manifest.get("companion").is-some()
+    }
+  }
+}
+
+fn transact(op: operation): result[outcome, string] {
+  if op.name == "source" {
+    let source = op.source.trim-ascii-space()
+    if source.is-empty() or source.contains-string("\0") return :err "plugin source cannot be empty"
+    let pkg = if disk/os/kind(source.to-c()) != -2 install(source, :null, false).try
+              else github(source, :null, false).try
+    return :ok pkg.outcome("Installed", false)
+  }
+  if not valid-id(op.id) return :err "Invalid plugin id"
+  if op.name == "catalog" {
+    if op.shown is :null return :err "Choose a release first"
+    let pkg = install-selected(op.id, op.source, :null, op.trust, op.shown).try
+    return :ok pkg.outcome("Installed", op.trust)
+  }
+  let pkg = installed(op.id).try
+  if op.name is {
+    "enable" or "disable" -> {
+      let on = op.name == "enable"
+      let _ = enable(op.id, on).try
+      let changed = pkg | .{ enabled = on }
+      :ok changed.outcome(if on "Enabled" else "Disabled", false)
+    },
+    "update" -> {
+      let changed = update(op.id, false).try
+      :ok changed.outcome("Updated", false)
+    },
+    "remove" -> {
+      let _ = remove(op.id, false).try
+      let removed = pkg | .{ enabled = false }
+      :ok removed.outcome("Removed", false)
+    },
+    "trust" -> {
+      if not op.trust return :err "Native grammar approval required"
+      let pending = native-approvals(pkg).try
+      if pending.is-empty() or not config/same-values(std/json/to-value(pending), op.shown) {
+        return :err "Native grammar changed after review. Inspect the installed bytes again"
+      }
+      let _ = grammar/change(pending, true).try
+      :ok pkg.outcome("Approved native grammars for", true)
+    },
+    _ -> :err "Unknown package operation"
+  }
+}
+
+fn worker(): i32 {
+  require std/fd/read-all(.{ raw = 0 }) is :ok bytes and bytes.len() <= 2 * 1024 * 1024 and
+          std/json/parse[operation](bytes) is :ok op else { eprintln("Invalid package request"); return 1 }
+  if op.name == "fetch" {
+    if catalog(op.source) is {
+      :ok entries -> { println(std/json/to-string(entries)); return 0 },
+      :err reason -> { eprintln(reason); return 1 }
+    }
+  }
+  if transact(op) is {
+    :ok result -> { println(std/json/to-string(result)); 0 },
+    :err reason -> { eprintln(reason); 1 }
+  }
+}

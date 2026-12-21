@@ -13,6 +13,7 @@ type kind = either(u8) {
   actions,
   copilot,
   plugin,
+  packs,
   inspect,
   git
 }
@@ -57,6 +58,7 @@ type state = {
   history-key: string,
   themes: theme-browser,
   inspection,
+  pack-page: packages/page,
   job: child/process,
   outside-git: bool,
   pending: bool,
@@ -72,7 +74,7 @@ fn title(k: kind): string {
   if k is {
     :files -> "Find files", :buffers -> "Open buffers", :commands -> "Commands",
     :outline -> "Markdown outline", :copilot -> "GitHub Copilot", :themes -> "Themes", :recovery -> "Recover edits", :grep -> "Search project",
-    :locations -> "Locations", :completion -> "Completion", :actions -> "Code actions", :plugin -> "Plugin", :inspect -> "Inspect", :git -> "Git changes"
+    :locations -> "Locations", :completion -> "Completion", :actions -> "Code actions", :plugin -> "Plugin", :packs -> "Language packs", :inspect -> "Inspect", :git -> "Git changes"
   }
 }
 
@@ -157,6 +159,9 @@ ns for state {
           if theme-score(c, query) is :some n n else continue
         } else if self.commands.non-empty() {
           require self.commands.[i].&.score(query) is :some points else { continue }
+          points
+        } else if (self.kind is :packs) and query.non-empty() {
+          require packages/score(c, query) is :some points else { continue }
           points
         } else if (self.kind is :inspect) and query.non-empty() {
           let text = "${c.title} ${c.detail} ${c.path}"

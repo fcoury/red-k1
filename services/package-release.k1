@@ -49,9 +49,18 @@ fn activate(pkg: entry, source: json, previous: json, trust: bool): result[entry
 }
 
 fn install-catalog(id: string, url: string, old: json, trust: bool): result[entry, string] {
+  install-selected(id, url, old, trust, :null)
+}
+
+// The interactive picker shows a specific release. A catalog update must
+// not substitute another archive or set of native grammars after consent.
+fn install-selected(id: string, url: string, old: json, trust: bool, expected: json): result[entry, string] {
   if not valid-id(id) return :err "Invalid catalog id"
   for info in catalog(url).try {
     if value/prop(info, "id") != id continue
+    if (not expected is :null) and not config/same-values(info, expected) {
+      return :err "Catalog entry changed. Reload the catalog and review the new release"
+    }
     if not supports(value/prop(info, "red_api"), 0) return :err "Incompatible catalog package"
     let artifact = value/nested(info, "artifacts", target())
     if artifact is :null return :err "No package artifact available for ${target()}"

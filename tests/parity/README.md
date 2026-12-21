@@ -50,6 +50,8 @@ Use `python3 tests/parity/languages.py .cache/reference/target/release/red` to r
 
 Run `python3 tests/parity/ex_commands.py .cache/reference/target/release/red` for 87 buffer, range, join and split screens, including messages and cursor positions. [Twelve command replays](../ex-pty.json) also check saved bytes for new and existing files, multi-buffer writes, forced joins, CRLF and undo.
 
+Run `python3 tests/parity/language_packs.py .cache/reference/target/release/red` to compare installing, disabling, enabling and removing a local language pack with the catalog unavailable. [Package tests](../package_test.py) simulate transfers and verify that a changed release or grammar cannot reuse a previous selection.
+
 ## Compare command-line startup
 
 ```fish

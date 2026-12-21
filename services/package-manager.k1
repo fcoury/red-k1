@@ -1,0 +1,223 @@
+// Keep the last valid catalog available through refresh failures. Each
+// selection copies its release record before the picker closes.
+ns packages
+use std/json/json
+
+type page = either(u8) { list, actions, install, source, approval }
+type manager = {
+  catalog: lifetime/region,
+  items: span[json],
+  url: string,
+  proc: child/process,
+  fetching: bool,
+  started: u64,
+  operation: lifetime/region,
+  source: string,
+  failed: bool
+}
+
+ns for manager {
+  fn stop(*self) {
+    self.proc.destroy()
+    self.operation.release()
+    self.source = ""
+    self.fetching = false
+  }
+
+  fn destroy(*self) {
+    self.stop()
+    self.catalog.release()
+    self.* = .0
+  }
+
+  fn run(*self, request: operation): result[empty, string] {
+    if self.proc.pid > 0 return :err "A plugin operation is already running"
+    let proc = child/start([std/sys/exe-path(), "--package-worker"]).try
+    self.proc = proc
+    self.fetching = request.name == "fetch"
+    self.started = std/time/read-cpu-counter()
+    self.source = request.source.copied-in(self.operation.space())
+    self.proc.close-after-write = true
+    if not self.proc.send(std/json/to-string(request)) {
+      self.stop()
+      return :err "Could not send package request"
+    }
+    :ok
+  }
+
+  fn update(*self, bytes: string): bool {
+    let next = lifetime/region.0
+    let a = next.space()
+    let body = bytes.copied-in(a)
+    require mem/with-arena(a, std/json/parse[span[json]](body)) is :ok items else {
+      next.release()
+      return false
+    }
+    self.catalog.release()
+    self.catalog = next
+    self.items = items
+    self.url = self.source.copied-in(a)
+    self.failed = false
+    true
+  }
+
+  fn find(*self, id: string): ?json {
+    for pkg in self.items { if value/prop(pkg, "id") == id return :some pkg }
+    :none
+  }
+}
+
+fn offer(p: *picker/state, title: string, detail: string, search: string, task: operation) {
+  p.add(.0 | .{ title, detail, path = search, payload = std/json/to-string(task) })
+}
+
+fn installed-line(p: *picker/state, pkg: entry, from-catalog: bool, catalog: *manager) {
+  let name = pkg.title()
+  let kind = if from-catalog "Installed" else "Custom"
+  let state = if pkg.enabled "Enabled" else "Disabled"
+  let languages = string/join(pkg.languages(), " ")
+  let detail = "$kind · v${pkg.version} · $state"
+  if from-catalog and catalog.find(pkg.id) is :some info {
+    let tier = value/prop(info, "tier").capitalize-ascii()
+    let next = value/prop(info, "version")
+    if release/newer(next, pkg.version) is :ok true {
+      detail = "$tier · v${pkg.version} → v$next"
+    } else if pkg.enabled { detail = "$tier · v${pkg.version} · Installed" }
+  }
+  offer(p, name, detail, "${pkg.id}\0$languages\0${pkg.label()}", .0 | .{ name = "installed", id = pkg.id })
+}
+
+fn availability(info: json): string {
+  let api = value/prop(info, "red_api")
+  if not supports(api, 0) return "Requires Red API $api"
+  if value/nested(info, "artifacts", target()) is :null return "Unavailable for ${target()}"
+  ""
+}
+
+fn catalog-line(p: *picker/state, item: json, installed: span[entry], url: string) {
+  let id = value/prop(item, "id")
+  let version = value/prop(item, "version")
+  let tier = value/prop(item, "tier").capitalize-ascii()
+  let detail = "$tier · v$version"
+  for pkg in installed {
+    if pkg.id != id continue
+    let source = value/field(pkg.record, "source")
+    if value/prop(source, "catalog_url") == url and value/prop(source, "package") == id return
+    detail = "$detail · Custom v${pkg.version} installed"
+  }
+  let unavailable = availability(item)
+  if unavailable.non-empty() { detail = "$detail · $unavailable" }
+  let terms: list[string] = [id, value/prop(item, "description"), value/prop(item, "repository")]
+  for lang in value/elements(value/field(item, "languages")) { terms.append(value/str(lang, "")) }
+  for need in value/elements(value/field(item, "requirements")) {
+    terms.append(value/prop(need, "command"))
+    terms.append(value/prop(need, "purpose"))
+  }
+  offer(p, value/prop(item, "name"), detail, string/join(terms.as-span(), "\0"), .0 | .{
+    name = "release", id, source = url, shown = item
+  })
+}
+
+fn choices(p: *picker/state, state: *manager): result[empty, string] {
+  let installed = inventory().try
+  if state.failed and not state.fetching {
+    offer(p, "Retry official catalog", "The last refresh failed", "", .0 | .{ name = "retry" })
+  }
+  for catalog in [true, false]: span[bool] {
+    for pkg in installed {
+      let source = value/field(pkg.record, "source")
+      let official = value/prop(source, "kind") == "catalog" and value/prop(source, "catalog_url") == state.url
+      if official != catalog continue
+      installed-line(p, pkg, official, state)
+    }
+  }
+  for available in [true, false]: span[bool] {
+    for item in state.items {
+      if availability(item).is-empty() == available catalog-line(p, item, installed, state.url)
+    }
+  }
+  offer(p, "+ Add custom source…", "", "github repository owner repo ref local path development checkout",
+        .0 | .{ name = "custom" })
+  :ok
+}
+
+fn actions(p: *picker/state, pkg: entry) {
+  let state = if pkg.enabled "Enabled" else "Disabled"
+  let status = "v${pkg.version} · $state · ${string/join(pkg.languages(), ", ")}"
+  p.set-footer(status, "")
+  let op = operation.0 | .{ id = pkg.id }
+  let legacy = pkg.id == "python-language" and value/str(value/nested(pkg.record, "source", "catalog_url"), "") == OFFICIAL
+  if not legacy offer(p, "Check for updates", "Installed v${pkg.version}", "", op | .{ name = "update" })
+  if pkg.enabled {
+    offer(p, "Disable language pack", if legacy "Python stays built in" else "Preserves files and saved data", "",
+          op | .{ name = "disable" })
+  } else offer(p, "Enable language pack", "Restore language support", "", op | .{ name = "enable" })
+  if pkg.native() {
+    offer(p, "Approve native grammar", "Trust the currently installed grammar bytes", "", op | .{ name = "review" })
+  }
+  offer(p, "Remove language pack", "Saved data is preserved", "", op | .{ name = "remove" })
+}
+
+fn releases(p: *picker/state, op: operation) {
+  let info = op.shown
+  let artifact = value/nested(info, "artifacts", target())
+  let n = if value/field(artifact, "grammars") is :object groups groups.len() else 0
+  if n > 0 {
+    offer(p, "Install with syntax highlighting", "Approve $n verified grammar(s)", "",
+          op | .{ name = "review", trust = true })
+  }
+  let label = if n > 0 "Install without native highlighting" else "Install language pack"
+  let why = if n > 0 "Native grammar remains disabled" else "No native grammar approval required"
+  offer(p, label, why, "", op | .{ name = "catalog", trust = false })
+  offer(p, "Cancel", "Return to language packs", "", .0 | .{ name = "cancel" })
+  p.set-footer("v${value/prop(info, "version")} · ${value/prop(info, "description")}", "")
+}
+
+// A query can name a language and its provider in either order. Prefer
+// labels over annotations and technical metadata for each matched term.
+fn field-score(text: string, token: string, weight: size): ?size {
+  if text.is-empty() return :none
+  let mark = mem/current-arena().mark()
+  defer mem/current-arena().pop-to-mark(mark)
+  let term = token.to-ascii-lower()
+  let value = text.to-ascii-lower()
+  let bonus: size = if value == term { 2000 }
+    else if value.starts-with(term) { 1000 } else if value.contains-string(term) { 500 } else 0
+  :some(weight + bonus + skim/score(text, token).try)
+}
+
+fn score(row: picker/choice, query: string): ?size {
+  let total: size = 0
+  for token in query.split-by-ascii-space() {
+    let best = commands/best(field-score(row.title, token, 5000), field-score(row.detail, token, 4000))
+    for field in row.path.split("\0") {
+      best = commands/best(best, field-score(field, token, 3000))
+    }
+    total = total + best.try
+  }
+  :some total
+}
+
+#if k1/test fn(test-runtime) package-manager-retains-just-the-last-successful-catalog() {
+  let before = lifetime/census/live
+  let state = manager.0
+  let mark = mem/current-arena().mark()
+  for i in 0.until(10) {
+    let body = "[{\"id\":\"demo-$i\"}]"
+    state.source = "https://github.com/example/catalog-$i"
+    assert(state.update(body))
+    assert(not state.update("broken"))
+    state.stop()
+    mem/current-arena().pop-to-mark(mark)
+    assert-equals(state.items.len(), 1)
+    assert-equals(value/prop(state.items.[0], "id"), "demo-$i")
+    assert-equals(state.url, "https://github.com/example/catalog-$i")
+    assert-equals(lifetime/census/live, before + 1)
+  }
+  let title = picker/choice.0 | .{ title = "Python", detail = "Available", path = "formatter\0language" }
+  let other = picker/choice.0 | .{ title = "Language", path = "python" }
+  assert(score(title, "python").! > score(other, "python").!)
+  assert-equals(score(title, "python formatter"), score(title, "formatter python"))
+  state.destroy()
+  assert-equals(lifetime/census/live, before)
+}
