@@ -901,6 +901,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `6611929` | 6,172 | 1,927 | 4,241 | 4 |
 | `fbddd14` | 6,172 | 1,872 | 4,296 | 4 |
 | `9e7f385` | 6,172 | 1,814 | 4,354 | 4 |
 | `cd936f6` | 6,172 | 1,742 | 4,426 | 4 |
@@ -977,10 +978,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `f0bd7d1` took **0.17 seconds to check and 0.57 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `44ec59e` took **0.25 seconds to check and 0.69 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `44ec59e` | 0.25 s | 0.69 s | 6.65 s |
 | K1 `f0bd7d1` | 0.17 s | 0.57 s | 3.18 s |
 | K1 `03dc752` | 0.21 s | 0.59 s | 4.13 s |
 | K1 `09e19d2` | 0.16 s | 0.51 s | 2.77 s |
@@ -992,12 +994,15 @@ After a one-line version change, the K1 terminal at `f0bd7d1` took **0.17 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `f0bd7d1`, checking took 0.16 seconds, building took 0.52 seconds and an optimized build took 1.79 seconds. After a version change, the three optimized builds took 4.69, 3.12 and 3.18 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `44ec59e`, checking took 0.24 seconds, building took 0.72 seconds and an optimized build took 3.18 seconds. The three optimized version edits took 6.68, 5.60 and 6.65 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+
+**Paired follow-up.** A separate trial warmed both K1 builds and alternated which ran first in seven pairs of optimized edits. The medians were 4.98 seconds at `f0bd7d1` and 5.88 seconds at `44ec59e`. Subtracting the older time from the newer time within each pair gave a median difference of **+0.23 seconds**. The newer revision was slower in four of seven pairs. Machine load also varied, so these samples cannot isolate the cost of the code changes.
 
 **Full checks used a separate method.** The [uncached K1 checks](../tools/check_time.py) below exclude native setup. Each time is the median of five runs. Physical line counts include tests, comments and blank lines.
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `44ec59e` | 80,483 | 4,260 | 220 ms | 255 ms |
 | `f0bd7d1` | 77,943 | 4,260 | 230 ms | 237 ms |
 | `03dc752` | 74,580 | 4,051 | 202 ms | 202 ms |
 | `09e19d2` | 70,510 | 4,051 | 192 ms | 186 ms |
