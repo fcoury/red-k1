@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Lua text helpers and overlays
+
+At `92eeb2e`, the plugin worker handles text helpers locally. In the [worker test](../tests/catalog_test.py), 512 calls to lowercase text left only three operations for the editor, in order. The plugin read a buffer, moved the cursor and displayed a message. Local calls still count toward the limit. The worker rejected call 4,097. The initial 54 process tests passed, followed by three focused checks including the new limit case and the stale handler guard.
+
+At `ac967f5`, four [Lua text cases](../tests/parity/plugin_helpers.py) matched Rust Red on return values, call histories and four styled terminal screens. They covered trimming Unicode whitespace, context-sensitive lowercase and byte offsets inside a UTF-8 character. Five sanitizer checks and 34 process tests passed.
+
+At `36a9a55`, overlays and window bars share color and text styling. The [overlay comparison](../tests/parity/overlays.py) matched 64 screens across clipping, alignment, resizing, themes and spinner phases. Replacing an overlay kept its drawing order. A late update could not reopen a removed overlay. The shared rendering check also matched 87 window bar screens. The [lifetime test](../tests/plugin-overlays.k1) ran 32 cycles. Twelve sanitizer checks and 57 process tests passed.
+
 ### Sharing a language server across subdirectories
 
 At `f8acebc`, a file in an unmarked subdirectory reuses the workspace language server when no project marker matches. External formatters still fall back to the file’s parent directory. The [regression test](../tests/language_test.py) previously started two servers. It now records one initialization and two document opens. Ten sanitizer checks and 27 language and formatter process tests passed.
