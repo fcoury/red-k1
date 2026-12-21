@@ -63,7 +63,7 @@ fn draw-workspace(f: *frame, layer: *view) {
     if pos >= state.visible.len() break
     let index = state.visible.[pos]
     let row = rows.[index]
-    let selected = index == layer.index and plugins/selectable(row)
+    let selected = index == layer.index and layer.row-selectable(row)
     let active = selected and not state.detail
     let bg: role = if active :action-bg else :paper
     let fg: role = if active :action-text else :text
@@ -72,6 +72,12 @@ fn draw-workspace(f: *frame, layer: *view) {
       f.put(0, y, if active "›" else "·", 1, if active :chosen-text else :text, bg, false)
     }
     let x = 1 + 2 * value/number(value/field(row, "depth"), 0).max(0).min(width)
+    let id = value/prop(row, "id")
+    if id.starts-with("section:") and value/elements(value/field(content, "actions")).non-empty() {
+      let symbol = if state.collapsed.contains(id) "▸ " else "▾ "
+      let _ = f.label(x, y, (width - x).max(0), symbol, fg, bg, selected)
+      x = x + 2
+    }
     let right = sdk/lines(value/field(row, "right_segments"), "")
     let n = display-cells(right)
     let _ = f.label(x, y, (width - x - n - 2).max(0), row-label(row), fg, bg, selected)
@@ -102,55 +108,21 @@ fn draw-workspace(f: *frame, layer: *view) {
     let _ = f.label(1, status, f.cols - 2, footer, :text, :paper, false)
     return
   }
-  let bar = workspace-bar(layer, actions, f.cols - 2)
+  let bar = workspace-bar(layer, f.cols - 2)
   f.fill(0, status, f.cols, :panel)
   let _ = f.label(1, status, f.cols - 2, bar.text, :text, :panel, false)
 }
 
 // Include the shortcuts offered in the action menu when calculating
 // overflow. Only complete labels can occupy the bar itself.
-fn workspace-bar(layer: *view, actions: span[json], width: size): bar-layout {
+fn workspace-bar(layer: *view, width: size): bar-layout {
   let state = layer.workspace.&
-  if state.filtering {
-    return pack-bar(width, "FILTER", [bar-action("Enter apply filter", 0), bar-action("Esc clear filter", 0)])
-  }
-  let mode = if state.detail "DIFF" else "FILES"
+  let mode = if state.filtering "FILTER" else if state.detail "DIFF" else "FILES"
+  if state.detail and state.anchor.is-some() { mode = "VISUAL" }
   let items: list[bar-item] = []
-  let close = false
-  for action in actions {
-    let hint = value/field(action, "hint")
-    let focus = value/prop(action, "focus")
-    if focus.non-empty() and focus != (if state.detail "detail" else "rows") continue
-    let key = value/prop(hint, "key")
-    let label = value/prop(hint, "label")
-    let priority: size = if value/prop(hint, "priority") is {
-      "essential" -> 0, "secondary" -> 2, _ -> 1
-    }
-    if value/prop(hint, "id") == "q" { close = true }
-    items.append(bar-action("$key $label", priority))
+  for item in available-hints(layer) {
+    items.append(bar-action("${item.key} ${item.label}", item.priority))
   }
-  if state.detail {
-    if state.anchor.is-some() {
-      mode = "VISUAL"
-      items.append(bar-action("Esc clear selection", 0))
-    } else items.append(bar-action("v select", 1))
-    for name in ["[h previous hunk", "]h next hunk", "W wrap", "H highlights", "M patch metadata"]: span[string] {
-      items.append(bar-action(name, 2))
-    }
-  } else {
-    items.append(bar-action("/ filter files", 1))
-    items.append(bar-action("C collapse section", 2))
-  }
-  for name in ["Ctrl+w o toggle files", "Ctrl+w < narrow files", "Ctrl+w > widen files"]: span[string] {
-    items.append(bar-action(name, 2))
-  }
-  if not layer.detail-document() is :null { items.append(bar-action(if state.detail "Tab files" else "Tab diff", 1)) }
-  items.append(bar-action("? actions", 0))
-  if not close items.append(bar-action("q close", 0))
-  for keys in ["j/k", "Ctrl+u/d", "Ctrl+b/f", "gg/G", "Ctrl+w h/l", "Ctrl+w w/W", "Ctrl+w z"]: span[string] {
-    items.append(bar-action(keys, 3))
-  }
-  if state.detail and not state.wrap items.append(bar-action("h/l", 3))
   pack-bar(width, mode, items.as-span())
 }
 

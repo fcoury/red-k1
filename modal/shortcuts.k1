@@ -11,6 +11,7 @@ type help-entry = {
   searchable: string,
   here: bool,
   action: json,
+  workspace: ?workspace-action,
   token: string
 }
 
@@ -20,6 +21,8 @@ type shortcut-browser = {
   open: bool,
   surface: string,
   composer-id: string,
+  workspace-id: string,
+  workspace-version: size,
   mode: mode,
   picker: picker/kind,
   all: bool,
@@ -109,6 +112,9 @@ ns for app {
       let actions = inline-actions(self.inline-form)
       actions.sort-by(fn item. "${item.label} ${item.key}")
       for item in actions { help.local(item.key, item.label, item.token) }
+    } else if self.visible-workspace() is :some target {
+      index = -1
+      help.workspace-actions(target.layer)
     } else if self.focused-composer() is :some target {
       index = -1
       help.composer-actions(target)
@@ -158,7 +164,7 @@ ns for app {
         action      = row.action
       })
     }
-    if help.composer-id.is-empty() help.add(.0 | .{
+    if help.composer-id.is-empty() and help.workspace-id.is-empty() help.add(.0 | .{
       group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true
     })
     help.filter()
@@ -169,10 +175,14 @@ ns for app {
     if help.searching { help.searching = false; return }
     if help.index >= help.hits.len return
     let item = help.rows.[help.hits.[help.index]]
-    if (not item.here) or (item.token.is-empty() and item.action is :null) return
+    if not item.runnable() return
     if self.mode != help.mode or (self.mode is :picker and self.chooser.kind != help.picker) {
       help.close()
       self.warn("The active context changed")
+      return
+    }
+    if item.workspace is :some selected {
+      self.choose-workspace-action(selected, item.token)
       return
     }
     if help.composer-id.non-empty() {
@@ -305,5 +315,11 @@ ns for shortcut-browser {
     }
     self.add(.0 | .{ group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true })
     self.rows.sort-by(fn item. "${item.group}\0${item.label}\0${item.key}")
+  }
+}
+
+ns for help-entry {
+  fn runnable(self): bool {
+    self.here and (self.workspace.is-some() or self.token.non-empty() or not self.action is :null)
   }
 }

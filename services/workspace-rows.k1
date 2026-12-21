@@ -6,6 +6,7 @@ use std/json/json
 type workspace-prefix = either(u8) { none, window, first, previous, next }
 
 type workspace = {
+  identity: string, version: size, collapsed: lifetime/names, metadata: bool,
   width: ?size, dragging: bool, filtering: bool,
   detail: bool, wrap: bool, words: bool, zoom: bool, hide-rows: bool,
   transaction-rows: bool,
@@ -32,6 +33,7 @@ ns for workspace {
   fn clear(*self) {
     self.filter-memory.release()
     self.table.release()
+    self.collapsed.release()
     self.* = .0
   }
 
@@ -41,11 +43,14 @@ ns for workspace {
     let index = alloc.alloc-list[size](rows.len())
     let query = editor/transformed(self.query, "gu")
     let header: ?size = :none
+    let hidden = false
     for row in rows {
-      if value/prop(row, "id").starts-with("section:") {
+      let id = value/prop(row, "id")
+      if id.starts-with("section:") {
+        hidden = query.is-empty() and self.collapsed.contains(id)
         if query.is-empty() index.append-in(alloc, it-index)
         else { header = :some it-index }
-      } else if matches-row(row, query) {
+      } else if (not hidden) and matches-row(row, query) {
         if header is :some at {
           index.append-in(alloc, at)
           header = :none
@@ -91,6 +96,7 @@ ns for view {
   }
 
   fn workspace-updated(*self, prior: selection-key) {
+    self.workspace.version = self.workspace.version + 1
     let rows = self.rows()
     let id = rows.find-index(fn[prior] row. value/prop(row, "id") == prior.id)
     let selected = if prior.id.non-empty() id else :none
@@ -156,7 +162,7 @@ ns for view {
       if next == pos break
       pos = next
       let index = visible.[pos]
-      if selectable(rows.[index]) { self.workspace-select(index); return }
+      if self.row-selectable(rows.[index]) { self.workspace-select(index); return }
     }
   }
 }
@@ -186,5 +192,27 @@ ns for view {
       detail_diff_highlights = if state.words "smart_words" else "lines",
       detail_layout = "unified", detail_side = "after"
     })
+  }
+}
+
+ns for view {
+  fn row-selectable(*self, row: json): bool {
+    selectable(row) or (value/prop(row, "id").starts-with("section:") and
+      value/elements(value/field(self.content.data, "actions")).non-empty())
+  }
+
+  fn collapse-section(*self) {
+    let rows = self.rows()
+    let n = (self.index + 1).min(rows.len())
+    while n > 0 {
+      n = n - 1
+      let id = value/prop(rows.[n], "id")
+      if id.starts-with("section:") {
+        self.workspace.collapsed.toggle(id)
+        self.workspace-select(n)
+        self.filter-rows()
+        return
+      }
+    }
   }
 }

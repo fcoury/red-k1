@@ -1,0 +1,137 @@
+// The footer and shortcut browser project the same set of applicable
+// actions. A menu selection carries a command, never a simulated key.
+ns editor
+use plugins/view
+use std/json/json
+
+type workspace-hint = {
+  key: string, label: string, priority: size, group: string, action: workspace-action, id: string
+}
+
+fn workspace-hint(key: string, label: string, priority: size, action: workspace-action): workspace-hint {
+  .{ key, label, priority, action, group = "", id = "" }
+}
+
+fn available-hints(layer: *view): list[workspace-hint] {
+  let state = layer.workspace.&
+  let hints: list[workspace-hint] = []
+  if state.filtering {
+    hints.append(workspace-hint("Enter", "apply filter", 0, :accept-filter))
+    hints.append(workspace-hint("Esc", "clear filter", 0, :clear-filter))
+    return hints
+  }
+  let selected = state.anchor.is-some()
+  let doc = layer.detail-document()
+  let line = value/arg(layer.detail-lines(), state.line)
+  let row = if state.position(layer.index).is-some() { value/arg(layer.rows(), layer.index) } else json:null
+  let data = if state.detail line else row
+  let section = value/str(value/nested(data, "data", "section"), "")
+  let scope = if state.detail "line" else "file"
+  if state.detail and state.anchor is :some first { scope = "${(state.line - first).abs() + 1} lines" }
+  let close = false
+  for item in value/elements(value/field(layer.content.data, "actions")) {
+    let hint = value/field(item, "hint")
+    if not value/yes(value/field(hint, "enabled"), true) continue
+    let focus = value/prop(item, "focus")
+    if focus.non-empty() and focus != (if state.detail "detail" else "rows") continue
+    let sections = value/elements(value/field(item, "sections"))
+    if sections.non-empty() and sections.find-index(fn[section] x. value/str(x, "") == section).is-none() continue
+    let visible = if value/prop(item, "selection") is {
+      "" -> true, "range" -> selected, "none" -> not selected,
+      "item" -> if state.detail { not line is :null } else plugins/selectable(row),
+      _ -> false
+    }
+    if not visible continue
+    if state.detail and (not selected) and value/yes(value/field(item, "change_only"), false) {
+      let kind = value/prop(line, "kind")
+      if kind != "added" and kind != "removed" continue
+    }
+    if value/yes(value/field(item, "hunk_only"), false) and value/field(line, "hunk_id") is :null continue
+    let key = value/prop(hint, "key")
+    let label = value/replace(value/prop(hint, "label"), "{scope}", scope)
+    let priority: size = if value/prop(hint, "priority") is {
+      "essential" -> 0, "secondary" -> 2, _ -> 1
+    }
+    let id = value/prop(hint, "id")
+    if id == "q" { close = true }
+    hints.append(workspace-hint(key, label, priority, :plugin) | .{ id })
+  }
+  if hints.is-empty() return hints
+  if state.detail {
+    if selected hints.append(workspace-hint("Esc", "clear selection", 0, :deselect))
+    else hints.append(workspace-hint("v", "select", 1, :select))
+    hints.append(workspace-hint("[h", "previous hunk", 2, :previous-hunk))
+    hints.append(workspace-hint("]h", "next hunk", 2, :next-hunk))
+    hints.append(workspace-hint("W", "wrap", 2, :wrap))
+    let highlight = if state.words "line highlights" else "smart word highlights"
+    hints.append(workspace-hint("H", highlight, 2, :words))
+    hints.append(workspace-hint("M", "patch metadata", 2, :metadata))
+  } else {
+    hints.append(workspace-hint("/", "filter files", 1, :filter))
+    hints.append(workspace-hint("C", "collapse section", 2, :collapse))
+  }
+  hints.append(workspace-hint("Ctrl+w o", "toggle files", 2, :hide))
+  hints.append(workspace-hint("Ctrl+w <", "narrow files", 2, :narrow))
+  hints.append(workspace-hint("Ctrl+w >", "widen files", 2, :wide))
+  if not doc is :null {
+    hints.append(workspace-hint("Tab", if state.detail "files" else "diff", 1, :toggle))
+  }
+  hints.append(workspace-hint("?", "actions", 0, :help))
+  if not close hints.append(workspace-hint("q", "close", 0, :quit))
+  for binding in [
+    .{ group = "Navigation", key = "gg / G", label = "First / last item" },
+    .{ group = "Navigation", key = "Ctrl+b / Ctrl+f / PageUp / PageDown", label = "Move a page" },
+    .{ group = "Navigation", key = "j / k / ↑ / ↓", label = "Move down / up" },
+    .{ group = "Navigation", key = "Ctrl+u / Ctrl+d", label = "Move half a page" },
+    .{ group = "Panes", key = "Ctrl+w h / Ctrl+w l", label = "Focus files / diff" },
+    .{ group = "Panes", key = "Ctrl+w z", label = "Maximize / restore the focused pane" },
+    .{ group = "Panes", key = "Ctrl+w w / Ctrl+w W", label = "Next / previous pane" }
+  ]: span[{ group: string, key: string, label: string }] {
+    hints.append(workspace-hint(binding.key, binding.label, 3, :noop) | .{ group = binding.group })
+  }
+  if state.detail and not state.wrap {
+    hints.append(workspace-hint("h / l / ← / → / 0 / \$", "Scroll horizontally", 3, :noop) | .{ group = "Navigation" })
+  }
+  hints
+}
+
+ns for shortcut-browser {
+  fn workspace-actions(*self, layer: *view) {
+    let alloc = self.memory.space()
+    let state = layer.workspace.&
+    self.workspace-id = state.identity.copied-in(alloc)
+    self.workspace-version = state.version
+    let region = if state.filtering "Filter" else if state.detail "Diff" else "Files"
+    let title = value/prop(layer.options.data, "title")
+    self.surface = "$title · $region".copied-in(alloc)
+    let hints = available-hints(layer)
+    hints.append(workspace-hint("F1 or Alt+/", "Toggle keyboard shortcuts", 3, :noop) | .{ group = "Help" })
+    hints.sort-by(fn item. "${item.group} ${item.label} ${item.key}")
+    for item in hints {
+      let group = if item.group.is-empty() self.surface else item.group
+      let actionable = not (item.action is :help or item.action is :noop)
+      let binding: ?workspace-action = if actionable { :some item.action } else :none
+      self.add(.0 | .{
+        group, here = true, key = item.key.copied-in(alloc), label = item.label.copied-in(alloc),
+        workspace = binding, token = item.id.copied-in(alloc)
+      })
+    }
+  }
+}
+
+ns for app {
+  fn choose-workspace-action(*self, command: workspace-action, id: string) {
+    let help = self.shortcuts.&
+    require self.visible-workspace() is :some target and
+            target.layer.workspace.identity == help.workspace-id and
+            target.layer.workspace.version == help.workspace-version else {
+      help.close()
+      self.warn("The workspace changed. Choose the action again")
+      return
+    }
+    let token = id.copied()
+    help.close()
+    if command is :plugin { self.view-action(target, token) }
+    else { let _ = self.run-workspace-action(target, command) }
+  }
+}

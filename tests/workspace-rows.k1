@@ -73,3 +73,66 @@
     assert(a.text().matches("unchanged"))
   }
 }
+
+#if k1/test ns workspace-row-tests {
+  fn workspace-model(label: string): std/json/json {
+    let row = std/json/to-value(.{ id = "selected", path = "src/source", selectable = true })
+    let action = std/json/to-value(.{
+      hint = .{ id = "r", label, key = "r", priority = "essential" }, selection = "item"
+    })
+    std/json/to-value(.{ rows = [row]: span[std/json/json], actions = [action]: span[std/json/json] })
+  }
+
+  fn(test-runtime) shortcut-must-still-own-the-published-workspace() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("file", "original", :none)
+    let w = plugins/new-worker("builtin:agent", "agent")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    let layer = w.surface-for(:workspace, "agent-history", 0).!
+    let help = a.shortcuts.&
+    let mark = mem/current-arena().mark()
+    let _ = layer.content.set(workspace-model("revert edit")).!
+    layer.workspace-updated(.0)
+    a.open-shortcuts()
+    help.edit("revert")
+    assert-equals(help.hits.len, 1)
+    let prior = layer.selected-key()
+    let _ = layer.content.set(workspace-model("updated action")).!
+    layer.workspace-updated(prior)
+    mem/current-arena().pop-to-mark(mark)
+    assert-equals(help.rows.[help.hits.[0]].label, "revert edit")
+    a.choose-shortcut()
+    assert(not help.open)
+    assert(a.msg.contains-string("workspace changed"))
+    assert-equals(w.pending, 0)
+    assert(a.text().matches("original"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) folding-a-section-preserves-the-underlying-model() {
+    let layer = plugins/view.0 | .{ kind = :workspace }
+    defer layer.destroy()
+    let header = std/json/to-value(.{ id = "section:pending", selectable = false })
+    let file = std/json/to-value(.{ id = "a", path = "src/a", selectable = true })
+    let model = value/with-field(workspace-model("stage"), "rows", :array [header, file])
+    let _ = layer.content.set(model).!
+    layer.workspace-updated(.0)
+    assert-equals(layer.index, 1)
+    layer.collapse-section()
+    assert-equals(layer.workspace.visible.len(), 1)
+    assert-equals(layer.index, 0)
+    assert-equals(layer.rows().len(), 2)
+    layer.workspace.filter-key("src", true)
+    layer.filter-rows()
+    assert-equals(layer.workspace.visible.len(), 2)
+    layer.workspace.filter-key("<Esc>", false)
+    layer.filter-rows()
+    assert-equals(layer.workspace.visible.len(), 1)
+    layer.collapse-section()
+    assert-equals(layer.workspace.visible.len(), 2)
+  }
+}

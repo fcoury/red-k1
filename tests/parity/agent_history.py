@@ -25,6 +25,12 @@ CASES = {
     "colon": ["/", "a:r", "Enter", "Escape", "q"],
     "conflict": ["r", "j", "r", "q"],
     "repopulate": ["j", "a", "a", "r", "q"],
+    "help": ["?", "j", "Escape", "q"],
+    "help-diff": ["Tab", "F1", "j", "Escape", "q"],
+    "run-revert": ["?", "/", "revert", "Enter", "Enter", "q"],
+    "narrow": ["?", "/", "narrow", "Enter", "Enter", "q"],
+    "wrap": ["Tab", "F1", "/", "wrap", "Enter", "Enter", "q"],
+    "pointer": [(59, 13, 0), (59, 13, 65), (59, 13, 65), (42, 3, 0), (29, 3, 32), (1, 3, 0), "q"],
 }
 
 
@@ -64,12 +70,16 @@ def trial(exe, reference, case):
         send("Enter")
         wait(view, "Edit history", "Changes", "revert edit")
         for key in [None, *CASES[case]]:
-            if key is not None:
+            if isinstance(key, tuple) and len(key) == 3:
+                x, y, button = key
+                send(f"\x1b[<{button};{x + 1};{y + 1}M")
+                time.sleep(0.16)
+            elif key is not None:
                 send(key)
                 time.sleep(0.5 if isinstance(key, tuple) else 0.16)
             size = tmux("display-message", "-p", "-t", "prompt:0", "#{pane_width} #{pane_height}")
             width, height = map(int, size.split())
-            if isinstance(key, tuple):
+            if isinstance(key, tuple) and len(key) == 2:
                 assert (width, height) == key
             lines, caret = view()
             assert len(lines) == height
@@ -77,6 +87,8 @@ def trial(exe, reference, case):
             assert (root / "demo.txt").read_bytes() == b"first\nsecond\nthird\n"
             if sent:
                 assert (root / STORY).read_text() == NEW
+        if case == "run-revert":
+            assert "Reverted the agent edit in dir/story.txt" in frames[-2][0][-1]
         if case == "repopulate":
             assert frames[-1][0][0].strip().endswith("art first")
         if case == "filter":

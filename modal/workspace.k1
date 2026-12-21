@@ -4,7 +4,8 @@ ns editor
 use plugins/view
 
 type workspace-action = either(u8) {
-  plugin, noop, rows, detail, toggle, zoom, hide, narrow, wide, close,
+  plugin, noop, rows, detail, toggle, zoom, hide, narrow, wide, close, quit,
+  help, filter, accept-filter, clear-filter, metadata, collapse,
   first, last, up, down, page-up, page-down, half-up, half-down, previous-hunk, next-hunk,
   select, deselect, wrap, words, left, right, start, end
 }
@@ -29,6 +30,10 @@ fn workspace-action-for(state: *plugins/workspace, key: string): workspace-actio
     :previous -> if (key == "h") :previous-hunk else :noop,
     :next -> if (key == "h") :next-hunk else :noop,
     :none -> if key is {
+      "?" -> :help,
+      "q" -> :quit,
+      "/" -> if state.detail :plugin else :filter,
+      "C" -> if state.detail :plugin else :collapse,
       "<Tab>" or "<S-Tab>" -> :toggle,
       "<Home>" -> :first, "<End>" -> :last,
       "j" or "<Down>" -> :down, "k" or "<Up>" -> :up,
@@ -37,7 +42,7 @@ fn workspace-action-for(state: *plugins/workspace, key: string): workspace-actio
       "<Esc>" -> if state.anchor.is-some() :deselect else :plugin,
       _ -> if state.detail {
         if key is {
-          "v" -> :select, "W" -> :wrap, "H" -> :words,
+          "v" -> :select, "W" -> :wrap, "H" -> :words, "M" -> :metadata,
           "h" or "<Left>" -> :left, "l" or "<Right>" -> :right, "0" -> :start, "\$" -> :end,
           _ -> :plugin
         }
@@ -48,20 +53,38 @@ fn workspace-action-for(state: *plugins/workspace, key: string): workspace-actio
 
 ns for app {
   fn workspace-control(*self, target: view-target, key: string): bool {
+    let action = workspace-action-for(target.layer.workspace.&, key)
+    if action is :plugin and key == "<Enter>" {
+      let row = value/arg(target.layer.rows(), target.layer.index)
+      if value/prop(row, "id").starts-with("section:") { action = :collapse }
+    }
+    self.run-workspace-action(target, action)
+  }
+
+  fn run-workspace-action(*self, target: view-target, action: workspace-action): bool {
     let layer = target.layer
     let state = layer.workspace.&
-    let action = workspace-action-for(state, key)
     let layout = workspace-bounds(layer, self.cols, self.rows)
     let document = layer.detail-document()
     let has-detail = document is :object _
     if action is {
       :noop -> return true,
-      :close -> {
+      :close or :quit -> {
         layer.focused = false
         layer.visible = false
-        self.view-action(target, "escape")
+        self.view-action(target, if (action is :quit) "q" else "escape")
         return true
       },
+      :help -> { self.open-shortcuts(); return true },
+      :filter -> { state.filtering = true },
+      :accept-filter or :clear-filter -> {
+        state.filtering = false
+        if action is :clear-filter { state.query = state.filter-memory.store("") }
+        layer.filter-rows()
+        self.view-action(target, "filter_changed")
+      },
+      :metadata -> { state.metadata = not state.metadata },
+      :collapse -> { layer.collapse-section(); self.view-action(target, "filter_changed") },
       :rows or :detail or :toggle -> {
         state.zoom = false
         state.detail = has-detail and ((action is :detail) or ((action is :toggle) and not state.detail))
