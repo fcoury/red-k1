@@ -8,6 +8,12 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Checking language-server status and diagnostics
+
+At `03c973e`, the Agent can ask `lsp_status` about an existing language server without starting one. It can also request pages of diagnostics through `lsp_diagnostics`. The editor tracks locations across edits, undo and redo, then converts the updated positions to UTF-16 for the reply.
+
+The [local Agent and language-server fixtures](../tests/parity/agent_language.py) matched 128 replies and 13 final screens against Rust Red. They covered reports published by the server, reports requested by the editor, unopened files, private locations and timeouts. The comparison checked that each receipt timestamp fell within the trial before normalizing timestamps and temporary paths. All 42 [styled diagnostic screens](../tests/parity/diagnostics.py) also matched. Full platform runs were still pending at this checkpoint.
+
 ### Lua help, draft checks and command access
 
 The Agent can look up Lua APIs and check an unsaved draft without activating the plugin. The [local fixtures](../tests/agent_plugins_test.py) compared 21 help replies at `ed03fc3`, then 14 draft-check replies and two final screens at `84c1361`. The comparisons accounted for executable names in guides and temporary worker directories in reports. They kept source names, line numbers, revisions and Lua tracebacks intact. Checking the unsaved revision left the file on disk unchanged. On Apple Silicon, 18 sanitized checks and 35 process tests passed.
@@ -15,6 +21,8 @@ The Agent can look up Lua APIs and check an unsaved draft without activating the
 At `8d6fc06`, a plugin must declare `agent = true` and a result type for a read-only command. To grant access, list its exact name in `plugin_commands` under `[agent]`. Each call uses the last successfully loaded source and a filtered editor snapshot. Changing the source on disk after loading left the active commands unchanged.
 
 The Apple Silicon [tool comparison](../tests/parity/agent_tools.py) included 17 command replies among 273 total. It checked arguments, typed results, denied UI effects and nested symbols at three UTF-16 positions.
+
+At `8d6fc06`, Apple Silicon and Debian x86-64 under QEMU each passed 226 tests per runtime configuration, 347 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package passed all 63 again. AppKit and Wine smoke tests passed.
 
 ### Agent edits and unsaved work
 
