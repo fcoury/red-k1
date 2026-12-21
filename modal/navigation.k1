@@ -151,6 +151,7 @@ ns for app {
       j.previous = :some before
       self.switch-to(b)
       self.moved(entry.byte)
+      self.center-destination()
     }
   }
 
@@ -186,12 +187,8 @@ ns for app {
     let t = self.text()
     let last = t.rows() - 1
     if number == 0 or number > last { self.jump(self.at-row(last)); return }
-    self.layout()
-    let height = measure(self, self.focus).height
-    let row = number - 1
-    self.jump(self.at-row(row))
-    self.view().top = t.start((row - height / 2).max(0))
-    self.view().skip = 0
+    self.jump(self.at-row(number - 1))
+    self.center-destination()
   }
 
   // A count sets the window's next half-page distance. Use screen rows
@@ -230,7 +227,7 @@ ns for app {
     self.moved(byte.min(target.end))
     w.top = t.start(origin.row)
     w.skip = origin.start - w.top
-    w.page-locked = true
+    w.keep-page(height)
   }
 
   fn scroll-view(*self, action: string) {
@@ -258,16 +255,6 @@ ns for app {
       "ScrollCursorToViewEnd" -> (col - width + 1).max(0),
       _ -> w.left
     }
-  }
-
-  fn viewport-key(*self, key: string, count: size) {
-    self.layout()
-    if self.view().area.height == 0 return
-    let layout = measure(self, self.focus)
-    let rows = layout.lines.len()
-    if rows == 0 return
-    let slot = if key is { "H" -> (count - 1).min(rows - 1), "L" -> (rows - count).max(0), _ -> rows / 2 }
-    self.jump(first-text(self.text(), layout.lines.[slot].row))
   }
 
   fn screen-key(*self, key: string, count: size) {

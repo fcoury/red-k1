@@ -1,0 +1,70 @@
+#if k1/test ns test-scroll {
+  fn source(count: size): string {
+    let text = string-builder/new()
+    for i in 0.until(count) { text.write("line $i\n") }
+    text.build()
+  }
+
+  fn(test-runtime) line-scrolling-clamps-the-caret-and-preserves-the-half-page-count() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("file.txt", source(80), :none)
+    a.surface-size(80, 12)
+    a.options.wrap = false
+    let t = b.data.text.&
+    test-editor/keys(a, ["3", "<C-d>"])
+    assert-equals(t.row(a.view().top), 3)
+    assert-equals(t.row(a.view().cursor), 3)
+    test-editor/keys(a, ["3", "<C-d>"])
+    assert-equals(t.row(a.view().top), 6)
+    test-editor/keys(a, ["<A-e>"])
+    assert-equals(t.row(a.view().top), 7)
+    assert-equals(t.row(a.view().cursor), 10)
+    test-editor/keys(a, ["4", "<C-y>"])
+    assert-equals(t.row(a.view().top), 3)
+    assert-equals(t.row(a.view().cursor), 9)
+    assert-equals(a.view().scroll-lines.!, 3)
+    test-editor/keys(a, ["<C-d>"])
+    assert-equals(t.row(a.view().top), 6)
+    assert(not b.data.dirty)
+  }
+
+  fn(test-runtime) scrolling-a-large-count-does-not-retain-the-intermediate-rows() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("large.txt", source(2048), :none)
+    a.surface-size(32, 12)
+    a.options.wrap = true
+    let t = b.data.text.&
+    let _ = editor/paint(a)
+    let baseline = lifetime/census/live
+    for 0.until(6) {
+      let mark = mem/current-arena().mark()
+      a.scroll-lines(true, 65535)
+      assert-equals(t.row(a.view().top), 2047)
+      assert-equals(t.row(a.view().cursor), 2047)
+      a.scroll-lines(false, 65535)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(a.view().top, 0)
+      assert-equals(t.row(a.view().cursor), 6)
+      assert-equals(lifetime/census/live, baseline)
+    }
+    assert-equals(b.data.nodes.len, 1)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) screen-motions-skip-continuations-when-counting-source-lines() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("wrap.txt", "${editor/spaces(70)}a\n  second\nlast\n", :none)
+    a.surface-size(24, 12)
+    a.layout()
+    test-editor/keys(a, ["2", "H"])
+    assert-equals(a.view().cursor, b.data.text.start(1) + 2)
+    test-editor/keys(a, ["2", "L"])
+    assert-equals(a.view().cursor, b.data.text.start(1) + 2)
+    test-editor/keys(a, ["M"])
+    assert-equals(b.data.text.row(a.view().cursor), 0)
+  }
+}
