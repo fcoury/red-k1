@@ -91,10 +91,14 @@ Run these tests with tmux installed. The commands start the regular terminal edi
 python3 tests/parity/agent_prompt.py .cache/reference/target/release/red
 python3 tests/parity/conversation.py .cache/reference/target/release/red
 python3 tests/parity/agent_models.py .cache/reference/target/release/red
+python3 tests/parity/agent_lifecycle.py .cache/reference/target/release/red
+python3 tests/parity/agent_sessions.py .cache/reference/target/release/red
 env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test
 ```
 
 [Draft comparisons](agent_prompt.py) check modal editing, soft wraps, Unicode, help and the cursor. [Conversation comparisons](conversation.py) check the visible grid, caret and both `turn/start` payloads, including the context received by the fixture. They normalize the project path and spinner time. The decline case checks that no turn started. [Model selection](agent_models.py) uses a two-page catalog with hidden and duplicate entries. It compares the settings requests before and during a conversation and verifies that changing models never interrupts the running response. [Additional process tests](../conversation_test.py) exercise stale events, queued input, retry, cancellation, plugin ownership and files excluded after submission. These checks cover neither a live account nor the full tool protocol.
+
+[Pane lifecycle tests](agent_lifecycle.py) compare Clear, Close, New, queued messages and mouse edits. [Session browser tests](agent_sessions.py) compare query and preview requests, scope changes, keyboard and mouse selection, resizing and text carried over to a fresh thread. [K1 lifetime tests](../tests/agent-sessions.k1) cover scratch resets, separate draft ownership and omission of tool calls from history transfers.
 
 ## Exercise the offline Copilot server
 
