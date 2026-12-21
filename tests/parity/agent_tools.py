@@ -1,0 +1,92 @@
+"""Compare full editor tool reply envelopes and the editor after each turn."""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from conversation import BINARY, messages, setup, terminal, wait
+from agent_tools_test import pages, reads, replies, request, workspace
+
+
+def prepare(root, helper, cfg):
+    setup(False)(root, helper, cfg)
+    workspace(root)
+
+
+def trial(exe, reference, case):
+    with terminal(exe, reference, setup=prepare) as (root, view, send, _):
+        calls = reads()
+        if case == "unsaved":
+            send("i雪")
+            send("Escape")
+            wait(view, "NORMAL", "雪first")
+            send("vll")
+            wait(view, "VISUAL")
+        elif case == "pages":
+            calls = pages(root)
+        elif case in ("split", "vsplit", "replace", "nested"):
+            commands = {
+                "replace": ("split", "close", "vsplit"),
+                "nested": ("vsplit", "split"),
+            }.get(case, (case,))
+            for cmd in commands:
+                send(f":{cmd}")
+                send("Enter")
+                time.sleep(0.16)
+            calls = [request("get_editor_state"), request("read_file", path="dir/notes.txt"),
+                     request("get_editor_state")]
+        (root / "tool-calls.json").write_text(json.dumps(calls))
+        send(" A")
+        wait(view, "Agent prompt")
+        send("editor tools")
+        send("Enter")
+        frame = wait(view, "Fixture answer 1.", "Worked for", "Ask a follow-up",
+                     absent=("agent working", "Thinking…", "Writing…", "Working…"), timeout=30)
+        data = replies(root)
+        assert len(data) == len(calls)
+        if case != "pages":
+            assert data[0]["result"] == data[-1]["result"]
+        thread, = messages(root, "thread/start")
+        tools = {tool["name"]: tool for tool in thread["dynamicTools"]}
+        assert {c["tool"] for c in calls} - {"unknown_tool"} <= set(tools)
+        assert (root / "dir/notes.txt").read_bytes() == "hello\r\nsecond 東京\r\ntail".encode()
+        normalized = json.loads(json.dumps(data, ensure_ascii=False).replace(str(root), "$PROJECT"))
+    return normalized, frame, tools
+
+
+def compare(red, cases):
+    total = matched = screens = 0
+    for case in cases:
+        target, left, reference = trial(red, True, case)
+        actual, right, available = trial(BINARY, False, case)
+        assert all(reference[name] == spec for name, spec in available.items())
+        if left == right:
+            screens += 1
+        else:
+            print(case, "cursor", left[1], right[1])
+            for y, (a, b) in enumerate(zip(left[0], right[0], strict=True)):
+                if a != b:
+                    print(f"row {y} Red {a!r}\n       K1 {b!r}")
+        for index, (a, b) in enumerate(zip(target, actual, strict=True)):
+            total += 1
+            if a == b:
+                matched += 1
+                continue
+            print(f"{case} request {index}")
+            print("Red", str(a)[:3000])
+            print(" K1", str(b)[:3000])
+        print(f"{case} compared {len(actual)} replies", flush=True)
+    print(f"{matched}/{total} replies, {screens}/{len(cases)} final screens matched.")
+    if total != matched or screens != len(cases):
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("red", type=Path)
+    parser.add_argument("cases", nargs="*")
+    options = parser.parse_args()
+    compare(options.red.resolve(), options.cases or ("clean", "unsaved", "pages", "split", "vsplit", "replace", "nested"))

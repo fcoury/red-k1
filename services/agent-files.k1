@@ -1,0 +1,138 @@
+// Editor tools use workspace-relative names. Resolve dot components before
+// checking scope and inspect every component before opening a descriptor.
+ns agent-tools
+use std/json/json
+use editor/app
+
+type file-target = { absolute: string, relative: string, exists: bool, directory: bool }
+
+fn normalize(root: string, path: string): result[string, failure] {
+  if path.is-empty() return :err failed("editor tool path cannot be empty")
+  if path.contains-string("\0") or path.len() > 4096 return :err invalid("invalid file path")
+  let joined = if path.starts-with("/") path else "$root/$path"
+  #if params.windows {
+    joined = value/replace(joined, "\\", "/")
+    if path.len() >= 2 and path.[1] == ':' { joined = value/replace(path, "\\", "/") }
+  }
+  let parts: list[string] = []
+  for part in joined.split("/") {
+    if part.is-empty() or part == "." continue
+    if part == ".." {
+      if parts.is-empty() return :err failed("agent path escapes filesystem root")
+      parts.len = parts.len - 1
+    } else parts.append(part)
+  }
+  let normalized = string/join(parts.as-span(), "/")
+  if root.starts-with("/") { normalized = "/$normalized" }
+  if normalized != root and provider-path/relative(root, normalized).is-none() {
+    return :err .{ code = "outside_workspace", message = "agent path $normalized is outside workspace $root" }
+  }
+  :ok normalized
+}
+
+fn metadata(part: string): bool {
+  let name = part.to-ascii-lower()
+  name == ".git" or name == ".hg" or name == ".jj" or name == ".svn"
+}
+
+fn check-file(root: string, path: string, sensitive: bool): result[file-target, failure] {
+  let full = normalize(root, path).try
+  let name = provider-path/relative(root, full) ? ""
+  if name.non-empty() and not disk/valid-relative(name) return :err invalid("invalid file path")
+  let current = root
+  let kind: i32 = 1
+  for part in name.split("/") {
+    if metadata(part) return :err failed("editor tool path is inside version-control metadata")
+    if kind == -2 continue
+    current = if current.ends-with("/") "$current$part" else "$current/$part"
+    kind = disk/os/kind(current.to-c())
+    if kind == 2 return :err failed("agent path contains symlink component: $current")
+    if kind < 0 and kind != -2 return :err failed(disk/message(kind))
+  }
+  if (not sensitive) and conversation/sensitive-name(full) {
+    return :err .{
+      code = "sensitive_path",
+      message = "editor tool path is a sensitive file; set [agent] allow_sensitive_paths = true to opt in"
+    }
+  }
+  if name.non-empty() and conversation/ignored(root, name) return :err failed("editor tool path is ignored by the workspace")
+  :ok .{ absolute = full, relative = name, exists = kind != -2, directory = kind == 1 }
+}
+
+fn allow-sensitive(a: *app): bool {
+  value/yes(value/nested(a.config, "agent", "allow_sensitive_paths"), false)
+}
+
+fn target(a: *app, args: json): result[file-target, failure] {
+  require value/field(args, "path") is :str path else { return :err failed("missing string argument path") }
+  check-file(a.root, path, allow-sensitive(a))
+}
+
+let PAGE_LIMIT: size = 256 * 1024
+
+fn after-line(text: string, from: size): size {
+  if text.drop(from).index-of-string("\n") is :some length from + length + 1 else text.len()
+}
+
+fn page(text: string, exists: bool, revision: size, start: size, count: size): result[json, failure] {
+  let row: size = 0
+  let at: size = 0
+  while row < start - 1 and at < text.len() {
+    at = after-line(text, at)
+    row = row + 1
+  }
+  let first = row + 1
+  let begin = at
+  for 0.until(count) {
+    if at >= text.len() break
+    let next = after-line(text, at)
+    if next - begin > PAGE_LIMIT {
+      if begin == at return :err limit("source line exceeds the 256 KiB read limit and cannot be paged")
+      break
+    }
+    at = next
+    row = row + 1
+  }
+  let truncated = at < text.len()
+  :ok std/json/to-value(.{
+    content = text.slice(begin, at), start_line = first, end_line = row, revision, exists,
+    truncated, line_truncated = false, next_line = if truncated json:int (row + 1) else json:null
+  })
+}
+
+fn read-file(a: *app, args: json): result[json, failure] {
+  if not value/field(args, "path") is :str _ return :err failed("missing string argument path")
+  let start: size = 1
+  let count: size = 400
+  if args.get("start_line") is :some v {
+    start = value/number(v, -1)
+    if start < 0 return :err invalid("read_file: start_line must be an integer >= 1; received ${std/json/to-string(v)}")
+    if start == 0 return :err invalid("read_file: start_line must be >= 1; received 0")
+  }
+  if args.get("line_count") is :some v {
+    count = value/number(v, -1)
+    if count < 0 return :err invalid("read_file: line_count must be an integer between 1 and 1000; received ${std/json/to-string(v)}")
+    if count == 0 or count > 1000 return :err invalid("read_file: line_count must be between 1 and 1000; received $count")
+  }
+  let file = target(a, args).try
+  if file.directory return :err failed("Is a directory (os error 21)")
+  let expected = value/number(value/field(args, "expected_revision"), -1)
+  let revision: size = 0
+  let source = ""
+  if a.existing(file.absolute) is :some buffer {
+    source = buffer.data.text.contents()
+    revision = buffer.data.revision
+  } else if file.exists {
+    require disk/read-beneath(a.root, file.relative, disk/LIMIT) is :ok image else {
+      return :err failed("Cannot read the workspace file")
+    }
+    source = image.content
+    if not std/utf8/is-valid(source.span-bytes()) return :err failed("File is not valid UTF-8")
+    revision = disk-revision(source)
+  }
+  if source.contains-string("\0") return :err failed("Cannot read binary data")
+  if expected >= 0 and expected != revision {
+    return :err stale("editor revision changed during paged read; restart from line 1")
+  }
+  page(source, file.exists, revision, start, count)
+}

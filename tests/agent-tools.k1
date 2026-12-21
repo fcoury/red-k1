@@ -41,3 +41,58 @@
     }
   }
 }
+
+#if k1/test ns agent-tool-tests {
+  fn(test-runtime) stale-or-cancelled-scan-closes-the-live-child() {
+    let before = lifetime/census/live
+    let chat = conversation/session.0
+    chat.stage = :working
+    chat.thread = "active"
+    chat.turn = "now"
+    let retained: size = 0
+    for i in 0.until(12) {
+      let mark = mem/current-arena().mark()
+      let memory = lifetime/region.0
+      let storage = memory.space()
+      let child = child/start(["cat"]).!
+      let pid = child.pid
+      chat.scans.append-in(chat.memory.space(), .{
+        memory, child, started = std/time/read-cpu-counter(),
+        thread = "active", turn = if i % 2 == 0 "now" else "earlier",
+        id = :str "call-$i".copied-in(storage), name = "search_files"
+      })
+      mem/current-arena().pop-to-mark(mark)
+      assert(disk/os/alive(pid) != 0)
+      let _ = chat.poll-scans().!
+      if i % 2 == 0 {
+        assert-equals(chat.scans.len, 1)
+        chat.cancel-scans()
+      }
+      assert(chat.scans.is-empty())
+      assert-equals(disk/os/alive(pid), 0)
+      if i == 0 { retained = lifetime/census/live }
+      assert-equals(lifetime/census/live, retained)
+    }
+    chat.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) plugin-window-ids-survive-promotion-and-new-splits() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let _ = a.install("", "source", :none)
+    assert-equals(a.view().public-id(), 0)
+    assert(a.split(true))
+    assert-equals(a.view().public-id(), 1)
+    let original = a.windows().[0]
+    a.select-window(original)
+    a.close-view(false)
+    assert-equals(a.view().public-id(), 1)
+    assert(a.split(false))
+    assert-equals(a.view().public-id(), 2)
+    let frames = value/elements(value/field(sdk/windows(a), "windows"))
+    assert-equals(value/number(value/field(frames.[0], "window_id"), -1), 1)
+    assert-equals(value/number(value/field(frames.[1], "window_id"), -1), 2)
+  }
+}

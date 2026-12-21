@@ -1,0 +1,119 @@
+// Keep tool names and response shapes at the protocol boundary. The
+// editor owns active-turn checks, document revisions and any later edits.
+ns agent-tools
+use std/json/json
+use editor/app
+
+let LIMIT: size = 960 * 1024
+let CATALOG: span[json] = std/json/parse[span[json]](catalog/read("agent-tools.json")).!
+
+type operation = either(u8) { read, state, files, search }
+type failure = { code: string, message: string }
+
+fn invalid(message: string): failure { .{ code = "invalid_argument", message } }
+fn failed(message: string): failure { .{ code = "operation_failed", message } }
+fn stale(message: string): failure { .{ code = "stale_revision", message } }
+fn limit(message: string): failure { .{ code = "limit_exceeded", message } }
+
+fn resolve(name: string): ?operation {
+  if name is {
+    "list_files" -> :some :files,
+    "search_files" -> :some :search,
+    "read_file" -> :some :read,
+    "get_editor_state" -> :some :state,
+    _ -> :none
+  }
+}
+
+fn available(): json {
+  let result: list[json] = []
+  for spec in CATALOG {
+    if resolve(value/prop(spec, "name")).is-some() result.append(spec)
+  }
+  :array result.as-span()
+}
+
+fn label(path: string): string {
+  let text = string-builder/new()
+  for cp in std/utf8/code-points(path) {
+    if it-index >= 2048 { text.write("…"); break }
+    if unicode/is-control(cp.i()) text.write(" ")
+    else std/utf8/write-codepoint(text.&, cp)
+  }
+  text.build()
+}
+
+ns for failure {
+  fn encoded(self, tool: string, arguments: json): string {
+    let code = self.code
+    let retryable = code == "invalid_argument" or code == "stale_revision" or code == "timeout" or
+                    code == "editor_conflict" or code == "limit_exceeded"
+    let recovery = if code is {
+      "invalid_argument" -> "Correct the arguments and retry.",
+      "stale_revision" -> "Read the file again and retry from the new revision.",
+      "timeout" -> "Retry after the editor or language server becomes ready.",
+      "editor_conflict" -> "Read the current editor state before retrying.",
+      "limit_exceeded" -> "Narrow the request and retry.",
+      "not_found" -> "Check the workspace-relative path before retrying.",
+      "outside_workspace" or "sensitive_path" -> "Choose a path allowed by the active Agent workspace policy.",
+      "unsupported" -> "Use another exposed Agent tool for this operation.",
+      "cancelled" -> "Start a new request if the operation is still needed.",
+      _ -> "Inspect the error and current editor state before retrying."
+    }
+    let error = std/json/to-value(.{ code, tool, message = self.message, retryable, recovery })
+    if value/field(arguments, "path") is :str path {
+      error = value/with-field(error, "path", :str label(path))
+    }
+    std/json/to-string(.{ ok = false, error })
+  }
+}
+
+fn respond(connection: *conversation/session, id: json, tool: string, args: json, reply: result[json, failure]): result[empty, string] {
+  let success = reply is :ok _
+  let text = if reply is {
+    :ok data -> std/json/to-string(data),
+    :err error -> error.encoded(tool, args)
+  }
+  if text.len() > LIMIT {
+    success = false
+    text = limit("Codex dynamic-tool response exceeds the size limit").encoded("dynamic_tool", :null)
+  }
+  let content = std/json/to-value(.{ type = "inputText", text })
+  let message = std/json/to-string(.{ id, result = .{ success, contentItems = [content]: span[json] } })
+  if connection.child.send("$message\n") :ok else :err "Agent transport full"
+}
+
+fn authorize(a: *app, connection: *conversation/session, params: json, name: string, args: json): result[operation, failure] {
+  if std/json/to-string(args).len() > LIMIT return :err limit("tool arguments exceed the limit")
+  if connection.thread.is-empty() or value/prop(params, "threadId") != connection.thread {
+    return :err failed("unknown Codex session")
+  }
+  if (not connection.stage is :working) or connection.turn.is-empty() or
+     value/prop(params, "turnId") != connection.turn {
+    return :err .{ code = "cancelled", message = "inactive Codex turn" }
+  }
+  if a.root != connection.root or value/yes(value/field(a.config, "disable_ai"), false) {
+    return :err failed("Agent workspace or permissions changed")
+  }
+  require resolve(name) is :some op else {
+    return :err .{ code = "unsupported", message = "unsupported editor tool" }
+  }
+  :ok op
+}
+
+fn handle(a: *app, connection: *conversation/session, id: json, params: json): result[empty, string] {
+  let name = value/prop(params, "tool")
+  let args = params.get("arguments") ? json:object []
+  let reply: result[json, failure] = if authorize(a, connection, params, name, args) is {
+    :err why -> :err why,
+    :ok :read -> read-file(a, args),
+    :ok :state -> editor-state(a, args),
+    :ok op -> {
+      if start-scan(connection, id, name, op, args, allow-sensitive(a)) is {
+        :ok -> return :ok,
+        :err why -> :err why
+      }
+    }
+  }
+  respond(connection, id, name, args, reply)
+}

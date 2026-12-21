@@ -178,6 +178,25 @@ for line in sys.stdin:
         turn = f"turn-{counter}"
         send(id=ident, result={"turn": {"id": turn}})
         prompt = params["input"][0]["text"]
+        script = ROOT / "tool-calls.json"
+        if script.is_file():
+            results = {}
+            for i, item in enumerate(json.loads(script.read_text())):
+                tool_id = f"request-{counter}-{i}"
+                args = item.get("arguments", {})
+                if "from_read" in item:
+                    args["expected_revision"] = results[item["from_read"]]["revision"]
+                request = dict(threadId=item.get("threadId", thread), turnId=item.get("turnId", turn),
+                               tool=item["tool"], arguments=args, callId=f"call-{i}")
+                send(id=tool_id, method="item/tool/call", params=request)
+                for wire in sys.stdin:
+                    reply = json.loads(wire)
+                    record(reply)
+                    if reply.get("id") != tool_id:
+                        continue
+                    if "result" in reply:
+                        results[i] = json.loads(reply["result"]["contentItems"][0]["text"])
+                    break
         if prompt == "reroute":
             for session, request in ((thread, "old-turn"), ("other-thread", turn), (thread, turn)):
                 model = "routed" if session == thread and request == turn else "wrong"

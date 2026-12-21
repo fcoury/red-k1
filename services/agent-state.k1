@@ -1,0 +1,38 @@
+// Agent coordinates are zero-based UTF-16. The text excerpt alongside
+// them uses the editor's one-based cursor and grapheme columns.
+ns agent-tools
+use std/json/json
+use editor/app
+
+fn editor-state(a: *app, args: json): result[json, failure] {
+  if args is :object fields and fields.non-empty() {
+    return :err invalid("invalid get_editor_state arguments: unknown field `${fields.[0].key}`, there are no fields")
+  }
+  let info = conversation/describe(a)
+  let included = value/yes(value/field(info, "included"), false)
+  let b = a.active()
+  let t = a.text()
+  let w = a.view()
+  let selection = json:null
+  if a.visual() {
+    let range = a.selection()
+    let kind = if a.mode is { :lines -> "line", :block -> "block", _ -> "character" }
+    let text = if included json:str t.slice(range.from, range.to) else json:null
+    selection = std/json/to-value(.{
+      kind, text, start = lsp/locate(t, range.from), end = lsp/locate(t, range.to)
+    })
+  }
+  let views: list[json] = []
+  for window in value/elements(value/field(sdk/windows(a), "windows")) {
+    let path = value/prop(window, "file")
+    if path.is-empty() or conversation/omit(a.root, path).is-some() continue
+    views.append(value/with-field(window, "name", :str path))
+  }
+  let state = std/json/to-value(.{
+    ok = true, file = value/field(info, "file"), mode = editor/event-mode(a.mode).to-ascii-lower(),
+    dirty = b.data.dirty, revision = b.data.revision, cursor = lsp/locate(t, w.cursor),
+    selection, windows = views.as-span(),
+    annotations = .{ visible_count = 0, current = json:null }
+  })
+  :ok value/with-field(state, "context", info)
+}

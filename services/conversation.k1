@@ -28,6 +28,7 @@ type session = {
   restoring: restoration,
   settings-memory: lifetime/bytes,
   requests: queries,
+  scans: list[agent-tools/scan],
   settings: string,
   turn-start: u64,
   started: u64
@@ -50,6 +51,7 @@ fn native(cfg: json): bool {
 
 ns for session {
   fn destroy(*self) {
+    self.cancel-scans()
     self.child.destroy()
     self.restoring.clear()
     self.settings-memory.release()
@@ -241,6 +243,7 @@ ns for session {
   }
 
   fn finish(*self, a: *app, status: string) {
+    self.cancel-scans()
     let elapsed = std/time/elapsed-ms(self.turn-start).i()
     emit(a, "agent:completed", std/json/to-value(.{
       session_id = self.thread, turn_id = self.turn, stop_reason = status, elapsed_ms = elapsed
@@ -265,6 +268,7 @@ ns for session {
   }
 
   fn stop(*self, a: *app) {
+    self.cancel-scans()
     if self.stage is :stopping return
     if self.stage is :working {
       let params = std/json/to-value(.{ threadId = self.thread, turnId = self.turn })
@@ -318,7 +322,7 @@ ns for session {
           ephemeral = false,
           serviceName = "red",
           threadSource = "red",
-          dynamicTools = json:array []
+          dynamicTools = agent-tools/available()
         })
         if not self.native {
           params = params.merge(std/json/to-value(.{
@@ -358,7 +362,8 @@ ns for session {
     if method.is-empty() return self.response(a, message)
     let params = value/field(message, "params")
     if message.get("id") is :some id {
-      // A tool request can never be acknowledged as an ordinary message.
+      if method == "item/tool/call" return agent-tools/handle(a, self, id, params)
+      // An unknown server request can never be acknowledged as an ordinary message.
       let error = .{ code = -32601, message = "Unsupported Agent request" }
       if not self.child.send(std/json/to-string(.{ id, error }).concat("\n")) return :err "Agent transport full"
       return :ok
@@ -419,6 +424,7 @@ ns for session {
       return true
     }
     if self.requests.expire(a) { changed = true }
+    if self.poll-scans() is :err why { self.fail(a, why); return true }
     if not (self.stage is :ready or self.stage is :trust or self.stage is :idle) {
       if std/time/elapsed-ms(self.started) <= 180000 return changed
       self.fail(a, "Agent request timed out")
@@ -433,6 +439,7 @@ ns for session {
   // provider thread. Keep request IDs monotonic on a reused connection.
   fn reset(*self, a: *app, start: bool) {
     if self.restoring.active() { a.warn("Wait for the selected session to open"); return }
+    self.cancel-scans()
     if self.stage is :working {
       let args = std/json/to-value(.{ threadId = self.thread, turnId = self.turn })
       if self.dispatch("turn/interrupt", args) is :err _ self.destroy()
@@ -470,5 +477,30 @@ ns for session {
     self.native = native(a.config)
     self.opening = true
     self.open-thread(a)
+  }
+}
+
+ns for session {
+  fn cancel-scans(*self) {
+    for i in 0.until(self.scans.len) { self.scans.[i].&.close() }
+    self.scans.clear()
+  }
+
+  fn poll-scans(*self): result[empty, string] {
+    let index = self.scans.len
+    while index > 0 {
+      index = index - 1
+      let job = self.scans.[index].&
+      let valid = self.stage is :working and self.thread == job.thread and self.turn == job.turn
+      if valid {
+        job.child.pump()
+        let timeout = std/time/elapsed-ms(job.started) > 30000
+        if not (job.child.failed or job.child.done() or timeout) continue
+        let _ = agent-tools/respond(self, job.id, job.name, :null, job.output(timeout)).try
+      }
+      job.close()
+      self.scans.remove(index)
+    }
+    :ok
   }
 }

@@ -1,0 +1,167 @@
+// Keep filesystem walks out of the editor loop. A scan retains only its
+// own child and reply address until completion or turn cancellation.
+ns agent-tools
+use std/json/json
+use conversation/session
+
+let MAX_FILES: size = 4096
+let MAX_MATCHES: size = 200
+let MAX_BYTES: size = 32 * 1024 * 1024
+
+type scan = {
+  memory: lifetime/region, child: child/process, started: u64,
+  thread: string, turn: string, id: json, name: string
+}
+
+type scan-options = {
+  root: string, sensitive: bool, term: string, offset: size, limit: size
+}
+
+fn start-scan(
+  connection: *session, id: json, name: string, op: operation, args: json, sensitive: bool
+): result[empty, failure] {
+  if connection.scans.len >= 4 return :err limit("Too many concurrent workspace scans")
+  let options = scan-options.0 | .{ root = connection.root, sensitive, limit = MAX_FILES }
+  if op is :search {
+    require value/field(args, "query") is :str term else { return :err failed("missing string argument query") }
+    if term.is-empty() or term.len() > 1024 return :err invalid("invalid search query")
+    options.term = term
+  } else {
+    options.offset = value/number(value/field(args, "offset"), 0).max(0)
+    let n = value/number(value/field(args, "limit"), MAX_FILES)
+    if n == 0 or n > MAX_FILES return :err invalid("invalid file-list page size")
+    if n > 0 { options.limit = n }
+  }
+  require child/spawn([std/sys/exe-path(), "--agent-files"], connection.root, :none) is :ok proc else {
+    return :err failed("Could not start a workspace scan")
+  }
+  let child = proc
+  child.close-after-write = true
+  if not child.send(std/json/to-string(options)) {
+    child.destroy()
+    return :err failed("Cannot start a workspace scan")
+  }
+  let memory = lifetime/region.0
+  let alloc = memory.space()
+  connection.scans.append-in(connection.memory.space(), .{
+    memory, child, started = std/time/read-cpu-counter(),
+    thread = connection.thread.copied-in(alloc), turn = connection.turn.copied-in(alloc),
+    id = value/retained(id, alloc), name = name.copied-in(alloc)
+  })
+  :ok
+}
+
+ns for scan {
+  fn close(*self) {
+    self.child.destroy()
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn output(*self, timed-out: bool): result[json, failure] {
+    if timed-out return :err .{ code = "timeout", message = "Workspace scan timed out" }
+    if self.child.failed or self.child.status != 0 {
+      let issue = self.child.stderr().trim-ascii-space()
+      return :err failed(if issue.is-empty() "Workspace scan failed" else issue)
+    }
+    let text = self.child.incoming.view()
+    if text.len() > LIMIT return :err limit("Workspace scan result exceeds the size limit")
+    if std/json/parse[json](text) is :ok result :ok result else :err failed("Invalid workspace scan result")
+  }
+}
+
+type walk = {
+  memory: lifetime/region,
+  options: scan-options,
+  started: u64,
+  visited: size,
+  bytes: size,
+  truncated: bool,
+  paths: list[string]
+}
+
+ns for walk {
+  fn collect(*self, relative: string, depth: size) {
+    if depth > 64 { self.truncated = true; return }
+    let root = self.options.root
+    require disk/directory-beneath(root, relative) is :ok handle else { self.truncated = true; return }
+    defer std/files/dir-close(handle)
+    while std/files/dir-next(handle) is :some entry {
+      if entry == "." or entry == ".." or metadata(entry) continue
+      self.visited = self.visited + 1
+      if self.visited > 65536 or std/time/elapsed-ms(self.started) >= 5000 {
+        self.truncated = true
+        return
+      }
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      if not std/utf8/is-valid(entry.span-bytes()) continue
+      let path = if relative.is-empty() entry.copied() else "$relative/$entry"
+      if path.len() > 4096 or not disk/valid-relative(path) continue
+      let kind = disk/os/kind("$root/$path".to-c())
+      if kind == 1 {
+        self.collect(path, depth + 1)
+        if self.truncated return
+      } else if kind == 0 {
+        if (not self.options.sensitive) and conversation/sensitive-name(path) continue
+        if conversation/ignored(root, path) continue
+        self.bytes = self.bytes + path.len()
+        if self.bytes > MAX_BYTES { self.truncated = true; return }
+        let alloc = self.memory.space()
+        self.paths.append-in(alloc, path.copied-in(alloc))
+      }
+    }
+  }
+
+  fn listing(*self): json {
+    let start = self.options.offset.min(self.paths.len)
+    let end = (start + self.options.limit).min(self.paths.len)
+    let more = end < self.paths.len
+    std/json/to-value(.{
+      files = self.paths.as-span().slice(start, end), truncated = self.truncated or more,
+      next_offset = if more json:int end else json:null
+    })
+  }
+
+  fn search(*self): json {
+    let matches: list[{ path: string, line: size, text: string }] = []
+    let bytes: size = 0
+    let alloc = self.memory.space()
+    for path in self.paths {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      require disk/read-beneath(self.options.root, path, LIMIT) is :ok image else { continue }
+      let text = image.content
+      if text.contains-string("\0") or not std/utf8/is-valid(text.span-bytes()) continue
+      bytes = bytes + text.len()
+      if bytes > MAX_BYTES { self.truncated = true; break }
+      for raw in text.split("\n") {
+        let line = if raw.ends-with("\r") raw.drop-right(1) else raw
+        if not line.contains-string(self.options.term) continue
+        let at: size = 0
+        for 0.until(300) {
+          if at == line.len() break
+          at = unicode/decode(line, at).end
+        }
+        matches.append-in(alloc, .{ path, line = it-index + 1, text = line.take(at).copied-in(alloc) })
+        if matches.len == MAX_MATCHES { self.truncated = true; break }
+      }
+      if matches.len == MAX_MATCHES break
+    }
+    std/json/to-value(.{ matches = matches.as-span(), truncated = self.truncated })
+  }
+}
+
+fn worker(): i32 {
+  require std/fd/read-all(.{ raw = 0 }) is :ok bytes and bytes.len() <= 65536 and
+          std/json/parse[scan-options](bytes) is :ok options and disk/resolve(".") is :ok root and
+          root == options.root and options.offset >= 0 and options.limit > 0 and options.limit <= MAX_FILES and
+          options.term.len() <= 1024 else { eprintln("Invalid scan options"); return 1 }
+  let scan = walk.0 | .{ options, started = std/time/read-cpu-counter() }
+  defer scan.memory.release()
+  scan.collect("", 0)
+  scan.paths.sort-by(fn path. path)
+  let result = if options.term.is-empty() scan.listing() else scan.search()
+  println(std/json/to-string(result))
+  0
+}
