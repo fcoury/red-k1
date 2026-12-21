@@ -97,6 +97,21 @@ fn picker-tag(id: json): string {
   if id is :str old old else "picker-${value/number(id, 0)}"
 }
 
+// A checkout, including a worktree, takes precedence over an inner
+// language project. The language fallback may be a different workspace.
+fn file-workspace(a: *app): json {
+  let b = a.active()
+  let file = b.file.path
+  if file.is-empty() return :null
+  let dir = std/files/dir-of(file)
+  let root = if editor/git-root(dir) is :some checkout checkout else {
+    let route = lsp/resolve(a, b)
+    if route.spec is :object _ and lsp/enabled(route, a.config) and
+       (route.root == "/" or file-op/inside(dir, route.root)) route.root else dir
+  }
+  std/json/to-value(.{ file, root, cwd = a.root })
+}
+
 fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result[json, string] {
   let first = value/arg(args, 0)
   let second = value/arg(args, 1)
@@ -146,6 +161,7 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       let setting = if text is {
         "cwd" -> json:str a.root, "startup_file_count" -> json:int a.buffers.len,
         "startup_session_resumed" -> json:bool a.session.resumed,
+        "file_workspace" -> file-workspace(a),
         "" -> a.config, _ -> value/field(a.config, text)
       }
       return :ok value/record(.{ value = setting })
