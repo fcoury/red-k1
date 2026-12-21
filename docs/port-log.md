@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Default options and palette shortcuts
+
+At `ec9f40a`, `:set rnu` and `:set nornu` toggle relative line numbers. Use `:wrap` and `:nowrap` for wrapping. To enable extra forms such as `:set wrap?`, `:set ro` and `:set tabstop=2`, add `k1_set_options = true` at the top of the configuration. The [option comparison](../tests/parity/set_options.py) matched 64 styled screens and four saves. Rejected commands left the editor settings unchanged. The 87 existing Ex checks passed again.
+
+At `fe83d8c`, the Helix palette shows native Helix bindings while keyboard help retains configured shortcuts. The renderer now handles translucent colors and missing theme values. Before the fix, the filtered palette matched Rust Red in two of 134 themes. The [expanded comparison](../tests/parity/command_views.py) matched all 268 full screens across the 134 themes, one with the palette open and one after Escape. A separate run matched 120 styled command, search and shortcut screens.
+
+The focused checks covered 24 palette replacements and 50 previews. Nine sanitizer checks, 51 process tests and 173 pinned Rust tests passed.
+
 ### Vim and Helix notices
 
 At `a7b25c8`, the [notice comparison](../tests/parity/helix_views.py) matched 112 additional screens, including empty selections, invalid searches, unbound keys, macro feedback and Escape. All 14 groups in the combined editor and [wheel](../tests/parity/helix_wheel.py) rerun passed. The focused run passed 26 sanitizer checks and 36 process tests.
