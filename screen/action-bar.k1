@@ -4,6 +4,8 @@ ns editor
 use screen/frame
 
 type bar-item = { label: string, priority: size }
+type dialog-action = { key: string, label: string, token: string, priority: size }
+type bar-layout = { text: string, shown: buffer[bool], suffix: string }
 
 fn display-cells(s: string): size { unicode/column(s, s.len(), 1) }
 
@@ -20,7 +22,7 @@ fn overflow-label(hidden: size, width: size): string {
   if full.len() <= width full else if short.len() <= width short else if width >= 2 "F1" else ""
 }
 
-fn bar-label(width: size, mode: string, items: span[bar-item]): string {
+fn pack-bar(width: size, mode: string, items: span[bar-item]): bar-layout {
   let required: size = 0
   let preferred: size = 0
   for item in items {
@@ -32,11 +34,12 @@ fn bar-label(width: size, mode: string, items: span[bar-item]): string {
   let help = (width - minimum - 1).max(2).min(width)
   let suffix = overflow-label(0, help)
   let text = ""
+  let visible = buffer/filled(items.len(), false)
   for 0.until(5) {
     let room = (width - suffix.len() - 1).max(0)
     let show-mode = mode.non-empty() and display-cells(mode) + required + 3 <= room
     let used = if show-mode display-cells(mode) else 0
-    let visible = buffer/allocate[bool](items.len())
+    for i in 0.until(items.len()) { visible.[i] = false }
     let count: size = 0
     for priority in 0.until(3) {
       for item in items {
@@ -57,5 +60,26 @@ fn bar-label(width: size, mode: string, items: span[bar-item]): string {
     suffix = next
   }
   let padding = (width - display-cells(text) - suffix.len()).max(0)
-  "$text${spaces(padding)}$suffix"
+  .{ text = "$text${spaces(padding)}$suffix", shown = visible, suffix }
+}
+
+fn bar-label(width: size, mode: string, items: span[bar-item]): string {
+  pack-bar(width, mode, items).text
+}
+
+fn draw-dialog-bar(f: *frame, x: size, y: size, width: size, choices: span[dialog-action]) {
+  let items: list[bar-item] = []
+  for item in choices {
+    items.append(.{ label = "${item.key} ${item.label}", priority = item.priority })
+  }
+  let layout = pack-bar(width, "", items.as-span())
+  let _ = f.label(x, y, width, layout.text, :dialog-hint, :dialog, false)
+  let offset: size = 0
+  for item in choices {
+    if not layout.shown.[it-index] continue
+    let _ = f.label(x + offset, y, width - offset, item.key, :dialog-key, :dialog, true)
+    offset = offset + display-cells(items.[it-index].label) + 3
+  }
+  let start = width - layout.suffix.len()
+  let _ = f.label(x + start, y, width - start, layout.suffix, :dialog-key, :dialog, true)
 }

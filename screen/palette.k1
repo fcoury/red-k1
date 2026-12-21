@@ -83,6 +83,7 @@ ns for palette {
     // Red brightens the editor surface by ten percent of the full channel.
     let paper = rgb-code(value/prop(colors, "editor.background")) ? color(:paper, light)
     let bg = channels(paper)
+    next.dialog-colors(colors, bg, light)
     let raised: channel-color = .{
       r = (bg.r + 25).min(255),
       g = (bg.g + 25).min(255),
@@ -250,5 +251,82 @@ ns for theme {
     }
     let light = colors.load(file, data).try
     :ok .{ colors, light }
+  }
+}
+
+// Resolve derived colors once per theme load. A selected row sits on the
+// dialog, while a card's connector crosses the editor background.
+fn swatch(colors: json, keys: span[string], fallback: channel-color): channel-color {
+  for key in keys {
+    let code = value/prop(colors, key)
+    if code.len() == 9 and code.ends-with("00") continue
+    if rgb-code(code) is :some rgb return channels(rgb)
+  }
+  fallback
+}
+
+ns for palette {
+  fn set-color(*self, r: role, value: channel-color) {
+    self.rgb.[r.enum-value().as-size()] = value.decimal().copied-in(self.memory.space())
+  }
+
+  fn dialog-colors(*self, colors: json, paper: channel-color, light: bool) {
+    let surface = swatch(colors, [
+      "editorHoverWidget.background", "editorWidget.background", "quickInput.background"
+    ], paper)
+    let text = swatch(colors, [
+      "editorHoverWidget.foreground", "editorWidget.foreground", "quickInput.foreground", "editor.foreground"
+    ], channels(color(:text, light)))
+    let edge = swatch(colors, [
+      "editorHoverWidget.border", "editorWidget.border", "quickInputTitle.background", "editorGroup.border"
+    ], surface)
+    let keys = swatch(colors, ["descriptionForeground"], text)
+    let muted = swatch(colors, ["editorLineNumber.foreground", "descriptionForeground", "input.placeholderForeground"], keys)
+    let pick = swatch(colors, ["quickInputList.focusBackground", "list.activeSelectionBackground", "editor.selectionBackground"], surface)
+    let ink = swatch(colors, ["quickInputList.focusForeground", "list.activeSelectionForeground"], text)
+    // Picker selection first resolves against the popup, then against the
+    // dialog surface that inherits it.
+    let popup = swatch(colors, ["quickInput.background"], surface)
+    let selected = pick.contrast(popup, 3.0).contrast(surface, 3.0)
+    self.set-color(:dialog, surface)
+    self.set-color(:dialog-text, text)
+    self.set-color(:dialog-edge, edge)
+    self.set-color(:dialog-key, keys.contrast(surface, 4.5))
+    self.set-color(:dialog-hint, muted.contrast(surface, 3.0))
+    self.set-color(:dialog-selection, selected)
+    self.set-color(:dialog-selected-text, ink.contrast(selected, 4.5))
+
+    let bg = channels(color(:card, light))
+    if bg.ratio(paper.level()) < 1.08 {
+      bg = channels(if light "212;212;216" else "58;58;64")
+    }
+    bg = swatch(colors, ["red.inlineCommentBackground"], bg)
+    let fg = swatch(colors, ["red.inlineCommentForeground", "editorInfo.foreground"], muted).contrast(bg, 4.5)
+    self.set-color(:card, bg)
+    self.set-color(:card-text, fg)
+    self.set-color(:card-arrow, fg.contrast(paper, 4.5))
+    self.set-color(:card-guide, .{
+      r = (80 * fg.r + 175 * paper.r) / 255,
+      g = (80 * fg.g + 175 * paper.g) / 255,
+      b = (80 * fg.b + 175 * paper.b) / 255
+    })
+  }
+}
+
+fn(test-runtime) dialog-colors-match-the-embedded-themes() {
+  // The shipped light and dark themes skip JSON parsing on startup.
+  let p = palette.0
+  defer p.clear()
+  for name in ["red.json", "red-light.json"]: span[string] {
+    let light = p.load(name, assets/bundled("themes/$name").!).!
+    let roles: span[role] = [
+      :dialog, :dialog-text, :dialog-edge, :dialog-key, :dialog-hint,
+      :dialog-selection, :dialog-selected-text, :card, :card-text, :card-guide, :card-arrow
+    ]
+    for item in roles {
+      let actual = p.rgb.[item.enum-value().as-size()]
+      if actual != color(item, light) println("$name $item $actual")
+      assert-equals(actual, color(item, light))
+    }
   }
 }
