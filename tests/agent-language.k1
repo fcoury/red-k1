@@ -1,0 +1,101 @@
+#if k1/test ns language-tool-tests {
+  use std/json/json
+
+  fn diagnostic(text: string, start: size, stop: size): json {
+    std/json/to-value(.{
+      message = text, severity = 1,
+      range = .{ start = .{ line = 0, character = start }, end = .{ line = 0, character = stop } }
+    })
+  }
+
+  fn publication(uri: string, items: span[json]): json {
+    std/json/to-value(.{ uri, diagnostics = items })
+  }
+
+  fn(test-runtime) reports-own-all-strings-and-merge-push-and-pull-independently() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("code.txt", "alpha beta\n", :none)
+    let uri = "file:///code.txt"
+    let store = a.reports.&
+    let live: size = 0
+    for n in 0.until(40) {
+      let mark = mem/current-arena().mark()
+      let first = diagnostic("first $n", 0, 5)
+      let second = diagnostic("second $n", 6, 10)
+      store.record(1, uri, :some b, publication(uri, [first, second]), :push)
+      store.record(1, uri, :some b, publication(uri, [second]), :pull)
+      let report = store.find(uri).!
+      assert-equals(report.items.len, 2)
+      assert(report.items.[1].source is :both)
+      store.record(1, uri, :some b, publication(uri, []), :push)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(b.language.diagnostics.len, 1)
+      assert-equals(b.language.diagnostics.[0].message, "second $n")
+      assert-equals(value/prop(store.find(uri).!.items.[0].original, "message"), "second $n")
+      store.record(1, uri, :some b, publication(uri, []), :pull)
+      assert(b.language.diagnostics.is-empty())
+      if n == 0 { live = lifetime/census/live }
+      assert-equals(lifetime/census/live, live)
+    }
+    let generation = store.generation
+    a.stop-languages()
+    assert(store.generation > generation)
+    assert(store.entries.is-empty())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) diagnostics-rebase-before-the-range-and-expire-on-overlap-or-undo() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("code.txt", "alpha beta\n", :none)
+    let uri = "file:///code.txt"
+    b.language.uri = uri
+    let data = publication(uri, [diagnostic("first", 0, 5), diagnostic("second", 6, 10)])
+    a.reports.record(1, uri, :some b, data, :push)
+    a.begin(:user)
+    assert(a.edit(0, 0, "λ\n"))
+    assert(a.edit(3, 3, "😀"))
+    assert(a.commit())
+    let report = a.reports.find(uri).!
+    assert(not report.current(b))
+    assert-equals(a.reports.generation, 3)
+    assert-equals(b.language.diagnostics.[0].line, 1)
+    assert-equals(b.language.diagnostics.[0].column, 4)
+    let range = value/field(report.items.[0].data(:some b), "range")
+    assert-equals(value/number(value/nested(range, "start", "character"), -1), 2)
+    a.begin(:user)
+    assert(a.edit(8, 9, "new"))
+    assert(a.commit())
+    assert-equals(b.language.diagnostics.len, 1)
+    assert-equals(b.language.diagnostics.[0].message, "second")
+    a.undo(false)
+    assert(a.reports.find(uri).is-none())
+    assert(b.language.diagnostics.is-empty())
+    a.undo(true)
+    assert(b.language.diagnostics.is-empty())
+  }
+
+  fn(test-runtime) cancelling-language-calls-drops-retained-provider-addresses() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("code.txt", "demo\n", :none)
+    let s = lsp/server.0 | .{ started = 42 }
+    let live: size = 0
+    for pass in 0.until(64) {
+      let mark = mem/current-arena().mark()
+      let params = std/json/to-value(.{ tool = "lsp_diagnostics", arguments = .{ path = "sample-$pass" } })
+      agent-tools/hold-language(a.chat.&, :str "call-$pass", params, s.&, b, 1, 0, 100)
+      mem/current-arena().pop-to-mark(mark)
+      let job = a.chat.language.[0]
+      assert-equals(value/str(job.id, ""), "call-$pass")
+      assert-equals(value/str(value/nested(job.params, "arguments", "path"), ""), "sample-$pass")
+      a.chat.cancel-tools()
+      if pass == 0 { live = lifetime/census/live }
+      assert-equals(lifetime/census/live, live)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

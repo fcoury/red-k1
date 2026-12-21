@@ -58,6 +58,7 @@ type attachment = {
   server: ?*server,
   language-id: string,
   uri: string,
+  version: size,
   revision: size,
   mirror: string,
   save-pending: bool,
@@ -268,7 +269,7 @@ ns for attachment {
     if (not srv.ready) or srv.failed return
     if self.uri.non-empty() and self.revision == d.revision and not self.save-pending return
     let text = d.text.contents()
-    let version = d.revision + 1
+    let version = (d.revision + 1).max(self.version + 1)
     if self.uri.is-empty() {
       self.uri = uri(path).copied-in(self.identity.space())
       let id = if self.language-id.is-empty() srv.language-id else self.language-id
@@ -283,6 +284,7 @@ ns for attachment {
         "{\"textDocument\":${std/json/to-string(doc)},\"contentChanges\":[$edit]}"
       )
     }
+    if self.version == 0 or self.revision != d.revision { self.version = version }
     self.revision = d.revision
     if srv.sync == 2 { self.mirror = self.shadow.store(text) }
     if self.save-pending {

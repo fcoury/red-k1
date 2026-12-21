@@ -153,6 +153,7 @@ type app = {
   packages: span[packages/entry],
   manager: packages/manager,
   servers: list[*lsp/server],
+  reports: lsp/reports,
   info: panel,
   config: std/json/json,
   startup: startup-settings,
@@ -268,6 +269,7 @@ fn destroy(a: *app) {
   a.multi.memory.release()
   a.hx.destroy()
   a.chat.destroy()
+  a.reports.destroy()
   a.assist.stop()
   stop-git(a.git-job.&)
   a.tree.destroy()
@@ -466,6 +468,7 @@ ns for app {
     change.new = syntax/location(t, from + d.inserted)
     b.syntax.update(revision, change)
     self.track(b, [d])
+    self.reports.track(b, d)
     true
   }
 
@@ -501,6 +504,7 @@ ns for app {
     if b.data.replay(redo) is {
       :some result -> {
         self.track(b, result.deltas)
+        self.reports.forget(b)
         let tx = b.data.nodes.[if redo b.data.current else previous]
         if tx.origin is :agent { self.inline-history.replayed(self, b, tx.id, redo, result.deltas) }
         self.moved(result.cursor)

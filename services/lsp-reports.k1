@@ -1,0 +1,193 @@
+// A server can publish diagnostics for a document that was never opened.
+// Retain the latest report independently of the visible line index. Each
+// document owns its metadata until a new report replaces it.
+ns lsp
+use std/json/json
+use std/map
+use editor/item
+
+let REPORT_LIMIT: size = 16 * 1024 * 1024
+type channel = either(u8) { push, pull, both }
+type annotation = { original: json, source: channel, start: size, end: size, moved: bool, removed: bool }
+type report = {
+  memory: lifetime/region, uri: string, producer: u64, version: ?size,
+  received: size, revision: ?size, generation: size, bytes: size, document: size,
+  items: list[annotation]
+}
+type reports = { memory: lifetime/region, generation: size, bytes: size, entries: list[*report] }
+
+ns for annotation {
+  // Inserting on a boundary preserves the range. A point at the insertion
+  // moves with the following text. A replacement inside a warning drops it.
+  fn track(*self, d: doc/delta) {
+    if self.removed or self.start < 0 return
+    let point = self.start == self.end
+    let stop = d.at + d.removed
+    if self.end <= d.at and not (point and self.start == d.at) return
+    if self.start < stop {
+      self.removed = true
+      return
+    }
+    self.start = self.start + d.inserted - d.removed
+    self.end = self.end + d.inserted - d.removed
+    self.moved = true
+  }
+
+  fn data(self, buffer: ?*item): json {
+    if not self.moved return self.original
+    require buffer is :some b else { return self.original }
+    let t = b.data.text.&
+    let range: extent = .{ start = locate(t, self.start), end = locate(t, self.end) }
+    value/with-field(self.original, "range", std/json/to-value(range))
+  }
+}
+
+ns for report {
+  fn destroy(*self) {
+    let memory = self.memory
+    memory.release()
+  }
+
+  fn current(*self, b: *item): bool {
+    if self.document != b.data.id return false
+    if self.revision is :some revision and revision != b.data.revision return false
+    if self.version is :some version {
+      require b.language.server is :some s and s.started == self.producer else { return false }
+      return version == b.language.version
+    }
+    self.revision.is-some()
+  }
+
+  fn add(*self, data: json, source: channel, buffer: ?*item) {
+    let memory = self.memory.space()
+    let note = annotation.0 | .{ original = value/retained(data, memory), source, start = -1, end = -1 }
+    if buffer is :some b {
+      let range = value/field(data, "range")
+      let t = b.data.text.&
+      if offset(t, value/field(range, "start")) is :some start {
+        note.start = start
+        note.end = (offset(t, value/field(range, "end")) ? start).max(start)
+      }
+    }
+    self.items.append-in(memory, note)
+  }
+
+  fn index(*self, b: *item) {
+    let att = b.language.&
+    att.clear-diagnostics()
+    att.diagnostics-revision = b.data.revision
+    for note in self.items {
+      if note.removed or note.start < 0 continue
+      let row = b.data.text.row(note.start)
+      let detail = value/prop(note.original, "message")
+      let size = unicode/floor(detail, 8192.min(detail.len()))
+      att.add-diagnostic(.{
+        line = row, column = note.start - b.data.text.start(row),
+        severity = value/number(value/field(note.original, "severity"), 0), message = detail.take(size)
+      })
+      if att.diagnostics.len == 4096 break
+    }
+  }
+}
+
+ns for reports {
+  fn find(*self, uri: string): ?*report {
+    for entry in self.entries { if entry.uri == uri return :some entry }
+    :none
+  }
+
+  fn remove(*self, index: size) {
+    let entry = self.entries.[index]
+    self.bytes = self.bytes - entry.bytes
+    self.entries.remove(index)
+    entry.destroy()
+  }
+
+  fn forget(*self, b: *item) {
+    if b.language.uri.is-empty() return
+    for entry in self.entries {
+      if entry.uri != b.language.uri continue
+      self.generation = self.generation + 1
+      self.remove(it-index)
+      b.language.clear-diagnostics()
+      return
+    }
+  }
+
+  fn track(*self, b: *item, d: doc/delta) {
+    if b.language.uri.is-empty() return
+    require self.find(b.language.uri) is :some entry and entry.document == b.data.id else { return }
+    // The page generation advances on edits. The reception sequence is
+    // unchanged so waiting for a fresh server report still waits.
+    self.generation = self.generation + 1
+    for i in 0.until(entry.items.len) { entry.items.[i].&.track(d) }
+    entry.index(b)
+  }
+
+  fn record(*self, producer: u64, uri: string, buffer: ?*item, data: json, source: channel) {
+    let rows = value/elements(value/field(data, "diagnostics"))
+    let n = value/number(value/field(data, "version"), -1)
+    self.generation = self.generation + 1
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    let entry = alloc.new(report.0 | .{
+      memory, producer, uri = uri.copied-in(alloc), version = if n < 0 :none else :some n,
+      received = (std/time/unix-nanos() / 1000000).i(), generation = self.generation
+    })
+    if buffer is :some b {
+      entry.revision = :some b.data.revision
+      entry.document = b.data.id
+    }
+
+    // A pull replaces only the previous pull. Preserve pushed results,
+    // prefer their ordering and omit any exact duplicates from the pull.
+    let push: list[json] = []
+    let pull: list[json] = []
+    if source is :push { push.append-span(rows) } else { pull.append-span(rows) }
+    for prior in self.entries {
+      if prior.uri != uri continue
+      if prior.producer == producer {
+        for old in prior.items {
+          if old.source == source or old.removed continue
+          if source is :pull { push.append(old.data(buffer)) } else { pull.append(old.data(buffer)) }
+        }
+      }
+      break
+    }
+    let seen = map/new[string, size]()
+    entry.bytes = uri.len()
+    for row in push {
+      let key = std/json/to-string(row)
+      if seen.contains(key) continue
+      seen.insert(key, entry.items.len)
+      entry.bytes = entry.bytes + key.len()
+      if entry.bytes > REPORT_LIMIT break
+      entry.add(row, :push, buffer)
+    }
+    for row in pull {
+      let key = std/json/to-string(row)
+      if seen.get(key) is :some index {
+        if entry.items.[index].source is :push { entry.items.[index].source = :both }
+        continue
+      }
+      seen.insert(key, entry.items.len)
+      entry.bytes = entry.bytes + key.len()
+      if entry.bytes > REPORT_LIMIT break
+      entry.add(row, :pull, buffer)
+    }
+    for prior in self.entries {
+      if prior.uri == uri { self.remove(it-index); break }
+    }
+    if entry.bytes > REPORT_LIMIT { entry.destroy(); return }
+    while self.entries.len >= 4096 or self.bytes + entry.bytes > REPORT_LIMIT { self.remove(0) }
+    self.entries.append-in(self.memory.space(), entry)
+    self.bytes = self.bytes + entry.bytes
+    if buffer is :some b and entry.current(b) entry.index(b)
+  }
+
+  fn destroy(*self) {
+    for entry in self.entries { entry.destroy() }
+    self.memory.release()
+    self.* = .0
+  }
+}

@@ -30,6 +30,7 @@ type session = {
   settings-memory: lifetime/bytes,
   requests: queries,
   tool-jobs: list[agent-tools/job],
+  language: list[agent-tools/language-call],
   question: ?*agent-tools/question,
   answers: list[agent-tools/decision],
   settings: string,
@@ -432,6 +433,10 @@ ns for session {
       if self.child.pid == 0 return true
       changed = true
     }
+    if agent-tools/poll-language(a) {
+      if self.child.pid == 0 return true
+      changed = true
+    }
     if self.requests.expire(a) { changed = true }
     if self.poll-jobs(a) is :err why { self.fail(a, why); return true }
     if not (self.stage is :ready or self.stage is :trust or self.stage is :idle) {
@@ -492,6 +497,8 @@ ns for session {
 
 ns for session {
   fn cancel-tools(*self) {
+    for i in 0.until(self.language.len) { self.language.[i].&.destroy() }
+    self.language.clear()
     if self.question is :some pending {
       self.question = :none
       let _ = pending.reject(self, .{ code = "cancelled", message = "inactive Codex turn" })

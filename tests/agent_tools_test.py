@@ -255,6 +255,8 @@ def replies(root):
 
 
 class AgentFixture(unittest.TestCase):
+    lsp = False
+
     def configure(self):
         pass
 
@@ -272,7 +274,7 @@ class AgentFixture(unittest.TestCase):
         helper.chmod(0o700)
         self.editor = Editor(self.root, [
             "-c", f'agent.command="{helper}"', "-c", "agent.native_codex=false",
-            "-c", "lsp.enabled=false", "-c", "updates.mode=off",
+            "-c", f"lsp.enabled={str(self.lsp).lower()}", "-c", "updates.mode=off",
             "-c", "clipboard.enabled=false", "demo.txt",
         ])
         self.addCleanup(self.editor.close)

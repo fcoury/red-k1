@@ -48,6 +48,9 @@ ns for app {
   }
 
   fn stop-languages(*self) {
+    let generation = self.reports.generation
+    self.reports.destroy()
+    self.reports.generation = generation + 1
     for b in self.buffers { b.language.close() }
     for s in self.servers { s.shutdown() }
     self.servers.clear()
@@ -61,39 +64,24 @@ ns for app {
     }
   }
 
-  fn diagnostics(*self, s: *lsp/server, params: json) {
+  fn diagnostics(*self, s: *lsp/server, params: json, source: lsp/channel) {
     let uri = value/prop(params, "uri")
     if uri.is-empty() return
+    let buffer: ?*item = :none
     for b in self.buffers {
-      let att = b.language.&
-      if att.uri != uri or att.server is :none continue
-      if att.server.!.as[ptr] != s.as[ptr] or att.revision != b.data.revision return
-      if value/number(value/field(params, "version"), att.revision + 1) != att.revision + 1 return
-      att.clear-diagnostics()
-      att.diagnostics-revision = att.revision
-      for d in value/elements(value/field(params, "diagnostics")) {
-        let pos = value/nested(d, "range", "start")
-        require lsp/offset(b.data.text.&, pos) is :some byte else { continue }
-        let row = b.data.text.row(byte)
-        let detail = value/prop(d, "message")
-        let size = unicode/floor(detail, 8192.min(detail.len()))
-        att.add-diagnostic(.{
-          line     = row,
-          column   = byte - b.data.text.start(row),
-          severity = value/number(value/field(d, "severity"), 0),
-          message  = detail.take(size)
-        })
-        if att.diagnostics.len == 4096 break
-      }
-      return
+      if b.language.uri != uri continue
+      require b.language.server is :some owner and owner.as[ptr] == s.as[ptr] else { return }
+      buffer = :some b
+      break
     }
+    self.reports.record(s.started, uri, buffer, params, source)
   }
 
   fn language-message(*self, s: *lsp/server, msg: json) {
     let method = value/prop(msg, "method")
     if method.non-empty() {
       if msg.get("id").is-some() s.respond(msg, method)
-      else if method == "textDocument/publishDiagnostics" self.diagnostics(s, value/field(msg, "params"))
+      else if method == "textDocument/publishDiagnostics" self.diagnostics(s, value/field(msg, "params"), :push)
       return
     }
     let id = value/number(value/field(msg, "id"), 0)
@@ -106,6 +94,7 @@ ns for app {
       self.say("${s.lang} language server ready")
       return
     }
+    if agent-tools/language-reply(self, s, id, msg) return
     if id == 0 or id != s.pending.id return
     let request = s.pending
     let saving = s.saving

@@ -1,0 +1,173 @@
+// Agent diagnostics use the original LSP ranges and metadata. Do not
+// reconstruct these positions from a wrapped line or a rendered tooltip.
+ns agent-tools
+use editor/app
+use std/json/json
+
+let MAX_DIAGNOSTIC_BYTES: size = 128 * 1024
+let FRESHNESS_NOTE: string = "Reports may be unversioned or provisional. Receipt does not prove all compiler or workspace checks completed."
+type filter = {
+  scope: string, path: string, range: ?lsp/extent, severity: size, source: ?string, code: ?string,
+  limit: size, offset: size, refresh: bool, wait-ms: size
+}
+
+fn diagnostic-filter(a: *app, args: json): result[filter, failure] {
+  let name = "lsp_diagnostics"
+  let _ = keys(name, args, [
+    "scope", "path", "severity", "source", "code", "range", "offset", "limit",
+    "expected_generation", "refresh", "wait_ms"
+  ]).try
+  let scope = choice(name, args, "scope", "").try
+  let path = ""
+  if value/field(args, "path") is :str raw { path = check-file(a.root, raw, allow-sensitive(a)).try.absolute }
+  let limit = value/number(value/field(args, "limit"), 100)
+  let severity = value/number(value/field(args, "severity"), -1)
+  let wait = coordinate(name, args, "wait_ms", false).try
+  let offset = coordinate(name, args, "offset", false).try
+  let refresh = value/yes(value/field(args, "refresh"), false)
+  if limit < 1 or limit > 100 return :err invalid("diagnostic limit must be 1..100")
+  if severity != -1 and (severity < 1 or severity > 4) return :err invalid("diagnostic severity must be 1..4")
+  if wait > 20000 return :err invalid("diagnostic wait_ms must be 0..20000")
+  let range: ?lsp/extent = :none
+  if args.get("range") is :some data and not data is :null {
+    if scope != "file" return :err invalid("diagnostic range requires file scope")
+    let _ = keys(name, data, ["start", "end"]).try
+    let start = point(name, data, "start").try
+    let end = point(name, data, "end").try
+    if end.before(start) return :err failed("diagnostic range end precedes start")
+    range = :some .{ start, end }
+  }
+  if (scope == "file") != path.non-empty() return :err invalid("only file scope requires a path")
+  if refresh and (scope != "file" or offset != 0) return :err invalid("refresh requires file scope and offset 0")
+  let expected = value/number(value/field(args, "expected_generation"), -1)
+  if offset != 0 and expected < 0 return :err invalid("diagnostic continuation requires expected_generation")
+  if expected >= 0 and expected != a.reports.generation return :err failed("diagnostics changed; restart at offset 0")
+  :ok .{
+    scope, path, limit, severity, wait-ms = wait, offset, refresh, range,
+    source = if value/field(args, "source") is :str text :some text else :none,
+    code = if value/field(args, "code") is :str text :some text else :none
+  }
+}
+
+fn intersects(filter: lsp/extent, start: lsp/position, end: lsp/position): bool {
+  // A point query includes the diagnostic's end. A zero-length warning
+  // inside a nonempty query uses the usual half-open interval.
+  if not filter.start.before(filter.end) return not (filter.start.before(start) or end.before(filter.start))
+  if not start.before(end) return (not start.before(filter.start)) and start.before(filter.end)
+  start.before(filter.end) and filter.start.before(end)
+}
+
+ns for filter {
+  fn accepts(self, row: json): bool {
+    if self.severity >= 0 and value/number(value/field(row, "severity"), 0) != self.severity return false
+    if self.source is :some source {
+      require value/field(row, "source") is :str name and name == source else { return false }
+    }
+    if self.code is :some code {
+      let raw = value/field(row, "code")
+      if value/str(raw, std/json/to-string(raw)) != code return false
+    }
+    if self.range is :some area {
+      let r = value/field(row, "range")
+      require lsp/position/read(value/field(r, "start")) is :some first and
+              lsp/position/read(value/field(r, "end")) is :some last else { return false }
+      return intersects(area, first, last)
+    }
+    true
+  }
+}
+
+fn bounded-text(text: string, budget: size): string {
+  let end = text.len().min(budget)
+  while end > 0 and not pattern/boundary(text, end) { end = end - 1 }
+  let out = string-builder/new()
+  for cp in std/utf8/code-points(text.take(end)) {
+    if unicode/is-control(cp.i()) and cp.i() != 9 and cp.i() != 10 continue
+    std/utf8/write-codepoint(out.&, cp)
+  }
+  out.build()
+}
+
+fn eligible-uri(a: *app, uri: string): ?file-target {
+  let path = lsp/path(uri).try
+  require check-file(a.root, path, allow-sensitive(a)) is :ok file else { return :none }
+  :some file
+}
+
+fn diagnostic-item(a: *app, path: string, row: json, freshness: string): json {
+  let related: list[json] = []
+  for info in value/elements(value/field(row, "relatedInformation")).take(8) {
+    let location = value/field(info, "location")
+    require eligible-uri(a, value/prop(location, "uri")) is :some file else { continue }
+    related.append(std/json/to-value(.{
+      path = file.relative, range = value/field(location, "range"),
+      message = bounded-text(value/prop(info, "message"), 2048)
+    }))
+  }
+  let source = if value/field(row, "source") is :str name json:str bounded-text(name, 256) else json:null
+  let message = value/prop(row, "message")
+  std/json/to-value(.{
+    path, freshness, source, range = value/field(row, "range"),
+    severity = value/field(row, "severity"), code = value/field(row, "code"), tags = value/field(row, "tags"),
+    message = bounded-text(message, 8192), message_truncated = message.len() > 8192,
+    related_information = related.as-span()
+  })
+}
+
+fn diagnostic-page(a: *app, query: filter, status: string): result[json, failure] {
+  let items: list[json] = []
+  let documents: list[json] = []
+  let total: size = 0
+  let bytes: size = 0
+  let uris: list[string] = []
+  if query.path.non-empty() uris.append(lsp/uri(query.path))
+  else {
+    for report in a.reports.entries { uris.append(report.uri) }
+    uris.sort()
+  }
+  for uri in uris {
+    require eligible-uri(a, uri) is :some file else { continue }
+    let buffer = a.existing(file.absolute)
+    if query.scope == "open_buffers" and buffer.is-none() continue
+    if buffer is :some b and b.excluded-alias continue
+    let revision = if buffer is :some b json:int b.data.revision else json:null
+    let observed = json:null
+    let received = json:null
+    let freshness = "not_received"
+    let report = a.reports.find(uri)
+    if report is :some entry {
+      freshness = "unversioned"
+      received = :int entry.received
+      if buffer is :some b {
+        if not entry.current(b) { freshness = "stale" }
+        if entry.revision is :some n and n == b.data.revision { observed = revision }
+      } else if entry.revision.is-some() or entry.version.is-some() { freshness = "stale" }
+    }
+    if documents.len < 100 {
+      documents.append(std/json/to-value(.{
+        path = file.relative, revision, freshness, observed_revision = observed, received_at_ms = received
+      }))
+    }
+    require report is :some entry else { continue }
+    for note in entry.items {
+      if note.removed continue
+      let row = note.data(buffer)
+      if not query.accepts(row) continue
+      total = total + 1
+      if total <= query.offset or items.len >= query.limit or bytes >= MAX_DIAGNOSTIC_BYTES continue
+      let item = diagnostic-item(a, file.relative, row, freshness)
+      let size = std/json/to-string(item).len()
+      if size > MAX_DIAGNOSTIC_BYTES return :err limit("diagnostic exceeds byte budget")
+      bytes = bytes + size
+      if bytes <= MAX_DIAGNOSTIC_BYTES items.append(item)
+    }
+  }
+  let next = query.offset + items.len
+  :ok std/json/to-value(.{
+    ok = true, scope = query.scope, coverage = "known_reports_only", workspace_complete = false,
+    generation = a.reports.generation, refresh_status = status, total, truncated = next < total,
+    next_offset = if next < total json:int next else json:null,
+    items = items.as-span(), documents = documents.as-span(),
+    document_metadata_truncated = a.reports.entries.len > 100, freshness_note = FRESHNESS_NOTE
+  })
+}

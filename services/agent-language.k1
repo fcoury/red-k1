@@ -1,0 +1,211 @@
+// Agent calls have their own request IDs. A hover or completion can use the
+// same server without replacing a pending diagnostics refresh or rename.
+ns agent-tools
+use std/json/json
+use editor/app
+use editor/item
+use conversation/session
+
+let LANGUAGE_LIMIT: size = 8
+let NO_SERVER: string = "no ready language server supports this operation; inspect lsp_status and retry"
+
+type language-call = {
+  memory: lifetime/region,
+  server: u64, wire: size, source: size, generation: size, revision: size,
+  sequence: size, deadline: u64, id: json, params: json
+}
+
+fn language-status(status: string, message: string): json {
+  std/json/to-value(.{ ok = false, status, message })
+}
+
+fn capability(data: json, name: string): bool {
+  let entry = value/field(data, name)
+  entry is :object _ or value/yes(entry, false)
+}
+
+fn capabilities(s: *lsp/server): json {
+  if s.capabilities.non-empty() and std/json/parse[json](s.capabilities) is :ok caps return caps
+  :null
+}
+
+fn status(a: *app, file: file-target): json {
+  let lang = if a.existing(file.absolute) is :some b { b.syntax.lang }
+             else language/syntax-for(file.absolute, "", a.config)
+  let route = lsp/route-for(a.config, a.explicit, a.root, file.absolute, lang)
+  let state = "unsupported"
+  let caps = json:null
+  if lsp/enabled(route, a.config) and
+     (value/prop(route.spec, "command").non-empty() or lsp/defaults(route.server).non-empty()) {
+    state = "not_started"
+    for s in a.servers {
+      if s.lang != route.server or s.root != route.root continue
+      if s.failed { state = "failed"; continue }
+      if not s.ready { state = "starting"; continue }
+      state = "ready"
+      caps = capabilities(s)
+      break
+    }
+  }
+  let known = state != "unsupported"
+  status-payload(file, route, caps, state, known)
+}
+
+fn status-payload(file: file-target, route: lsp/route, caps: json, state: string, known: bool): json {
+  std/json/to-value(.{
+    ok = true, path = file.relative, status = state,
+    server = if known json:str route.server else json:null,
+    workspace_root = if known json:str route.root else json:null,
+    capabilities = .{
+      rename = capability(caps, "renameProvider"),
+      prepare_rename = value/yes(value/nested(caps, "renameProvider", "prepareProvider"), false),
+      pull_diagnostics = capability(caps, "diagnosticProvider"),
+      hover = capability(caps, "hoverProvider"), definition = capability(caps, "definitionProvider"),
+      references = capability(caps, "referencesProvider"), document_symbols = capability(caps, "documentSymbolProvider"),
+      workspace_symbols = capability(caps, "workspaceSymbolProvider"), code_actions = capability(caps, "codeActionProvider"),
+      formatting = capability(caps, "documentFormattingProvider")
+    }
+  })
+}
+
+fn inspect-server(a: *app, args: json): result[json, failure] {
+  let _ = keys("lsp_status", args, ["path"]).try
+  if args.get("path").is-none() return :err missing("lsp_status", "path")
+  :ok status(a, target(a, args).try)
+}
+
+fn language-document(a: *app, file: file-target): result[*item, failure] {
+  if a.existing(file.absolute) is :none and ((not file.exists) or file.directory) {
+    return :err .{ code = "not_found", message = "LSP file does not exist: ${file.absolute}" }
+  }
+  let hidden = a.existing(file.absolute).is-none()
+  let b = document(a, file).try
+  if b.file.path != file.absolute or b.excluded-alias return :err failed("Language server document changed")
+  if b.language.server is :some s {
+    b.language.publish(b.data.&, b.file.path)
+    // Rust synchronizes a file loaded for the request after didOpen.
+    // An earlier push names the initial version and is now provisional.
+    if hidden and s.ready and s.sync > 0 and b.language.uri.non-empty() {
+      b.language.version = b.language.version + 1
+      let document = .{ uri = b.language.uri, version = b.language.version }
+      s.notify("textDocument/didChange", std/json/to-string(.{ textDocument = document, contentChanges = json:array [] }))
+    }
+  }
+  :ok b
+}
+
+fn ready(b: *item): ?*lsp/server {
+  let s = b.language.server.try
+  if s.ready and (not s.failed) and b.language.uri.non-empty() :some s else :none
+}
+
+fn hold-language(
+  session: *session, id: json, params: json, s: *lsp/server, b: *item, wire: size, sequence: size, timeout: size
+) {
+  let memory = lifetime/region.0
+  let alloc = memory.space()
+  session.language.append-in(session.memory.space(), .{
+    memory, server = s.started, wire, source = b.data.id, generation = b.generation,
+    revision = b.data.revision, sequence, deadline = now-ms() + timeout.u(),
+    id = value/retained(id, alloc), params = value/retained(params, alloc)
+  })
+}
+
+fn refresh(a: *app, session: *session, id: json, params: json, args: json): result[?json, failure] {
+  let query = diagnostic-filter(a, args).try
+  if not query.refresh return :ok :some diagnostic-page(a, query, "cached").try
+  if session.language.len >= LANGUAGE_LIMIT return :err failed("too many pending LSP tools")
+  let file = target(a, args).try
+  let b = language-document(a, file).try
+  require ready(b) is :some s else {
+    return :ok :some language-status(value/prop(status(a, file), "status"), NO_SERVER)
+  }
+  let provider = value/field(capabilities(s), "diagnosticProvider")
+  let uri = b.language.uri
+  if not provider is :object _ {
+    if query.wait-ms == 0 return :ok :some diagnostic-page(a, query, "push_only").try
+    if a.reports.find(uri) is :some previous and previous.version.is-some() and previous.current(b) {
+      return :ok :some diagnostic-page(a, query, "already_reported").try
+    }
+    hold-language(session, id, params, s, b, 0, a.reports.generation, query.wait-ms)
+  } else {
+    let request = std/json/to-value(.{ textDocument = .{ uri } })
+    if provider.get("identifier") is :some identifier {
+      request = value/with-field(request, "identifier", identifier)
+    }
+    let wire = s.request("textDocument/diagnostic", std/json/to-string(request))
+    hold-language(session, id, params, s, b, wire, a.reports.generation, 20000)
+  }
+  :ok :none
+}
+
+ns for language-call {
+  fn destroy(*self) { self.memory.release() }
+
+  fn current(*self, a: *app): ?*item {
+    let b = a.lookup(self.source).try
+    if b.data.revision != self.revision or b.generation != self.generation return :none
+    let server = ready(b).try
+    if server.started != self.server return :none
+    :some b
+  }
+
+  fn finish(*self, a: *app, args: json, response: ?json): result[json, failure] {
+    let _ = authorize(a, a.chat.&, self.params, value/prop(self.params, "tool"), args).try
+    require self.current(a) is :some b else { return :err stale("stale LSP context; read the file again") }
+    let query = diagnostic-filter(a, value/with-field(args, "expected_generation", :null)).try
+    if now-ms() >= self.deadline {
+      let page = diagnostic-page(a, query, "timeout").try
+      return :ok page.merge(std/json/to-value(.{
+        ok = false, status = "timeout",
+        refresh_note = "No fresh report arrived before the deadline; these are the last known diagnostics, labelled by freshness. This is not a clean bill of health."
+      }))
+    }
+    if response is :some message {
+      if message.get("error") is :some error return :err failed(value/prop(error, "message"))
+      let result = value/field(message, "result")
+      if result.get("items") is :some items {
+        let update = std/json/to-value(.{ uri = b.language.uri, diagnostics = items })
+        a.diagnostics(b.language.server.!, update, :pull)
+      }
+    }
+    diagnostic-page(a, query, "received")
+  }
+}
+
+fn complete-language(a: *app, index: size, response: ?json): result[empty, string] {
+  let session = a.chat.&
+  let pending = session.language.[index]
+  session.language.remove(index)
+  defer pending.destroy()
+  let args = value/field(pending.params, "arguments")
+  let result = pending.finish(a, args, response)
+  respond(session, pending.id, value/prop(pending.params, "tool"), args, result)
+}
+
+fn language-reply(a: *app, s: *lsp/server, wire: size, message: json): bool {
+  if wire <= 0 return false
+  for pending in a.chat.language {
+    if pending.server != s.started or pending.wire != wire continue
+    if complete-language(a, it-index, :some message) is :err why a.chat.fail(a, why)
+    return true
+  }
+  false
+}
+
+fn poll-language(a: *app): bool {
+  let changed = false
+  let i = a.chat.language.len
+  while i > 0 {
+    i = i - 1
+    let pending = a.chat.language.[i].&
+    if pending.current(a) is :some b and now-ms() < pending.deadline {
+      if pending.wire > 0 continue
+      require a.reports.find(b.language.uri) is :some report and report.producer == pending.server and
+              report.generation > pending.sequence else { continue }
+    }
+    if complete-language(a, i, :none) is :err why { a.chat.fail(a, why); return true }
+    changed = true
+  }
+  changed
+}
