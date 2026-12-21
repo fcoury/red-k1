@@ -2,7 +2,14 @@ ns editor
 
 // Each segment describes a screen row within one logical line. The same
 // mapping drives rendering, cursor placement and mouse hit testing.
-type segment = { row: size, start: size, end: size, column: size, clipped: bool }
+type segment = {
+  row: size,
+  start: size,
+  end: size,
+  column: size,
+  clipped: bool,
+  projection: ?span[markdown/glyph]
+}
 type layout = {
   gutter: size,
   width: size,
@@ -19,7 +26,7 @@ fn segments(t: *doc/text, row: size, width: size, tabs: unicode/stops, wrap: boo
   let first = t.start(row)
   let end = t.end(row)
   if (not wrap) or end - first > 16384 {
-    result.append(.{ row, start = first, end, column = 0, clipped = true })
+    result.append(.0 | .{ row, start = first, end, column = 0, clipped = true })
     return
   }
   let line = t.line(row)
@@ -31,7 +38,7 @@ fn segments(t: *doc/text, row: size, width: size, tabs: unicode/stops, wrap: boo
     let g = unicode/next(line, byte, col, tabs)
     let cells = unicode/source-width(line, byte, g, helix)
     if col > base and col + cells - base > width {
-      result.append(.{
+      result.append(.0 | .{
         row,
         start   = first + start,
         end     = first + byte,
@@ -44,7 +51,7 @@ fn segments(t: *doc/text, row: size, width: size, tabs: unicode/stops, wrap: boo
     col = col + cells
     byte = g.end
   }
-  result.append(.{ row, start = first + start, end, column = base, clipped = false })
+  result.append(.0 | .{ row, start = first + start, end, column = base, clipped = false })
 }
 
 ns for app {
@@ -96,7 +103,9 @@ fn measure(a: *app, id: size): layout {
   // Store the line start separately so edits above the viewport can remap it.
   let view-start = w.top + w.skip
   for i in (row - height).max(0).until((row + height + 1).min(rows)) {
-    segments(t, i, width, b.indentation.tabs(), w.wrap ? a.options.wrap, a.hx.enabled, lines.&)
+    if a.display-line(b, w, i, id == a.focus, width) is :some projected {
+      project-line(t, i, projected, width, lines.&)
+    } else segments(t, i, width, b.indentation.tabs(), w.wrap ? a.options.wrap, a.hx.enabled, lines.&)
   }
   for line in lines {
     if line.start <= w.cursor { cursor = it-index }
@@ -109,6 +118,13 @@ fn measure(a: *app, id: size): layout {
   w.top = t.start(first.row)
   w.skip = first.start - w.top
   let current = lines.[cursor]
+  if current.projection is :some cells {
+    column = current.column
+    for cell in cells {
+      if cell.at > w.cursor break
+      column = cell.column
+    }
+  }
   if current.clipped {
     let pad = (width / 4).min(3)
     if column < w.left { w.left = (column - pad).max(0) }

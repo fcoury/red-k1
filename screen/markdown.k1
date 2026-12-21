@@ -1,0 +1,115 @@
+// A normal line has one coordinate space. A concealed line has both a
+// display column and a source byte for each glyph, shared by painting,
+// wrapping, cursor placement and hit testing.
+ns editor
+use screen/role
+use screen/frame
+
+ns for app {
+  fn toggle-markdown(*self, name: string) {
+    let w = self.view()
+    let flags = w.markup.&
+    let field = if name is {
+      "conceal" -> flags.conceal.&, "extended-marks" -> flags.marks.&,
+      "tables" -> flags.tables.&, "mermaid" -> flags.mermaid.&,
+      "math" -> flags.math.&, "frontmatter" -> flags.frontmatter.&,
+      _ -> { return }
+    }
+    let key = if (name == "extended-marks") "markdown_extended_marks" else "markdown_$name"
+    let current = field.* ? value/yes(value/field(self.config, key), name != "math")
+    field.* = :some(not current)
+    w.left = 0
+    w.skip = 0
+    self.refresh = true
+    if name == "conceal" or name == "extended-marks" {
+      let label = if (name == "conceal") name else "highlight marks"
+      self.say("Markdown $label ${if current "disabled" else "enabled"}")
+    }
+  }
+
+  fn reveal-source(*self, b: *item, row: size): bool {
+    if b.selected.ranges.len > 1 or self.multi.id == b.data.id return true
+    let w = self.view()
+    let t = b.data.text.&
+    let current = t.row(w.cursor)
+    if self.visual() {
+      let anchor = t.row(w.anchor)
+      return row >= current.min(anchor) and row <= current.max(anchor)
+    }
+    row == current and (self.mode is :insert or self.mode is :search or self.op.non-empty() or self.pending.non-empty())
+  }
+
+  fn display-line(*self, b: *item, w: *window, row: size, active: bool, width: size): ?markdown/line {
+    if width < 2 or b.syntax.lang != "markdown" or (not (w.wrap ? self.options.wrap)) or b.data.text.len() > markdown/LIMIT return :none
+    if active and self.reveal-source(b, row) return :none
+    let data = b.markdown.&
+    if (not data.loaded) or data.revision != b.data.revision {
+      // A slow highlighter must never make a frame retry a full parse.
+      if b.syntax.tree == ptr/null or b.syntax.revision != b.data.revision return :none
+      data.sync(b)
+    }
+    if data.in-code(row) return :none
+    let t = b.data.text.&
+    let hide = w.markup.conceal ? value/yes(value/field(self.config, "markdown_conceal"), true)
+    if not hide return :none
+    data.collect-links(t)
+    let marks = w.markup.marks ? value/yes(value/field(self.config, "markdown_extended_marks"), true)
+    let cursor: ?size = if active and t.row(w.cursor) == row :some w.cursor else :none
+    markdown/present-line(data, t.line(row), t.start(row), b.indentation.tabs(), marks, cursor)
+  }
+}
+
+fn project-line(t: *doc/text, row: size, line: markdown/line, width: size, result: *list[segment]) {
+  let glyphs = line.glyphs.as-span()
+  let first: size = 0
+  let base: size = 0
+  let start = t.start(row)
+  for glyph in glyphs {
+    if glyph.column > base and glyph.column + glyph.width > base + width {
+      result.append(.0 | .{
+        row, start, end = glyph.at, column = base, projection = :some glyphs.slice(first, it-index)
+      })
+      start = glyph.at
+      first = it-index
+      base = glyph.column
+    }
+  }
+  result.append(.0 | .{ row, start, end = t.end(row), column = base, projection = :some glyphs.drop(first) })
+}
+
+fn screen-byte(t: *doc/text, part: segment, col: size, tabs: unicode/stops, helix: bool): size {
+  if part.projection is :some cells {
+    for cell in cells { if col < cell.column + cell.width return cell.at }
+    if cells.non-empty() return cells.[cells.len() - 1].at
+    return part.start
+  }
+  t.start(part.row) + unicode/source-offset(t.line(part.row), col, tabs, helix)
+}
+
+fn draw-markup(
+  a: *app, f: *frame, t: *doc/text, part: segment, cells: span[markdown/glyph],
+  left: size, y: size, width: size, paper: role, focus: bool
+) {
+  let regex = a.search.regex.&
+  let searching = a.mode is :search and a.prompt.non-empty()
+  let visible = searching or ((not a.search.hidden) and a.search-setting("hlsearch"))
+  let text = t.slice(part.start, part.end)
+  let hit: ?pattern/hit = if focus and visible and regex.code != ptr/null regex.find(text, 0) else :none
+  for cell in cells {
+    let col = cell.column - part.column
+    if col < 0 or col + cell.width > width continue
+    let fg: role = if cell.style is {
+      :link -> :blue, :strong -> :bright, :emphasis -> :violet, :code -> :green,
+      :strike or :edge -> :dim, :mark -> :amber, :note -> :cyan, _ -> :text
+    }
+    let bold = cell.style is :strong or cell.style is :note
+    let bg = if (cell.style is :mark) role:match else paper
+    let at = cell.at - part.start
+    while hit is :some h {
+      if h.to > at { if h.from <= at { bg = :match }; break }
+      hit = regex.find(text, pattern/advance(text, h))
+    }
+    if cell.text.non-empty() f.put(left + col, y, cell.text, cell.width, fg, bg, bold)
+    else f.fill(left + col, y, cell.width, bg)
+  }
+}

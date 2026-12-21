@@ -1,0 +1,179 @@
+// A presentation row borrows its glyphs for one frame. Byte offsets
+// always point into the original buffer, including after a hidden link.
+ns markdown
+
+type overrides = {
+  conceal: ?bool,
+  marks: ?bool,
+  tables: ?bool,
+  frontmatter: ?bool,
+  mermaid: ?bool,
+  math: ?bool
+}
+type ink = either(u8) { plain, hidden, code, strong, emphasis, strike, mark, link, note, edge, protected }
+type glyph = { at: size, column: size, width: size, text: string, style: ink }
+type line = { glyphs: list[glyph], width: size }
+
+ns for line {
+  fn add(*self, at: size, text: string, width: size, style: ink) {
+    self.glyphs.append(.{ at, column = self.width, width, text, style })
+    self.width = self.width + width
+  }
+
+  fn fixed(*self, at: size, text: string, style: ink) {
+    let i: size = 0
+    while i < text.len() {
+      let g = unicode/next(text, i, self.width, 1)
+      self.add(at, text.slice(i, g.end), g.cells, style)
+      i = g.end
+    }
+  }
+
+  fn source(*self, start: size, text: string, ink: span[ink], tabs: unicode/stops) {
+    let i: size = 0
+    while i < text.len() {
+      let g = unicode/next(text, i, self.width, tabs)
+      let style = if i < ink.len() ink.[i] else markdown/ink:plain
+      if not style is :hidden {
+        let label = if text.[i] == '\t' "" else if g.printable text.slice(i, g.end) else "·"
+        self.add(start + i, label, g.cells, style)
+      }
+      i = g.end
+    }
+  }
+}
+
+fn apply(styles: buffer[ink], start: size, end: size, style: ink) {
+  for i in start.max(0).until(end.min(styles.len)) {
+    let prev = styles.[i]
+    if style is :hidden or prev is :plain or prev is :link { styles.[i] = style }
+  }
+}
+
+fn link-ink(index: *index, base: size, styles: buffer[ink]) {
+  let lo: size = 0
+  let hi = index.links.len()
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2
+    if index.links.[mid].end <= base { lo = mid + 1 } else { hi = mid }
+  }
+  for entry in index.links.drop(lo) {
+    if entry.start >= base + styles.len break
+    if entry.definition or entry.missing.non-empty() continue
+    apply(styles, entry.start - base, entry.label-start - base, :hidden)
+    apply(styles, entry.label-start - base, entry.label-end - base, :link)
+    apply(styles, entry.label-end - base, entry.end - base, :hidden)
+  }
+}
+
+fn html-ink(text: string, at: size, styles: buffer[ink]): ?size {
+  let after = text.drop(at + 1)
+  let stop = after.index-of-string(">").try
+  let tag = after.take(stop).take-while(fn c. c.is-ascii-letter()).to-ascii-lower()
+  let style: ink = if tag is {
+    "b" or "strong" -> :strong, "i" or "em" or "u" -> :emphasis, "mark" -> :mark,
+    "del" or "s" or "strike" -> :strike, "kbd" or "code" -> :code,
+    "sub" or "sup" or "span" or "small" -> :plain,
+    _ -> { return :none }
+  }
+  let begin = at + stop + 2
+  let close = "</$tag>"
+  let end = begin + text.drop(begin).index-of-string(close).try
+  apply(styles, at, begin, :hidden)
+  apply(styles, begin, end, style)
+  apply(styles, end, end + close.len(), :hidden)
+  if style is :code { :some(end + close.len()) } else { :some begin }
+}
+
+fn delimiters(text: string, marks: bool, styles: buffer[ink]) {
+  // Each delimiter family has its own open position. Store offset plus
+  // one so a run in the first column is distinct from an absent opener.
+  let opens: array[size, 8] = .0
+  let i: size = 0
+  while i < text.len() {
+    let c = text.[i]
+    if styles.[i] is :hidden or styles.[i] is :code { i = i + 1; continue }
+    if c == '\\' { i = i + 2; continue }
+    if c == '<' and html-ink(text, i, styles) is :some end { i = end; continue }
+    if c == '`' {
+      let run = text.drop(i).take-while(fn c. c == '`')
+      let start = i + run.len()
+      if text.drop(start).index-of-string(run) is :some length {
+        let end = start + length
+        apply(styles, i, start, :hidden)
+        apply(styles, start, end, :code)
+        apply(styles, end, end + run.len(), :hidden)
+        i = end + run.len()
+      } else { i = start }
+      continue
+    }
+    if c != '*' and c != '_' and c != '~' and (c != '=' or not marks) { i = i + 1; continue }
+    let count = text.drop(i).take-while(fn[c] byte. byte == c).len()
+    let width = if c == '=' or c == '~' 2 else count.min(3)
+    if count < width { i = i + count; continue }
+    let slot: size = if c == '*' width - 1 else if c == '_' width + 2 else if c == '~' 6 else 7
+    let previous = opens.[slot] - 1
+    let left = i > 0 and not text.[i - 1].is-ascii-space()
+    let right = i + width < text.len() and not text.[i + width].is-ascii-space()
+    if c == '_' and left and right and text.[i - 1].is-ascii-letter() and text.[i + width].is-ascii-letter() {
+      i = i + count
+      continue
+    }
+    if previous >= 0 and left and previous + width < i {
+      let style: ink = if c == '~' :strike else if c == '=' :mark else if width > 1 :strong else :emphasis
+      let nested = false
+      if style is :mark {
+        for k in (previous + width).until(i) {
+          if not styles.[k] is :plain { nested = true; break }
+        }
+      }
+      if not nested {
+        apply(styles, previous, previous + width, :hidden)
+        apply(styles, previous + width, i, style)
+        apply(styles, i, i + width, :hidden)
+      }
+      opens.[slot] = 0
+    } else if right and count <= width + 1 {
+      opens.[slot] = i + 1
+    }
+    i = i + count
+  }
+}
+
+fn alert(text: string): ?string {
+  if not text.starts-with(">") return :none
+  if text.drop(1).trim-ascii-space().to-ascii-lower() is {
+    "[!note]" -> :some "ℹ Note", "[!tip]" -> :some "✦ Tip",
+    "[!important]" -> :some "◆ Important", "[!warning]" -> :some "⚠ Warning",
+    "[!caution]" -> :some "× Caution", _ -> :none
+  }
+}
+
+fn present-line(
+  data: *index, text: string, first: size, tabs: unicode/stops, marks: bool, caret: ?size
+): ?line {
+  if text.is-empty() or text.len() > 16384 return :none
+  let interesting = false
+  for c in text {
+    if c == '[' or c == '*' or c == '_' or c == '`' or c == '~' or c == '<' or c == '=' {
+      interesting = true
+      break
+    }
+  }
+  if not interesting return :none
+  let result = line.0
+  if alert(text) is :some message {
+    if caret.is-some() return :none
+    result.fixed(first, message, :note)
+    return :some result
+  }
+  let styles = buffer/filled(text.len(), ink:plain)
+  link-ink(data, first, styles)
+  delimiters(text, marks, styles)
+  if caret is :some at and at >= first and at < first + text.len() and styles.[at - first] is :hidden return :none
+  let changed = false
+  for style in styles.as-span() { if not style is :plain { changed = true; break } }
+  if not changed return :none
+  result.source(first, text, styles.as-span(), tabs)
+  :some result
+}

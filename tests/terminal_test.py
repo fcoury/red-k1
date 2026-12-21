@@ -114,8 +114,12 @@ class Editor:
                     self.native_cursor = (x, y)
                 elif x == 1:
                     self.blocks.pop(y, None)
-                    block = CURSOR_PAPER.search(rest)
-                    if block:
+                    for block in CURSOR_PAPER.finditer(rest):
+                        # Markdown keyboard labels can share the caret paper.
+                        # A cursor covers exactly one grapheme, never a word.
+                        glyph = rest[block.end():].split(b"\x1b", 1)[0].decode()
+                        if len(glyph) > 1 and glyph.isascii():
+                            continue
                         prefix = SGR.sub(b"", rest[:block.start()]).removeprefix(b"\x1b[2K")
                         self.blocks[y] = 1 + visible_columns(prefix.decode())
                     line = (
