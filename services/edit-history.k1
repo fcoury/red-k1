@@ -142,7 +142,7 @@ fn inverse(d: *doc/document, index: size): result[list[lsp/patch], string] {
   let later: list[size] = []
   let n = d.current
   while n > 0 and n != index { later.append(n); n = d.nodes.[n].parent }
-  if n == 0 return :err "Transaction is not on the current undo branch"
+  if n == 0 return :err "transaction is not on the current undo branch"
   let result: list[lsp/patch] = []
   let changes = d.nodes.[index].changes
   for edit in changes {
@@ -155,7 +155,7 @@ fn inverse(d: *doc/document, index: size): result[list[lsp/patch], string] {
       for other in d.nodes.[id].changes.as-span().drop(offset) {
         let last = other.at + other.old.len()
         if (from == to and from == other.at and other.old.is-empty()) or
-           (other.at < to and last > from) return :err "Later edits changed the same text"
+           (other.at < to and last > from) return :err "transaction post-image was changed by a later edit"
         if last <= from {
           let delta = other.replacement.len() - other.old.len()
           from = from + delta
@@ -164,7 +164,7 @@ fn inverse(d: *doc/document, index: size): result[list[lsp/patch], string] {
       }
     }
     if from < 0 or to > d.text.len() or d.text.slice(from, to) != edit.replacement {
-      return :err "Changed text no longer matches"
+      return :err "transaction post-image no longer matches the buffer"
     }
     result.append(.{ start = from, stop = to, text = edit.old })
   }
@@ -172,20 +172,25 @@ fn inverse(d: *doc/document, index: size): result[list[lsp/patch], string] {
   :ok result
 }
 
-fn revert(a: *editor/app, id: string): result[empty, string] {
+fn revert(a: *editor/app, id: string): result[string, string] {
   if id.is-empty() or (not a.mode is :normal) return :err "No transaction selected"
   for buffer in a.buffers {
     let d = buffer.data.&
     for index in 1.until(d.nodes.len) {
       if d.nodes.[index].id != id continue
       if buffer.readonly or d.recording return :err "Buffer is busy or read-only"
-      let patches = inverse(d, index).try
+      let path = editor/display-name(a.root, buffer.file.path)
+      let who = if d.nodes.[index].origin is :agent { "agent edit" } else "edit"
+      let patches = if inverse(d, index) is {
+        :ok edits -> edits,
+        :err why -> return :err "! revert conflict in $path: $why; later edits changed the same text"
+      }
       let previous = a.active()
       a.switch-to(buffer)
       defer a.switch-to(previous)
       let _ = a.apply-patches(patches.&, :user).try
-      d.nodes.[d.current].label = "Revert"
-      return :ok
+      d.nodes.[d.current].label = "revert $who $path".copied-in(d.history.space())
+      return :ok "Reverted the $who in $path; the buffer is unsaved and u in it undoes the revert"
     }
   }
   :err "That edit is no longer in an open buffer's history"

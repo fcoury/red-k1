@@ -265,6 +265,34 @@ red.command {
         self.assertNotIn(b"Stopped late", e.raw)
         e.quit()
 
+    def test_repopulating_history_previews_the_edit_that_will_be_reverted(self):
+        ed = self.e
+        ed.send("iart ")
+        ed.send("\x1b")
+        ed.sees("NORMAL")
+        ed.send("A two")
+        ed.send("\x1b")
+        ed.sees("NORMAL")
+        ed.send(":AgentHistory\r")
+        ed.sees("2 edits in 1 file")
+        ed.sees("+  two")
+        ed.send("j", frame=False)
+        ed.sees("+ art")
+        ed.send("a", frame=False)
+        ed.sees("No agent edits yet")
+        ed.send("a", frame=False)
+        ed.sees("+  two")
+        self.assertNotIn("+ art", ed.screen)
+        ed.send("r", frame=False)
+        ed.sees("3 edits in 1 file")
+        ed.send("q", frame=False)
+        ed.sees("art a👨‍👩‍👧‍👦b")
+        self.assertNotIn(" two", ed.screen)
+        self.assertEqual(self.file.read_text(), "a👨‍👩‍👧‍👦b\n")
+        ed.send("u")
+        ed.sees("b two")
+        ed.quit()
+
     def test_history_query_and_paste_never_trigger_row_shortcuts(self):
         ed = self.e
         ed.send("iart ")

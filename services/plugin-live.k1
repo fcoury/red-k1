@@ -102,6 +102,7 @@ ns for app {
       w.notify("event/notify", "{\"name\":\"editor:ready\",\"payload\":{}}")
     }
     if w.launch.non-empty() {
+      if self.msg == "Loading ${w.name}…" self.say("")
       let call = w.launch.split-once(" ")
       if plugins/matches(w.commands, call.before) {
         self.plugin-command(w, call.before, call.after ? "", w.launch-ticket)
@@ -201,8 +202,10 @@ ns for app {
       },
       "RevertTransaction" -> {
         if w.path != "builtin:agent" return :err "Revert requires the built-in history view"
-        if history/revert(self, text) is :err reason self.warn(reason)
-        else self.say("Reverted edit. Undo restores it")
+        if history/revert(self, text) is {
+          :err reason -> self.warn(reason),
+          :ok message -> self.say(message)
+        }
         w.from-id = self.view().buffer-id
         w.from-revision = self.active().data.revision
         return :ok :null

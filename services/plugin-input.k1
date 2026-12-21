@@ -40,6 +40,7 @@ ns for app {
       return true
     }
     if workspace {
+      self.say("")
       // A slash starts a workspace query. Its letters (including r for
       // Revert) and pasted text must never reach the plugin as actions.
       if layer.workspace.filtering {
@@ -48,13 +49,25 @@ ns for app {
         if not layer.workspace.filtering self.view-action(target, "filter_changed")
         return true
       }
-      if (not paste) and key == "/" {
+      if paste or self.workspace-control(target, key) return true
+      if (not layer.workspace.detail) and key == "/" {
         layer.workspace.filtering = true
         return true
       }
+      if key == ":" { self.start-prompt(:command, ""); return true }
+      let action = if key is {
+        "<Enter>" -> "activate", "<Esc>" -> "escape", "<Left>" -> "left", "<Right>" -> "right",
+        _ -> key
+      }
+      if key == "q" or key == "<Esc>" {
+        layer.focused = false
+        layer.visible = false
+      }
+      self.view-action(target, action)
+      return true
     }
     if paste return true
-    if (not workspace) and self.pending == "window" {
+    if self.pending == "window" {
       self.reset-keys()
       if self.current-panel() is :some p { self.panel-key(p, key) }
       return true
@@ -71,20 +84,15 @@ ns for app {
       _ -> 0
     }
     if delta != 0 {
-      if workspace layer.workspace-move(delta)
-      else { layer.index = (old + delta).max(0).min((rows.len() - 1).max(0)) }
+      layer.index = (old + delta).max(0).min((rows.len() - 1).max(0))
       if layer.index != old self.view-action(target, "selection")
       return true
     }
     let action = if key is {
-      "q" -> if workspace "q" else "close",
-      "<Esc>" -> if workspace "escape" else "close",
+      "q" or "<Esc>" -> "close",
       "<Tab>" -> "Tab", "<Enter>" -> "activate", " " -> "toggle",
       "l" or "<Right>" -> "expand", "h" or "<Left>" -> "collapse",
-      "<C-w>" -> {
-        if workspace { layer.focused = false } else { self.pending = "window" }
-        return true
-      },
+      "<C-w>" -> { self.pending = "window"; return true },
       "<C-r>" -> "Ctrl-r", "<C-x>" -> "Ctrl-x",
       ":" -> { self.start-prompt(:command, ""); return true },
       _ -> key
@@ -107,7 +115,8 @@ ns for app {
     if not plugins/matches(target.worker.events, event) return
     let hidden = workspace and layer.workspace.position(layer.index).is-none()
     let row = if hidden json:null else value/arg(layer.rows(), layer.index)
-    let payload = .{ action, row, index = layer.index, id = layer.id }
+    let payload = if workspace layer.workspace-payload(action, row)
+                  else std/json/to-value(.{ action, row, index = layer.index, id = layer.id })
     self.send-step(target.worker, std/json/to-string(.{ event, payload }), true)
   }
 }

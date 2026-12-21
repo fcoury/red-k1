@@ -258,16 +258,33 @@ ns for app {
       return
     }
     let rows = layer.rows()
+    let state = layer.workspace.&
+    if inside { state.detail = false }
+    if layout.detail is :some rect and contains(rect, m.x, m.y) and layer.detail-document() is :object _ {
+      state.detail = true
+      if (not scroll) and not drag {
+        let offset = m.y - rect.y - 2
+        if offset >= 0 {
+          state.line = (state.top + offset).min((layer.detail-lines().len() - 1).max(0))
+          self.reveal-workspace-line(layer)
+        }
+        self.view-action(target, "mouse_click")
+        return
+      }
+    }
     if scroll {
       let step: size = if m.button & 1 == 0 -3 else 3
-      layer.workspace-move(step)
+      if state.detail {
+        state.line = (state.line + step).max(0).min((layer.detail-lines().len() - 1).max(0))
+        self.reveal-workspace-line(layer)
+      } else layer.workspace-move(step)
       self.view-action(target, if step < 0 "mouse_up" else "mouse_down")
     } else if inside and not drag {
       let offset = m.y - layout.list.y - 1
       let pos = layout.first + offset
       if offset >= 0 and pos < layer.workspace.visible.len() {
         let index = layer.workspace.visible.[pos]
-        if plugins/selectable(rows.[index]) { layer.index = index }
+        if plugins/selectable(rows.[index]) layer.workspace-select(index)
       }
       self.view-action(target, "mouse_click")
     }

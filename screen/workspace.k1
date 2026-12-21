@@ -1,0 +1,229 @@
+ns editor
+use plugins/view
+use screen/frame
+use screen/role
+use std/json/json
+
+// A passive detail preview stays attached to the selected row. A small
+// viewport can drop the preview without changing which row owns input.
+type workspace-layout = { list: rect, detail: ?rect, first: size }
+
+fn workspace-bounds(layer: *view, cols: size, rows: size): workspace-layout {
+  let options = layer.options.data
+  let list: rect = .{ x = 0, y = 2, width = cols, height = (rows - 4).max(0) }
+  let detail: ?rect = :none
+  let state = layer.workspace.&
+  let side = cols >= value/number(value/field(options, "min_two_pane_width"), 100)
+  let stacked = rows >= value/number(value/field(options, "min_stacked_height"), 16) and list.height >= 13
+  if state.zoom or state.hide-rows or not (side or stacked) {
+    if state.detail or state.hide-rows {
+      detail = :some list
+      list = .0
+    }
+  } else if side {
+    let ratio = value/number(value/field(options, "detail_ratio"), 55)
+    let width = layer.workspace.width ? (cols * (100 - ratio).max(0) / 100).min(48)
+    list.width = width.max(20).min((cols - 21).max(20)).min(cols)
+    let x = (list.width + 1).min(cols)
+    detail = :some .{ x, y = 2, width = cols - x, height = list.height }
+  } else {
+    let room = list.height - 1
+    list.height = (room * 35 / 100).max(6).min(11).min(room - 6)
+    detail = :some .{ x = 0, y = 3 + list.height, width = cols, height = room - list.height }
+  }
+  let pos = layer.workspace.position(layer.index) ? 0
+  let first = layer.top.min(pos).max(pos - (list.height - 1).max(1) + 1)
+  .{ list, detail, first }
+}
+
+fn draw-workspace(f: *frame, layer: *view) {
+  let content = layer.content.data
+  let options = layer.options.data
+  let heading = value/prop(options, "title")
+  if layer.workspace.zoom { heading = heading.concat(" · ZOOM · Ctrl-w z") }
+  let status = f.rows - 2
+  for y in 0.until(status + 1) { f.fill(0, y, f.cols, :paper) }
+  if f.cols < 4 or f.rows < 4 return
+  let _ = f.label(2, 0, f.cols - 3, heading, :text, :paper, false)
+  let header = sdk/lines(value/field(content, "header"), "")
+  let _ = f.label(1, 1, f.cols - 2, header, :text, :paper, false)
+  let layout = workspace-bounds(layer, f.cols, f.rows)
+  let width = layout.list.width
+  let state = layer.workspace.&
+  let filtering = state.filtering or state.query.non-empty()
+  let heading-text = if state.detail "  Changes" else "› Changes"
+  let title = if filtering "$heading-text /${state.query}" else heading-text
+  if layout.list.height > 0 { let _ = f.label(1, 2, width - 1, title, :surface-text, :paper, not state.detail) }
+  if layout.list.height > 1 and state.visible.is-empty() and state.query.non-empty() {
+    let _ = f.label(1, 3, width - 2, "No matching files", :surface-muted, :paper, false)
+  }
+  let rows = layer.rows()
+  for y in 3.until(2 + layout.list.height) {
+    let pos = layout.first + y - 3
+    if pos >= state.visible.len() break
+    let index = state.visible.[pos]
+    let row = rows.[index]
+    let selected = index == layer.index and plugins/selectable(row)
+    let active = selected and not state.detail
+    let bg: role = if active :action-bg else :paper
+    let fg: role = if active :action-text else :text
+    if selected {
+      f.fill(0, y, width, bg)
+      f.put(0, y, if active "›" else "·", 1, if active :chosen-text else :text, bg, false)
+    }
+    let x = 1 + 2 * value/number(value/field(row, "depth"), 0).max(0).min(width)
+    let right = sdk/lines(value/field(row, "right_segments"), "")
+    let n = display-cells(right)
+    let _ = f.label(x, y, (width - x - n - 2).max(0), row-label(row), fg, bg, selected)
+    if n > 0 and n + 1 < width { let _ = f.label(width - n - 1, y, n, right, fg, bg, selected) }
+  }
+  if layout.detail is :some pane and pane.width >= 4 and pane.height > 0 {
+    if pane.x != 0 {
+      for row in 2.until(status) { f.put(width, row, "│", 1, :text, :paper, false) }
+    } else if pane.y > 2 {
+      for i in 0.until(f.cols) { f.put(i, pane.y - 1, "─", 1, :text, :paper, false) }
+    }
+    if layer.detail-document() is :object _ {
+      draw-workspace-diff(f, layer, pane)
+    } else {
+      let title = value/prop(content, "detail_title")
+      if title.is-empty() { title = "Diff" }
+      let wrap = if state.wrap "wrap" else "nowrap"
+      let _ = f.label(pane.x + 3, pane.y, pane.width - 3, "$title · $wrap", :surface-text, :paper, false)
+      let detail = value/elements(value/field(content, "detail"))
+      for line in detail.take((pane.height - 2).max(0)) {
+        let _ = f.label(pane.x + 1, pane.y + 2 + it-index, pane.width - 2, row-label(line), :text, :paper, false)
+      }
+    }
+  }
+  let actions = value/elements(value/field(content, "actions"))
+  if actions.is-empty() {
+    let footer = sdk/lines(value/field(content, "footer"), "")
+    let _ = f.label(1, status, f.cols - 2, footer, :text, :paper, false)
+    return
+  }
+  let bar = workspace-bar(layer, actions, f.cols - 2)
+  f.fill(0, status, f.cols, :panel)
+  let _ = f.label(1, status, f.cols - 2, bar.text, :text, :panel, false)
+}
+
+// Include the shortcuts offered in the action menu when calculating
+// overflow. Only complete labels can occupy the bar itself.
+fn workspace-bar(layer: *view, actions: span[json], width: size): bar-layout {
+  let state = layer.workspace.&
+  if state.filtering {
+    return pack-bar(width, "FILTER", [bar-action("Enter apply filter", 0), bar-action("Esc clear filter", 0)])
+  }
+  let mode = if state.detail "DIFF" else "FILES"
+  let items: list[bar-item] = []
+  let close = false
+  for action in actions {
+    let hint = value/field(action, "hint")
+    let focus = value/prop(action, "focus")
+    if focus.non-empty() and focus != (if state.detail "detail" else "rows") continue
+    let key = value/prop(hint, "key")
+    let label = value/prop(hint, "label")
+    let priority: size = if value/prop(hint, "priority") is {
+      "essential" -> 0, "secondary" -> 2, _ -> 1
+    }
+    if value/prop(hint, "id") == "q" { close = true }
+    items.append(bar-action("$key $label", priority))
+  }
+  if state.detail {
+    if state.anchor.is-some() {
+      mode = "VISUAL"
+      items.append(bar-action("Esc clear selection", 0))
+    } else items.append(bar-action("v select", 1))
+    for name in ["[h previous hunk", "]h next hunk", "W wrap", "H highlights", "M patch metadata"]: span[string] {
+      items.append(bar-action(name, 2))
+    }
+  } else {
+    items.append(bar-action("/ filter files", 1))
+    items.append(bar-action("C collapse section", 2))
+  }
+  for name in ["Ctrl+w o toggle files", "Ctrl+w < narrow files", "Ctrl+w > widen files"]: span[string] {
+    items.append(bar-action(name, 2))
+  }
+  if not layer.detail-document() is :null { items.append(bar-action(if state.detail "Tab files" else "Tab diff", 1)) }
+  items.append(bar-action("? actions", 0))
+  if not close items.append(bar-action("q close", 0))
+  for keys in ["j/k", "Ctrl+u/d", "Ctrl+b/f", "gg/G", "Ctrl+w h/l", "Ctrl+w w/W", "Ctrl+w z"]: span[string] {
+    items.append(bar-action(keys, 3))
+  }
+  if state.detail and not state.wrap items.append(bar-action("h/l", 3))
+  pack-bar(width, mode, items.as-span())
+}
+
+fn numbered(line: json, side: string, width: size): string {
+  let n = value/number(value/field(line, side), 0)
+  if n <= 0 return spaces(width)
+  let digits = "$n"
+  spaces((width - digits.len()).max(0)).concat(digits)
+}
+
+fn draw-workspace-diff(f: *frame, layer: *view, box: rect) {
+  let state = layer.workspace.&
+  let document = layer.detail-document()
+  let rows = layer.detail-lines()
+  let section = "diff"
+  let digits: size = 2
+  let hunks: size = 0
+  let current: size = 0
+  let header = ""
+  for row in rows {
+    let old = value/number(value/field(row, "old_line"), 0)
+    let new = value/number(value/field(row, "new_line"), 0)
+    let maximum = old.max(new)
+    digits = digits.max("$maximum".len())
+    if value/prop(row, "kind") == "hunk" {
+      hunks = hunks + 1
+      if it-index <= state.line { current = hunks; header = value/prop(row, "text") }
+    }
+    if section == "diff" and value/nested(row, "data", "section") is :str name { section = name }
+  }
+  let path = value/prop(document, "path")
+  let added = value/number(value/field(document, "added"), 0)
+  let removed = value/number(value/field(document, "removed"), 0)
+  let mark = if state.detail "›" else " "
+  let title = " $mark $path · $section · +$added −$removed"
+  let _ = f.label(box.x, box.y, box.width, title, :surface-text, :paper, state.detail)
+  if box.height < 2 return
+  let heading = if current > 0 "Hunk $current of $hunks" else "File details"
+  if header.split-once("@@").after is :some start and start.split-once("@@").after is :some tail {
+    let symbol = tail.trim-ascii-space()
+    if symbol.non-empty() { heading = "$heading · $symbol" }
+  }
+  let wrap = if state.wrap "wrap" else "nowrap"
+  let mode = if state.words "smart words" else "lines"
+  let _ = f.label(box.x, box.y + 1, box.width, " $heading · $wrap · $mode", :surface-muted, :paper, false)
+  let y = box.y + 2
+  let end = box.y + box.height
+  let gutter = digits * 2 + 4
+  for line in rows.drop(state.top.min(rows.len())) {
+    if y >= end break
+    let index = state.top + it-index
+    let kind = value/prop(line, "kind")
+    let sign = if kind is { "hunk" -> "@", "added" -> "+", "removed" -> "−", _ -> " " }
+    let bg: role = if kind is { "hunk" -> :active, "added" -> :follow-added, "removed" -> :follow-removed, _ -> :paper }
+    let fg: role = if kind is { "hunk" -> :surface-secondary, "added" -> :green, "removed" -> :accent, _ -> :text }
+    if state.anchor is :some anchor and index >= anchor.min(state.line) and index <= anchor.max(state.line) {
+      bg = :action-bg
+    }
+    let old = numbered(line, "old_line", digits)
+    let new = numbered(line, "new_line", digits)
+    let left = "$old $new $sign "
+    let room = (box.width - gutter - 1).max(1)
+    let text = value/prop(line, "text")
+    let parts: span[string] = if state.wrap cell-rows(text, room) else [text.drop(unicode/at-column(text, state.left, 1))]
+    for part in parts {
+      if y >= end break
+      f.fill(box.x, y, box.width, bg)
+      if it-index == 0 { let _ = f.label(box.x, y, box.width, left, fg, bg, false) }
+      if box.width > gutter {
+        let ink: role = if (kind == "hunk") :surface-secondary else :text
+        let _ = f.label(box.x + gutter, y, room, part, ink, bg, false)
+      }
+      y = y + 1
+    }
+  }
+}

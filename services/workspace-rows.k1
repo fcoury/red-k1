@@ -3,13 +3,18 @@
 ns plugins
 use std/json/json
 
+type workspace-prefix = either(u8) { none, window, first, previous, next }
+
 type workspace = {
   width: ?size, dragging: bool, filtering: bool,
+  detail: bool, wrap: bool, words: bool, zoom: bool, hide-rows: bool,
+  transaction-rows: bool,
+  line: size, top: size, left: size, anchor: ?size, pending: workspace-prefix,
   filter-memory: lifetime/bytes, query: string,
   table: lifetime/region, visible: span[size]
 }
 
-type selection-key = { id: string, path: string }
+type selection-key = { id: string, path: string, document: string, line: string }
 
 fn selectable(row: json): bool { value/yes(value/field(row, "selectable"), false) }
 
@@ -78,7 +83,11 @@ ns for view {
   // The previous model may be released as soon as the next frame arrives.
   fn selected-key(*self): selection-key {
     let row = value/arg(self.rows(), self.index)
-    .{ id = value/prop(row, "id").copied(), path = value/prop(row, "path").copied() }
+    let line = value/arg(self.detail-lines(), self.workspace.line)
+    .{
+      id = value/prop(row, "id").copied(), path = value/prop(row, "path").copied(),
+      document = value/prop(self.detail-document(), "path").copied(), line = value/prop(line, "id").copied()
+    }
   }
 
   fn workspace-updated(*self, prior: selection-key) {
@@ -90,6 +99,39 @@ ns for view {
     }
     self.index = selected ? (rows.find-index(fn row. selectable(row)) ? 0)
     self.filter-rows()
+    let state = self.workspace.&
+    if self.detail-document() is :null {
+      if state.detail { state.zoom = false }
+      state.detail = false
+      state.hide-rows = false
+    }
+    let lines = self.detail-lines()
+    if prior.document == value/prop(self.detail-document(), "path") and prior.line.non-empty() {
+      if lines.find-index(fn[prior] line. value/prop(line, "id") == prior.line) is :some index {
+        state.line = index
+        return
+      }
+    }
+    state.line = 0
+    state.top = 0
+    state.left = 0
+    state.anchor = :none
+  }
+
+  fn detail-document(*self): json {
+    // History already ships each diff in its row. Derive the displayed
+    // document from the same selection that Revert will receive, even
+    // between Lua updates or after an empty filter loses its selection.
+    if self.workspace.transaction-rows and self.workspace.position(self.index).is-some() {
+      let row = value/arg(self.rows(), self.index)
+      let document = value/nested(row, "data", "document")
+      if document is :object _ return document
+    }
+    value/field(self.content.data, "detail_document")
+  }
+
+  fn detail-lines(*self): span[json] {
+    value/elements(value/field(self.detail-document(), "lines"))
   }
 
   fn filter-rows(*self) {
@@ -114,7 +156,35 @@ ns for view {
       if next == pos break
       pos = next
       let index = visible.[pos]
-      if selectable(rows.[index]) { self.index = index; return }
+      if selectable(rows.[index]) { self.workspace-select(index); return }
     }
+  }
+}
+
+ns for view {
+  fn workspace-select(*self, index: size) {
+    if self.index == index return
+    self.index = index
+    self.workspace.line = 0
+    self.workspace.top = 0
+    self.workspace.left = 0
+    self.workspace.anchor = :none
+  }
+
+  fn workspace-payload(*self, action: string, row: json): json {
+    let state = self.workspace.&
+    let selection = json:null
+    if state.anchor is :some start {
+      let ordered: span[size] = [start.min(state.line), start.max(state.line)]
+      selection = std/json/to-value(ordered)
+    }
+    std/json/to-value(.{
+      workspace_id = self.id, action, selected_index = self.index, row,
+      focus = if state.detail "detail" else "rows",
+      detail_index = state.line, detail_line = value/arg(self.detail-lines(), state.line),
+      detail_selection = selection, detail_wrap = state.wrap,
+      detail_diff_highlights = if state.words "smart_words" else "lines",
+      detail_layout = "unified", detail_side = "after"
+    })
   }
 }

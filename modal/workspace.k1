@@ -1,0 +1,147 @@
+// Keep workspace navigation separate from document motions. Selection
+// changes share the same model and callback with pointer input.
+ns editor
+use plugins/view
+
+type workspace-action = either(u8) {
+  plugin, noop, rows, detail, toggle, zoom, hide, narrow, wide, close,
+  first, last, up, down, page-up, page-down, half-up, half-down, previous-hunk, next-hunk,
+  select, deselect, wrap, words, left, right, start, end
+}
+
+fn workspace-action-for(state: *plugins/workspace, key: string): workspace-action {
+  let prefix = state.pending
+  state.pending = :none
+  if prefix is :none {
+    if key == "<C-w>" { state.pending = :window; return :noop }
+    if key == "g" { state.pending = :first; return :noop }
+    if key == "[" { state.pending = :previous; return :noop }
+    if key == "]" { state.pending = :next; return :noop }
+  }
+  if prefix is {
+    :window -> if key is {
+      "h" -> :rows, "l" -> :detail,
+      "w" or "W" or "p" or "<C-w>" -> :toggle,
+      "z" -> :zoom, "o" -> :hide, "<" -> :narrow, ">" -> :wide,
+      "q" or "c" -> :close, _ -> :noop
+    },
+    :first -> if (key == "g") :first else :noop,
+    :previous -> if (key == "h") :previous-hunk else :noop,
+    :next -> if (key == "h") :next-hunk else :noop,
+    :none -> if key is {
+      "<Tab>" or "<S-Tab>" -> :toggle,
+      "<Home>" -> :first, "<End>" -> :last,
+      "j" or "<Down>" -> :down, "k" or "<Up>" -> :up,
+      "<PageUp>" or "<C-b>" -> :page-up, "<PageDown>" or "<C-f>" -> :page-down,
+      "<C-u>" -> :half-up, "<C-d>" -> :half-down,
+      "<Esc>" -> if state.anchor.is-some() :deselect else :plugin,
+      _ -> if state.detail {
+        if key is {
+          "v" -> :select, "W" -> :wrap, "H" -> :words,
+          "h" or "<Left>" -> :left, "l" or "<Right>" -> :right, "0" -> :start, "\$" -> :end,
+          _ -> :plugin
+        }
+      } else :plugin
+    }
+  }
+}
+
+ns for app {
+  fn workspace-control(*self, target: view-target, key: string): bool {
+    let layer = target.layer
+    let state = layer.workspace.&
+    let action = workspace-action-for(state, key)
+    let layout = workspace-bounds(layer, self.cols, self.rows)
+    let document = layer.detail-document()
+    let has-detail = document is :object _
+    if action is {
+      :noop -> return true,
+      :close -> {
+        layer.focused = false
+        layer.visible = false
+        self.view-action(target, "escape")
+        return true
+      },
+      :rows or :detail or :toggle -> {
+        state.zoom = false
+        state.detail = has-detail and ((action is :detail) or ((action is :toggle) and not state.detail))
+        if not state.detail { state.hide-rows = false }
+      },
+      :zoom -> { state.zoom = not state.zoom },
+      :hide -> {
+        state.zoom = false
+        if has-detail {
+          state.hide-rows = not state.hide-rows
+          if state.hide-rows { state.detail = true }
+        }
+      },
+      :narrow or :wide -> {
+        let width = if layout.list.width > 0 layout.list.width else 36
+        let change: size = if (action is :wide) 4 else -4
+        let adjusted = (width + change).max(20).min((self.cols - 21).max(20))
+        state.width = :some adjusted
+        state.zoom = false
+      },
+      :select -> { state.anchor = :some state.line },
+      :deselect -> { state.anchor = :none },
+      :wrap -> { state.wrap = not state.wrap; state.left = 0 },
+      :words -> { state.words = not state.words },
+      :left or :right or :start or :end -> {
+        if state.wrap return true
+        state.left = if action is {
+          :left -> (state.left - 4).max(0), :right -> state.left + 4,
+          :end -> {
+            let line = value/arg(layer.detail-lines(), state.line)
+            let room = if layout.detail is :some pane { pane.width - 9 } else 1
+            (display-cells(value/prop(line, "text")) - room.max(1)).max(0)
+          },
+          _ -> 0
+        }
+      },
+      :previous-hunk or :next-hunk -> {
+        if state.detail { workspace-hunk(layer, action is :next-hunk) }
+      },
+      :plugin -> return false,
+      :first or :last or :up or :down or :page-up or :page-down or :half-up or :half-down -> {
+        let count = if state.detail layer.detail-lines().len() else layer.rows().len()
+        let height = if state.detail and layout.detail is :some pane { pane.height - 2 } else layout.list.height - 1
+        let step = if action is {
+          :first -> 0 - count, :last -> count,
+          :page-up -> 0 - height.max(1), :page-down -> height.max(1),
+          :half-up -> 0 - (height / 2).max(1), :half-down -> (height / 2).max(1),
+          :up -> -1, _ -> 1
+        }
+        if state.detail { state.line = (state.line + step).max(0).min((count - 1).max(0)) }
+        else {
+          let old = layer.index
+          layer.workspace-move(step)
+          if old != layer.index self.view-action(target, "selection")
+        }
+      }
+    }
+    self.reveal-workspace-line(layer)
+    true
+  }
+
+  fn reveal-workspace-line(*self, layer: *view) {
+    let state = layer.workspace.&
+    if not state.detail return
+    require workspace-bounds(layer, self.cols, self.rows).detail is :some pane else { return }
+    let height = (pane.height - 2).max(1)
+    state.top = state.top.min(state.line).max(state.line - height + 1)
+  }
+}
+
+fn workspace-hunk(layer: *view, forward: bool) {
+  let state = layer.workspace.&
+  let lines = layer.detail-lines()
+  let current = value/prop(value/arg(lines, state.line), "hunk_id")
+  let index = state.line
+  let step: size = if forward 1 else -1
+  loop {
+    index = index + step
+    if index < 0 or index >= lines.len() break
+    let hunk = value/prop(lines.[index], "hunk_id")
+    if hunk.non-empty() and hunk != current { state.line = index; break }
+  }
+}
