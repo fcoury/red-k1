@@ -1,0 +1,275 @@
+// Discover previous conversations without starting a thread. The app-server
+// filters its index, and Red checks each result again before showing it.
+ns conversation
+use std/json/json
+
+let CONTEXT: string = "Active editor context from "
+let RECAP: string = "Previous conversation (the last turn was interrupted):"
+let FOLLOW_UP: string = "\n\nFollow-up:\n"
+let SESSION_LIMIT: size = 200
+
+type session-entry = {
+  id: string, cwd: string, label: string, detail: string, snippet: string,
+  time_group: string, source: string, updated_at: size, is_red: bool, resumable: bool
+}
+
+type session-search = {
+  scope: string,
+  filter: string,
+  exclude: string,
+  contents: bool,
+  searching: bool,
+  limit: size,
+  cursor: string,
+  seen: std/set[string],
+  entries: list[session-entry],
+  more: bool
+}
+
+fn typed-prompt(raw: string): string {
+  let text = raw
+  if raw.starts-with(RECAP) {
+    require raw.split-once(FOLLOW_UP).after is :some next else { return "" }
+    text = next
+    loop {
+      require text.split-once(FOLLOW_UP).after is :some last else { break }
+      text = last
+    }
+  }
+  text.split-once(CONTEXT).before.drop-right-while(fn c. c.is-ascii-space())
+}
+
+fn single-line(text: string): string {
+  let out = string-builder/new()
+  let space = false
+  for cp in std/utf8/code-points(text) {
+    if unicode/whitespace(cp.i()) { space = out.peek().non-empty(); continue }
+    if unicode/is-control(cp.i()) continue
+    if space out.write(" ")
+    space = false
+    std/utf8/write-codepoint(out.&, cp)
+  }
+  out.build()
+}
+
+fn source-label(data: json, red: bool): string {
+  if red return "Red"
+  let source = value/str(data, "")
+  if source is {
+    "cli" -> "Codex CLI", "vscode" -> "VS Code", "appServer" -> "Codex app", "exec" -> "Codex exec",
+    "unknown" or "" -> value/str(value/field(data, "custom"), "Codex"), _ -> source
+  }
+}
+
+fn time-group(age: size): string {
+  if age < 86400 "Recent" else if age < 604800 "This week" else if age < 2592000 "This month" else "Earlier"
+}
+
+fn relative-age(age: size): string {
+  if age < 60 "just now" else if age < 3600 "${age / 60}m ago"
+  else if age < 86400 "${age / 3600}h ago" else if age < 2592000 "${age / 86400}d ago"
+  else "${age / 2592000}mo ago"
+}
+
+fn same-root(path: string, root: string): bool {
+  if path == root return true
+  if path.is-empty() or path.contains-string("\0") or not path.starts-with("/") return false
+  disk/resolve(path) is :ok physical and physical == root
+}
+
+fn summary(thread: json, scope: string, root: string, id: string, snippet: string): ?session-entry {
+  if value/yes(value/field(thread, "ephemeral"), false) return :none
+  let red = value/prop(thread, "threadSource") == "red" or value/prop(thread, "originator") == "red"
+  let cwd = value/prop(thread, "cwd")
+  let here = same-root(cwd, root)
+  if scope == "red" and not red return :none
+  if scope != "all" and not here return :none
+  let source = source-label(value/field(thread, "source"), red)
+  let updated = value/number(value/field(thread, "updatedAt"), 0).max(0)
+  let age = ((std/time/unix-nanos() / 1000000000).i() - updated).max(0)
+  let detail = "${relative-age(age)} · $source · ${disk/basename(cwd)}"
+  let label = single-line(value/prop(thread, "name"))
+  if label.is-empty() {
+    let preview = value/prop(thread, "preview")
+    label = single-line(typed-prompt(preview))
+    if label.is-empty() { label = if preview.starts-with(RECAP) "Continued conversation" else "Untitled session" }
+  }
+  :some .{
+    id, cwd, label, detail, snippet, source, updated_at = updated,
+    time_group = time-group(age), is_red = red, resumable = red and here
+  }
+}
+
+ns for session-entry {
+  fn copied-in(self, alloc: *arena): session-entry {
+    self | .{
+      id = self.id.copied-in(alloc), cwd = self.cwd.copied-in(alloc), label = self.label.copied-in(alloc),
+      detail = self.detail.copied-in(alloc), snippet = self.snippet.copied-in(alloc), source = self.source.copied-in(alloc)
+    }
+  }
+}
+
+ns for session-search {
+  fn new(alloc: *arena, args: span[json]): *session-search {
+    alloc.new(session-search.0 | .{
+      scope = value/str(value/arg(args, 1), "red").copied-in(alloc),
+      filter = value/str(value/arg(args, 2), "").trim-ascii-space().copied-in(alloc),
+      exclude = value/str(value/arg(args, 3), "").copied-in(alloc),
+      contents = value/yes(value/arg(args, 4), false),
+      limit = 100
+    })
+  }
+
+  fn start(*self, q: *query, connection: *session): result[empty, string] {
+    let sources: span[string] = if (self.scope == "red") ["appServer", "vscode"]
+                                else ["cli", "vscode", "appServer", "unknown"]
+    let params = std/json/to-value(.{
+      limit = self.limit, cursor = if self.cursor.is-empty() json:null else json:str self.cursor,
+      archived = false, sortKey = "updated_at", sortDirection = "desc", sourceKinds = sources
+    })
+    if self.searching {
+      params = value/with-field(params, "searchTerm", :str self.filter)
+      return q.send(connection, "thread/search", params)
+    }
+    params = params.merge(std/json/to-value(.{ modelProviders = json:array [], useStateDbOnly = true }))
+    if self.scope != "all" {
+      params = value/with-field(params, "cwd", :array [:str connection.root])
+    }
+    q.send(connection, "thread/list", params)
+  }
+
+  fn add(*self, q: *query, root: string, entry: json, terms: span[string]): result[empty, string] {
+    let thread = if self.searching value/field(entry, "thread") else entry
+    let id = value/prop(thread, "id")
+    if id.is-empty() or id.len() > 512 or id == self.exclude or self.seen.contains(id) return :ok
+    let alloc = q.memory.space()
+    let _ = self.seen.add-in(alloc, id.copied-in(alloc))
+    let snippet = ""
+    if self.searching {
+      snippet = single-line(value/prop(entry, "snippet"))
+      for i in 0.until(self.entries.len) {
+        let listed = self.entries.[i].&
+        if listed.id != id continue
+        if listed.snippet.is-empty() {
+          q.bytes = q.bytes + snippet.len()
+          if q.bytes > plugins/FRAME_LIMIT / 2 return :err "Session list too large"
+          listed.snippet = snippet.copied-in(alloc)
+        }
+        return :ok
+      }
+    } else if terms.non-empty() {
+      let name = value/prop(thread, "name")
+      let preview = typed-prompt(value/prop(thread, "preview"))
+      let title = editor/transformed("$name\n$preview", "gu")
+      for term in terms { if not title.contains-string(term) return :ok }
+    }
+    if summary(thread, self.scope, root, id, snippet) is :some row {
+      q.bytes = q.bytes + std/json/to-string(row).len()
+      if q.bytes > plugins/FRAME_LIMIT / 2 return :err "Session list too large"
+      self.entries.append-in(alloc, row.copied-in(alloc))
+    }
+    :ok
+  }
+
+  fn response(*self, q: *query, connection: *session, result: json): result[?json, string] {
+    require value/field(result, "data") is :array page else { return :err "Codex returned an invalid session list" }
+    let terms = editor/transformed(self.filter, "gu").split-by-ascii-space()
+    for row in page {
+      if self.seen.len() >= 4096 { self.more = true; break }
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let _ = self.add(q, connection.root, row, terms.as-span()).try
+    }
+    let count = if self.searching self.seen.len() else self.entries.len
+    let cursor = value/prop(result, "nextCursor")
+    if cursor.non-empty() {
+      if count < SESSION_LIMIT and cursor.len() <= 4096 and self.seen.len() < 4096 and
+         q.cursors.len() < 100 and not q.cursors.contains(cursor) {
+        let alloc = q.memory.space()
+        self.cursor = cursor.copied-in(alloc)
+        let _ = q.cursors.add-in(alloc, self.cursor)
+        let _ = self.start(q, connection).try
+        return :ok :none
+      }
+      self.more = true
+    }
+    if self.contents and self.filter.non-empty() and not self.searching {
+      self.searching = true
+      self.seen.clear()
+      q.cursors.clear()
+      self.cursor = ""
+      self.limit = 100
+      let _ = self.start(q, connection).try
+      return :ok :none
+    }
+    self.entries.as-buffer().sort-with(fn (l, r) {
+      if l.updated_at != r.updated_at r.updated_at.compare(l.updated_at) else r.id.compare(l.id)
+    })
+    :ok :some std/json/to-value(.{
+      sessions = self.entries.as-span().take(SESSION_LIMIT), more = self.more or self.entries.len > SESSION_LIMIT
+    })
+  }
+}
+
+type preview-query = { id: string, fallback: bool }
+
+fn message-text(item: json): string {
+  if value/field(item, "text") is :str text return typed-prompt(text).trim-ascii-space()
+  let pieces: list[string] = []
+  for piece in value/elements(value/field(item, "content")) {
+    let text = value/prop(piece, "text")
+    if not text.starts-with(CONTEXT) pieces.append(text)
+  }
+  typed-prompt(string/join(pieces, "\n")).trim-ascii-space()
+}
+
+fn preview-text(item: json): string {
+  let text = message-text(item)
+  let at: size = 0
+  for 0.until(12 * 1024) {
+    if at >= text.len() break
+    at = unicode/decode(text, at).end
+  }
+  text.take(at)
+}
+
+ns for preview-query {
+  fn new(alloc: *arena, args: span[json]): *preview-query {
+    alloc.new(preview-query.0 | .{ id = value/str(value/arg(args, 1), "").copied-in(alloc) })
+  }
+
+  fn start(*self, q: *query, connection: *session): result[empty, string] {
+    if self.id.is-empty() or self.id.len() > 512 return :err "Invalid session ID"
+    if self.fallback {
+      return q.send(connection, "thread/read", std/json/to-value(.{ threadId = self.id, includeTurns = true }))
+    }
+    q.send(connection, "thread/turns/list", std/json/to-value(.{
+      threadId = self.id, cursor = json:null, limit = 5, sortDirection = "desc", itemsView = "summary"
+    }))
+  }
+
+  fn response(*self, _q: *query, _connection: *session, result: json): result[?json, string] {
+    let turns = value/field(result, "data")
+    if self.fallback {
+      let thread = value/field(result, "thread")
+      if value/prop(thread, "id") != self.id return :err "Codex returned a preview for a different session"
+      turns = value/field(thread, "turns")
+    }
+    require turns is :array rows else { return :err "Codex returned an invalid session history" }
+    let prompt = ""
+    let response = ""
+    for i in 0.until(rows.len()) {
+      // Paged replies are newest first. The legacy full thread is chronological.
+      let row = rows.[if self.fallback rows.len() - i - 1 else i]
+      for item in value/elements(value/field(row, "items")) {
+        if value/prop(item, "type") is {
+          "userMessage" -> { prompt = preview-text(item) },
+          "agentMessage" -> { response = preview-text(item) },
+          _ -> {}
+        }
+      }
+      if prompt.non-empty() or response.non-empty() break
+    }
+    :ok :some std/json/to-value(.{ session_id = self.id, prompt, response })
+  }
+}

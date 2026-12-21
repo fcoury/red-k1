@@ -1,0 +1,83 @@
+#if k1/test ns session-browser-tests {
+  use std/json/json
+
+  fn(test-runtime) search-preview-and-draft-have-independent-lifetimes() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("", "project", :none)
+    let w = plugins/new-worker("builtin:agent", "agent")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    let v = w.surface-for(:panel, "agent-conversation", 0).!
+    v.dock.init(:left, 43, :null)
+    v.composer.begin("kept draft", [])
+    let _ = v.content.set(:array [:str "original transcript"]).!
+    let live: size = 0
+    for pass in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let options = std/json/to-value(.{ key = "project", query = "query $pass", tabs = json:array [] })
+      let _ = v.enter-filter(a, "Find a session", options).!
+      let entry = std/json/to-value(.{ kind = "action", id = "id-$pass", text = "label $pass\nsecond" })
+      let _ = w.publish(v.filter.content.&, :array [entry]).!
+      v.filter.synchronize()
+      let _ = w.publish(v.filter.preview.&, std/json/to-value(.{ response = "answer $pass" })).!
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(v.filter.selected, "id-$pass")
+      assert-equals(v.filter.input.area.!.text().contents(), "query $pass")
+      assert-equals(value/prop(v.filter.preview.data, "response"), "answer $pass")
+      assert-equals(editor/filter-geometry(v).rows.[1].text, "second")
+      v.exit-filter(a)
+      assert(not v.filter.active())
+      assert(v.filter.preview.memory.is-none() and v.filter.content.memory.is-none())
+      assert-equals(v.composer.area.!.text().contents(), "kept draft")
+      assert-equals(value/str(v.rows().[0], ""), "original transcript")
+      if pass == 0 { live = lifetime/census/live }
+      assert-equals(lifetime/census/live, live)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) keep-message-order-without-replaying-tools-or-showing-context() {
+    let before = lifetime/census/live
+    let restore = conversation/restoration.0
+    for i in 0.until(24) {
+      let mark = mem/current-arena().mark()
+      let content: span[json] = [
+        std/json/to-value(.{ type = "text", text = "question $i" }),
+        std/json/to-value(.{ type = "text", text = "Active editor context from file:///demo: private details" })
+      ]
+      let items: span[json] = [
+        std/json/to-value(.{ type = "userMessage", id = "u-$i", content }),
+        std/json/to-value(.{ type = "dynamicToolCall", id = "tool-$i", name = "write_file" }),
+        std/json/to-value(.{ type = "agentMessage", id = "a-$i", text = "answer $i" })
+      ]
+      let _ = restore.add-turn(std/json/to-value(.{ items })).!
+      mem/current-arena().pop-to-mark(mark)
+    }
+    let visible = restore.items(true)
+    assert-equals(visible.len(), 48)
+    assert-equals(value/prop(visible.[0], "text"), "question 23")
+    assert-equals(value/prop(visible.[47], "text"), "answer 0")
+    assert(not std/json/to-string(visible).contains-string("private details"))
+    let sent = restore.items(false)
+    assert-equals(sent.len(), 48)
+    assert-equals(value/prop(sent.[0], "role"), "user")
+    assert-equals(value/prop(sent.[1], "role"), "assistant")
+    assert(not std/json/to-string(sent).contains-string("write_file"))
+    restore.clear()
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) session-list-and-preview-withhold-source-excerpts() {
+    let recap = "Previous conversation (the last turn was interrupted):\nfirst\n\nFollow-up:\nnew question"
+    let preview = "$recap\nActive editor context from file:///secret: hidden"
+    assert-equals(conversation/typed-prompt(preview), "new question")
+    assert-equals(conversation/single-line("  word\n   second \t"), "word second")
+    assert-equals(conversation/relative-age(59), "just now")
+    assert-equals(conversation/relative-age(3600), "1h ago")
+    assert-equals(conversation/time-group(86400), "This week")
+    assert-equals(conversation/time-group(2592000), "Earlier")
+  }
+}

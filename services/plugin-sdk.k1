@@ -244,10 +244,17 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       let window = if (kind is :bar) value/number(second, 0) else 0
       if kind is :panel and w.lookup(kind, text, window).is-none() return :ok :null
       let layer = w.surface-for(kind, text, window).try
+      if method == "UpdateTextPanel" and layer.filter.active() {
+        let _ = w.publish(layer.filter.content.&, second).try
+        layer.filter.synchronize()
+        editor/reveal-filter-selection(layer)
+        return :ok :null
+      }
       let _ = w.publish(layer.content.&, if (kind is :bar) third else second).try
       if layer.composer.area.is-some() editor/transcript-updated(layer)
       layer.index = layer.index.min((layer.rows().len() - 1).max(0))
     },
+    "EnterTextPanelContext" or "ExitTextPanelContext" or "SetTextPanelPreview" or
     "SetTextPanelComposerHistory" or "SetTextPanelComposerState" or "ClearTextPanelComposer" or
     "SetTextPanelHeaderDetail" or "SetTextPanelActions" or "AppendTextPanel" or
     "FocusTextPanelComposer" or "RestorePanelFocus" -> {

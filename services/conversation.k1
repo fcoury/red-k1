@@ -5,7 +5,7 @@ ns conversation
 use std/json/json
 use editor/app
 
-type stage = either(u8) { idle, trust, initialize, account, config, requirements, start, ready, sending, working, stopping }
+type stage = either(u8) { idle, trust, initialize, account, config, requirements, start, history, read, inject, ready, sending, working, stopping }
 type session = {
   memory: lifetime/region,
   root: string,
@@ -25,6 +25,9 @@ type session = {
   sequence: size,
   expected: size,
   models: model-state,
+  restoring: restoration,
+  settings-memory: lifetime/bytes,
+  requests: queries,
   settings: string,
   turn-start: u64,
   started: u64
@@ -48,7 +51,10 @@ fn native(cfg: json): bool {
 ns for session {
   fn destroy(*self) {
     self.child.destroy()
+    self.restoring.clear()
+    self.settings-memory.release()
     self.models.destroy()
+    self.requests.destroy()
     if self.current is :some p p.destroy()
     for p in self.queue { p.destroy() }
     self.turn-memory.release()
@@ -64,6 +70,7 @@ ns for session {
       :stopping -> "stopping",
       _ -> "starting"
     }
+    if self.restoring.active() { phase = "restoring" }
     let queued: list[json] = []
     let active = json:null
     if self.current is :some item {
@@ -88,7 +95,11 @@ ns for session {
 
   fn fail(*self, a: *app, reason: string) {
     let message = reason.copied()
-    self.models.cancel(a, message)
+    if self.restoring.active() {
+      self.restore-failed(a, message)
+      if self.root == a.root and self.child.pid > 0 and (not self.child.failed) and not self.child.done() return
+    }
+    self.requests.cancel(a, message)
     if self.current.is-none() and self.thread.is-empty() and not self.opening {
       self.destroy()
       return
@@ -198,6 +209,11 @@ ns for session {
   fn prepare-thread(*self, a: *app): result[empty, string] {
     if self.native and not preferences/trusts-native(self.root) return :err "Workspace is not trusted"
     if self.child.pid == 0 return self.connect(a)
+    if self.restoring.active() return self.restoring.read(self, "")
+    self.read-config()
+  }
+
+  fn read-config(*self): result[empty, string] {
     self.request("config/read", std/json/to-value(.{ cwd = self.root, includeLayers = false }), :config)
   }
 
@@ -262,11 +278,16 @@ ns for session {
 ns for session {
   fn response(*self, a: *app, message: json): result[empty, string] {
     if self.expected == 0 or value/prop(message, "id") != "red-${self.expected}" {
-      self.receive-model(a, message)
+      self.receive-query(a, message)
       return :ok
     }
     self.expected = 0
-    if message.get("error") is :some error return :err value/str(value/field(error, "message"), "Agent request failed")
+    if message.get("error") is :some error {
+      if self.stage is :history and self.restoring.pages == 0 and value/number(value/field(error, "code"), 0) == -32601 {
+        return self.restoring.fallback(self)
+      }
+      return :err value/str(value/field(error, "message"), "Agent request failed")
+    }
     let result = value/field(message, "result")
     if self.stage is {
       :initialize -> {
@@ -278,13 +299,15 @@ ns for session {
           return :err "Sign in to Codex and retry"
         }
         self.stage = :idle
-        self.start-model-queries(a)
+        self.start-queries(a)
         if self.opening self.open-thread(a)
         return :ok
       },
+      :history or :read -> { return self.restoring.page(self, result) },
+      :inject -> self.adopt(a),
       :config -> {
         require agent/restricted(message) is :some settings else { return :err "Cannot disable external tools" }
-        self.settings = settings.copied-in(self.thread-memory.space())
+        self.settings = self.settings-memory.store(settings)
         return self.request("configRequirements/read", :object [], :requirements)
       },
       :requirements -> {
@@ -307,6 +330,7 @@ ns for session {
       :start -> {
         let thread = value/str(value/nested(result, "thread", "id"), "")
         if thread.is-empty() or thread.len() > 512 return :err "Missing agent thread"
+        if self.restoring.active() return self.inject(a, thread, result)
         self.thread = thread.copied-in(self.thread-memory.space())
         self.opening = false
         self.stage = :ready
@@ -339,7 +363,7 @@ ns for session {
       if not self.child.send(std/json/to-string(.{ id, error }).concat("\n")) return :err "Agent transport full"
       return :ok
     }
-    if self.thread.is-empty() or value/prop(params, "threadId") != self.thread return :ok
+    if self.restoring.active() or self.thread.is-empty() or value/prop(params, "threadId") != self.thread return :ok
     if method == "thread/settings/updated" {
       self.model-changed(a, value/field(params, "threadSettings"))
       return :ok
@@ -394,7 +418,7 @@ ns for session {
       self.fail(a, "Agent process stopped")
       return true
     }
-    if self.models.expire(a) { changed = true }
+    if self.requests.expire(a) { changed = true }
     if not (self.stage is :ready or self.stage is :trust or self.stage is :idle) {
       if std/time/elapsed-ms(self.started) <= 180000 return changed
       self.fail(a, "Agent request timed out")
@@ -408,6 +432,7 @@ ns for session {
   // Close and Clear are view operations. Only an explicit reset retires the
   // provider thread. Keep request IDs monotonic on a reused connection.
   fn reset(*self, a: *app, start: bool) {
+    if self.restoring.active() { a.warn("Wait for the selected session to open"); return }
     if self.stage is :working {
       let args = std/json/to-value(.{ threadId = self.thread, turnId = self.turn })
       if self.dispatch("turn/interrupt", args) is :err _ self.destroy()
@@ -434,6 +459,7 @@ ns for session {
     self.turn-memory.release()
     self.thread-memory.release()
     self.settings = ""
+    self.settings-memory.release()
     self.opening = start
     if self.stage is :initialize or self.stage is :account { self.publish(a); return }
     self.expected = 0

@@ -85,6 +85,7 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
   let controls = panel-controls(a, layer)
   let _ = f.label(x + 1, y, controls.available, controls.title, :bright, :paper, true)
   let _ = f.label(controls.actions.x, y, width - 2, controls.actions.text, :choice, :paper, false)
+  if layer.filter.active() { draw-panel-filter(f, layer); return }
   let input = layer.composer.&
   let draft = input.area.!
   let label = value/field(layer.options.data, "composer")
@@ -218,7 +219,7 @@ fn panel-controls(a: *app, layer: *view): panel-chrome {
   let actions = panel-buttons(a, layer, true)
   let footer = panel-buttons(a, layer, false)
   let x = layer.dock.box.x + 1
-  let available = (actions.x - x).max(0)
+  let available = (actions.x - x - 2).max(0)
   let base = value/prop(layer.options.data, "title")
   if layer.id == "agent-conversation" and conversation/native(a.config) { base = "$base · Native" }
   let title = base
@@ -226,11 +227,12 @@ fn panel-controls(a: *app, layer: *view): panel-chrome {
   let primary = value/prop(header, "text")
   let secondary = value/prop(header, "secondary")
   if primary.non-empty() { title = "$base · $primary" }
-  if secondary.non-empty() and display-cells("$title · $secondary") < available {
+  if secondary.non-empty() and display-cells("$title · $secondary") <= available {
     title = "$title · $secondary"
   } else if value/field(header, "compact_text") is :str compact and compact.non-empty() {
     title = "$base · $compact"
   }
+  title = elide-right(title, available)
   let detail: panel-button = .{
     start = x + display-cells(base) + 3,
     end = x + display-cells(title).min(available),

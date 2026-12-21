@@ -333,6 +333,75 @@ end }
         self.assertEqual(len(self.calls("thread/start")), 1)
         self.assertEqual(self.file.read_bytes(), b"first\nsecond\nthird\n")
 
+    def switch_failure(self, reason, expected):
+        (self.root / reason).touch()
+        ed = self.start()
+        self.begin(ed, "original thread")
+        ed.sees("Fixture answer 1.")
+        ed.sees("Worked for")
+        ed.send("unsent draft")
+        ed.send("\x1bs", frame=False)
+        ed.sees("Cafe notes")
+        self.assertNotIn("Former draft", ed.screen)
+        ed.send("\r", frame=False)
+        ed.sees("Could not switch Agent sessions")
+        ed.sees(expected)
+        ed.sees("unsent draft")
+        self.assertNotIn("Question about cafe", ed.screen)
+        ed.send("\r", frame=False)
+        ed.sees("Fixture answer 2.")
+        self.assertEqual([call["threadId"] for call in self.calls()], ["local-session", "local-session"])
+        self.assertEqual(self.calls()[-1]["input"][0]["text"], "unsent draft")
+        self.assertEqual(self.file.read_bytes(), b"first\nsecond\nthird\n")
+
+    def test_rejected_history_read_keeps_previous_thread_and_draft(self):
+        self.switch_failure("read-error", "read declined")
+        self.assertEqual(len(self.calls("thread/start")), 1)
+
+    def test_rejected_history_transfer_keeps_previous_thread_and_draft(self):
+        self.switch_failure("inject-error", "transfer declined")
+        self.assertEqual(len(self.calls("thread/start")), 2)
+
+    def test_legacy_read_rejects_history_from_another_thread(self):
+        (self.root / "legacy").touch()
+        self.switch_failure("mismatch", "another session")
+        self.assertEqual(self.calls("thread/read"), [{"threadId": "cafe", "includeTurns": True}])
+        self.assertFalse(self.calls("thread/inject_items"))
+
+    def test_paged_history_replays_messages_in_chronological_order(self):
+        (self.root / "paged").touch()
+        (self.root / "small-pages").touch()
+        ed = self.start()
+        ed.send(":AgentSessions\r", frame=False)
+        ed.sees("Cafe notes")
+        self.assertEqual([v["limit"] for v in self.calls("thread/list")], [100, 50, 50])
+        self.assertNotIn("Temporary chat", ed.screen)
+        ed.send("\r", frame=False)
+        ed.sees("Agent session restored")
+        self.assertFalse(self.calls())
+        self.assertNotIn("OMIT THIS", ed.screen)
+        batch, = self.calls("thread/inject_items")
+        self.assertEqual([v["role"] for v in batch["items"]], ["user", "assistant"] * 2)
+        self.assertEqual([v["content"][0]["text"] for v in batch["items"]], [
+            "Question about older", "Earlier answer for older.",
+            "Question about cafe", "Earlier answer for cafe.",
+        ])
+
+    def test_preview_is_read_only_and_late_answer_cannot_replace_the_selection(self):
+        (self.root / "delay-preview").touch()
+        ed = self.start()
+        ed.send(":AgentSessions\r", frame=False)
+        ed.sees("Cafe notes")
+        ed.send("\x1bp", frame=False)
+        ed.wait(lambda: bool(self.calls("thread/turns/list")))
+        ed.send("\x1b[B", frame=False)
+        ed.sees("Question about trail")
+        self.assertNotIn("Question about cafe", ed.raw.decode())
+        self.assertNotIn("OMIT THIS", ed.raw.decode())
+        self.assertFalse(self.calls("thread/start"))
+        self.assertFalse(self.calls("thread/inject_items"))
+        self.assertFalse(self.calls())
+
     def test_failed_startup_cannot_send_before_manual_retry(self):
         (self.root / "signed-out").touch()
         ed = self.start()

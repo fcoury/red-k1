@@ -1,0 +1,98 @@
+// A temporary session search borrows the pane but owns its input and
+// results. Closing it reveals the untouched transcript and unsent draft.
+ns plugins
+use std/json/json
+
+type panel-filter = {
+  input: composer/state,
+  options: model,
+  content: model,
+  preview: model,
+  selection: lifetime/bytes,
+  selected: string,
+  index: size,
+  top: size,
+  approved: bool,
+  tab: size,
+  was-focused: bool,
+  was-navigating: bool
+}
+
+ns for panel-filter {
+  fn active(*self): bool { self.input.area.is-some() }
+  fn tabs(*self): span[json] { value/elements(value/field(self.options.data, "tabs")) }
+  fn rows(*self): span[json] { value/elements(self.content.data) }
+
+  fn actions(*self): span[string] {
+    let result: list[string] = []
+    for row in self.rows() {
+      if value/prop(row, "kind") == "action" result.append(value/prop(row, "id"))
+    }
+    result.as-span()
+  }
+
+  fn choose(*self, id: string, index: size) {
+    if self.selected != id { self.approved = false }
+    if id.is-empty() { self.top = 0 }
+    self.selected = self.selection.store(id)
+    self.index = index
+  }
+
+  fn synchronize(*self) {
+    let actions = self.actions()
+    if actions.is-empty() return
+    let id = self.selected
+    let at = actions.find-index(fn[id] item. item == id) ? self.index.min(actions.len() - 1)
+    self.choose(actions.[at], at)
+  }
+
+  fn step(*self, direction: size): ?string {
+    let actions = self.actions()
+    if actions.is-empty() return :none
+    let next = (self.index + direction).min(actions.len() - 1).max(0)
+    if next == self.index return :none
+    self.choose(actions.[next], next)
+    :some self.selected
+  }
+
+  fn leave(*self) {
+    self.input.close()
+    self.options.clear()
+    self.content.clear()
+    self.preview.clear()
+  }
+
+  fn destroy(*self) {
+    self.leave()
+    self.selection.release()
+    self.* = .0
+  }
+}
+
+ns for view {
+  fn enter-filter(*self, a: *editor/app, hint: string, options: json): result[empty, string] {
+    let search = self.filter.&
+    search.approved = false
+    let data = value/with-field(options, "placeholder", :str hint)
+    if search.active() search.leave()
+    let _ = search.options.set(data).try
+    search.was-focused = self.focused
+    search.was-navigating = self.navigating
+    search.input.begin(value/prop(options, "query"), [])
+    let id = value/prop(options, "tab")
+    search.tab = search.tabs().find-index(fn[id] item. value/prop(item, "id") == id) ? 0
+    self.visible = true
+    a.focus-panel(self.id)
+    a.say("")
+    :ok
+  }
+
+  fn exit-filter(*self, a: *editor/app) {
+    let search = self.filter.&
+    if not search.active() return
+    self.focused = search.was-focused
+    self.navigating = search.was-navigating
+    search.leave()
+    a.layout()
+  }
+}

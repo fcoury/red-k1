@@ -18,7 +18,7 @@ from terminal_test import BINARY
 SPECIAL = {
     "Enter", "Escape", "C-c", "C-s", "C-j", "C-w", "C-u", "C-a", "C-e", "C-z",
     "C-r", "C-p", "C-n", "F1", "BSpace", "Left", "Right", "Up", "Down",
-    "Home", "End", "Tab", "DC", "M-m", "M-n", "M-c", "M-s", "M-w", "M-f",
+    "Home", "End", "Tab", "DC", "M-m", "M-n", "M-c", "M-s", "M-w", "M-f", "M-p", "BTab",
 }
 CASES = [
     ("leader", [" A", "type here", "C-s", "Escape", "i", "α", "Escape", "Escape"]),
@@ -36,9 +36,12 @@ CASES = [
 
 
 @contextmanager
-def terminal(exe, reference, *, setup=None):
+def terminal(exe, reference, *, setup=None, workspace=None):
     with tempfile.TemporaryDirectory(prefix="rk-chat-", dir="/tmp") as tmp:
         root = Path(tmp).resolve()
+        if workspace:
+            root = root / workspace
+            root.mkdir()
         cfg = root / ("config/red" if reference else "config/red-k1")
         cfg.mkdir(parents=True, mode=0o700)
         helper = root / "codex"

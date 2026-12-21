@@ -1,0 +1,198 @@
+// Queries share the provider connection with active turns. Each Lua
+// callback has a stable worker identity and its own growing page arena.
+// The newest request ID follows pagination without changing the turn ID.
+ns conversation
+use std/json/json
+use editor/app
+use plugins/worker
+
+type queries = { pending: list[*query] }
+type task = either { models(*model-query), sessions(*session-search), preview(*preview-query) }
+type query = {
+  memory: lifetime/region,
+  owner: string,
+  method: string,
+  callback: size,
+  wire: size,
+  started: u64,
+  thread: string,
+  cursors: std/set[string],
+  bytes: size,
+  task
+}
+
+fn query-error(reason: string): json { std/json/to-value(.{ error = reason }) }
+
+ns for query {
+  fn destroy(*self) {
+    let memory = self.memory
+    memory.release()
+  }
+
+  fn reply(*self, a: *app, data: json) {
+    for w in a.workers {
+      if w.instance != self.owner or w.failed continue
+      a.send-step(w, std/json/to-string(.{ reply = self.method, request_id = self.callback, value = data }), false)
+      return
+    }
+  }
+
+  fn send(*self, connection: *session, method: string, params: json): result[empty, string] {
+    self.wire = connection.dispatch(method, params).try
+    self.started = std/time/read-cpu-counter()
+    :ok
+  }
+
+  fn start(*self, connection: *session): result[empty, string] {
+    if self.task is {
+      :models request -> request.start(self, connection),
+      :sessions request -> request.start(self, connection),
+      :preview request -> request.start(self, connection)
+    }
+  }
+
+  fn response(*self, connection: *session, result: json): result[?json, string] {
+    if self.task is {
+      :models request -> request.response(self, connection, result),
+      :sessions request -> request.response(self, connection, result),
+      :preview request -> request.response(self, connection, result)
+    }
+  }
+}
+
+ns for queries {
+  fn destroy(*self) {
+    for query in self.pending { query.destroy() }
+    self.* = .0
+  }
+
+  fn finish(*self, a: *app, index: size, data: json) {
+    let query = self.pending.[index]
+    self.pending.remove(index)
+    query.reply(a, data)
+    query.destroy()
+  }
+
+  fn cancel(*self, a: *app, reason: string) {
+    while self.pending.non-empty() { self.finish(a, 0, query-error(reason)) }
+  }
+
+  fn expire(*self, a: *app): bool {
+    let original = self.pending.len
+    let i = original
+    while i > 0 {
+      i = i - 1
+      let query = self.pending.[i]
+      if query.wire != 0 and std/time/elapsed-ms(query.started) > 30000 {
+        self.finish(a, i, query-error("Agent query timed out"))
+      }
+    }
+    self.pending.len != original
+  }
+}
+
+ns for session {
+  fn query-agent(
+    *self, a: *app, w: *worker, method: string, args: span[json], id: size
+  ): result[json, string] {
+    if w.path != "builtin:agent" or value/yes(value/field(a.config, "disable_ai"), false) {
+      return :err "Agent query is unavailable"
+    }
+    if self.root.non-empty() and self.root != a.root return :err "Agent workspace changed"
+    if self.root.is-empty() {
+      self.root = a.root.copied-in(self.memory.space())
+      self.native = native(a.config)
+    }
+    if method == "AgentListSessions" or method == "AgentReadSessionPreview" {
+      if value/str(value/arg(args, 0), "") != self.root return :err "Agent workspace changed"
+      if method == "AgentListSessions" {
+        let scope = value/str(value/arg(args, 1), "")
+        if scope != "red" and scope != "workspace" and scope != "all" return :err "Unknown session scope"
+      }
+    }
+    let state = self.models.&
+    if self.requests.pending.len >= 8 return :err "Too many agent requests"
+    let selection = json:null
+    if method == "AgentSetModel" {
+      let thread = value/str(value/arg(args, 0), "")
+      if thread != self.thread return :err "The agent conversation changed; choose its model again"
+      let choice = value/arg(args, 1)
+      let name = value/prop(choice, "model").trim-ascii-space()
+      let effort = value/prop(choice, "effort")
+      if name.is-empty() or name.len() > 512 or effort.len() > 128 return :err "Choose a model"
+      selection = std/json/to-value(.{ model = name })
+      if effort.non-empty() { selection = value/with-field(selection, "effort", :str effort) }
+      if self.thread.is-empty() {
+        if self.current.is-some() return :err "Wait for the conversation to start"
+        let _ = state.selected.set(selection).try
+        return :ok std/json/to-value(.{ accepted = true, error = "" })
+      }
+    }
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    let job: task = if method is {
+      "AgentListSessions" -> :sessions session-search/new(alloc, args),
+      "AgentReadSessionPreview" -> :preview preview-query/new(alloc, args),
+      _ -> {
+        let request = alloc.new(model-query.0)
+        if method == "AgentSetModel" {
+          request.previous = std/json/to-string(state.current.data).copied-in(alloc)
+          request.selection = value/retained(selection, alloc)
+        }
+        :models request
+      }
+    }
+    let q = alloc.new(query.{
+      memory,
+      owner = w.instance.copied-in(alloc),
+      method = method.copied-in(alloc),
+      callback = id,
+      thread = self.thread.copied-in(alloc),
+      wire = 0, started = 0, cursors = .0, bytes = 0, task = job
+    })
+    self.requests.pending.append-in(self.memory.space(), q)
+    // A prefetch during first submission waits for workspace consent.
+    // Opening the model picker alone may query metadata without a thread.
+    if self.child.pid == 0 {
+      if self.stage is :idle and w.submitted.is-none() {
+        if self.connect(a) is :err why self.fail(a, why)
+      }
+    } else if not (self.stage is :initialize or self.stage is :account) self.start-queries(a)
+    :ok :null
+  }
+
+  fn start-queries(*self, a: *app) {
+    let i: size = 0
+    while i < self.requests.pending.len {
+      let q = self.requests.pending.[i]
+      if q.wire == 0 and q.start(self) is :err why {
+        self.requests.finish(a, i, query-error(why))
+      } else { i = i + 1 }
+    }
+  }
+
+  fn receive-query(*self, a: *app, message: json) {
+    let id = value/prop(message, "id")
+    for q in self.requests.pending {
+      if q.wire == 0 or id != "red-${q.wire}" continue
+      if message.get("error") is :some error {
+        let code = value/number(value/field(error, "code"), 0)
+        if q.task is :preview request and code == -32601 and not request.fallback {
+          request.fallback = true
+          if request.start(q, self) is :ok return
+        }
+        if q.task is :sessions request and code == -32099 and request.limit > 1 {
+          request.limit = request.limit / 2
+          if request.start(q, self) is :ok return
+        }
+        let reason = value/str(value/field(error, "message"), "Codex query failed")
+        self.requests.finish(a, it-index, query-error(reason))
+      } else if q.response(self, value/field(message, "result")) is {
+        :ok :some reply -> self.requests.finish(a, it-index, reply),
+        :ok :none -> {},
+        :err reason -> self.requests.finish(a, it-index, query-error(reason))
+      }
+      return
+    }
+  }
+}

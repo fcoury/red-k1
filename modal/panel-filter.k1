@@ -1,0 +1,101 @@
+ns editor
+use std/json/json
+use plugins/worker
+use plugins/view
+
+ns for app {
+  fn send-panel-event(*self, w: *worker, layer: *view, action: string, text: string) {
+    self.send-step(w, std/json/to-string(.{
+      event = "panel:event:${layer.id}", payload = .{ id = layer.id, action, text }
+    }), false)
+  }
+
+  fn panel-tab(*self, w: *worker, layer: *view, index: size) {
+    let filter = layer.filter.&
+    let tabs = filter.tabs()
+    if index < 0 or index >= tabs.len() or index == filter.tab return
+    filter.tab = index
+    filter.choose("", 0)
+    self.send-panel-event(w, layer, "context_tab", value/prop(tabs.[index], "id"))
+  }
+
+  fn activate-filter(*self, w: *worker, layer: *view) {
+    let filter = layer.filter.&
+    if filter.actions().is-empty() {
+      self.send-panel-event(w, layer, "filter_submit", filter.input.area.!.text().contents())
+      return
+    }
+    if filter.selected.is-empty() return
+    filter.approved = true
+    self.send-panel-event(w, layer, "activate_block", filter.selected)
+  }
+
+  fn filter-panel(*self, w: *worker, layer: *view, key: string, paste: bool) {
+    let filter = layer.filter.&
+    let draft = filter.input.area.!
+    if not paste {
+      if key == "<Esc>" or key == "<C-c>" {
+        self.send-panel-event(w, layer, "filter_cancel", "")
+        return
+      }
+      if key == "<Tab>" or key == "<S-Tab>" or key == "<A-s>" {
+        let n = filter.tabs().len()
+        if n > 0 { self.panel-tab(w, layer, (filter.tab + (if key == "<S-Tab>" n - 1 else 1)) % n) }
+        return
+      }
+      if key == "<A-p>" {
+        self.send-panel-event(w, layer, "session_preview", filter.selected)
+        return
+      }
+      if key == "<Up>" or key == "<Down>" or key == "<C-j>" or key == "<C-k>" {
+        let down = key == "<Down>" or key == "<C-j>"
+        if filter.step(if down 1 else -1) is :some item {
+          reveal-filter-selection(layer)
+          self.send-panel-event(w, layer, if down "down" else "up", item)
+        }
+        return
+      }
+      if key == "<Enter>" {
+        self.activate-filter(w, layer)
+        return
+      }
+      if key == "<A-w>" or key == "<A-n>" or key == "<A-c>" {
+        if panel-binding(layer, key) is :some action self.text-panel-action(w, layer, action)
+        return
+      }
+    }
+    let before = draft.active().data.revision
+    let value = if paste key.split-once("\n").before.split-once("\r").before else key
+    if (not paste) and (value == "<A-Enter>" or value == "<S-Enter>") return
+    let _ = filter.input.key(value, paste, (layer.dock.box.width - 4).max(1))
+    if draft.active().data.revision != before {
+      filter.choose("", 0)
+      self.send-panel-event(w, layer, "filter_input", draft.text().contents())
+    }
+  }
+}
+
+ns for app {
+  fn filter-click(*self, w: *worker, layer: *view, m: terminal/mouse) {
+    let filter = layer.filter.&
+    let layout = filter-geometry(layer)
+    let x = m.x - layer.dock.box.x - 1
+    if m.y == layer.dock.box.y + 2 {
+      let draft = filter.input.area.!
+      draft.moved(unicode/at-column(draft.text().contents(), (x - 2).max(0), 1))
+      return
+    }
+    if m.y == layer.dock.box.y + 3 {
+      for tab in layout.tabs {
+        if x >= tab.start and x < tab.end { self.panel-tab(w, layer, tab.index); return }
+      }
+    }
+    if not contains(layout.list, m.x, m.y) return
+    let pos = m.y - layout.list.y + layout.first
+    if pos >= layout.rows.len() return
+    let row = layout.rows.[pos]
+    if row.action.is-empty() return
+    filter.choose(row.action, row.index)
+    self.activate-filter(w, layer)
+  }
+}

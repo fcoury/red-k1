@@ -1,0 +1,176 @@
+// A selected conversation remains separate until Codex accepts its history.
+// The previous thread, unsent composer and transcript survive a failed read,
+// rejected injection or cancelled workspace confirmation.
+ns conversation
+use editor/app
+use std/json/json
+
+let MAX_TURNS: size = 256
+let MAX_HISTORY: size = 1024 * 1024
+
+type exchange = { visible: span[json], messages: span[json] }
+type restoration = {
+  memory: lifetime/region,
+  source: string,
+  replacement: string,
+  model: json,
+  history: list[exchange],
+  cursors: std/set[string],
+  size: size,
+  pages: size
+}
+
+ns for restoration {
+  fn active(*self): bool { self.source.non-empty() }
+
+  fn clear(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn read(*self, connection: *session, cursor: string): result[empty, string] {
+    connection.request("thread/turns/list", std/json/to-value(.{
+      threadId = self.source, cursor = if cursor.is-empty() json:null else json:str cursor,
+      limit = 50, sortDirection = "desc", itemsView = "summary"
+    }), :history)
+  }
+
+  fn fallback(*self, connection: *session): result[empty, string] {
+    connection.request("thread/read", std/json/to-value(.{ threadId = self.source, includeTurns = true }), :read)
+  }
+
+  fn add-turn(*self, turn: json): result[empty, string] {
+    let visible: list[json] = []
+    let messages: list[json] = []
+    for item in value/elements(value/field(turn, "items")) {
+      let kind = value/prop(item, "type")
+      if kind != "userMessage" and kind != "agentMessage" continue
+      let user = kind == "userMessage"
+      let role = if user "user" else "assistant"
+      // Red hides its appended context in the pane. Only original text
+      // messages are carried into the new thread. Tool calls never replay.
+      let parts: list[json] = []
+      if user {
+        for piece in value/elements(value/field(item, "content")) {
+          if value/prop(piece, "type") == "text" {
+            parts.append(std/json/to-value(.{ type = "input_text", text = value/prop(piece, "text") }))
+          }
+        }
+      } else if value/field(item, "text") is :str answer {
+        parts.append(std/json/to-value(.{ type = "output_text", text = answer }))
+      }
+      if parts.is-empty() continue
+      let message = std/json/to-value(.{ type = "message", role, content = parts.as-span() })
+      self.size = self.size + std/json/to-string(message).len()
+      if self.size > 4 * MAX_HISTORY return :err "Conversation history exceeds the import limit"
+      messages.append(message)
+      let text = if user message-text(item) else value/prop(item, "text")
+      if text.is-empty() continue
+      let id = value/prop(item, "id")
+      visible.append(std/json/to-value(.{ id, role = if user "user" else "agent", text }))
+    }
+    let area = self.memory.space()
+    self.history.append-in(area, .{
+      visible = value/elements(value/retained(:array visible.as-span(), area)),
+      messages = value/elements(value/retained(:array messages.as-span(), area))
+    })
+    :ok
+  }
+
+  fn page(*self, connection: *session, result: json): result[empty, string] {
+    let legacy = connection.stage is :read
+    let data = value/field(result, "data")
+    if legacy {
+      let thread = value/field(result, "thread")
+      if value/prop(thread, "id") != self.source return :err "Codex returned another session"
+      data = value/field(thread, "turns")
+    }
+    require data is :array page else { return :err "Codex returned an invalid session history" }
+    self.pages = self.pages + 1
+    // Accumulate newest turns first. Reverse the turn order once on use,
+    // preserving user and assistant order inside each exchange.
+    for i in 0.until(page.len()) {
+      if self.history.len >= MAX_TURNS or self.size >= MAX_HISTORY break
+      let index = if legacy page.len() - i - 1 else i
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let _ = self.add-turn(page.[index]).try
+    }
+    let cursor = value/prop(result, "nextCursor")
+    if (not legacy) and cursor.non-empty() and self.pages < 64 and self.history.len < MAX_TURNS and self.size < MAX_HISTORY {
+      if cursor.len() > 4096 or self.cursors.contains(cursor) return :err "Codex repeated a history page"
+      let area = self.memory.space()
+      let _ = self.cursors.add-in(area, cursor.copied-in(area))
+      return self.read(connection, cursor)
+    }
+    connection.read-config()
+  }
+
+  fn items(*self, visible: bool): span[json] {
+    let result: list[json] = []
+    for i in 0.until(self.history.len) {
+      let turn = self.history.[self.history.len - i - 1]
+      result.append-span(if visible turn.visible else turn.messages)
+    }
+    result.as-span()
+  }
+}
+
+ns for session {
+  fn switch-session(*self, a: *app, cwd: string, id: string) {
+    if self.restoring.active() or self.opening or self.current.is-some() or self.queue.non-empty() or
+       (not (self.stage is :idle or self.stage is :ready)) or cwd != self.root or cwd != a.root or
+       id.is-empty() or id.len() > 512 or id == self.thread {
+      emit(a, "agent:session_restore_failed", std/json/to-value(.{
+        session_id = id, message = "The Agent state changed. Choose the session again"
+      }))
+      return
+    }
+    self.restoring.source = id.copied-in(self.restoring.memory.space())
+    self.opening = true
+    self.open-thread(a)
+  }
+
+  fn restore-failed(*self, a: *app, reason: string) {
+    let id = self.restoring.source
+    emit(a, "agent:session_restore_failed", std/json/to-value(.{ session_id = id, message = reason }))
+    self.expected = 0
+    self.opening = false
+    self.stage = if self.thread.is-empty() :idle else :ready
+    self.restoring.clear()
+    self.publish(a)
+  }
+
+  fn inject(*self, a: *app, id: string, result: json): result[empty, string] {
+    if id == self.thread or id == self.restoring.source return :err "Codex did not create a fresh conversation"
+    let restore = self.restoring.&
+    let alloc = restore.memory.space()
+    restore.replacement = id.copied-in(alloc)
+    let info = model-info(value/prop(result, "model"), value/prop(result, "modelProvider"), value/prop(result, "reasoningEffort"))
+    restore.model = value/retained(info, alloc)
+    let items = restore.items(false)
+    if items.is-empty() { self.adopt(a); return :ok }
+    self.request("thread/inject_items", std/json/to-value(.{ threadId = id, items }), :inject)
+  }
+
+  fn adopt(*self, a: *app) {
+    let restore = self.restoring.&
+    self.thread-memory.release()
+    self.thread = restore.replacement.copied-in(self.thread-memory.space())
+    self.models.current.clear()
+    self.models.selected.clear()
+    self.opening = false
+    self.stage = :ready
+    emit(a, "agent:session_restored", std/json/to-value(.{
+      session_id = self.thread, thread_id = self.thread, items = restore.items(true), model_info = restore.model
+    }))
+    let _ = self.models.current.set(restore.model)
+    restore.clear()
+    self.publish(a)
+    for w in a.workers {
+      if w.path != "builtin:agent" continue
+      if w.lookup(:panel, "agent-conversation", 0) is :some panel { panel.focused = false }
+    }
+    a.layout()
+  }
+}

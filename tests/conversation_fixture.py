@@ -9,6 +9,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 LOG = ROOT / "conversation.events"
+NOW = int(time.time())
 assert "app-server" in sys.argv
 assert (ROOT / "demo.txt").is_file()
 
@@ -22,6 +23,28 @@ def send(**fields):
     print(json.dumps(fields), flush=True)
 
 
+def stored_session(name, title, source, age, here=True):
+    return {
+        "id": name, "name": title, "preview": "Earlier promptActive editor context from red-buffer://active: hidden",
+        "source": "appServer" if source == "red" else source,
+        "originator": source, "updatedAt": NOW - age,
+        "cwd": str(ROOT if here else ROOT / "other"),
+    }
+
+
+def transcript(name):
+    return [{
+        "id": "old-turn", "status": "completed",
+        "items": [
+            {"type": "userMessage", "id": "u1", "content": [
+                {"type": "text", "text": f"Question about {name}"},
+                {"type": "text", "text": "Active editor context from file:///demo: OMIT THIS"},
+            ]},
+            {"type": "agentMessage", "id": "a1", "text": f"Earlier answer for {name}."},
+        ],
+    }]
+
+
 record(dict(pid=os.getpid(), args=sys.argv[1:]))
 threads = 0
 thread = ""
@@ -32,6 +55,10 @@ for line in sys.stdin:
     record(msg)
     method = msg.get("method")
     params = msg.get("params", {})
+    # A failed transfer can leave two provider threads. Route subsequent
+    # replies by the request, even if it addressed the older thread.
+    if "threadId" in params:
+        thread = params["threadId"]
     if "id" not in msg or not method:
         continue
     ident = msg["id"]
@@ -73,6 +100,56 @@ for line in sys.stdin:
                     ]},
                     {"model": "rejected", "displayName": "Rejected", "supportedReasoningEfforts": []},
                 ]
+    elif method == "thread/list":
+        rows = [
+            stored_session("trail", "Plan a trail", "red", 7205),
+            stored_session("cafe", "Cafe notes", "red", 125),
+            stored_session("away", "Project elsewhere", "red", 3800, here=False),
+            stored_session("temporary", "Temporary chat", "red", 100) | {"ephemeral": True},
+            stored_session("cli-chat", "Terminal tasks", "cli", 250),
+            stored_session("third", "", "red", 190000),
+            stored_session("local-session", "Former draft", "red", 690000),
+        ]
+        if (ROOT / "small-pages").exists() and params["limit"] > 50:
+            send(id=ident, error={"code": -32099, "message": "frame too large"})
+            continue
+        if params.get("cursor"):
+            assert params["cursor"] == "tail"
+            result = {"data": rows[2:], "nextCursor": None}
+        else:
+            result = {"data": rows[:3], "nextCursor": "tail"}
+    elif method == "thread/search":
+        rows = []
+        if params["searchTerm"].lower() == "orchard":
+            rows.append({"thread": stored_session("trail", "Plan a trail", "red", 7205),
+                         "snippet": "visit   the orchard"})
+        result = {"data": rows, "nextCursor": None}
+    elif method == "thread/turns/list":
+        if (ROOT / "legacy").exists():
+            send(id=ident, error={"code": -32601, "message": "not supported"})
+            continue
+        if (ROOT / "read-error").exists():
+            send(id=ident, error={"code": -32004, "message": "read declined"})
+            continue
+        if (ROOT / "delay-preview").exists() and params["limit"] == 5:
+            time.sleep(0.45)
+        result = {"data": transcript(params["threadId"]), "nextCursor": None}
+        if (ROOT / "paged").exists() and params["limit"] == 50:
+            if params["cursor"] is None:
+                result["nextCursor"] = "previous"
+            else:
+                assert params["cursor"] == "previous"
+                result["data"] = transcript("older")
+    elif method == "thread/read":
+        name = "incorrect" if (ROOT / "mismatch").exists() else params["threadId"]
+        result = {"thread": {"id": name, "turns": transcript(name)}}
+    elif method == "thread/inject_items":
+        if (ROOT / "inject-error").exists():
+            send(id=ident, error={"code": -32004, "message": "transfer declined"})
+            continue
+    elif method in ("thread/resume", "thread/fork"):
+        thread = params["threadId"] if method == "thread/resume" else "copy"
+        result = {"thread": {"id": thread, "turns": transcript(params["threadId"])}}
     elif method == "thread/start":
         threads += 1
         thread = "local-session" if threads == 1 else f"local-{threads}"
