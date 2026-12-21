@@ -231,7 +231,8 @@ class LanguageTest(unittest.TestCase):
         e.sees("example function")
         e.send("\x1b")
         e.send("gd")
-        e.sees("1:3")
+        e.sees("1:2")
+        self.assertEqual(e.cursor, (7, 2))
         e.quit()
 
     def test_formatting_is_undoable_and_saves_publish_only_on_success(self):

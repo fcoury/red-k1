@@ -95,6 +95,8 @@ Run `python3 tests/parity/learn.py .cache/reference/target/release/red` to compa
 
 `python3 tests/parity/prompts.py .cache/reference/target/release/red` compares 101 live drafts and the saved command and search history through the v5 client. It includes caret movement, prefix recall, forward and reverse Tab, file paths, nested `bufdo` commands and multiline paste. [Prompt tests](../prompt_test.py) also exercise Unicode suffixes, a fresh process and quoted Helix split arguments.
 
+Run `python3 tests/parity/positions.py .cache/reference/target/release/red` to compare the status line, physical cursor and mouse targets with variable tabs, wide glyphs, combining marks and emoji sequences.
+
 ## Compare command discovery
 
 ```fish
