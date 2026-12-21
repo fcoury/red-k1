@@ -8,6 +8,16 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Finding references while the language server is busy
+
+At `48a54af`, subscribed Lua workers receive progress grouped by server and token. At `28d432e`, Vim’s `Space k` opens Find References in the bundled Lua picker. The [local comparison](../tests/parity/references.py) matched 167 styled screens and 73 protocol messages against Rust Red. It covered cross-file jumps, filtering, including or omitting declarations, two simultaneous progress tokens, cancellation and retries.
+
+**One intermittent difference.** All 231 [symbol screens](../tests/parity/symbols.py) matched. After an invalid response, Rust sometimes issued three requests where K1 issued two. The message sequences matched in two group reruns, but the extra request remains unexplained.
+
+**Opening the picker.** Two development builds differed only in whether they used the worker-local helpers from `92eeb2e`. The local fixture returned 100 references and 99 after filtering. The trial used 12 opens per build and reversed the order for the second round. The median time to the complete terminal grid with the spinner gone was 168.28 ms before the change, 62.76 ms with local helpers and 103.99 ms in Rust Red. This measures terminal output for this fixture and excludes physical display time.
+
+The frozen Apple Silicon build at `28d432e` passed 318 tests per runtime configuration, 392 process tests, 22 keyboard cases and 63 terminal replays, plus the desktop build and benchmarks.
+
 ### Lua text helpers and overlays
 
 At `92eeb2e`, the plugin worker handles text helpers locally. In the [worker test](../tests/catalog_test.py), 512 calls to lowercase text left only three operations for the editor, in order. The plugin read a buffer, moved the cursor and displayed a message. Local calls still count toward the limit. The worker rejected call 4,097. The initial 54 process tests passed, followed by three focused checks including the new limit case and the stale handler guard.
