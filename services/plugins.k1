@@ -78,6 +78,7 @@ type worker = {
   applied: size,
   target-id: size,
   statusline: string,
+  side: status-side,
   panel-id: string,
   panel-title: string,
   panel-text: string,
@@ -99,6 +100,25 @@ fn permitted(name: string): bool {
     if (not c.is-ascii-lower()) and (not c.is-ascii-upper()) and (c < '0' or c > '9') and c != '-' and c != '_' return false
   }
   true
+}
+
+type request = { id: ?json, method: string, params: json }
+
+// Borrow the frame only until dispatch returns. A malformed envelope
+// stops this connection. Invalid arguments get a reply and keep it alive.
+fn read-request(msg: json): result[request, string] {
+  if msg.get("result").is-some() or msg.get("error").is-some() return :err "RPC request contains response fields"
+  let method = value/prop(msg, "method")
+  if method.is-empty() return :err "RPC method must be a nonempty string"
+  let params = value/field(msg, "params")
+  if not (params is :object _ or params is :null) return :err "RPC params must be an object or null"
+  let id = msg.get("id")
+  if id is :some key {
+    if not (key is :str _ or key is :int _ or key is :uint _ or key is :float _) {
+      return :err "RPC id must be a string or number"
+    }
+  }
+  :ok .{ id, method, params }
 }
 
 fn new-worker(path: string, id: string): *worker {
@@ -205,11 +225,11 @@ ns for worker {
     if not ok { self.failed = true }
   }
 
-  fn respond(*self, id: json, r: result[string, string]) {
+  fn respond(*self, id: json, r: result[string, rpc-error]) {
     let key = std/json/to-string(id)
     let body = if r is {
       :ok v -> "\"result\":$v",
-      :err reason -> "\"error\":{\"code\":-32003,\"message\":${value/quote(reason)}}"
+      :err fault -> "\"error\":{\"code\":${fault.code},\"message\":${value/quote(fault.message)}}"
     }
     if body.len() + key.len() > FRAME_LIMIT - 128 {
       body = "\"error\":{\"code\":-32006,\"message\":\"Reply too large\"}"

@@ -108,6 +108,16 @@ ns for app {
     :ok "null"
   }
 
+  fn rpc-host(*self, w: *worker, method: string, params: json): result[string, plugins/rpc-error] {
+    if w.ready and (method == "red/StatuslineSet" or method == "red/StatuslineClear") {
+      return w.update-status(method, params)
+    }
+    if self.plugin-host(w, method, params) is {
+      :ok data -> :ok data,
+      :err reason -> :err .{ code = -32003, message = reason }
+    }
+  }
+
   fn plugin-host(*self, w: *worker, method: string, params: json): result[string, string] {
     if not w.ready return :err "Plugin is not initialized"
     if method is {
@@ -120,8 +130,6 @@ ns for app {
       },
       "red/StorageGet" or "red/StorageSet" or "red/StorageDelete" ->
         return self.plugin-storage(w, method, params),
-      "red/StatuslineSet" -> w.set-text(w.statusline.&, value/prop(params, "text")),
-      "red/StatuslineClear" -> w.set-text(w.statusline.&, ""),
       "red/TextPanelCreate" -> {
         w.set-text(w.panel-id.&, value/prop(params, "id"))
         w.set-text(w.panel-title.&, value/str(value/nested(params, "options", "title"), w.name))

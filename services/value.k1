@@ -30,6 +30,29 @@ fn arg(args: span[json], index: size): json {
   if index < args.len() args.[index] else :null
 }
 
+// Match the error text of the Rust decoders for typed settings and RPC requests.
+fn expected(options: span[string]): string {
+  if options.len() == 2 return "`${options.[0]}` or `${options.[1]}`"
+  "one of `${string/join(options, "`, `")}`"
+}
+
+fn variant(name: string, options: span[string]): result[empty, string] {
+  if options.is-empty() return :ok
+  for choice in options { if name == choice return :ok }
+  :err "unknown variant `$name`, expected ${expected(options)}"
+}
+
+fn mismatch(v: json, kind: string): string {
+  let actual = if v is {
+    :str s -> "string ${quote(s)}",
+    :int _ or :uint _ -> "integer `${std/json/to-string(v)}`",
+    :bool _ -> "boolean `${std/json/to-string(v)}`",
+    :float _ -> "floating point `${std/json/to-string(v)}`",
+    :object _ -> "map", :array _ -> "sequence", :null -> "unit"
+  }
+  "invalid type: $actual, expected $kind"
+}
+
 fn validate-fields(data: json, keys: span[string]): result[empty, string] {
   require data is :object items else { return :err "Expected a fixture object" }
   for item in items {

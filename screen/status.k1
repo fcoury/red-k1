@@ -160,9 +160,17 @@ fn segments-for(
       style = if colors style else "none"
     })
   }
-  if key == "right" {
-    for worker in a.workers {
-      if worker.statusline.is-empty() continue
+  // Activation order can change between sessions. The right side is
+  // laid out from the edge inward, so visit its names in reverse order.
+  let side: plugins/status-side = if (key == "right") :right else :left
+  let owners: list[*plugins/worker] = []
+  for worker in a.workers {
+    if worker.side == side and worker.statusline.non-empty() owners.append(worker)
+  }
+  if owners.non-empty() {
+    owners.sort-by(fn w. w.name)
+    if (side is :right) owners.reverse()
+    for worker in owners {
       let text = " ${worker.statusline} "
       result.append(.0 | .{ text, width = display-cells(text), tone = status-slot(2) })
     }

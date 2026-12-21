@@ -273,12 +273,16 @@ ns for app {
 
   fn plugin-message(*self, w: *worker, msg: json) {
     if value/prop(msg, "jsonrpc") != "2.0" { w.failed = true; return }
-    let name = value/prop(msg, "method")
-    if name.non-empty() {
-      if w.rpc and msg.get("id") is :some id {
-        let result = self.plugin-host(w, name, value/field(msg, "params"))
-        if result is :err _ self.cancel-playback(w.ticket)
-        w.respond(id, result)
+    if msg.get("method").is-some() {
+      if not w.rpc return
+      if plugins/read-request(msg) is {
+        :err reason -> { w.fatal = reason.copied-in(w.memory.space()); w.failed = true },
+        :ok call -> {
+          require call.id is :some id else { return }
+          let result = self.rpc-host(w, call.method, call.params)
+          if result is :err _ self.cancel-playback(w.ticket)
+          w.respond(id, result)
+        }
       }
       return
     }

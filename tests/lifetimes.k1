@@ -534,11 +534,18 @@
         let _ = w.publish(view.content.&, :array [data]).!
       }
       for i in 0.until(2000) {
-        w.set-text(w.statusline.&, "working $pass/$i")
+        let params = std/json/to-value(.{ text = "working $pass/$i", side = "left" })
+        assert(w.update-status("red/StatuslineSet", params) is :ok "null")
         if pass < 2 { high = high.max(w.messages.reserved()) }
         else assert(w.messages.reserved() <= high)
       }
       mem/current-arena().pop-to-mark(mark)
+      let invalid = std/json/to-value(.{ text = "\n", side = "right" })
+      if w.update-status("red/StatuslineSet", invalid) is {
+        :err error -> assert-equals(error.code, -32602),
+        :ok _ -> assert(false)
+      }
+      assert(w.side is :left)
       assert-equals(w.statusline, "working $pass/1999")
       assert-equals(w.panel-title, "pinned")
       assert-equals(value/prop(view.rows().[0], "label"), "row 127")
