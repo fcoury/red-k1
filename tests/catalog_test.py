@@ -37,6 +37,62 @@ class PluginCatalogTest(unittest.TestCase):
         self.assertEqual(result["host_api"], "0.23.0")
         return result["data"]
 
+    def test_worker_handles_pure_helpers_locally_and_yields_editor_calls_in_order(self):
+        script = self.root / "helpers.lua"
+        script.write_text("""
+local red = require("red")
+red.command {
+    name = "Probe",
+    run = function()
+        local label = "MiXeD"
+        for i = 1, 512 do label = red.text.lower(label) end
+        red.buffers.text(function(result)
+            local text = red.text.trim(result.text)
+            red.editor.set_cursor_position(2, 3, true)
+            red.ui.message(label .. "/" .. text)
+        end)
+    end,
+}
+""")
+        steps = [{"command": "Probe", "args": ""}, {"value": {"text": "  café 🌊  "}}, {}, {}]
+        wire = "".join(
+            json.dumps(dict(jsonrpc="2.0", id=i, method="runtime/step", params=data)) + "\n"
+            for i, data in enumerate(steps, 1)
+        )
+        result = subprocess.run(
+            [BINARY, "--lua-worker", script], cwd=self.root, env=self.env,
+            text=True, input=wire, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        replies = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual([r["id"] for r in replies], [1, 2, 3, 4])
+        read, move, message, done = [r["result"] for r in replies]
+        self.assertEqual((read["kind"], read["method"]), ("start", "GetBufferText"))
+        self.assertEqual((move["method"], move["args"]), ("SetCursorPosition", [2, 3, True]))
+        self.assertEqual((message["method"], message["args"]), ("Print", ["mixed/café 🌊"]))
+        self.assertEqual(done["calls"], ["lower"] * 512 + ["GetBufferText", "trim", "SetCursorPosition", "Print"])
+
+    def test_local_helpers_keep_the_call_limit(self):
+        script = self.root / "limit.lua"
+        script.write_text("""
+local red = require("red")
+red.command {
+    name = "Limit",
+    run = function()
+        for i = 1, 4097 do red.text.lower("Element") end
+        red.ui.message("past limit")
+    end,
+}
+""")
+        step = dict(jsonrpc="2.0", id=1, method="runtime/step", params={"command": "Limit", "args": ""})
+        result = subprocess.run(
+            [BINARY, "--lua-worker", script], cwd=self.root, env=self.env,
+            text=True, input=json.dumps(step) + "\n", capture_output=True, check=True, timeout=10,
+        )
+        packet = json.loads(result.stdout)
+        self.assertIn("Too many plugin host calls", packet["error"]["message"])
+        self.assertNotIn("past limit", result.stdout)
+
     def test_lookup_by_symbol_and_host(self):
         info = self.data("api", "describe", "GetEditorInfo")
         for name in ["editor.info", "ctx.editor.info", "red.editor.info"]:

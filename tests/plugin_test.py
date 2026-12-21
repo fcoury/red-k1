@@ -247,7 +247,9 @@ red.command {
     name = "Late",
     run = function(ctx)
         state = "before yield"
-        ctx.ui.message("from previous buffer")
+        local message = "FROM PREVIOUS BUFFER"
+        for _ = 1, 64 do message = ctx.text.lower(message) end
+        ctx.ui.message(message)
         state = "resumed stale handler"
     end,
 }

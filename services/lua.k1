@@ -71,6 +71,30 @@ fn start(p: ptr, name: string, unchecked: bool): result[json, string] {
   :ok value/with-field(report, "protocol_version", :int 1)
 }
 
+// Pure helpers use only the yielded arguments. Serve them inside the
+// worker so a row of symbols does not need a pipe round trip per label.
+// Snapshots and all effects still pass through the editor's guards.
+fn live-step(p: ptr, data: string): result[json, string] {
+  let method = "step_runtime".to-c()
+  let scratch = mem/current-arena()
+  let mark = scratch.mark()
+  let input = data
+  for 0.until(4097) {
+    let ok = vm/call(p, method, input.data-ptr(), input.len())
+    // lua_pushlstring copied the input. Reclaim the previous helper's
+    // arguments and reply before copying the new result out of the VM.
+    scratch.pop-to-mark(mark)
+    if ok == 0 return :err result-text(p)
+    let frame = read-result(result-text(p)).try
+    if value/prop(frame, "kind") != "helper" return :ok frame
+    let args = value/elements(value/field(frame, "args"))
+    require sdk/pure-helper(value/prop(frame, "method"), args) is :some answer else { return :ok frame }
+    input = std/json/to-string(.{ value = answer })
+    if input.len() > plugins/FRAME_LIMIT return :err "Plugin frame too large"
+  }
+  :err "Too many plugin host calls"
+}
+
 fn dispatch(p: ptr, report: json, line: string): bool {
   if line.len() > plugins/FRAME_LIMIT return false
   require std/json/parse[json](line) is :ok frame else { return false }
@@ -79,7 +103,7 @@ fn dispatch(p: ptr, report: json, line: string): bool {
   let id = value/field(frame, "id")
   let response: result[json, string] = if method is {
     "initialize" -> :ok report,
-    "runtime/step" -> invoke(p, "step_runtime", std/json/to-string(value/field(frame, "params"))),
+    "runtime/step" -> live-step(p, std/json/to-string(value/field(frame, "params"))),
     _ -> :err "Unsupported worker message"
   }
   let payload = if response is {
