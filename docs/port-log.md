@@ -14,7 +14,13 @@ At `cf2cb7c`, a multiline completion preview moves the Markdown table below it i
 
 The [comparison against Rust Red](../tests/parity/helix_completion.py) matched 222 screens, 26 requests and 24 saves, including cancellation and undo. The focused run passed 22 process tests and 42 sanitizer checks, including eight Felix suites. The [lifetime check](../tests/helix-completion.k1) repeated 24 preview cycles.
 
-**Linked snippet fields.** At `2d0ff5c`, typing in one field also updates its mirrors at both cursors. A single undo restores the original text. Five additional cases matched 67 screens, 35 requests and ten saves across light and dark themes. Thirteen sanitizer checks and 22 process tests passed. Repeat behavior and broader Tab handling still needed separate checks.
+**Linked snippet fields.** At `2d0ff5c`, typing in one field also updates its mirrors at both cursors. A single undo restores the original text. Five additional cases matched 67 screens, 35 requests and ten saves across light and dark themes. Thirteen sanitizer checks and 22 process tests passed.
+
+**Repeat and Tab.** At `2db2118`, `.` repeats the text of an accepted completion locally without requesting it again. In code, `Tab` can jump to the end of a syntax node. Undo restores the selections present when the first edit occurred.
+
+**Removing a cursor.** At `072bfa6`, clicking to remove a secondary cursor invalidates a pending preview even if the primary caret stays put. The [regression test](../tests/helix-completion.k1) pressed Enter and checked that the old suggestion changed neither text nor undo history. Thirteen sanitizer checks and 18 process tests passed.
+
+At each revision the four runs covered 43 completion cases. All 442 styled screens, 79 requests and 65 saves matched Rust Red. The screen count includes the earlier 289.
 
 ### Signature help in Vim and Helix
 
