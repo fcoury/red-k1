@@ -8,11 +8,27 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Reconnecting after a client drops
+
+At `da55da8`, the [filter comparison](../tests/parity/jobs.py) disconnected the terminal client while a shell filter was still running. Both Rust Red and K1 finished the filter, accepted a new client in the same session and showed the filtered draft. Undo and redo worked after reconnection. The saved file stayed unchanged. This check used local session clients.
+
+- **Inline edits at `2c9e499`.** The undo transaction now records the originating session and request. All 19 [restored history screens](../tests/parity/inline_recovery.py) matched. Both editors undid the K1-approved edit and retained the transaction, session and request IDs.
+- **Lua plugins at `a7872d7`.** Switching buffers cancels a stale handler without unloading the plugin or losing the next command. The [plugin checks](../tests/plugin_test.py) passed 14 paired repetitions.
+- **Apple Silicon at `5d28258`.** Each runtime configuration passed 179 tests. All 285 process tests, 22 keyboard cases and 63 terminal replays passed, along with the app checks and benchmark suite.
+
+### Reading release notes offline
+
+At `6dadd26`, `:whats-new` and `:changelog` open the installed release notes immediately. The panel requests updates for the installed version by default. Set `fetch_release_notes = false` to keep it offline.
+
+Both editors matched all 26 [control checkpoints](../tests/parity/release_notes.py) using their own versions and release text. Four [local tests](../tests/release_notes_test.py) covered a published response, timeout, cancellation and links without contacting a live release service. Apple Silicon passed 177 tests per runtime configuration, 283 process tests, 22 keyboard cases and 63 terminal replays. The AppKit checks and benchmarks passed.
+
 ### Guided tour progress
 
 At `e07456e`, the guided tour waits for `:tutorial next` after undoing the first practice edit with `u` and after closing the theme browser. Set `tutorial_auto_advance = true` to advance automatically at both steps.
 
 On Apple Silicon, the [tour comparison](../tests/parity/welcome.py) matched the starter configuration, all 22 guided progress checkpoints and all nine quick-tour checkpoints. These checks compare saved progress. Individual tutorial screens still need comparison.
+
+At `e07456e`, Apple Silicon and Debian x86-64 under QEMU each passed 173 tests per runtime configuration, 279 process tests, 22 keyboard protocol cases and 63 terminal replays. The installed Linux package passed all 63 replays again.
 
 ### Diagnostics, wrapping and scrolling
 
