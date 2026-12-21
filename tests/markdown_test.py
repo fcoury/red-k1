@@ -204,3 +204,29 @@ class MarkdownTest(unittest.TestCase):
         e.send("\x0f")
         e.wait(lambda: e.cursor == (col, row))
         e.quit()
+
+    def test_metadata_and_formulas_preserve_source_and_undo_history(self):
+        raw = (
+            '---\ntitle: "K1 note"\ntags:\n  - port\n  - editor\n---\n\n'
+            '# Title\n\nenergy $E = mc^2$ and $20$ and $\\unknown$.\n'
+            '$$\n\\frac{1}{\\alpha} + \\sqrt{x^2}\n$$\n\nend\n'
+        )
+        self.path.write_text(raw)
+        e = self.start()
+        e.sees('title: "K1 note"')
+        e.send("G")
+        e.sees("port, editor")
+        e.sees("energy $E = mc^2$")
+        e.send(":markdown-math\r")
+        e.sees("1/α + √(x²)")
+        e.sees("energy E = mc² and $20$ and $\\unknown$.")
+        e.send("kk")
+        e.sees("10:1")
+        e.send("7l")
+        e.sees("energy $E = mc^2$")
+        e.send("gg0")
+        e.sees('title: "K1 note"')
+        e.send(":markdown-frontmatter\rG")
+        e.sees('title: "K1 note"')
+        e.quit(":q\r")
+        self.assertEqual(self.path.read_text(), raw)

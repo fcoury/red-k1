@@ -150,19 +150,19 @@ fn alert(text: string): ?string {
 }
 
 fn present-line(
-  data: *index, text: string, first: size, tabs: unicode/stops, marks: bool, caret: ?size
+  data: *index, text: string, first: size, tabs: unicode/stops, marks: bool, caret: ?size, hide: bool, math: bool
 ): ?line {
   if text.is-empty() or text.len() > 16384 return :none
   let interesting = false
   for c in text {
-    if c == '[' or c == '*' or c == '_' or c == '`' or c == '~' or c == '<' or c == '=' {
+    if c == '[' or c == '*' or c == '_' or c == '`' or c == '~' or c == '<' or c == '=' or c.as-u8() == 36 {
       interesting = true
       break
     }
   }
   if not interesting return :none
   let result = line.0
-  if alert(text) is :some message {
+  if hide and alert(text) is :some message {
     if caret.is-some() return :none
     result.fixed(first, message, :note)
     return :some result
@@ -170,10 +170,22 @@ fn present-line(
   let styles = buffer/filled(text.len(), ink:plain)
   link-ink(data, first, styles)
   delimiters(text, marks, styles)
+  let replacements: span[formula/swap] = if math formula/formulas(text, styles) else []
+  if not hide {
+    if replacements.is-empty() return :none
+    for i in 0.until(styles.len) { styles.[i] = :plain }
+  }
   if caret is :some at and at >= first and at < first + text.len() and styles.[at - first] is :hidden return :none
-  let changed = false
+  let changed = replacements.non-empty()
   for style in styles.as-span() { if not style is :plain { changed = true; break } }
   if not changed return :none
-  result.source(first, text, styles.as-span(), tabs)
+  let pos: size = 0
+  for item in replacements {
+    if caret is :some at and at >= first + item.start and at < first + item.end return :none
+    result.source(first + pos, text.slice(pos, item.start), styles.as-span().slice(pos, item.start), tabs)
+    result.fixed(first + item.start, item.display, :code)
+    pos = item.end
+  }
+  result.source(first + pos, text.drop(pos), styles.as-span().drop(pos), tabs)
   :some result
 }

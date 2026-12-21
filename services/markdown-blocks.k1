@@ -1,0 +1,74 @@
+// Block decorations have a source interval and a separate presentation
+// height. Never insert projected lines into document storage or undo.
+ns markdown
+
+type contents = either { header(frontmatter/header), math(span[string]), diagram(string) }
+type section = { source: block, body: contents }
+
+fn display-math(t: *doc/text, start: size, data: *index): ?section {
+  let raw = t.line(start).trim-ascii-space()
+  let stop = start
+  let rows: list[string] = []
+  if raw == "\$\$" {
+    stop = start + 1
+    while stop < t.rows() {
+      if data.in-code(stop) return :none
+      let text = t.line(stop).trim-ascii-space()
+      if text == "\$\$" break
+      rows.append(formula/render(text).try)
+      stop = stop + 1
+    }
+    if stop >= t.rows() or rows.len == 0 return :none
+  } else {
+    if raw.len() <= 4 or not raw.ends-with("\$\$") return :none
+    let text = formula/render(raw.slice(2, raw.len() - 2).trim-ascii-space()).try
+    if text.is-empty() return :none
+    rows.append(text)
+  }
+  let memory = data.memory.space()
+  let kept: list[string] = list/new-in(memory, rows.len)
+  for row in rows { kept.append-in(memory, row.copied-in(memory)) }
+  :some .{ source = .{ first = start, last = stop }, body = :math kept.as-span() }
+}
+
+ns for index {
+  fn blocks(*self, t: *doc/text) {
+    if self.scanned return
+    self.scanned = true
+    let row: size = 0
+    if frontmatter/owned(t, self.memory.&) is :some header {
+      self.sections.append-in(self.memory.space(), .{
+        source = .{ first = 0, last = header.last },
+        body = :header header
+      })
+      row = header.last + 1
+    }
+    let index: size = 0
+    while row < t.rows() {
+      while index < self.literal.len() and self.literal.[index].last < row { index = index + 1 }
+      if index < self.literal.len() and self.literal.[index].first <= row {
+        let literal = self.literal.[index]
+        row = literal.last + 1
+        continue
+      }
+      let text = t.line(row).trim-ascii-space()
+      if text.starts-with("\$\$") and display-math(t, row, self) is :some region {
+        self.sections.append-in(self.memory.space(), region)
+        row = region.source.last + 1
+        continue
+      }
+      row = row + 1
+    }
+  }
+
+  fn section-at(*self, row: size): ?section {
+    let lo: size = 0
+    let hi = self.sections.len
+    while lo < hi {
+      let mid = lo + (hi - lo) / 2
+      if self.sections.[mid].source.last < row { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < self.sections.len and self.sections.[lo].source.first <= row return :some self.sections.[lo]
+    :none
+  }
+}

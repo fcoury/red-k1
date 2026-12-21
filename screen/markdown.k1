@@ -40,23 +40,19 @@ ns for app {
   }
 
   fn display-line(*self, b: *item, w: *window, row: size, active: bool, width: size): ?markdown/line {
-    if width < 2 or b.syntax.lang != "markdown" or (not (w.wrap ? self.options.wrap)) or b.data.text.len() > markdown/LIMIT return :none
+    if width < 2 or b.syntax.lang != "markdown" or b.data.text.len() > markdown/LIMIT return :none
     if active and self.reveal-source(b, row) return :none
     let data = b.markdown.&
-    if (not data.loaded) or data.revision != b.data.revision {
-      // A slow highlighter must never make a frame retry a full parse.
-      if b.syntax.tree == ptr/null or b.syntax.revision != b.data.revision return :none
-      data.sync(b)
-    }
     if data.in-code(row) return :none
     if data.table-at(row).is-some() and (w.markup.tables ? value/yes(value/field(self.config, "markdown_tables"), true)) return :none
     let t = b.data.text.&
-    let hide = w.markup.conceal ? value/yes(value/field(self.config, "markdown_conceal"), true)
-    if not hide return :none
+    let hide = (w.wrap ? self.options.wrap) and (w.markup.conceal ? value/yes(value/field(self.config, "markdown_conceal"), true))
+    let math = w.markup.math ? value/yes(value/field(self.config, "markdown_math"), false)
+    if (not hide) and not math return :none
     data.collect-links(t)
     let marks = w.markup.marks ? value/yes(value/field(self.config, "markdown_extended_marks"), true)
     let cursor: ?size = if active and t.row(w.cursor) == row :some w.cursor else :none
-    markdown/present-line(data, t.line(row), t.start(row), b.indentation.tabs(), marks, cursor)
+    markdown/present-line(data, t.line(row), t.start(row), b.indentation.tabs(), marks, cursor, hide, math)
   }
 }
 
@@ -132,10 +128,6 @@ ns for app {
     if b.syntax.lang != "markdown" or b.data.text.len() > markdown/LIMIT return false
     if not (w.markup.tables ? value/yes(value/field(self.config, "markdown_tables"), true)) return false
     let data = b.markdown.&
-    if (not data.loaded) or data.revision != b.data.revision {
-      if b.syntax.tree == ptr/null or b.syntax.revision != b.data.revision return false
-      data.sync(b)
-    }
     require data.table-at(row) is :some grid else { return false }
     let t = b.data.text.&
     if active {
@@ -193,4 +185,84 @@ fn table-byte(cells: span[markdown/glyph], col: size, fallback: size): size {
     if rank < nearest { nearest = rank; result = cell.at }
   }
   result
+}
+
+// A block consumes its source lines only in the view that displays it.
+// Entering those lines directly reveals source without changing the index.
+ns for item {
+  fn prepare-markdown(*self): bool {
+    if self.syntax.lang != "markdown" or self.data.text.len() > markdown/LIMIT return false
+    let data = self.markdown.&
+    // Never retry a timed-out parse while painting an interactive frame.
+    if (not data.loaded) or data.revision != self.data.revision {
+      if self.syntax.tree == ptr/null or self.syntax.revision != self.data.revision return false
+      data.sync(self)
+    }
+    data.blocks(self.data.text.&)
+    true
+  }
+}
+
+ns for app {
+  fn block-at(*self, b: *item, w: *window, row: size, active: bool): ?markdown/section {
+    let part = b.markdown.section-at(row).try
+    let enabled = if part.body is {
+      :header -> w.markup.frontmatter ? value/yes(value/field(self.config, "markdown_frontmatter"), true),
+      :math -> w.markup.math ? value/yes(value/field(self.config, "markdown_math"), false),
+      :diagram -> w.markup.mermaid ? value/yes(value/field(self.config, "markdown_mermaid"), true)
+    }
+    if not enabled return :none
+    if active {
+      let t = b.data.text.&
+      let here = t.row(w.cursor)
+      let other = if self.visual() t.row(w.anchor) else here
+      if b.selected.ranges.len > 1 or self.multi.id == b.data.id return :none
+      if here.min(other) <= part.source.last and here.max(other) >= part.source.first return :none
+    }
+    :some part
+  }
+
+  fn block-segments(
+    *self, part: markdown/section, b: *item, width: size, lines: *list[segment]
+  ): bool {
+    let ascii = value/yes(value/field(self.config, "window_borders_ascii"), false)
+    let text = if part.body is {
+      :header meta -> frontmatter/display(meta, width, ascii),
+      :math formulas -> formulas,
+      :diagram -> { return false }
+    }
+    if text.is-empty() return false
+    let row = part.source.first
+    let start = b.data.text.start(row)
+    for label in text {
+      let view = markdown/line.0
+      let style: markdown/ink = if it-index % 2 == 0 and part.body is :header { :edge }
+                                else if part.body is :math { :code } else { :plain }
+      view.fixed(start, label.take(unicode/at-column(label, width, 1)), style)
+      lines.append(.0 | .{
+        row,
+        start,
+        end          = b.data.text.end(row),
+        continuation = it-index > 0,
+        projection   = :some view.glyphs.as-span()
+      })
+    }
+    true
+  }
+
+  fn skip-blocks(*self, row: size, delta: size): size {
+    let b = self.active()
+    let data = b.markdown.&
+    if (not self.mode is :normal) or (not data.loaded) or data.revision != b.data.revision or
+       data.sections.len == 0 or delta.abs() != 1 return row
+    let next = row
+    while next >= 0 and next < b.data.text.rows() {
+      require self.block-at(b, self.view(), next, true) is :some part else { break }
+      let after = if delta > 0 part.source.last + 1 else part.source.first - 1
+      if after >= b.data.text.rows() break
+      if after < 0 return 0
+      next = after
+    }
+    next
+  }
 }

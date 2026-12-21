@@ -1,0 +1,176 @@
+// Match Red's deliberately small mathematical notation. If any command
+// fails, return no presentation so the complete original formula remains.
+ns formula
+
+let MAX_DEPTH: size = 24
+
+type reader = { text: string, at: size }
+
+fn symbol(name: string): ?string {
+  let result = if name is {
+    "alpha" -> "α", "beta" -> "β", "gamma" -> "γ", "delta" -> "δ", "Delta" -> "Δ",
+    "epsilon" -> "ε", "zeta" -> "ζ", "eta" -> "η", "theta" -> "θ", "kappa" -> "κ",
+    "lambda" -> "λ", "mu" -> "μ", "nu" -> "ν", "xi" -> "ξ", "pi" -> "π",
+    "rho" -> "ρ", "sigma" -> "σ", "tau" -> "τ", "phi" -> "φ", "chi" -> "χ",
+    "psi" -> "ψ", "Psi" -> "Ψ", "omega" -> "ω", "Omega" -> "Ω", "infty" -> "∞",
+    "times" -> "×", "cdot" -> "·", "pm" -> "±", "mp" -> "∓", "leq" or "le" -> "≤",
+    "geq" or "ge" -> "≥", "neq" or "ne" -> "≠", "approx" -> "≈", "equiv" -> "≡",
+    "sim" -> "∼", "rightarrow" or "to" -> "→", "leftarrow" -> "←", "Rightarrow" -> "⇒",
+    "sum" -> "∑", "int" -> "∫", "prod" -> "∏", "partial" -> "∂", "nabla" -> "∇",
+    "in" -> "∈", "forall" -> "∀", "exists" -> "∃", "ldots" or "dots" -> "…",
+    "cdots" -> "⋯", "quad" -> " ", "qquad" -> "  ",
+    _ -> { return :none }
+  }
+  :some result
+}
+
+fn part(text: string): string {
+  for ch in std/utf8/code-points(text) {
+    if "+-−= <>/*×·±∓".contains-string(terminal/codepoint(ch.as-size())) return "($text)"
+  }
+  text
+}
+
+fn script(text: string, upper: bool): string {
+  let keys = "0123456789+-=()ni"
+  let codes: span[string] = if upper {
+    #static ["⁰", "¹", "²", "³", "⁴", "⁵", "⁶", "⁷", "⁸", "⁹", "⁺", "⁻", "⁼", "⁽", "⁾", "ⁿ", "ⁱ"]
+  } else {
+    #static ["₀", "₁", "₂", "₃", "₄", "₅", "₆", "₇", "₈", "₉", "₊", "₋", "₌", "₍", "₎", "ₙ", "ᵢ"]
+  }
+  let out = string-builder/new()
+  for c in text {
+    require keys.as-span().find-index(fn[c] key. key == c) is :some index else {
+      return if upper "^($text)" else "_($text)"
+    }
+    out.write(codes.[index])
+  }
+  out.build()
+}
+
+ns for reader {
+  fn rest(*self): string { self.text.drop(self.at) }
+
+  fn next(*self): ?string {
+    if self.at >= self.text.len() return :none
+    let first = self.at
+    self.at = unicode/decode(self.text, first).end
+    :some self.text.slice(first, self.at)
+  }
+
+  fn braced(*self, depth: size): ?string {
+    if not self.rest().starts-with("{") return :none
+    let end = markdown/paired(self.text, self.at, '{', '}').try
+    let group = self.text.slice(self.at + 1, end)
+    self.at = end + 1
+    convert(group, depth)
+  }
+
+  fn command(*self, depth: size): ?string {
+    if depth < 0 return :none
+    self.at = self.at + 1
+    let key = self.rest().take-while(fn c. c.is-ascii-letter())
+    if key.is-empty() {
+      let c = self.next().try
+      return if c is {
+        "," or ";" or ":" -> :some " ", "!" -> :some "", "|" -> :some "‖",
+        "{" or "}" -> :some c, _ -> :none
+      }
+    }
+    self.at = self.at + key.len()
+    if key is {
+      "sqrt" -> :some "√(${self.braced(depth).try})",
+      "text" or "mathrm" or "mathbf" -> self.braced(depth),
+      "binom" or "frac" -> {
+        let a = self.braced(depth).try
+        let b = self.braced(depth).try
+        if key == "binom" return :some "C($a,$b)"
+        let quotient = "${part(a)}/${part(b)}"
+        let after = self.rest().drop-while(fn c. c.is-ascii-space())
+        if after.starts-with("^") or after.starts-with("_") :some "($quotient)" else :some quotient
+      },
+      "left" or "right" -> {
+        self.at = self.at + self.rest().take-while(fn c. c.is-ascii-space()).len()
+        let delimiter = self.next().try
+        if delimiter == "." return :some ""
+        if delimiter == "\\" {
+          let escaped = self.next().try
+          return if escaped is { "|" -> :some "‖", "{" or "}" -> :some escaped, _ -> :none }
+        }
+        if "()[]{}|/".contains-string(delimiter) :some delimiter else :none
+      },
+      _ -> symbol(key)
+    }
+  }
+}
+
+fn convert(text: string, depth: size): ?string {
+  if depth <= 0 return :none
+  let input: reader = .{ text, at = 0 }
+  let out = string-builder/new()
+  while input.at < text.len() {
+    let c = text.[input.at]
+    if c == '\\' { out.write(input.command(depth - 1).try); continue }
+    input.at = input.at + 1
+    if (c == '^' or c == '_') and input.at < text.len() {
+      let nested = if text.[input.at] == '{' input.braced(depth - 1).try
+                   else if text.[input.at] == '\\' input.command(depth - 2).try
+                   else input.next().try
+      out.write(script(nested, c == '^'))
+    } else out.write-char(c)
+  }
+  :some out.build()
+}
+
+fn render(text: string): ?string { convert(text, MAX_DEPTH) }
+
+fn inline-body(body: string): ?string {
+  if body.is-empty() or body.trim-ascii-space() != body return :none
+  let amount = true
+  for c in body {
+    if c != ',' and c != '.' and (c < '0' or c > '9') { amount = false; break }
+  }
+  if amount return :none
+  let result = render(body).try
+  if result.is-empty() :none else :some result
+}
+
+fn ascii-word(c: char): bool { c.is-ascii-letter() or (c >= '0' and c <= '9') }
+
+type swap = { start: size, end: size, display: string }
+
+fn formulas(text: string, styles: buffer[markdown/ink]): span[swap] {
+  let result: list[swap] = []
+  let i: size = 0
+  while i < text.len() {
+    if text.[i] == '\\' { i = i + 2; continue }
+    if text.[i].as-u8() != 36 or styles.[i] is :code or styles.[i] is :hidden { i = i + 1; continue }
+    let begin = i
+    i = i + 1
+    if begin > 0 and ascii-word(text.[begin - 1]) continue
+    if i < text.len() and text.[i].as-u8() == 36 { i = i + 1; continue }
+    require text.drop(i).index-of-string("\$") is :some n else { break }
+    let end = i + n
+    if end + 1 < text.len() and ascii-word(text.[end + 1]) continue
+    if inline-body(text.slice(i, end)) is :some display {
+      result.append(.{ start = begin, end = end + 1, display })
+      i = end + 1
+    }
+  }
+  result.as-span()
+}
+
+fn(test-runtime) symbols-and-nested-math() {
+  assert-equals(render("E = mc^2").!, "E = mc²")
+  assert-equals(render("\\left(x+1\\right)^2").!, "(x+1)²")
+  assert-equals(render("\\frac{x}{y}^2").!, "(x/y)²")
+  assert-equals(render("\\frac{1}{b\\cdot\\alpha}").!, "1/(b·α)")
+  assert-equals(render("\\sqrt{x^2}").!, "√(x²)")
+  assert-equals(render("\\alpha_i + \\binom{n}{k}").!, "αᵢ + C(n,k)")
+  assert(render("\\unknown{opaque}").is-none())
+  let input = string-builder/new()
+  for 0.until(40) { input.write("\\sqrt{") }
+  input.write("x")
+  for 0.until(40) { input.write("}") }
+  assert(render(input.build()).is-none())
+}

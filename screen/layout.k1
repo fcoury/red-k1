@@ -104,11 +104,24 @@ fn measure(a: *app, id: size): layout {
   let top: size = 0
   // Store the line start separately so edits above the viewport can remap it.
   let view-start = w.top + w.skip
-  for i in (row - height).max(0).until((row + height + 1).min(rows)) {
-    if a.table-segments(b, w, i, id == a.focus, width, lines.&) continue
-    if a.display-line(b, w, i, id == a.focus, width) is :some projected {
+  let markdown = b.prepare-markdown()
+  let i = (row - height).max(0)
+  let active = id == a.focus
+  if markdown and a.block-at(b, w, i, active) is :some block { i = block.source.first }
+  while i < (row + height + 1).min(rows) {
+    if markdown and a.block-at(b, w, i, active) is :some part and
+       i == part.source.first and a.block-segments(part, b, width, lines.&) {
+      i = part.source.last + 1
+      continue
+    }
+    if markdown and a.table-segments(b, w, i, active, width, lines.&) {
+      i = i + 1
+      continue
+    }
+    if markdown and a.display-line(b, w, i, active, width) is :some projected {
       project-line(t, i, projected, width, lines.&)
     } else segments(t, i, width, b.indentation.tabs(), w.wrap ? a.options.wrap, a.hx.enabled, lines.&)
+    i = i + 1
   }
   for line in lines {
     if line.start <= w.cursor { cursor = it-index }

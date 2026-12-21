@@ -1,0 +1,126 @@
+// Adapted from the flat-pair frontmatter renderer in Red and leaf.
+// See licenses/leaf-MIT.txt. Unsupported YAML remains ordinary source.
+ns frontmatter
+
+type pair = { key: string, value: string }
+type header = { last: size, fields: span[pair] }
+
+fn unquote(s: string): string {
+  if s.len() >= 2 and (s.[0] == '"' or s.[0] == '\'') and s.[s.len() - 1] == s.[0] {
+    return s.slice(1, s.len() - 1)
+  }
+  s
+}
+
+fn indented(s: string): bool { s.starts-with(" ") or s.starts-with("\t") }
+
+fn parse(t: *doc/text): ?header {
+  if t.rows() < 3 or t.line(0) != "---" return :none
+  let fields: list[pair] = []
+  let i: size = 1
+  while i < t.rows() {
+    let raw = t.line(i)
+    if raw == "---" or raw == "..." {
+      if fields.len == 0 return :none
+      return :some .{ last = i, fields = fields.as-span() }
+    }
+    let line = raw.trim-ascii-space()
+    i = i + 1
+    if line.is-empty() or line.starts-with("#") continue
+    if indented(raw) return :none
+    let entry = line.split-once(":")
+    let key = unquote(entry.before.trim-ascii-space())
+    if key.is-empty() return :none
+    let value = entry.after.try.trim-ascii-space()
+    let list = value.is-empty()
+    if list or value == ">" or value == ">-" or value == "|" or value == "|-" {
+      let parts = string-builder/new()
+      let first = true
+      while i < t.rows() and indented(t.line(i)) {
+        let piece = t.line(i).trim-ascii-space()
+        if list and piece.starts-with("- ") { piece = piece.drop(2).trim-ascii-space() }
+        let text = unquote(piece)
+        if text.non-empty() {
+          if not first parts.write(if list ", " else " ")
+          first = false
+          parts.write(text)
+        }
+        i = i + 1
+      }
+      value = parts.build()
+    } else { value = unquote(value) }
+    fields.append(.{ key, value })
+  }
+  :none
+}
+
+fn owned(t: *doc/text, memory: *lifetime/region): ?header {
+  let parsed = parse(t).try
+  let fields: list[pair] = list/new-in(memory.space(), parsed.fields.len())
+  for field in parsed.fields {
+    let a = memory.space()
+    fields.append-in(a, .{ key = field.key.copied-in(a), value = field.value.copied-in(a) })
+  }
+  :some .{ last = parsed.last, fields = fields.as-span() }
+}
+
+fn columns(text: string): size { unicode/column(text, text.len(), 1) }
+
+fn rule(widths: buffer[size], row: size, ascii: bool): string {
+  let pieces: span[string] = if ascii { #static ["+", "+", "+", "-"] }
+    else if row == 0 { #static ["┌", "┬", "┐", "─"] }
+    else if row == 1 { #static ["├", "┼", "┤", "─"] }
+    else { #static ["└", "┴", "┘", "─"] }
+  let out = string-builder/new()
+  out.write(pieces.[0])
+  for width in widths.as-span() {
+    if it-index > 0 out.write(pieces.[1])
+    for 0.until(width + 2) { out.write(pieces.[3]) }
+  }
+  out.write(pieces.[2])
+  out.build()
+}
+
+fn cell(out: *string-builder, text: string, width: size, bar: string) {
+  let shown = text.take(unicode/at-column(text, width, 1))
+  out.write(" ")
+  out.write(shown)
+  out.write(editor/spaces(1 + (width - columns(shown)).max(0)))
+  out.write(bar)
+}
+
+fn display(data: header, width: size, ascii: bool): span[string] {
+  let fields = data.fields
+  let horizontal = fields.len() < 5 and width >= fields.len() * 4 + 1
+  let count = if horizontal fields.len() else 2
+  if width < count * 4 + 1 return []
+  let preferred = buffer/filled[size](count, 1)
+  for field in fields {
+    if horizontal {
+      preferred.[it-index] = columns(field.key).max(columns(field.value)).max(1)
+    } else {
+      preferred.[0] = preferred.[0].max(columns(field.key))
+      preferred.[1] = preferred.[1].max(columns(field.value))
+    }
+  }
+  let widths = markdown/fit-minimum(preferred, width, 1)
+  let bar = if ascii "|" else "│"
+  let rows: list[string] = []
+  let middle = rule(widths, 1, ascii)
+  rows.append(rule(widths, 0, ascii))
+  let height = if horizontal 2 else fields.len()
+  for i in 0.until(height) {
+    if i > 0 rows.append(middle)
+    let out = string-builder/new()
+    out.write(bar)
+    if horizontal {
+      for field in fields { cell(out.&, if i == 0 field.key else field.value, widths.[it-index], bar) }
+    } else {
+      cell(out.&, fields.[i].key, widths.[0], bar)
+      cell(out.&, fields.[i].value, widths.[1], bar)
+    }
+    rows.append(out.build())
+  }
+  rows.append(rule(widths, 2, ascii))
+  rows.as-span()
+}
