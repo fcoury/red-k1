@@ -168,10 +168,14 @@ def run(exe, reference, case):
                 # Both the target buffer and the later sign have to appear.
                 ed.wait(lambda: "zapped.txt" in ed.lines[ed.rows - 1])
                 ed.wait(lambda: ed.lines.get(1, "").startswith("‾"))
-            # Let the selected file's delayed detail request and Git status
-            # refresh finish. The index check is independent of the display.
-            writing = step in ("s", "S", "u", "U")
-            settle(ed, 0.85 if writing else 0.42 if not step or opening or str(step).startswith(":") else 0.24)
+            if step in ("s", "S", "u", "U"):
+                # Staging triggers an immediate refresh and the next one-second
+                # directory poll. Compare the settled view after both.
+                settle(ed, 1.1)
+                ed.wait(lambda: "Loading " not in ed.lines.get(ed.rows - 1, ""))
+                settle(ed, 0.15)
+            else:
+                settle(ed, 0.42 if not step or opening or str(step).startswith(":") else 0.24)
             assert working_files(root) == files, (case, step)
             if case != "outside":
                 index = check_index(case, step, root, ed.env)

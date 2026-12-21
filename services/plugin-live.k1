@@ -270,6 +270,17 @@ ns for app {
     }
   }
 
+  // Built-in startup can span several ticks. An edit must not cancel the
+  // initial configuration read or leave the Git worker half initialized.
+  fn background-start(w: *worker, method: string): bool {
+    if not (w.automatic and w.activating) return false
+    if method is {
+      "GetConfig" or "GetEditorInfo" or "GetWindows" or "MonotonicTime" or "SetTimeout" or "CancelTimeout" -> true,
+      "SpawnProcess" or "KillProcess" or "WatchDirectory" or "UnwatchDirectory" -> w.path == "builtin:git",
+      _ -> false
+    }
+  }
+
   fn runtime-step(*self, w: *worker, result: json) {
     let method = value/prop(result, "method")
     let unchanged = self.view().buffer-id == w.from-id and self.active().data.revision == w.from-revision
@@ -298,7 +309,9 @@ ns for app {
       if w.from-search == self.search.generation self.clear-search()
       :ok :null
     } else if unchanged and agent-query self.chat.query-agent(self, w, method, args, id)
-    else if unchanged or self.conversation-update(w, method, args) self.live-action(w, method, args, id)
+    else if unchanged or background-start(w, method) or self.conversation-update(w, method, args) {
+      self.live-action(w, method, args, id)
+    }
     else if w.ready {
       // An edit can overtake a yielded handler, e.g. Undo right after the
       // history view closes. Retire that event and keep the worker and queue.

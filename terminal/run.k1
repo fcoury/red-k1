@@ -48,14 +48,17 @@ fn run(a: *editor/app): i32 {
       check = time/read-cpu-counter()
     }
     terminal/update-protocol(device.&, "")
-    if a.tick() { redraw = true }
+    let background = a.tick()
     if a.quit break
-    if redraw {
+    // Do not acknowledge a lone Escape while its prefix is still waiting
+    // for a possible Alt or CSI suffix. Decode the input before painting.
+    if (redraw or background) and not decoder.escape-wait() {
       a.cols = device.cols
       a.rows = device.rows
       let frame = editor/paint(a)
       screen/terminal-cursor(a, frame.&)
-      if not terminal/emit(cache.present(frame.&, a.refresh)) {
+      let output = cache.update(frame.&, a.refresh, redraw)
+      if output.non-empty() and not terminal/emit(output) {
         a.checkpoint-all()
         return 1
       }

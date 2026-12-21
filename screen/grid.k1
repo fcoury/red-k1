@@ -165,6 +165,7 @@ type retained-row = { text: string, storage: buffer[u8] }
 type cache = {
   memory: lifetime/region,
   lines: buffer[retained-row],
+  cursor: retained-row,
   cols: size,
   live: size,
   dead: size
@@ -397,17 +398,24 @@ ns for cache {
     true
   }
 
-  fn present(*self, f: *frame, reset: bool): string {
+  fn present(*self, f: *frame, reset: bool): string { self.update(f, reset, true) }
+
+  // Input gets a frame even when a key was ignored. A background service
+  // only needs to send changes, including a cursor-only change.
+  fn update(*self, f: *frame, reset: bool, input: bool): string {
     let esc = terminal/ESC
     self.prepare(f.cols, f.rows, reset)
     let out = string-builder/new()
     out.write("${esc}[?2026h${esc}[?25l")
+    let changed = reset or input
     for row in 0.until(f.rows) {
       let fresh = f.encode(row)
       if not self.changed(row, fresh) continue
+      changed = true
       out.write("${esc}[${row + 1};1H")
       out.write(fresh)
     }
+    let controls = out.peek().len()
     if not f.hide {
       let y = f.cursor-y.max(0).min(f.rows - 1)
       let x = f.cursor-x.max(0).min(f.cols - 1)
@@ -419,7 +427,16 @@ ns for cache {
       out.write("${esc}[0m${esc}[${shape} q${esc}[${y + 1};${x + 1}H${esc}[?25h")
     }
     out.write("${esc}[?2026l")
-    out.build()
+    let text = out.build()
+    let position = text.drop(controls)
+    if self.cursor.text != position {
+      let n = position.len()
+      if n > self.cursor.storage.len { self.cursor.storage = self.memory.space().alloc-buffer[u8](n + 8) }
+      mem/copy(self.cursor.storage.data, position.data-ptr(), n)
+      self.cursor.text = string/wrap-raw(self.cursor.storage.data, n)
+      changed = true
+    }
+    if changed text else ""
   }
 }
 
@@ -436,4 +453,21 @@ fn(test-runtime) wide-overwrite-and-control-safety() {
   let diff = c.present(f.&, false)
   assert(diff.len() < full.len())
   assert-equals(c.lines.[0].text, f.encode(0))
+}
+
+fn(test-runtime) idle-redraws-only-publish-changed-rows-or-cursor-state() {
+  let f = frame/new(16, 4, false)
+  let cache = cache.0
+  defer cache.clear()
+  assert(cache.update(f.&, true, false).non-empty())
+  assert(cache.update(f.&, false, false).is-empty())
+  f.cursor-x = 2
+  assert(cache.update(f.&, false, false).non-empty())
+  assert(cache.update(f.&, false, false).is-empty())
+  f.hide = true
+  assert(cache.update(f.&, false, false).non-empty())
+  assert(cache.update(f.&, false, false).is-empty())
+  assert(cache.update(f.&, false, true).non-empty())
+  f.put(3, 1, "x", 1, :text, :paper, false)
+  assert(cache.update(f.&, false, false).non-empty())
 }
