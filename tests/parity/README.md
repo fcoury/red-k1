@@ -32,6 +32,8 @@ The check requires the original states to match before comparing extended data. 
 
 Use `python3 tests/parity/windows.py .cache/reference/target/release/red` to compare 29 entire text grids and both drawn and native cursor positions. The script includes dragging a divider with the mouse, terminal resize, window zoom, edge moves, balancing and focus changes.
 
+Run `python3 tests/parity/panels.py .cache/reference/target/release/red` to compare the saved NeoTree size on each axis, the source position after moves, resize mode, zoom and resetting preferences. [Additional tests](../panel_layout_test.py) cover restart, dragging, an external Lua panel and isolated workspace preferences.
+
 ## Compare command-line startup
 
 ```fish

@@ -110,3 +110,34 @@ fn(test-runtime) starter-is-an-empty-override() {
   let config = config/parse(starter()).!
   assert(config is :object fields and fields.is-empty())
 }
+
+// Read under the same lock used for command history. Two editors can
+// update different panels or workspaces without losing the other change.
+fn panel-layout(root: string, id: string, choice: ?dock/layout): result[bool, string] {
+  let dir = directory().try
+  let lock = session/os/lock("$dir/.preferences.lock".to-c())
+  if lock < 0 return :err "Preferences are busy or unavailable"
+  defer { let _ = disk/os/close(lock) }
+  let current = read(dir).try
+  let layouts = value/field(current, "panel_layouts")
+  if not (layouts is :null or layouts is :object _) return :err "Invalid panel preferences"
+  let group = value/field(layouts, root)
+  if not (group is :null or group is :object _) return :err "Invalid workspace preferences"
+  let updated = if choice is :some layout {
+    value/with-field(group, id, layout.to-data())
+  } else {
+    if id.is-empty() {
+      if layouts.get(root).is-none() return :ok false
+      json:object []
+    } else {
+      if group.get(id).is-none() return :ok false
+      config/without(group, id)
+    }
+  }
+  let replacement = if updated is :object entries and entries.is-empty() {
+    config/without(layouts, root)
+  } else value/with-field(layouts, root, updated)
+  let next = value/with-field(defaults().merge(current), "panel_layouts", replacement)
+  let _ = publish(dir, next).try
+  :ok true
+}

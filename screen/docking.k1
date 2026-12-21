@@ -1,0 +1,186 @@
+// Both the built-in file tree and host-created panels use the same
+// geometry, focus commands and workspace-scoped preferences.
+ns editor
+use std/json/json
+
+type docked-panel = { id: string, dock: *dock/pane, focused: *bool, visible: *bool }
+
+ns for app {
+  fn panels(*self): list[docked-panel] {
+    let result: list[docked-panel] = []
+    if self.tree.memory.is-some() or self.tree.visible {
+      result.append(.{ id = "neotree", dock = self.tree.dock.&, focused = self.tree.focus.&, visible = self.tree.visible.& })
+    }
+    for w in self.workers {
+      if w.failed continue
+      for layer in w.views {
+        if not layer.kind is :panel continue
+        result.append(.{ id = layer.id, dock = layer.dock.&, focused = layer.focused.&, visible = layer.visible.& })
+      }
+    }
+    result
+  }
+
+  fn current-panel(*self): ?docked-panel {
+    for view in self.panels() { if view.focused.* and view.visible.* return :some view }
+    :none
+  }
+
+  fn place-panels(*self): rect {
+    let body: rect = .{ x = 0, y = 0, width = self.cols, height = (self.rows - 2).max(0) }
+    let views = self.panels()
+    for edge in [dock/side:top, :bottom, :left, :right]: span[dock/side] {
+      for p in views {
+        if p.dock.position.edge == edge p.dock.place(body.&, p.visible.*, self.zoomed, p.focused.*)
+      }
+    }
+    body | .{ height = body.height + 1 }
+  }
+
+  fn init-panel(*self, pane: *dock/pane, id: string, edge: dock/side, extent: size) {
+    let saved = json:null
+    if self.prompts.persist and preferences/read(config/directory()) is :ok prefs {
+      saved = value/field(value/nested(prefs, "panel_layouts", self.root), id)
+    }
+    pane.init(edge, extent, saved)
+  }
+
+  fn dock-panel(*self, p: docked-panel, edge: dock/side, extent: size) {
+    self.unzoom()
+    if not p.dock.adjust(edge, extent, self.cols, self.rows) return
+    if self.prompts.persist and preferences/panel-layout(self.root, p.id, :some p.dock.position) is :err why {
+      self.warn("Unable to save panel layout: $why")
+    }
+    self.layout()
+  }
+
+  fn reset-panels(*self, arg: string) {
+    let id = arg.trim-ascii-space()
+    if id.contains(' ') or id.contains('\t') { self.warn("usage: panel-layout-reset [panel-id]"); return }
+    let found = false
+    if self.prompts.persist {
+      if preferences/panel-layout(self.root, id, :none) is {
+        :ok removed -> { found = removed },
+        :err why -> { self.warn("Unable to save panel layout reset: $why"); return }
+      }
+    }
+    for p in self.panels() {
+      if id.non-empty() and id != p.id continue
+      found = true
+      p.dock.position = p.dock.initial
+    }
+    if id.non-empty() and not found self.warn("unknown panel ${value/quote(id)}")
+    self.layout()
+  }
+
+  fn panel-resize(*self, p: docked-panel, vertical: bool, delta: size, grow: bool) {
+    let edge = p.dock.position.edge
+    if edge.vertical() != vertical return
+    let amount = if (not grow) and edge.far() 0 - delta else delta
+    self.dock-panel(p, edge, p.dock.position.extent() + amount)
+  }
+
+  fn panel-key(*self, p: docked-panel, key: string) {
+    if key is {
+      "z" -> self.toggle-zoom(),
+      "r" -> { self.unzoom(); self.resize.active = true },
+      "H" or "J" or "K" or "L" -> {
+        let edge: dock/side = if key is { "H" -> :left, "L" -> :right, "J" -> :bottom, _ -> :top }
+        self.dock-panel(p, edge, p.dock.position.preferred(edge, self.cols, self.rows))
+      },
+      ">" or "<" -> self.panel-resize(p, true, if key == ">" 1 else -1, true),
+      "+" or "-" -> self.panel-resize(p, false, if key == "+" 1 else -1, true),
+      "=" -> {
+        let initial = p.dock.initial
+        let edge = p.dock.position.edge
+        self.dock-panel(p, edge, initial.preferred(edge, self.cols, self.rows))
+      },
+      "c" or "q" -> { self.unzoom(); p.focused.* = false; p.visible.* = false; self.layout() },
+      "w" or "<C-w>" or "W" or "p" -> self.cycle-focus(key == "W" or key == "p"),
+      "o" -> { self.window-command("o") },
+      "h" or "j" or "k" or "l" -> {
+        self.unzoom()
+        p.focused.* = false
+        self.layout()
+      },
+      _ -> {}
+    }
+  }
+}
+
+fn draw-border(a: *app, f: *screen/frame, panel: *dock/pane, focused: bool) {
+  let line = panel.border
+  if line.width == 0 or line.height == 0 return
+  let active = (focused and a.resize.active) or panel.dragging
+  let ascii = value/yes(value/field(a.config, "window_borders_ascii"), false)
+  let separator = if panel.position.edge.vertical() { if ascii "|" else "│" }
+                  else { if ascii "-" else "─" }
+  for y in line.y.until(line.y + line.height) {
+    for x in line.x.until(line.x + line.width) {
+      f.put(x, y, separator, 1, if active :accent else :edge, :paper, active)
+    }
+  }
+}
+
+ns for app {
+  fn focus-panel(*self, id: string) {
+    self.unzoom()
+    for p in self.panels() { p.focused.* = p.visible.* and p.id == id }
+    self.normal()
+    self.layout()
+  }
+
+  // The focus ring follows screen order, with editor leaves between
+  // the top/left and right/bottom groups. Hidden panels stay out of it.
+  fn cycle-focus(*self, reverse: bool) {
+    let views = self.panels()
+    let targets: list[{ id: string, index: size }] = []
+    let active: size = 0
+    let editor = self.current-panel().is-none()
+    for edge in [dock/side:top, :left, :right, :bottom]: span[dock/side] {
+      if edge is :right {
+        for i in self.windows() {
+          if self.focus == i and editor { active = targets.len }
+          targets.append(.{ id = "", index = i })
+        }
+      }
+      for p in views {
+        if (not p.visible.*) or p.dock.position.edge != edge continue
+        if p.focused.* { active = targets.len }
+        targets.append(.{ id = p.id, index = -1 })
+      }
+    }
+    let delta = if reverse targets.len - 1 else 1
+    let target = targets.[(active + delta) % targets.len]
+    self.focus-panel(target.id)
+    if target.index >= 0 self.select-window(target.index)
+  }
+
+  fn dock-mouse(*self, m: terminal/mouse): bool {
+    if self.zoomed return false
+    for p in self.panels() {
+      let pane = p.dock
+      if pane.dragging {
+        if m.release { pane.dragging = false; return true }
+        if m.button & 32 != 0 {
+          let edge = pane.position.edge
+          let next = if edge is {
+            :left -> m.x - pane.box.x,
+            :right -> pane.box.x + pane.box.width - m.x - 1,
+            :top -> m.y - pane.box.y,
+            :bottom -> pane.box.y + pane.box.height - m.y - 1
+          }
+          self.dock-panel(p, edge, next)
+          return true
+        }
+        pane.dragging = false
+      }
+      if p.visible.* and (not m.release) and m.button == 0 and contains(pane.border, m.x, m.y) {
+        pane.dragging = true
+        self.drag = false
+        return true
+      }
+    }
+    false
+  }
+}

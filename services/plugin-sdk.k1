@@ -218,6 +218,10 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       let layer = w.surface-for(kind, text, 0).try
       let _ = w.publish(layer.options.&, second).try
       layer.visible = true
+      if kind is :panel and layer.dock.initial.extent() == 0 {
+        let edge = dock/side/parse(value/prop(second, "side"))
+        a.init-panel(layer.dock.&, text, edge, value/number(value/field(second, "width"), 30))
+      }
       if kind is :workspace { layer.focused = true; a.splash = false }
       a.layout()
     },
@@ -245,6 +249,8 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
     "FocusPanel" or "SetPanelStatus" or "SetTextPanelStatus" or "SelectPanelRow" or "SetPanelVisible" -> {
       if w.lookup(:panel, text, 0) is :some layer {
         if method == "FocusPanel" {
+          a.unzoom()
+          a.tree.focus = false
           for worker in a.workers { for v in worker.views { v.focused = false } }
           layer.focused = true
           layer.visible = true

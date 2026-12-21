@@ -52,6 +52,9 @@ Use `red-k1 --help`, `red-k1 help plugin api` or `red-k1 husk help run` to disco
 | Files, buffers, project search | **Ctrl-P**, **Space b**, **Space g** |
 | Project tree | **Ctrl-E**, **j k h l**, **Enter**, **Esc** to return, **q** to hide |
 | Split and focus | **Ctrl-W v**, **Ctrl-W s**, **Ctrl-W w**, **Ctrl-W h j k l** |
+| Move a pane to an edge | **Ctrl-W H J K L** |
+| Zoom, maximize, balance | **Ctrl-W z**, **Ctrl-W _**, **Ctrl-W =** |
+| Adjust a divider | **Ctrl-W r**, then arrows or **h j k l**, **Esc** to finish, or drag the divider |
 | Find and replace | **/**, **?**, **n**, **N**, `:%s/pattern/replacement/gc` |
 | Edit history | **u**, **Ctrl-R**, **g-**, **g+** |
 | Select, copy, paste | **v**, **V**, **Ctrl-V**, **y**, **p**, `"ayy`, `"ap`, `"+y` |
@@ -101,6 +104,8 @@ Use `:statusline` to preview the layout. Move between columns with **h/l**, sele
 Use `:config-diagnostics` to inspect ignored settings and jump to a reported line. `:plugin-status` shows current plugin activity and rejected reloads. Pick a syntax with `:ft` or restore automatic detection with `:syntax auto`.
 
 Run `:!command` for a shell job or `:%!command` to filter a document. **Esc** returns to editing while the job continues. Use `:jobs` to review captured output or cancel the selected command with **Ctrl-C**. Use `:messages` for warnings. In either view **/** searches, **f** changes the filter, and **d** acknowledges the selected item.
+
+Panel placement is saved independently for each workspace. Use `:panel-layout-reset neotree` to restore the project tree’s default side and size, or `:panel-layout-reset` to reset all panels in that workspace.
 
 Use `:diffdisk` to compare unsaved text with the current file. **Enter** keeps both versions by default. **Tab** selects Overwrite. K1 checks the file again before writing. Use `:registers` to inspect recorded macros and `:undotree` to inspect changes. For example, `:register a iHi<Esc>` stores a macro you can play with **@a**.
 

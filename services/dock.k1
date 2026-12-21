@@ -1,0 +1,125 @@
+// A panel remembers a width and a height independently. Resizing the
+// terminal constrains its current rectangle without changing preferences.
+ns dock
+use std/json/json
+use editor/rect
+
+type side = either(u8) { left, right, top, bottom }
+type layout = { edge: side, width: size, height: size }
+type pane = {
+  initial: layout,
+  position: layout,
+  box: rect,
+  border: rect,
+  dragging: bool
+}
+
+ns for side {
+  fn parse(text: string): side {
+    if text is { "right" -> :right, "top" -> :top, "bottom" -> :bottom, _ -> :left }
+  }
+
+  fn name(self): string {
+    if self is { :left -> "left", :right -> "right", :top -> "top", :bottom -> "bottom" }
+  }
+
+  fn vertical(self): bool { self is :left or self is :right }
+  fn far(self): bool { self is :right or self is :bottom }
+}
+
+ns for layout {
+  fn new(edge: side, extent: size): layout {
+    .{ edge, width = if edge.vertical() extent else 0, height = if edge.vertical() 0 else extent }
+  }
+
+  fn from-data(data: json): layout {
+    .{
+      edge   = side/parse(value/prop(data, "side")),
+      width  = value/number(value/field(data, "vertical_size"), 0).max(0).min(4096),
+      height = value/number(value/field(data, "horizontal_size"), 0).max(0).min(4096)
+    }
+  }
+
+  fn to-data(self): json {
+    std/json/to-value(.{
+      side            = self.edge.name(),
+      vertical_size   = if self.width > 0 json:int self.width else json:null,
+      horizontal_size = if self.height > 0 json:int self.height else json:null
+    })
+  }
+
+  fn extent(self): size { if self.edge.vertical() self.width else self.height }
+
+  fn preferred(self, edge: side, cols: size, rows: size): size {
+    if edge.vertical() {
+      if self.width > 0 self.width else (cols * 2 / 5).max(12)
+    } else {
+      if self.height > 0 self.height else ((rows - 2) / 3).max(4)
+    }
+  }
+}
+
+ns for pane {
+  fn init(*self, edge: side, extent: size, saved: json) {
+    self.initial = layout/new(edge, extent)
+    self.position = self.initial
+    if saved is :object _ {
+      let choice = layout/from-data(saved)
+      if choice.extent() > 0 { self.position = choice }
+    }
+  }
+
+  fn adjust(*self, edge: side, extent: size, cols: size, rows: size): bool {
+    let vertical = edge.vertical()
+    let maximum = if vertical cols - 11 else rows - 8
+    if maximum < 1 return false
+    let bounded = extent.max(if vertical 12 else 4).min(maximum)
+    if self.position.edge == edge and self.position.extent() == bounded return false
+    self.position.edge = edge
+    if vertical { self.position.width = bounded } else { self.position.height = bounded }
+    true
+  }
+
+  fn place(*self, available: *rect, visible: bool, zoomed: bool, focus: bool) {
+    self.box = .0
+    self.border = .0
+    if (not visible) or (zoomed and not focus) return
+    let edge = self.position.edge
+    let span = if edge.vertical() available.width else available.height
+    let maximum = if edge.vertical() span - 11 else span - 6
+    if zoomed or (maximum < 1 and focus) {
+      self.box = available.*
+      available.width = 0
+      available.height = 0
+      return
+    }
+    if maximum <= 0 or available.width < 1 or available.height < 1 return
+    let length = self.position.extent().min(maximum)
+    if length <= 0 return
+    self.box = available.*
+    self.border = available.*
+    if edge.vertical() {
+      self.box.width = length
+      self.border.width = 1
+      available.width = available.width - length - 1
+      if edge.far() {
+        self.border.x = available.x + available.width
+        self.box.x = self.border.x + 1
+      } else {
+        self.border.x = available.x + length
+        available.x = self.border.x + 1
+      }
+    } else {
+      self.box.height = length
+      self.border.height = 1
+      available.height = available.height - length - 1
+      if edge.far() {
+        self.border.y = available.y + available.height
+        self.box.y = self.border.y + 1
+      } else {
+        self.border.y = available.y + length
+        available.y = self.border.y + 1
+      }
+    }
+  }
+}

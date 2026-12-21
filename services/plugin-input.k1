@@ -12,6 +12,11 @@ ns for app {
         let workspace = layer.kind is :workspace
         if (not workspace) and not layer.kind is :panel continue
         if paste return true
+        if (not workspace) and self.pending == "window" {
+          self.reset-keys()
+          if self.current-panel() is :some p { self.panel-key(p, key) }
+          return true
+        }
         let modal = if workspace "workspace" else "panel"
         let event = "$modal:event:${layer.id}"
         let rows = layer.rows()
@@ -27,7 +32,10 @@ ns for app {
           "<Esc>" -> if workspace "escape" else "close",
           "<Tab>" -> "Tab", "<Enter>" -> "activate", " " -> "toggle",
           "l" or "<Right>" -> "expand", "h" or "<Left>" -> "collapse",
-          "<C-w>" -> { layer.focused = false; return true },
+          "<C-w>" -> {
+            if workspace { layer.focused = false } else { self.pending = "window" }
+            return true
+          },
           "<C-r>" -> "Ctrl-r", "<C-x>" -> "Ctrl-x",
           ":" -> { self.start-prompt(:command, ""); return true },
           _ -> key
@@ -36,6 +44,7 @@ ns for app {
         if action == "selection" and layer.index == old return true
         let row = value/arg(rows, layer.index)
         if key == "q" or key == "<Esc>" {
+          self.unzoom()
           layer.focused = false
           layer.visible = false
         }

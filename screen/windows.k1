@@ -77,14 +77,8 @@ ns for app {
   }
 
   fn layout(*self) {
-    let tree = self.tree.span(self.cols)
-    let sides = self.panel-space(tree)
-    self.place(0, .{
-      x      = sides.left,
-      y      = 0,
-      width  = self.cols - sides.left - sides.right,
-      height = (self.rows - 1).max(1)
-    })
+    let area = self.place-panels()
+    self.place(0, area)
     if self.zoomed {
       self.view().area = .{ x = 0, y = 0, width = self.cols, height = (self.rows - 1).max(1) }
     }
@@ -152,15 +146,12 @@ ns for app {
   fn window-command(*self, key: string) {
     if key == "z" { self.toggle-zoom(); return }
     self.unzoom()
-    let ids = self.windows()
-    let n: size = 0
-    while n < ids.len and ids.[n] != self.focus { n = n + 1 }
     if key is {
       "v" or "|" or "d" -> { let _ = self.split(true) },
       "s" -> { let _ = self.split(false) },
       "n" -> { if self.split(false) { let _ = self.install("", "\n", :none) } },
-      "w" or "<C-w>" -> self.select-window(ids.[(n + 1) % ids.len]),
-      "W" or "p" -> self.select-window(ids.[(n + ids.len - 1) % ids.len]),
+      "w" or "<C-w>" -> self.cycle-focus(false),
+      "W" or "p" -> self.cycle-focus(true),
       "H" or "J" or "K" or "L" -> self.to-edge(key),
       ">" or "<" -> self.move-divider(true, if key == ">" 1 else -1, true),
       "+" or "-" -> self.move-divider(false, if key == "+" 1 else -1, true),
@@ -169,6 +160,7 @@ ns for app {
       "r" -> { self.resize.active = true },
       "q" or "c" -> self.close-view(false),
       "o" -> {
+        for p in self.panels() { p.focused.* = false; p.visible.* = false }
         let v = self.view().*
         let trail = self.hx.trails.[self.focus]
         self.hx.trails.[self.focus] = .0
@@ -259,7 +251,10 @@ ns for app {
       }
     }
     if nearest >= 0 { self.select-window(nearest); return }
-    if key == "h" and self.tree.visible { self.tree.focus = true; return }
+    let edge: dock/side = if key is { "h" -> :left, "l" -> :right, "j" -> :bottom, _ -> :top }
+    for p in self.panels() {
+      if p.visible.* and p.dock.position.edge == edge { self.focus-panel(p.id); return }
+    }
     if across >= 0 and value/yes(value/field(self.config, "wrap_window_navigation"), true) {
       self.select-window(across)
       return

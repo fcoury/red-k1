@@ -12,20 +12,6 @@ ns for app {
     }
     :none
   }
-
-  fn panel-space(*self, tree: size): { left: size, right: size } {
-    let left = tree
-    let right: size = 0
-    for worker in self.workers {
-      for layer in worker.views {
-        let width = layer.width(self.cols - left - right)
-        if width <= 0 continue
-        if layer.right() { right = right + width + 1 }
-        else { left = left + width + 1 }
-      }
-    }
-    .{ left, right }
-  }
 }
 
 fn row-label(row: json): string {
@@ -36,19 +22,23 @@ fn row-label(row: json): string {
   value/prop(row, "label")
 }
 
-fn draw-panel(f: *frame, layer: *view, x: size, width: size) {
-  let border = if layer.right() x - 1 else x + width
+fn draw-panel(a: *app, f: *frame, layer: *view) {
+  let area = layer.dock.box
+  let x = area.x
+  let width = area.width
+  let height = area.height
+  if width <= 0 or height <= 0 return
+  draw-border(a, f, layer.dock.&, layer.focused)
   let rows = layer.rows()
-  let height = (f.rows - 2).max(0)
   let visible = if layer.status.is-empty() height else height - 1
   layer.top = layer.top.min(layer.index).max(layer.index - visible + 1).max(0)
-  for y in 0.until(height) {
-    f.put(border, y, "│", 1, :edge, :paper, false)
-    if y == visible {
+  for n in 0.until(height) {
+    let y = area.y + n
+    if n == visible {
       let _ = f.label(x, y, width, layer.status, :dim, :panel, false)
       continue
     }
-    let index = layer.top + y
+    let index = layer.top + n
     if index >= rows.len() continue
     let row = rows.[index]
     let selected = layer.focused and index == layer.index
@@ -116,25 +106,15 @@ fn draw-decorations(a: *app, f: *frame, b: *item, w: *window, layout, layer: *vi
 }
 
 fn draw-plugin-views(a: *app, f: *frame) {
-  let left = a.tree.span(f.cols)
-  let right = f.cols
   for worker in a.workers {
+    if worker.failed continue
     for layer in worker.views {
       if not layer.visible continue
-      if (layer.kind is :overlay) draw-layer(f, layer)
-      if layer.kind is :panel {
-        let width = layer.width(right - left)
-        if width <= 0 continue
-        if layer.right() {
-          draw-panel(f, layer, right - width, width)
-          right = right - width - 1
-        } else {
-          draw-panel(f, layer, left, width)
-          left = left + width + 1
-        }
-      }
+      if layer.kind is :overlay and not a.zoomed draw-layer(f, layer)
+      if layer.kind is :panel { draw-panel(a, f, layer) }
     }
   }
+  if a.zoomed return
   for worker in a.workers {
     for layer in worker.views {
       if layer.kind is :workspace and layer.visible { draw-workspace(f, layer); return }
