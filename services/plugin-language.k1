@@ -1,0 +1,156 @@
+// Symbol requests use the same server as completion and navigation, but
+// belong to the Lua worker that issued them. A later request in a different
+// window cannot take the first worker's callback or cancel a foreground edit.
+ns plugin-symbols
+use std/json/json
+use plugins/worker
+use editor/app
+use editor/item
+
+let UNAVAILABLE: string = "no language server is available for this file"
+let STALE: string = "document symbol response is no longer current"
+
+type call = {
+  memory: lifetime/region,
+  server: u64,
+  started: u64,
+  wire: size,
+  callback: size,
+  document: size,
+  generation: size,
+  revision: size,
+  file: string,
+  query: ?string
+}
+
+fn failure(message: string): json { std/json/to-value(.{ ok = false, error = message }) }
+
+ns for call {
+  fn current(self, a: *app): ?*item {
+    let b = a.lookup(self.document).try
+    if b.generation != self.generation or b.file.path != self.file return :none
+    if self.query.is-none() and b.data.revision != self.revision return :none
+    let s = b.language.server.try
+    if s.started != self.server or s.failed return :none
+    :some b
+  }
+
+  fn issue(*self, b: *item, s: *lsp/server): result[empty, string] {
+    let provider = if self.query.is-some() "workspaceSymbolProvider" else "documentSymbolProvider"
+    if not lsp/capability(s.capabilities, provider) return :err UNAVAILABLE
+    b.language.publish(b.data.&, b.file.path)
+    if self.query is :some query {
+      self.wire = s.request("workspace/symbol", std/json/to-string(.{ query }))
+    } else {
+      let params = .{ textDocument = .{ uri = b.language.uri } }
+      self.wire = s.request("textDocument/documentSymbol", std/json/to-string(params))
+    }
+    :ok
+  }
+
+  fn response(self, a: *app, msg: json): result[json, string] {
+    if msg.get("error") is :some error return :err value/prop(error, "message")
+    require self.current(a) is :some b else { return :err STALE }
+    let file = editor/display-name(a.root, b.file.path)
+    let symbols = normalize(a.root, file, value/field(msg, "result"), self.query.is-some()).try
+    if self.query.is-some() {
+      return :ok std/json/to-value(.{ ok = true, total = symbols.len(), symbols })
+    }
+    :ok std/json/to-value(.{
+      ok = true, file, symbols,
+      total        = symbols.len(),
+      document_id  = b.data.id,
+      buffer_index = sdk/index-of(a, b.data.id),
+      revision     = b.data.revision
+    })
+  }
+}
+
+fn start(a: *app, w: *worker, id: size, arg: json, workspace: bool): json {
+  if w.symbols.len >= 128 return failure("Too many pending symbol requests")
+  let b = a.active()
+  if (not workspace) and not arg is :null {
+    let index = value/number(arg, -1)
+    if index < 0 or index >= a.buffers.len return failure("requested buffer does not exist")
+    b = a.buffers.[index]
+  }
+  if b.file.path.is-empty() {
+    return failure(if workspace "current buffer is not file-backed" else "requested buffer is not file-backed")
+  }
+  require b.language.server is :some s and not s.failed else { return failure(UNAVAILABLE) }
+  let memory = lifetime/region.0
+  let alloc = memory.space()
+  let pending: call = .{
+    memory,
+    server     = s.started,
+    started    = std/time/read-cpu-counter(),
+    wire       = 0,
+    callback   = id,
+    document   = b.data.id,
+    generation = b.generation,
+    revision   = b.data.revision,
+    file       = b.file.path.copied-in(alloc),
+    query      = if workspace :some value/str(arg, "").copied-in(alloc) else :none
+  }
+  if s.ready and pending.issue(b, s) is :err reason {
+    memory.release()
+    return failure(reason)
+  }
+  w.symbols.append-in(w.memory.space(), pending)
+  :null
+}
+
+fn finish(a: *app, w: *worker, index: size, result: json) {
+  let pending = w.symbols.[index]
+  w.symbols.remove(index)
+  defer pending.memory.release()
+  let method = if pending.query.is-some() "WorkspaceSymbols" else "DocumentSymbols"
+  let frame = .{ reply = method, request_id = pending.callback, value = result }
+  let message = std/json/to-string(frame)
+  if message.len() >= plugins/FRAME_LIMIT - 256 {
+    message = std/json/to-string(frame | .{ value = failure("symbol response exceeds plugin limits") })
+  }
+  a.send-step(w, message, false)
+}
+
+fn reply(a: *app, server: *lsp/server, id: size, msg: json): bool {
+  if id <= 0 return false
+  for w in a.workers {
+    for pending in w.symbols {
+      if pending.wire != id or pending.server != server.started continue
+      // Rust handles a completed plugin request as a new action. A save
+      // notice is visible until that action, even without another key.
+      if a.message-style is :success and a.view().buffer-id == pending.document { a.say("") }
+      let result = if pending.response(a, msg) is {
+        :ok data -> data,
+        :err reason -> failure(reason)
+      }
+      finish(a, w, it-index, result)
+      return true
+    }
+  }
+  false
+}
+
+// Plugins can ask before initialize has returned. Send didOpen before
+// the first symbol request, and retire requests when the server disappears.
+fn poll(a: *app, w: *worker) {
+  let i: size = 0
+  while i < w.symbols.len {
+    let pending = w.symbols.[i].&
+    require pending.current(a) is :some b else {
+      finish(a, w, i, failure(STALE))
+      continue
+    }
+    if std/time/elapsed-ms(pending.started) > 20000 {
+      finish(a, w, i, failure("language server request timed out"))
+      continue
+    }
+    let s = b.language.server.!
+    if pending.wire == 0 and s.ready and pending.issue(b, s) is :err reason {
+      finish(a, w, i, failure(reason))
+      continue
+    }
+    i = i + 1
+  }
+}

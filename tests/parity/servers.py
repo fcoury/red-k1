@@ -26,7 +26,7 @@ def format_document(language, command, args, text, expected):
         )
         file = root / f"demo.{language}"
         file.write_text(text)
-        e = Editor(root, [file.name])
+        e = Editor(root, ["-c", "k1_lsp_commands=true", file.name])
         try:
             e.wait(lambda: "language server ready" in e.screen, timeout=12)
             e.send(":format\r")

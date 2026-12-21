@@ -120,7 +120,15 @@ ns for app {
   fn live-action(*self, w: *worker, method: string, args: span[json], id: size): result[json, string] {
     let first = value/arg(args, 0)
     let text = value/str(first, "")
+    // A callback can move the cursor without a key. Let sibling plugins
+    // observe the resolved destination, including jumps from a bar.
+    let navigation = method == "OpenLocation" or method == "SetCursorPosition"
+    let before = if navigation self.observe-input() else :none
+    defer { if before is :some state self.notify-input(state, method) }
     if method is {
+      "DocumentSymbols" or "WorkspaceSymbols" -> {
+        return :ok plugin-symbols/start(self, w, id, first, method == "WorkspaceSymbols")
+      },
       "AgentSubmit" -> { return self.agent-submit(w, text) },
       "AgentSwitchSession" -> {
         if w.path != "builtin:agent" return :err "Only the built-in Agent can switch sessions"
@@ -340,7 +348,8 @@ ns for app {
         })
       }
     }
-    if agent-query and reply is :ok :null { message = "{\"wait\":true}" }
+    let deferred = agent-query or method == "DocumentSymbols" or method == "WorkspaceSymbols"
+    if deferred and reply is :ok :null { message = "{\"wait\":true}" }
     if method == "SearchWorkspaceContent" and w.search.request == id { message = "{\"wait\":true}" }
     if method == "CancelWorkspaceSearch" {
       message = std/json/to-string(.{ cancel = value/number(value/arg(args, 0), -1) })

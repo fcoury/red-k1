@@ -1,0 +1,95 @@
+// Translate both LSP symbol shapes to the records consumed by Lua. The
+// preorder index and parent IDs identify a path within one reply only.
+ns plugin-symbols
+use std/json/json
+use lsp/extent
+
+let KINDS: span[string] = [
+  "Unknown", "File", "Module", "Namespace", "Package", "Class", "Method", "Property", "Field",
+  "Constructor", "Enum", "Interface", "Function", "Variable", "Constant", "String", "Number",
+  "Boolean", "Array", "Object", "Key", "Null", "EnumMember", "Struct", "Event", "Operator", "TypeParameter"
+]
+
+type symbol = {
+  id: string,
+  parent_id: ?string,
+  name: string,
+  detail: ?string,
+  kind: size,
+  kind_name: string,
+  file: string,
+  range: extent,
+  selection_range: extent,
+  depth: size
+}
+
+type outline = { entries: list[symbol], bytes: size }
+
+fn optional-text(data: json): ?string { if data is :str text :some text else :none }
+
+fn interval(data: json): ?extent {
+  :some .{
+    start = lsp/position/read(value/field(data, "start")).try,
+    end   = lsp/position/read(value/field(data, "end")).try
+  }
+}
+
+fn filename(root: string, uri: string): string {
+  if lsp/path(uri) is :some path editor/display-name(root, path) else uri
+}
+
+ns for outline {
+  fn collect(
+    *self, root: string, file: string, data: json, parent: ?string, depth: size, index: size, workspace: bool
+  ): result[empty, string] {
+    require value/field(data, "name") is :str name else { return :err "missing string field `name`" }
+    let location = value/field(data, "location")
+    let flat = workspace or data.get("location").is-some()
+    let path = file
+    let source = data
+    if flat {
+      if not location is :object _ return :err "symbol information did not include a location"
+      require value/field(location, "uri") is :str uri else { return :err "missing string field `uri`" }
+      path = filename(root, uri)
+      source = location
+    }
+    require interval(value/field(source, "range")) is :some range else {
+      return :err(if flat "missing range field `location.range`" else "missing range field `range`")
+    }
+    let selection = if flat range else interval(value/field(data, "selectionRange")) ? range
+    let item = value/field(data, "kind")
+    if not (item is :int _ or item is :uint _) return :err "missing numeric field `kind`"
+    let kind = value/number(item, 0)
+    if kind <= 0 or kind >= KINDS.len() return :err "invalid symbol kind `$kind`"
+    let base = parent ? "root"
+    let detail = optional-text(value/field(data, if flat "containerName" else "detail"))
+    // Shared ancestor strings are repeated in the wire format. Bound the
+    // expansion before allocating all descendants of a very long name.
+    self.bytes = self.bytes + 128 + 2 * (base.len() + name.len()) + path.len() + (detail ? "").len()
+    if self.bytes > plugins/FRAME_LIMIT or depth >= 128 return :err "symbol response exceeds plugin limits"
+    let id = "$base:$index:$name"
+    self.entries.append(.{
+      id, name, kind, range, depth, detail,
+      parent_id       = parent,
+      kind_name       = KINDS.[kind],
+      file            = path,
+      selection_range = selection
+    })
+    if not flat {
+      for child in value/elements(value/field(data, "children")) {
+        let _ = self.collect(root, file, child, :some id, depth + 1, it-index, false).try
+      }
+    }
+    :ok
+  }
+}
+
+fn normalize(root: string, file: string, result: json, workspace: bool): result[span[symbol], string] {
+  if result is :null return :ok []
+  require result is :array items else {
+    return :err(if workspace "workspace symbol response was not an array" else "document symbol response was not an array")
+  }
+  let tree = outline.0
+  for item in items { let _ = tree.collect(root, file, item, :none, 0, it-index, workspace).try }
+  :ok tree.entries.as-span()
+}

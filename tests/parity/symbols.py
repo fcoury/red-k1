@@ -1,0 +1,125 @@
+"""Replay real symbol callbacks, breadcrumb clicks and edits in isolated editor sessions."""
+
+import argparse
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from helix_language import records, settle
+from helix_views import ESC, click
+from terminal_views import difference, saved_grid
+from welcome import BINARY, first_launch
+
+SERVER = Path(__file__).resolve().parents[1] / "symbol_lsp_fixture.py"
+SOURCE = "mod measure {\n    fn outer() {\n        let count = 3;\n        inner();\n    }\n    fn inner() {}\n}\n// goodbye\n"
+SAVE = ":w!\r"
+WALK = ["j", "j", "j", "j", "j", "j", "j", "gg"]
+CASES = {
+    "tree": WALK,
+    "helix": WALK,
+    "light": WALK,
+    "flat": ["j", "j", "5G", "6G", "gg"],
+    "null": ["j", "2j", "gg"],
+    "empty": ["j", "2j", "gg"],
+    "invalid": ["j", "2j", "gg"],
+    "unsupported": ["j", "2j", "gg"],
+    "wide": ["2j", (33, 13), (21, 12), (65, 22), "2j", click(18, 1)],
+    "click": ["3j", click(28, 1), "j", click(38, 1), click(18, 1), "\x0f", "\x0f", "\t"],
+    "utf16": ["3j", click(28, 1), "rZ", SAVE, "u", SAVE],
+    "edit": ["3j", "A 1", ESC, "u", "k"],
+    "split": [":vsplit\r", "3j", "\x17w", "5j", "\x17w", "\x17c"],
+    "hold": ["j", "A!", ESC, "u", "reply", "gg"],
+    "reordered": ["j", "A!", ESC, "u", "gg"],
+}
+
+
+def protocol(root):
+    steps = []
+    for data in records(root):
+        method = data.get("method", "")
+        if method in ("initialize", "initialized", "shutdown", "exit"):
+            continue
+        params = data.get("params", {})
+        if "textDocument" in params:
+            document = params["textDocument"]
+            assert document["uri"] == (root / "sample.rs").as_uri()
+            document["uri"] = "<source>"
+        steps.append((method, params))
+    return steps
+
+
+def run(exe, reference, case):
+    options = [
+        "key_hints.enabled=false", "completion.auto_trigger=false", "lsp.enabled=true",
+        f"lsp.servers.rust.command={json.dumps(sys.executable)}",
+        f"lsp.servers.rust.args={json.dumps(['-B', str(SERVER), case])}",
+    ]
+    if case == "helix":
+        options.append("editing_model=helix")
+    if case == "light":
+        options.append("theme=red-light.json")
+    text = SOURCE.replace("fn outer", "/*🌊*/ fn outer") if case == "utf16" else SOURCE
+    with first_launch(
+        exe, reference, options=options, name="sample.rs", content=text, enable_plugins=("barbecue", "indent_guides"),
+    ) as (ed, cfg):
+        root = cfg.parents[1]
+        source = root / "sample.rs"
+        ed.send("q")
+        ed.wait((root / "opened").exists)
+        if case != "unsupported":
+            ed.wait((root / "sent").exists)
+        frames, saves = [], []
+        for step in ["", *CASES[case]]:
+            if isinstance(step, tuple):
+                ed.resize(*step)
+            elif step == "reply":
+                (root / "release").touch()
+                ed.wait((root / "sent").exists)
+            elif step:
+                ed.send(step, frame=False)
+            if step == "A!" and case in ("hold", "reordered"):
+                ed.wait((root / "blocked").exists)
+            if step == SAVE:
+                ed.saved(source)
+                saves.append(source.read_bytes())
+            settle(ed, 0.3 if step else 0.45)
+            assert "old" not in ed.lines[1]
+            frames.append(saved_grid(ed, source))
+        if case == "utf16":
+            assert saves == [text.replace("fn outer", "fn Zuter").encode(), text.encode()], saves
+        if case == "tree":
+            assert "count" in frames[2][0][0] and frames[-2][0][0].endswith("sample.rs")
+        if case == "click":
+            assert [f[1] for f in frames[4:]] == [(17, 4), (9, 2), (17, 4), (5, 5), (17, 4)]
+        return frames, protocol(root), saves
+
+
+def compare(red, cases):
+    total = failed = messages = saved = 0
+    for name in cases:
+        expected, requested, files = run(red, True, name)
+        actual, sent, writes = run(BINARY, False, name)
+        if requested != sent:
+            print(f"{name} protocol differs\n  Red {requested!r}\n  K1  {sent!r}")
+            failed += 1
+        else:
+            messages += len(sent)
+        assert files == writes
+        saved += len(writes)
+        for i, (a, b) in enumerate(zip(expected, actual, strict=True)):
+            total += 1
+            if diff := difference(a, b):
+                failed += 1
+                print(f"{name} {i} {diff}")
+    print(f"Checked {total} symbol screens, {messages} matching protocol messages and {saved} saves, {failed} differences.")
+    return not failed
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("red", type=Path)
+    parser.add_argument("cases", nargs="*")
+    args = parser.parse_args()
+    if not compare(args.red.resolve(), args.cases or CASES):
+        raise SystemExit(1)

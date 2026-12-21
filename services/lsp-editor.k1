@@ -1,6 +1,8 @@
 ns editor
 use std/json/json
 
+let LSP_DOCUMENT_BYTES: size = 8 * 1024 * 1024
+
 ns for app {
   fn link-language(*self, b: *item, server: *lsp/server, language: string) {
     b.language.attach(server, language)
@@ -16,7 +18,7 @@ ns for app {
       if explicit self.warn("Language server disabled in settings")
       return
     }
-    if b.data.text.len() > 8 * 1024 * 1024 {
+    if b.data.text.len() > LSP_DOCUMENT_BYTES {
       if explicit self.warn("LSP document exceeds 8 MiB")
       return
     }
@@ -39,14 +41,14 @@ ns for app {
       :ok server -> {
         self.servers.append-in(self.registry.space(), server)
         for open in self.buffers {
-          if open.file.path.is-empty() or open.readonly or open.data.text.len() > 8388608 continue
+          if open.file.path.is-empty() or open.readonly or open.data.text.len() > LSP_DOCUMENT_BYTES continue
           let other = lsp/resolve(self, open)
           if other.server == lang and other.root == route.root {
             open.language.close()
             self.link-language(open, server, other.language)
           }
         }
-        self.say("Starting ${server.command}")
+        if explicit or self.extra-language-commands() self.say("Starting ${server.command}")
       },
       :err msg -> self.warn(msg)
     }
@@ -130,9 +132,10 @@ ns for app {
         return
       }
       if self.shows-section("formatter") { let _ = self.refresh-indicators() }
-      self.say("${s.lang} language server ready")
+      if self.extra-language-commands() self.say("${s.lang} language server ready")
       return
     }
+    if plugin-symbols/reply(self, s, id, msg) return
     if self.hover-response(s, id, msg) return
     if self.signature-reply(s, id, msg) return
     if agent-tools/language-reply(self, s, id, msg) return
@@ -186,19 +189,21 @@ ns for app {
     } else self.language-result(b, request, result)
   }
 
+  fn publish-language(*self, b: *item): bool {
+    if b.language.server.is-none() return false
+    if b.data.text.len() > LSP_DOCUMENT_BYTES {
+      b.language.close()
+      self.warn("LSP suspended above 8 MiB")
+      return true
+    }
+    b.language.publish(b.data.&, b.file.path)
+    false
+  }
+
   fn poll-languages(*self): bool {
     if self.servers.len == 0 return false
     let update = false
-    for b in self.buffers {
-      if b.language.server is :some _ {
-        if b.data.text.len() > 8388608 {
-          b.language.close()
-          self.warn("LSP suspended above 8 MiB")
-          update = true
-        }
-        else b.language.publish(b.data.&, b.file.path)
-      }
-    }
+    for b in self.buffers { if self.publish-language(b) { update = true } }
     for index in 0.until(self.servers.len) {
       let s = self.servers.[index]
       if s.child.pid == 0 continue

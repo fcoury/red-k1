@@ -1,0 +1,82 @@
+#if k1/test ns test-plugin-symbols {
+  use std/json/json
+
+  fn(test-runtime) outlines-preserve-hierarchy-selection-ranges-and-flat-locations() {
+    let start = lsp/position.{ line = 1, character = 3 }
+    let body = lsp/extent.{ start, end = .{ line = 9, character = 0 } }
+    let name = lsp/extent.{ start = .{ line = 4, character = 7 }, end = .{ line = 4, character = 10 } }
+    let nested = std/json/to-value(.{ name = "run", detail = "fn()", kind = 6, range = body, selectionRange = name })
+    let root = std/json/to-value(.{ name = "Demo", kind = 23, range = body, children = [nested]: span[json] })
+    let flat = std/json/to-value(.{
+      name = "size", kind = 8, containerName = "Other", location = .{ uri = "file:///tmp/two%20words.rs", range = name }
+    })
+    let result = plugin-symbols/normalize("/tmp", "file.rs", :array [root, flat], false).!
+    assert-equals(result.len(), 3)
+    assert-equals(result.[0].selection_range.start.character, 3)
+    assert-equals(result.[1].parent_id.!, result.[0].id)
+    assert-equals(result.[1].id, "root:0:Demo:0:run")
+    assert-equals(result.[1].depth, 1)
+    assert-equals(result.[1].detail.!, "fn()")
+    assert-equals(result.[1].kind_name, "Method")
+    assert-equals(result.[1].selection_range.start.character, 7)
+    assert-equals(result.[2].file, "two words.rs")
+    assert-equals(result.[2].detail.!, "Other")
+    let request = std/json/to-value(name.start)
+    let chain = sdk/symbol-chain(std/json/to-value(result), request, :str "file.rs")
+    assert-equals(value/elements(chain).len(), 2)
+    assert(plugin-symbols/normalize("", "", :null, true).!.is-empty())
+    assert(plugin-symbols/normalize("", "", :array [root], true) is :err _)
+    let malformed = value/with-field(nested, "kind", :int 27)
+    assert(plugin-symbols/normalize("", "", :array [malformed], false) is :err _)
+  }
+
+  fn(test-runtime) symbol-replies-stay-with-the-worker-and-the-original-document-version() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("test.rs", "mod example {}", :none)
+    let s = lsp/server.0
+    s.started = std/time/read-cpu-counter()
+    b.language.attach(s.&, "rust")
+    let w = plugins/new-worker("fixture", "symbols")
+    a.workers.append-in(a.registry.space(), w)
+    w.pending = 1
+    w.ready = true
+    let high: size = 0
+    for i in 0.until(40) {
+      let mark = mem/current-arena().mark()
+      assert(plugin-symbols/start(a, w, 2, :null, false) is :null)
+      assert(plugin-symbols/start(a, w, 3, :str "query-$i", true) is :null)
+      w.symbols.[0].wire = 10
+      w.symbols.[1].wire = 11
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(w.symbols.[1].query.!, "query-$i")
+      if i % 2 == 0 {
+        a.begin(:user)
+        assert(a.edit(0, 0, " "))
+        assert(a.commit())
+      } else { s.started = s.started + 1 }
+      let response = std/json/to-value(.{ result = json:null })
+      assert(not plugin-symbols/reply(a, s.&, 42, response))
+      if i % 2 == 0 {
+        assert(plugin-symbols/reply(a, s.&, 11, response))
+        assert(not plugin-symbols/reply(a, s.&, 11, response))
+      } else assert(not plugin-symbols/reply(a, s.&, 10, response))
+      plugin-symbols/poll(a, w)
+      assert(w.symbols.is-empty())
+      assert-equals(w.inbox.len, 2)
+      mem/current-arena().pop-to-mark(mark)
+      let first = std/json/parse[json](w.inbox.[0].data).!
+      assert-equals(value/number(value/field(first, "request_id"), -1), if i % 2 == 0 3 else 2)
+      assert-equals(value/yes(value/nested(first, "value", "ok"), false), i % 2 == 0)
+      let last = std/json/parse[json](w.inbox.[1].data).!
+      assert-equals(value/str(value/nested(last, "value", "error"), ""), plugin-symbols/STALE)
+      for n in 0.until(w.inbox.len) { w.inbox.[n].storage.release() }
+      w.inbox.len = 0
+      if i == 0 { high = lifetime/census/live }
+      assert-equals(lifetime/census/live, high)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}
