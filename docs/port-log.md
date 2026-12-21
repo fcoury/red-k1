@@ -6,6 +6,14 @@
 
 ## 21 December 2026
 
+### Reloading language rules with unsaved edits
+
+At `97d224a`, run `:languages reload` after changing file detection, indentation, comments, grammars or language servers. The [comparison](../tests/parity/languages.py) edited a Buildfile, loaded a rule, tried an invalid replacement and then loaded a valid one. Both editors kept the draft and its undo history. The old comment rule still worked after the failed reload. On Apple Silicon, 161 runtime tests passed in each build mode and 263 process tests passed.
+
+### What the comparison inventory counts
+
+At `809b87c`, [the inventory](../tests/parity/README.md) contained 800 entries with partial evidence, 5,850 unverified entries and four blocked platform checks. The four cover terminal and desktop builds on Intel Macs and native Windows. Workflows, commands and tests overlap, so these counts cannot measure a percentage of the port completed.
+
 ### Reopening an inline conversation
 
 At `52c6ab7`, press `Space H` to search saved inline conversations. Restoring a session marks interrupted requests as cancelled without resending them. Set `persist_inline_history = false` to skip restoring history and omit it from the next snapshot.
@@ -13,6 +21,10 @@ At `52c6ab7`, press `Space H` to search saved inline conversations. Restoring a 
 Use `:InlineHistoryExport trail.json` to save a private copy. The export refuses to overwrite an existing file or follow a symlink. The [recovery tests](../tests/inline_history_test.py) also check that deleting a conversation requires confirmation.
 
 On Apple Silicon, both editors produced the same 25 [offline history screens](../tests/parity/inline.py) across three terminal sizes. They exported empty histories as identical JSON files with mode `0600` and refused to overwrite them. All 19 [restored history screens](../tests/parity/inline_recovery.py) matched in isolated tmux sessions, including search and cancelling deletion. The exports preserved the resolved state. These tests made no live provider requests.
+
+**Continuing a conversation.** At `ede46ab`, press `r` in history to continue or `R` to recheck. Review the target and up to four earlier turns before pressing `Ctrl-S` to send. [Terminal tests](../tests/assist_test.py) checked both the preview and the submitted text. Disabling persistence kept live history available and left it out of new snapshots. Existing exports and snapshots stay on disk.
+
+**Undo across editors.** A local provider proposed an edit that K1 recorded after approval. Rust Red and K1 each reopened the saved transaction and undid it without contacting the provider again. The exported history retained the transaction ID and marked the edit as undone.
 
 ### Following a name across files
 
@@ -28,16 +40,17 @@ With `:explore on`, follow a name to its definition, move between references and
 
 **Child processes.** On macOS and systems with glibc 2.34 or later, language servers and shell jobs no longer inherit unrelated file descriptors from the launcher. This prevents a child from keeping a pipe open after the editor closes it. The [shell regression](../tests/child_test.py) failed before `3231de8` and passed afterward on Apple Silicon.
 
-Apple Silicon and Debian x86-64 under QEMU passed the same checks at each revision. Runtime counts apply to each ordinary, optimized and sanitized build.
+Apple Silicon and Debian x86-64 under QEMU passed the checks in each row. Runtime counts apply to each ordinary, optimized and sanitized build.
 
 | Revision | Runtime per build | Process | Terminal replays | Keyboard |
 | --- | ---: | ---: | ---: | ---: |
+| `ede46ab` | 159 | 258 | 51 | 22 |
 | `e680bcf` | 157 | 249 | 51 | 22 |
 | `872eada` | 154 | 245 | 51 | 22 |
 
-Both Apple Silicon runs built the desktop app and verified its signature. Both Linux runs checked the archive and repeated all 51 replays against the installed terminal. At `872eada`, the installed terminal also passed its self-check.
+At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and verified its signature. The Linux runs checked the archive and repeated all 51 replays against the installed terminal. At `872eada`, the installed terminal also passed its self-check.
 
-**Windows under Wine at `872eada`.** The GNU terminal and desktop binaries passed the [smoke test](../tests/windows_smoke.py), including input, undo and a capture of the project tree. Native Windows testing remains open.
+**Windows under Wine.** The [smoke test](../tests/windows_smoke.py) passed at `872eada` and `ede46ab`. The first run checked the GNU terminal and desktop binaries, including input, undo and a capture of the project tree. Native Windows testing remains open.
 
 ### Checking and rebuilding after an edit
 
