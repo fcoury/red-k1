@@ -74,8 +74,11 @@ red.command {
         self.assertIn("two.txt", e.screen)
         e.send(":ThemeBrowser\r")
         e.sees("134 themes")
-        e.send("\x0e\r")
-        self.assertIn(b"250;248;247", e.raw)
+        # The Lua preview and picker dismissal can paint separate frames.
+        # Require the selected paper on the live grid after returning to Normal.
+        e.send("\x0e\r", frame=False)
+        e.wait(lambda: "NORMAL" in e.screen and "134 themes" not in e.screen
+               and any(b"48;2;250;248;247" in row for row in e.ansi_rows.values()))
         e.quit()
 
     def test_example_commands_and_bad_reload(self):
