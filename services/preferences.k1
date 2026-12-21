@@ -141,3 +141,28 @@ fn panel-layout(root: string, id: string, choice: ?dock/layout): result[bool, st
   let _ = publish(dir, next).try
   :ok true
 }
+
+// Trust is scoped to the canonical workspace. Merge under the preferences
+// lock so concurrent editors cannot erase a decision or unrelated settings.
+fn trusts-native(root: string): bool {
+  require read(config/directory()) is :ok data else { return false }
+  for item in value/elements(value/field(data, "native_codex_workspaces")) {
+    if value/str(item, "") == root return true
+  }
+  false
+}
+
+fn trust-native(root: string): result[empty, string] {
+  if disk/canonical(root).try != root return :err "Workspace path changed"
+  let dir = directory().try
+  let lock = session/os/lock("$dir/.preferences.lock".to-c())
+  if lock < 0 return :err "Preferences are busy or unavailable"
+  defer { let _ = disk/os/close(lock) }
+  let current = read(dir).try
+  let field = value/field(current, "native_codex_workspaces")
+  if (not field is :null) and not field is :array _ return :err "Invalid workspace trust list"
+  let trusted = list/from-span(value/elements(field))
+  for item in trusted { if value/str(item, "") == root return :ok }
+  trusted.append(:str root)
+  publish(dir, value/with-field(defaults().merge(current), "native_codex_workspaces", :array trusted.as-span()))
+}

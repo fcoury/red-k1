@@ -1,0 +1,30 @@
+#if k1/test ns conversation-tests {
+  fn(test-runtime) queued-context-caps-at-unicode-scalars() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let value = editor/repeated("界", conversation/MAX_CHARS)
+    let _ = a.install("", value.concat("boundary"), :none)
+    let p = conversation/prompt/capture(a, "question")
+    defer p.destroy()
+    let snapshot = p.payload(a)
+    assert(snapshot.contains-string(value))
+    assert(not snapshot.contains-string("boundary"))
+    assert(snapshot.contains-string("context truncated"))
+  }
+
+  fn(test-runtime) ignore-rules-prefer-direct-matches-and-limit-work() {
+    let budget: size = 100
+    assert(conversation/apply-ignore("sub/file\n!sub/", "sub/file", false, budget.&).!)
+    assert(not conversation/apply-ignore("sub/\n!sub/file", "sub/file", false, budget.&).!)
+    assert(not conversation/apply-ignore("file/", "sub/file", false, budget.&).!)
+    assert(conversation/apply-ignore("file/", "sub/file/note", false, budget.&).!)
+    assert(conversation/apply-ignore("**/data/*.log", "src/data/a.log", false, budget.&).!)
+    assert(not conversation/apply-ignore("/src/*.log", "nested/src/a.log", false, budget.&).!)
+    assert(conversation/apply-ignore("  leading space   ", "  leading space", false, budget.&).!)
+    assert(conversation/apply-ignore("trailing\\ ", "trailing ", false, budget.&).!)
+    assert(conversation/apply-ignore("\\#file", "#file", false, budget.&).!)
+    assert(conversation/apply-ignore("[broken", "file", false, budget.&).is-none())
+    budget = 1
+    assert(conversation/apply-ignore("first\nsecond", "file", false, budget.&).is-none())
+  }
+}

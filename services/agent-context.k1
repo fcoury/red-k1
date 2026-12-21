@@ -1,0 +1,205 @@
+// Snapshot the visible target on the user's submit event. A queued
+// follow-up must never start reading a different buffer during startup.
+ns conversation
+use editor/app
+use std/json/json
+
+let MAX_CHARS: size = 40000
+let CONTEXT_LINES: size = 40
+let MAX_DIAGNOSTICS: size = 20
+
+type prompt = {
+  memory: lifetime/region, id: string, text: string, root: string,
+  file: string, buffer-id: size, revision: size, snapshot: string
+}
+
+// Search the file before its ancestors. An explicit rule for a child
+// outranks a rule matching only its parent. Later rules break ties.
+fn apply-ignore(source: string, name: string, prior: bool, budget: *size): ?bool {
+  let paths: list[string] = []
+  for c in name {
+    if c == '/' paths.append(name.take(it-index))
+    if paths.len > 64 return :none
+  }
+  paths.append(name)
+  let matched: size = 0
+  let exclude = prior
+  for raw in source.split("\n") {
+    let entry = if raw.ends-with("\r") raw.drop-right(1) else raw
+    if not entry.ends-with("\\ ") { entry = entry.drop-right-while(fn c. c.is-ascii-space()) }
+    if entry.is-empty() or entry.starts-with("#") continue
+    if budget.* <= 0 return :none
+    budget.* = budget.* - 1
+    let include = entry.starts-with("!")
+    let pattern = if include entry.drop(1) else entry
+    let end = paths.len - (if pattern.ends-with("/") 1 else 0)
+    if end <= matched continue
+    let mark = mem/current-arena().mark()
+    defer mem/current-arena().pop-to-mark(mark)
+    let regex = provider-path/glob(pattern, false).try
+    require pattern/compile(regex, false) is :ok compiled else { return :none }
+    let matcher = compiled
+    defer matcher.destroy()
+    // Match full paths, including only eligible parents for a directory rule.
+    for i in matched.until(end) {
+      if matcher.find(paths.[i], 0).is-some() {
+        matched = i
+        exclude = not include
+      }
+      if matcher.error != 0 return :none
+    }
+  }
+  :some exclude
+}
+
+fn rules(path: string, name: string, prior: bool, budget: *size): ?bool {
+  let kind = disk/os/kind(path.to-c())
+  if kind == -2 return :some prior
+  if kind != 0 return :none
+  let mark = mem/current-arena().mark()
+  defer mem/current-arena().pop-to-mark(mark)
+  require disk/read(path, 256 * 1024) is :ok file else { return :none }
+  if not std/utf8/is-valid(file.content.span-bytes()) return :none
+  apply-ignore(file.content, name, prior, budget)
+}
+
+fn ignored(root: string, relative: string): bool {
+  let budget: size = 8192
+  let dir = root
+  let name = relative
+  let exclude = false
+  for 0.until(65) {
+    for file in [".gitignore", ".ignore"]: span[string] {
+      require rules("$dir/$file", name, exclude, budget.&) is :some next else { return true }
+      exclude = next
+    }
+    let parts = name.split-once("/")
+    require parts.after is :some rest else { break }
+    name = rest
+    dir = "$dir/${parts.before}"
+  }
+  if name.contains('/') return true
+  let git = "$root/.git"
+  let kind = disk/os/kind(git.to-c())
+  if kind == -2 or kind == 0 return exclude
+  if kind != 1 return true
+  let info = "$git/info"
+  let metadata = disk/os/kind(info.to-c())
+  if metadata == -2 return exclude
+  if metadata != 1 return true
+  rules("$info/exclude", relative, exclude, budget.&) ? true
+}
+
+fn omit(root: string, path: string): ?string {
+  if path.is-empty() return :none
+  require provider-path/relative(root, path) is :some name and
+          disk/canonical(path) is :ok physical and physical == path else {
+    return :some "outside the workspace"
+  }
+  let leaf = disk/basename(path).to-ascii-lower()
+  if agent/sensitive(path) or leaf.contains-string("secret") or leaf.contains-string("credential") or
+     leaf.ends-with(".p12") or leaf.ends-with(".pfx") return :some "a sensitive file"
+  for part in name.to-ascii-lower().split("/") {
+    if part == ".git" or part == ".hg" or part == ".jj" or part == ".svn" or part == ".ssh" or
+       part == ".aws" or part == ".." return :some "a sensitive file"
+  }
+  if ignored(root, name) return :some "an ignored file"
+  :none
+}
+
+fn omitted(reason: string): string {
+  "Active editor context from red-buffer://omitted:\n\n```text\nEditor context omitted: the active file is $reason.\n```"
+}
+
+fn excerpt(a: *app): string {
+  let b = a.active()
+  let t = a.text()
+  let path = b.file.path
+  if b.excluded-alias return omitted("a sensitive file")
+  if omit(a.root, path) is :some reason return omitted(reason)
+  let uri = if path.is-empty() "red-buffer://active" else lsp/uri(path)
+  let file = if path.is-empty() "[No Name]" else editor/display-name(a.root, path)
+  let w = a.view()
+  let line = t.row(w.cursor)
+  let column = unicode/grapheme-index(t.line(line), w.cursor - t.start(line)) + 1
+  let first = (line - CONTEXT_LINES).max(0)
+  let last = (line + CONTEXT_LINES).min(t.starts.len - 1)
+  let kind = "excerpt"
+  let from = t.start(first)
+  let to = t.after(last)
+  if a.visual() {
+    let range = a.selection()
+    kind = "selection"
+    first = t.row(w.cursor.min(w.anchor))
+    last = t.row(w.cursor.max(w.anchor))
+    from = range.from
+    to = range.to
+  }
+  // Cap the slice before decoding. UTF-8 uses at most four bytes per scalar.
+  let stop = (from + MAX_CHARS * 4).min(to)
+  while stop > from and not t.is-boundary(stop) { stop = stop - 1 }
+  let text = t.slice(from, stop)
+  let index: size = 0
+  for 0.until(MAX_CHARS) {
+    if index == text.len() break
+    index = unicode/decode(text, index).end
+  }
+  let body = text.take(index)
+  if body.contains-string("\0") {
+    return "Active editor context from red-buffer://omitted:\n\n```text\nEditor context omitted: the active buffer contains binary data.\n```"
+  }
+  let dirty = if b.data.dirty " (unsaved)" else ""
+  let out = string-builder/new()
+  out.write("Active editor context from $uri:\n\n```text\nActive file: $file\n")
+  out.write("Cursor: line ${line + 1}, column $column\nContext: $kind lines ${first + 1}-${last + 1}$dirty\n")
+  let count: size = 0
+  for note in b.language.diagnostics {
+    if note.line < first or note.line > last continue
+    if count == 0 out.write("Diagnostics:\n")
+    let severity = if note.severity is {
+      1 -> "Error", 2 -> "Warning", 3 -> "Information", 4 -> "Hint", _ -> "Diagnostic"
+    }
+    out.write("- line ${note.line + 1} $severity: ${messages/bounded(note.message, 4096)}\n")
+    count = count + 1
+    if count == MAX_DIAGNOSTICS break
+  }
+  out.write("\n--- editor context ---\n")
+  out.write(body)
+  if from + index < to out.write("\n--- context truncated ---")
+  out.write("\n```")
+  out.build()
+}
+
+ns for prompt {
+  fn capture(a: *app, text: string): *prompt {
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    let b = a.active()
+    alloc.new(prompt.{
+      memory,
+      id        = doc/transaction-id().copied-in(alloc),
+      text      = text.copied-in(alloc),
+      root      = a.root.copied-in(alloc),
+      file      = b.file.path.copied-in(alloc),
+      buffer-id = b.data.id,
+      revision  = b.data.revision,
+      snapshot  = excerpt(a).copied-in(alloc)
+    })
+  }
+
+  fn destroy(*self) {
+    let memory = self.memory
+    memory.release()
+  }
+
+  fn payload(*self, a: *app): string {
+    if self.root != a.root return omitted("outside the workspace")
+    require a.lookup(self.buffer-id) is :some b and b.file.path == self.file and
+            b.data.revision == self.revision else { return omitted("changed since submission") }
+    if b.excluded-alias return omitted("a sensitive file")
+    if omit(self.root, self.file) is :some reason return omitted(reason)
+    self.snapshot
+  }
+
+  fn summary(*self): json { std/json/to-value(.{ id = self.id, text = self.text }) }
+}
