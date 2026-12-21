@@ -215,12 +215,27 @@ ns for app {
     if self.tree.focus { self.tree-key(key); return }
     self.splash = false
     self.say("")
+    let inline = self.copilot.suggestion.non-empty()
+    if (inline or key == "<A-\\>") and self.mode is :insert and not self.mapping.running {
+      let configured = value/nested(self.explicit, "keys", "insert")
+      if configured.get(setting-key(key)) is :some binding {
+        let action = value/str(binding, "")
+        if inline and action == "InsertTab" and key == "<Tab>" { self.accept-copilot(); return }
+        if action != "AcceptInlineCompletion" and action != "RequestInlineCompletion" {
+          self.copilot.clear()
+        }
+        if self.remap(key) return
+      }
+    }
     if key == "<A-\\>" and (self.mode is :normal or self.mode is :insert) {
       self.copilot-command("request")
       return
     }
     if self.copilot.suggestion.non-empty() {
-      if key == "<C-l>" { self.accept-copilot(); return }
+      if key == "<C-l>" or (key == "<Tab>" and self.mode is :insert and self.snippet.id == 0) {
+        self.accept-copilot()
+        return
+      }
       if key == "<F4>" {
         self.copilot.preview = not self.copilot.preview
         self.info.replace("Copilot · Ctrl-L accept", self.copilot.suggestion)
@@ -230,7 +245,7 @@ ns for app {
         self.info-key(key)
         return
       }
-      if key == "<Esc>" { self.copilot.clear(); return }
+      if key == "<Esc>" and self.copilot.preview { self.copilot.clear(); return }
       self.copilot.clear()
     }
     // An active snippet gets first refusal on Tab even when the user remapped it.

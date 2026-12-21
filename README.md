@@ -60,7 +60,7 @@ Use `red-k1 --help`, `red-k1 help plugin api` or `red-k1 husk help run` to disco
 | Comment or change a function | **gcc**, **cif**, **daf** in supported syntax trees |
 | Run a shell command or filter | `:!command`, `:%!sort`, `:messages`, **Ctrl-C** to stop |
 | Inspect Git changes | **Space G**, **Ctrl-D** to view a diff, `:GitDiff` |
-| Switch between Red Dark and Red Light | **Space t** |
+| Browse themes and set light and dark preferences | **Space t**, then **Ctrl-T** |
 | Save a one-time workspace snapshot | `:SessionSave work` |
 | Recover the latest interrupted session | `red-k1 --resume` |
 | Restore a snapshot | `red-k1 --session work` from the same project |
@@ -127,7 +127,7 @@ Helix defaults to no wrapping and five rows of scrolloff. In Vim mode ordinary y
 
 - **Language servers.** Installed servers can start when you open a supported document. Use `:LspStart` for the current language or configure a trusted command under `[lsp.servers.rust]`, `[lsp.servers.k1]`, or another language. Try **gd**, **K**, **D**, **Ctrl-Space** in Insert mode and `:format`. Configured language servers can run project code.
 - **Inline assistance.** Press **Space i** to inspect the selected text, enclosing function or current line. **Space A** opens a question. **Ctrl-S** sends the displayed context and instruction using the configured local provider. **Ctrl-C** stops it. Review **a** to apply unsaved, **s** to apply and save, or **d** to decline. **Esc** hides a running request. Reopen it with `:AgentResult`.
-- **Copilot.** Disabled by default. `:Copilot enable` enables requests for this session. **Alt-\\** sends the current file to an installed, authenticated language server. **F4** shows the whole suggestion, **Ctrl-L** accepts it, and **Esc** dismisses it. `:Copilot disable` stops the server.
+- **Copilot.** Disabled by default. `:Copilot enable` saves your choice. **Existing configurations with `copilot.enabled = true` send eligible files, including unsaved edits, to the configured language server automatically as you type.** Use `:Copilot disable` to stop the server and save that choice. Set `disable_ai = true` to block all requests. Use `:Copilot complete` or **Alt-\\** for a manual request, **F4** to inspect a suggestion, **Ctrl-L** or **Tab** to accept, and **Esc** to dismiss.
 - **Plugins.** Try `:AgentHistory`, `:ProjectSearch`, `:BufferPicker` and `:ThemeBrowser` to run the bundled Lua commands. `:PluginLoad path.lua` loads a Lua script in a restricted worker. `:RpcLoad directory` runs a native process with your user permissions. Only load packages you trust. `:plugins` shows loaded commands.
 
 ### Edit red-k1 with its own language server

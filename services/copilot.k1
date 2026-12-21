@@ -1,125 +1,212 @@
-// One explicitly requested inline completion. No automatic source upload.
+// The language server owns transport. A result belongs to one document
+// revision, insertion point and window, and expires when any of them moves.
 ns editor
 use std/json/json
+use std/time
 
 type copilot = {
   completion: lifetime/region,
+  feedback: lifetime/bytes,
+  status: string,
   enabled: bool,
+  failed: bool,
   server: ?*lsp/server,
   document: lsp/attachment,
+  attached: size,
   id: size,
+  generation: size,
   revision: size,
+  window: size,
   at: size,
   path: string,
   suggestion: string,
+  accepted: string,
   preview: bool,
+  automatic: bool,
+  inserting: bool,
+  scheduled: bool,
   wanted: bool,
   message-id: size,
   since: u64
 }
 
 ns for copilot {
+  fn report(*self, text: string) {
+    self.status = self.feedback.store(messages/bounded(text, 1024))
+  }
+
   fn clear(*self) {
+    if self.message-id != 0 and self.server is :some srv and srv.ready {
+      srv.notify("\$/cancelRequest", std/json/to-string(.{ id = self.message-id }))
+    }
     self.completion.release()
     self.suggestion = ""
+    self.accepted = ""
     self.preview = false
     self.wanted = false
+    self.scheduled = false
     self.message-id = 0
   }
 
   fn close(*self) {
+    self.clear()
     self.document.close()
     if self.server is :some s { s.shutdown() }
-    self.completion.release()
+    self.feedback.release()
     self.* = .0
+  }
+
+  fn capture(*self, a: *app) {
+    let b = a.active()
+    self.id = b.data.id
+    self.generation = b.generation
+    self.revision = b.data.revision
+    self.at = a.view().cursor
+    self.window = a.focus
+    self.inserting = a.mode is :insert
+    self.since = time/read-cpu-counter()
   }
 }
 
 ns for app {
+  fn copilot-allowed(*self): bool {
+    self.copilot.enabled and not value/yes(value/field(self.config, "disable_ai"), false)
+  }
+
+  fn copilot-enabled(*self, enable: bool) {
+    let c = self.copilot.&
+    if self.vim.depth != 0 return
+    if enable and value/yes(value/field(self.config, "disable_ai"), false) {
+      self.warn("Copilot is disabled by disable_ai = true")
+      return
+    }
+    if not enable { c.close() }
+    c.enabled = enable
+    c.failed = false
+    if self.prompts.persist { let _ = preferences/save(std/json/to-value(.{ copilot_setup_hint_seen = true })) }
+    let saved = self.persist-settings([.{ path = ["copilot", "enabled"], value = :bool enable }])
+    if enable {
+      let _ = self.ensure-copilot()
+      self.say("Copilot enabled. Eligible source files may be sent to GitHub")
+    } else self.say("Copilot disabled")
+    if saved is :err why {
+      let state = if enable "enabled" else "disabled"
+      self.warn("Copilot $state for this session only. Could not save configuration: $why")
+    }
+  }
+
+  fn ensure-copilot(*self): bool {
+    let c = self.copilot.&
+    if (not self.copilot-allowed()) or self.vim.depth > 0 or c.failed return false
+    if c.server.is-some() return true
+    let cfg = value/field(self.config, "copilot")
+    let defaults = std/json/to-value(.{
+      command = "copilot-language-server",
+      args = ["--stdio"]: span[string],
+      settings = .{ telemetry = .{ telemetryLevel = "off" } },
+      initialization_options = .{
+        editorInfo = .{ name = "Red K1", version = release/VERSION },
+        editorPluginInfo = .{ name = "Red K1 Copilot", version = release/VERSION }
+      }
+    })
+    let config = if (cfg is :object _) defaults.merge(cfg) else defaults
+    if lsp/spawn("copilot", config, self.root) is {
+      :ok s -> { c.server = :some s; c.report("Starting"); true },
+      :err why -> { c.failed = true; c.report(why); self.warn(why); false }
+    }
+  }
+
   fn copilot-command(*self, cmd: string) {
     let c = self.copilot.&
-    if cmd == "disable" {
-      c.close()
-      self.say("Copilot disabled")
+    if cmd == "" or cmd == "status" {
+      let state = if not self.copilot-allowed() "Disabled"
+                  else if c.status.is-empty() "Not started" else c.status
+      self.say("Copilot: $state")
       return
     }
+    if self.vim.depth > 0 return
+    if cmd == "enable" or cmd == "disable" { self.copilot-enabled(cmd == "enable"); return }
+    if cmd == "complete" and self.mode is :normal { self.start-insert(self.view().cursor) }
     if value/yes(value/field(self.config, "disable_ai"), false) {
-      self.warn("AI disabled")
+      self.warn("Copilot is disabled by disable_ai = true")
       return
     }
-    if cmd == "enable" {
+    if cmd != "request" and cmd != "complete" and cmd != "restart" and cmd != "signout" {
+      self.say("Usage: Copilot enable|disable|signin|signout|status|restart|complete")
+      return
+    }
+    if not c.enabled { self.warn("Copilot is disabled. Use :Copilot enable"); return }
+    if cmd == "restart" {
+      c.close()
       c.enabled = true
-      self.say("Copilot enabled for this session. Alt-\\ sends the current file for a suggestion")
+      if self.ensure-copilot() self.say("Copilot: Starting")
       return
     }
-    if cmd != "request" {
-      self.say(if c.enabled "Alt-\\ requests a completion · Ctrl-L accepts"
-               else "Disabled. :Copilot enable allows requests with the current file")
+    if cmd == "signout" {
+      c.clear()
+      if self.ensure-copilot() { let _ = c.server.!.request("signOut", "{}") }
       return
     }
-    if (not c.enabled) or self.vim.depth != 0 {
-      self.warn("Copilot disabled. Use :Copilot enable")
-      return
-    }
-    let cfg = value/field(self.config, "copilot")
-    let b = self.active()
-    let path = b.file.path
-    if not provider-path/eligible(self, b) {
-      self.warn("Copilot: file excluded, outside workspace, or too large")
-      return
-    }
-    if c.server is :none {
-      let defaults = "{\"command\":\"copilot-language-server\",\"args\":[\"--stdio\"],\"initialization_options\":{\"editorInfo\":{\"name\":\"Red K1\",\"version\":\"0.1.0\"},\"editorPluginInfo\":{\"name\":\"Red K1 Copilot\",\"version\":\"0.1.0\"}}}"
-      let spec = std/json/parse[json](defaults).!
-      let config = if (cfg is :object _) spec.merge(cfg) else spec
-      if lsp/spawn("copilot", config, self.root) is {
-        :ok s -> { c.server = :some s },
-        :err why -> { self.warn(why); return }
-      }
-    }
+    self.request-copilot(false)
+  }
+
+  fn schedule-copilot(*self) {
+    let c = self.copilot.&
     c.clear()
-    if c.path != path or c.id != b.data.id {
+    if (not self.copilot-allowed()) or c.failed or self.vim.depth != 0 or self.vim.repeating return
+    if (not self.mode is :insert) or self.tree.focus or self.active().file.path.is-empty() return
+    c.capture(self)
+    c.scheduled = true
+  }
+
+  fn request-copilot(*self, automatic: bool) {
+    let c = self.copilot.&
+    c.clear()
+    let b = self.active()
+    if not provider-path/eligible(self, b) {
+      if not automatic self.warn("Copilot: file excluded, outside workspace, or too large")
+      return
+    }
+    if not self.ensure-copilot() return
+    if c.attached != b.data.id or c.path != b.file.path or c.document.language-id != b.syntax.lang {
       c.document.close()
       c.document.attach(c.server.!, b.syntax.lang)
-      c.path = path.copied-in(c.document.identity.space())
+      c.path = b.file.path.copied-in(c.document.identity.space())
+      c.attached = b.data.id
     }
-    c.id = b.data.id
-    c.revision = b.data.revision
-    c.at = self.view().cursor
-    c.since = std/time/read-cpu-counter()
+    c.capture(self)
     c.wanted = true
-    self.say("Requesting Copilot completion…")
+    c.automatic = automatic
+    if not automatic self.say("Requesting Copilot completion…")
   }
 
   fn copilot-current(*self): bool {
     let c = self.copilot.&
     let b = self.active()
-    b.data.id == c.id and b.data.revision == c.revision and b.file.path == c.path and self.view().cursor == c.at
+    if c.inserting and not self.mode is :insert return false
+    b.data.id == c.id and b.data.revision == c.revision and b.generation == c.generation and
+      self.view().cursor == c.at and self.focus == c.window and not self.tree.focus
   }
 
   fn copilot-reply(*self, result: json) {
     let c = self.copilot.&
     if not self.copilot-current() return
-    for item in value/elements(result.get("items") ? result) {
-      let text = value/prop(item, "insertText")
-      if text.is-empty() or text.len() > 65536 or not std/utf8/is-valid(text.span-bytes()) continue
-      if item.get("range") is :some range {
-        require lsp/offset(self.text(), value/field(range, "start")) is :some start else { continue }
-        require lsp/offset(self.text(), value/field(range, "end")) is :some stop else { continue }
-        if stop != c.at or start > stop continue
-        let prefix = self.text().slice(start, stop)
-        if not text.starts-with(prefix) continue
-        text = text.drop(prefix.len())
-      }
-      if text.is-empty() continue
+    for item in value/elements(result.get("items") ? result).take(8) {
+      require insertion-for(self.text(), c.at, item) is :some text else { continue }
       c.completion.reset()
       c.suggestion = text.copied-in(c.completion.space())
+      if item.get("command") is :some command and value/prop(command, "command") == "github.copilot.didAcceptCompletionItem" {
+        c.accepted = std/json/to-string(command).copied-in(c.completion.space())
+      }
+      if c.server is :some srv {
+        srv.notify("textDocument/didShowCompletion", std/json/to-string(.{ item }))
+      }
       let preview = text.split-once("\n")
       let more = if preview.after.is-some() " …" else ""
       self.say("Ctrl-L accept · F4 inspect · ${preview.before}$more")
       return
     }
-    self.say("No inline suggestion")
+    if not c.automatic self.say("No inline suggestion")
   }
 
   fn accept-copilot(*self) {
@@ -127,39 +214,89 @@ ns for app {
     if c.suggestion.is-empty() or (not self.copilot-current()) or self.vim.depth != 0 return
     let changes: list[lsp/patch] = [.{ start = c.at, stop = c.at, text = c.suggestion }]
     if self.apply-patches(changes.&, :copilot) is :err why self.warn(why)
-    else self.moved(c.at + c.suggestion.len())
+    else {
+      self.moved(c.at + c.suggestion.len())
+      if c.accepted.non-empty() and c.server is :some srv {
+        let _ = srv.request("workspace/executeCommand", c.accepted)
+      }
+    }
     c.clear()
+  }
+}
+
+// The provider may return both the typed prefix and an existing suffix.
+// Accept only the text strictly between them, preserving local newlines.
+fn insertion-for(t: *doc/text, cursor: size, item: json): ?string {
+  let text = value/prop(item, "insertText")
+  if text.is-empty() or text.len() > 65536 or not std/utf8/is-valid(text.span-bytes()) return :none
+  if item.get("range") is :some range and not range is :null {
+    let start = lsp/offset(t, value/field(range, "start")).try
+    let end = lsp/offset(t, value/field(range, "end")).try
+    if start > cursor or end < cursor return :none
+    let prefix = t.slice(start, cursor)
+    let suffix = t.slice(cursor, end)
+    if not text.starts-with(prefix) return :none
+    text = text.drop(prefix.len())
+    if not text.ends-with(suffix) return :none
+    text = text.drop-right(suffix.len())
+  }
+  if text.is-empty() return :none
+  text = value/replace(text, "\r\n", "\n")
+  for c in std/utf8/code-points(text) {
+    let cp = c.i()
+    if (cp < 32 and cp != 10 and cp != 9) or (cp >= 127 and cp < 160) return :none
+  }
+  if t.contents().contains-string("\r\n") { text = value/replace(text, "\n", "\r\n") }
+  :some text
+}
+
+ns for app {
+  fn publish-copilot(*self, srv: *lsp/server) {
+    let c = self.copilot.&
+    let b = self.active()
+    c.wanted = false
+    // The initial handshake may outlive the request's original path.
+    if (not self.copilot-current()) or not provider-path/eligible(self, b) return
+    c.document.publish(b.data.&, b.file.path)
+    let doc = .{ uri = c.document.uri, version = b.data.revision + 1 }
+    srv.notify("textDocument/didFocus", std/json/to-string(.{ textDocument = .{ uri = doc.uri } }))
+    let params = value/record(.{
+      textDocument = doc,
+      position = lsp/locate(self.text(), c.at),
+      formattingOptions = .{
+        tabSize      = b.indentation.shiftwidth,
+        insertSpaces = b.indentation.expandtab
+      }
+    })
+    let trigger = value/record(.{ triggerKind = if c.automatic 2 else 1 })
+    let payload = value/with-field(params, "context", trigger)
+    c.message-id = srv.request("textDocument/inlineCompletion", std/json/to-string(payload))
+    c.since = time/read-cpu-counter()
   }
 
   fn poll-copilot(*self): bool {
     let c = self.copilot.&
-    require c.server is :some srv else { return false }
     let changed = false
-    if (c.wanted or c.message-id > 0 or c.suggestion.non-empty()) and not self.copilot-current() {
-      c.clear()
-      changed = true
+    if c.attached != 0 and self.lookup(c.attached).is-none() {
+      c.document.close()
+      c.attached = 0
+      c.path = ""
     }
-    if c.wanted and srv.ready {
-      c.wanted = false
-      let b = self.active()
-      c.document.publish(b.data.&, b.file.path)
-      let doc = .{ uri = c.document.uri, version = b.data.revision + 1 }
-      srv.notify(
-        "textDocument/didFocus",
-        std/json/to-string(.{ textDocument = .{ uri = doc.uri } })
-      )
-      let payload = std/json/to-string(.{
-        textDocument = doc, position = lsp/locate(self.text(), c.at),
-        formattingOptions = .{
-          tabSize      = b.indentation.shiftwidth,
-          insertSpaces = b.indentation.expandtab
-        }
-      })
-      c.message-id = srv.request(
-        "textDocument/inlineCompletion",
-        "${payload.drop-right(1)},\"context\":{\"triggerKind\":1}}"
-      )
+    if c.scheduled or c.wanted or c.message-id > 0 or c.suggestion.non-empty() {
+      if (not self.copilot-current()) or not self.copilot-allowed() {
+        c.clear()
+        changed = true
+      }
     }
+    if c.scheduled {
+      let delay = value/number(value/nested(self.config, "copilot", "debounce_ms"), 150)
+      if time/elapsed-ms(c.since).i() >= delay.max(0) {
+        c.scheduled = false
+        if self.mode is :insert { self.request-copilot(true) }
+      }
+    }
+    require c.server is :some srv else { return changed }
+    if c.wanted and srv.ready self.publish-copilot(srv)
     srv.child.pump()
     for 0.until(32) {
       let next = lsp/next(srv.child.incoming.&)
@@ -168,12 +305,19 @@ ns for app {
       let method = value/prop(msg, "method")
       if method.non-empty() {
         if msg.get("id").is-some() srv.respond(msg, method)
+        else if method == "didChangeStatus" or method == "window/showMessage" {
+          let params = value/field(msg, "params")
+          let text = value/prop(params, "message")
+          c.report(if text.is-empty() value/str(value/field(params, "kind"), "Ready") else text)
+        }
         continue
       }
       let id = value/number(value/field(msg, "id"), 0)
-      if id == 1 {
+      if id == 1 and not srv.ready {
         if not srv.initialized(msg) { srv.failed = true; break }
         srv.sync = 1
+        srv.notify("workspace/didChangeConfiguration", "{\"settings\":${srv.settings}}")
+        c.report("Ready")
       } else if id != 0 and id == c.message-id {
         c.message-id = 0
         if msg.get("error") is :some err self.warn(value/prop(err, "message"))
@@ -182,11 +326,35 @@ ns for app {
       }
     }
     if srv.failed or srv.child.failed or srv.child.ended or
-       ((c.wanted or c.message-id != 0) and std/time/elapsed-ms(c.since) > 20000) {
+       ((not srv.ready) and time/elapsed-ms(srv.started) > 15000) {
       c.close()
-      self.warn("Copilot stopped or timed out")
+      c.enabled = true
+      c.failed = true
+      c.report("Stopped")
+      self.warn("Copilot stopped or timed out. Use :Copilot restart")
+      return true
+    }
+    if c.message-id != 0 and time/elapsed-ms(c.since) > 15000 {
+      c.clear()
+      self.warn("Copilot request timed out")
       return true
     }
     changed
   }
+}
+
+fn(test-runtime) inline-completion-validates-utf16-both-edges-and-control-codes() {
+  let t = doc/text/new("🌿()\r\nnext\r\n")
+  defer t.destroy()
+  let range = .{ start = .{ line = 0, character = 0 }, end = .{ line = 0, character = 4 } }
+  let accepted = value/record(.{ insertText = "🌿(♥\n)", range })
+  assert-equals(insertion-for(t.&, "🌿(".len(), accepted).!, "♥\r\n")
+  for invalid in ["🍂(x)", "🌿(x", "🌿()", "🌿(\r)", "🌿(\t${terminal/ESC}[2J)"]: span[string] {
+    let item = value/record(.{ insertText = invalid, range })
+    let found = insertion-for(t.&, "🌿(".len(), item)
+    if found is :some text println("Unexpected acceptance at $it-index: ${value/quote(text)}")
+    assert(found.is-none())
+  }
+  let bad = value/record(.{ insertText = "🌿(x)", range = range | .{ start = .{ line = 0, character = 1 } } })
+  assert(insertion-for(t.&, "🌿(".len(), bad).is-none())
 }

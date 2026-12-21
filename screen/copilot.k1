@@ -1,0 +1,76 @@
+// Predictions are a view of an insertion. The source, syntax tree, undo
+// history and all other panes keep their original bytes and coordinates.
+ns editor
+use screen/frame
+
+type inline-cell = { row: size, col: size, width: size, text: string, ghost: bool }
+
+fn draw-suggestion(a: *app, f: *frame, w: *window, b: *item, l: layout) {
+  let draft = a.copilot.&
+  if draft.suggestion.is-empty() or (not a.mode is :insert) or not a.copilot-current() return
+  if l.cursor-line >= l.lines.len() or l.width < 1 return
+  let part = l.lines.[l.cursor-line]
+  let t = b.data.text.&
+  let x = w.area.x + l.gutter
+  let line = l.y + l.cursor-line
+  let bottom = l.y + l.height
+  let tabs = b.indentation.tabs()
+  let row = line
+  let col = l.cursor-column
+  let logical = unicode/source-column(t.line(part.row), w.cursor - t.start(part.row), tabs, a.hx.enabled)
+  let glyphs: list[inline-cell] = []
+  let suffix = t.slice(w.cursor, t.end(part.row).max(w.cursor))
+  for text in [draft.suggestion, suffix]: span[string] {
+    let ghost = it-index == 0
+    let offset: size = 0
+    while offset < text.len() and row < bottom {
+      let c = text.[offset]
+      if c == '\n' or c == '\r' {
+        if c == '\n' { row = row + 1; col = 0; logical = 0 }
+        offset = offset + 1
+        continue
+      }
+      let g = unicode/next(text, offset, logical, tabs)
+      let width = unicode/source-width(text, offset, g, a.hx.enabled)
+      if col > 0 and col + width > l.width and not part.clipped {
+        row = row + 1
+        col = 0
+      }
+      if row >= bottom break
+      if col + width <= l.width and c != '\t' {
+        let value = if g.printable text.slice(offset, g.end) else "·"
+        glyphs.append(.{ row, col, width, text = value, ghost })
+      }
+      offset = g.end
+      col = col + width
+      logical = logical + width
+      if part.clipped and col >= l.width {
+        require text.drop(offset).index-of-string("\n") is :some rest else { break }
+        offset = offset + rest
+      }
+    }
+  }
+  let previous = line
+  for segment in l.lines.drop(l.cursor-line + 1) {
+    if segment.row != part.row break
+    previous = previous + 1
+  }
+  // Move only this pane's cells, bottom first. A second split can share
+  // the document without sharing its insertion point or layout.
+  let shift = (row - previous).max(0)
+  if shift > 0 {
+    let y = bottom - 1
+    while y > row {
+      for column in w.area.x.until(w.area.x + w.area.width) {
+        f.cells.[y * f.cols + column] = f.cells.[(y - shift) * f.cols + column]
+      }
+      y = y - 1
+    }
+  }
+  f.fill(x + l.cursor-column, line, l.width - l.cursor-column, :active)
+  for y in (line + 1).until((row + 1).min(bottom)) { f.fill(w.area.x, y, w.area.width, :paper) }
+  for g in glyphs {
+    let bg: screen/role = if g.row == line :active else :paper
+    f.put(x + g.col, g.row, g.text, g.width, if g.ghost :dim else :text, bg, false)
+  }
+}
