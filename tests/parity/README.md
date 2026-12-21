@@ -48,6 +48,8 @@ Run `python3 tests/parity/inline.py .cache/reference/target/release/red` for 25 
 
 Use `python3 tests/parity/languages.py .cache/reference/target/release/red` to reload a language over a dirty file. It verifies an invalid replacement leaves the active definition usable and checks comment toggling and undo. [The local LSP fixture](../language_test.py) also records which changed servers receive the current contents of open documents.
 
+Run `python3 tests/parity/ex_commands.py .cache/reference/target/release/red` for 87 buffer, range, join and split screens, including messages and cursor positions. [Twelve command replays](../ex-pty.json) also check saved bytes for new and existing files, multi-buffer writes, forced joins, CRLF and undo.
+
 ## Compare command-line startup
 
 ```fish

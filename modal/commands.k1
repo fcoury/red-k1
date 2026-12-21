@@ -13,7 +13,7 @@ ns for app {
   }
 
   fn alternate(*self) {
-    if self.lookup(self.view().alternate) is :some b self.switch-to(b)
+    if self.lookup(self.alternate-id()) is :some b self.switch-to(b)
     else self.warn("No alternate buffer")
   }
 
@@ -58,12 +58,12 @@ ns for app {
     let arg = call.args
     let force = call.force
     if batch and not ex/safe-in-bufdo(call) {
-      self.warn("bufdo does not support this command")
+      self.warn("bufdo does not support commands outside its supported non-interactive subset: ${value/quote(input)}")
       return
     }
     if cmd == "bufdo" { self.buffer-do(call.range, arg); return }
     if cmd == "j" or cmd == "join" { self.join-lines(call); return }
-    if call.range.non-empty() { self.warn("Command does not support a line range"); return }
+    if call.range.non-empty() { self.warn("command ${value/quote(cmd)} does not support a line range"); return }
     if self.guide-command(cmd, arg) return
     if ex/helix-split(self, cmd) {
       let names = ex/paths(arg)
@@ -107,8 +107,9 @@ ns for app {
       },
       "enew" -> {
         if arg.non-empty() self.warn("usage: enew")
-        else if self.active().file.path.non-empty() or self.active().data.dirty or self.text().len() > 0 {
-          let _ = self.install("", "", :none)
+        else if self.active().file.path.non-empty() or self.active().data.dirty or
+                (self.text().len() > 0 and not self.text().matches("\n")) {
+          let _ = self.install("", "\n", :none)
         }
       },
       "bd" or "bdelete" or "buffer-delete" or "bwipeout" -> self.delete-buffer(force),
@@ -158,7 +159,7 @@ ns for app {
       "buffer-next" or "bn" or "bnext" -> self.switch-relative(1),
       "buffer-prev" or "bp" or "bprev" or "bprevious" -> self.switch-relative(-1),
       "b" or "buffer" -> self.show-buffer(arg),
-      "b#" -> self.alternate(),
+      "b#" -> { if self.alternate-id() != 0 self.alternate() },
       "db" or "dh" or "di" or "dc" or "dt" -> self.dump(cmd),
       "diffdisk" -> self.compare-disk(),
       "register" -> self.assign-register(arg),

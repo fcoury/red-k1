@@ -1,13 +1,45 @@
 ns editor
 
+fn buffer-name(b: *item): string { if b.file.path.is-empty() "[No Name]" else b.file.path }
+
 ns for app {
+  // Deletion uses list order. Alternate navigation uses visit order, and
+  // a closed buffer must never hide the next most recent live identity.
+  fn forget-buffer(*self, id: size) {
+    let order = self.recent-buffers.&
+    for i in 0.until(order.len) {
+      if order.[i] != id continue
+      for n in (i + 1).until(order.len) { order.[n - 1] = order.[n] }
+      order.len = order.len - 1
+      return
+    }
+  }
+
+  fn visit-buffer(*self, id: size) {
+    if id <= 0 return
+    self.forget-buffer(id)
+    self.recent-buffers.append-in(self.registry.space(), id)
+  }
+
+  fn alternate-id(*self): size {
+    let current = self.view().buffer-id
+    let i = self.recent-buffers.len
+    while i > 0 {
+      i = i - 1
+      let id = self.recent-buffers.[i]
+      if id != current return id
+    }
+    0
+  }
+
   fn list-buffers(*self) {
     let out = string-builder/new()
+    let alternate = self.alternate-id()
     for b in self.buffers {
       if it-index > 0 out.write("  |  ")
       let id = b.data.id
-      let mark = if id == self.view().buffer-id "%a" else if id == self.view().alternate " #" else "  "
-      let name = display-name(self.root, b.file.path)
+      let mark = if id == self.view().buffer-id "%a" else if id == alternate " #" else "  "
+      let name = buffer-name(b)
       out.write("$id $mark ${value/quote(name)}")
       if b.data.dirty out.write(" [+]")
     }
@@ -25,7 +57,7 @@ ns for app {
       for exact in [true, false]: span[bool] {
         let candidate: ?*item = :none
         for b in self.buffers {
-          let label = display-name(self.root, b.file.path)
+          let label = buffer-name(b)
           let matches = if exact label == name or disk/basename(b.file.path) == name
                         else label.contains-string(name)
           if not matches continue
@@ -43,12 +75,12 @@ ns for app {
 
   fn name-buffer(*self, name: string) {
     let b = self.active()
-    if name.is-empty() { self.say(display-name(self.root, b.file.path)); return }
+    if name.is-empty() { self.say(buffer-name(b)); return }
     let path = if disk/canonical(name) is {
       :ok p -> p,
       :err reason -> { self.warn(reason); return }
     }
-    if path == b.file.path return
+    if path == b.file.path { self.say(value/quote(path)); return }
     if self.existing(path) is :some other and other.data.id != b.data.id {
       self.warn("A buffer already exists for ${value/quote(path)}")
       return
@@ -60,7 +92,7 @@ ns for app {
     b.missing = false
     self.rebind(b, path)
     b.excluded-alias = not provider-path/original(self.root, name, self.config)
-    self.say(display-name(self.root, path))
+    self.say(value/quote(path))
   }
 
   fn rebind(*self, b: *item, path: string) {
@@ -89,7 +121,9 @@ ns for app {
       let pair = range.split-once(",")
       start = terminal/number(pair.before, -1)
       stop = terminal/number(pair.after ? pair.before, -1)
-      if start < 1 or stop < start { self.warn("Invalid buffer range"); return }
+      if range == "'<,'>" { self.warn("bufdo does not support the last visual range"); return }
+      if start < 1 or stop < 1 { self.warn("bufdo buffer IDs start at one"); return }
+      if stop < start { self.warn("bufdo range start exceeds its end"); return }
     }
     // Capture identities first. :bd can remove an entry or create a new empty buffer.
     let targets: list[size] = []
@@ -128,12 +162,10 @@ ns for app {
       first = self.address(pair.before)
       last = self.address(pair.after ? pair.before)
     }
-    if first < 0 or last < first or last >= t.rows() {
-      self.warn("Invalid join range")
-      return
-    }
-    self.moved(t.start(first))
-    if last > first self.join(last - first + 1, call.force)
+    if first < 0 or last < 0 { self.warn("join line numbers are one-based"); return }
+    if last < first { self.warn("join range start exceeds its end"); return }
+    if first >= t.rows() { self.warn("join range starts past the end of the buffer"); return }
+    self.join-range(first, last, call.force)
   }
 
   fn set-syntax(*self, name: string) {

@@ -106,7 +106,13 @@ ns for app {
     let t = self.text()
     let row = t.row(w.cursor)
     let lo = if self.visual() row.min(t.row(w.anchor)) else row
-    let hi = if self.visual() row.max(t.row(w.anchor)) else (lo + count.max(2) - 1).min(t.rows() - 1)
+    let hi = if self.visual() row.max(t.row(w.anchor)) else lo + count.max(2) - 1
+    self.join-range(lo, hi, raw)
+  }
+
+  fn join-range(*self, lo: size, last: size, raw: bool) {
+    let t = self.text()
+    let hi = last.max(lo + 1).min(t.rows() - 1)
     if hi <= lo return
     // A join is one replacement over all affected lines. A sequence of
     // separator deletions gives marks and selective undo different ranges.
@@ -118,10 +124,12 @@ ns for app {
     for row in (lo + 1).until(hi + 1) {
       let text = result.peek()
       at = start + text.len()
-      let next = if raw t.start(row) else first-text(t, row)
-      if (not raw) and text.non-empty() and (not text.ends-with(" ")) and
-         (not text.ends-with("\t")) and next < t.end(row) and t.byte-at(next) != 41 {
-        result.write(" ")
+      let next = t.start(row)
+      if not raw {
+        while next < t.end(row) and hx-space(code-at(t, next)) { next = next-scalar(t, next) }
+        // Empty lines count as real joins, including at either endpoint.
+        let padded = text.non-empty() and hx-space(unicode/decode(text, unicode/previous(text, text.len())).value)
+        if (not padded) and (next == t.end(row) or t.byte-at(next) != 41) result.write(" ")
       }
       result.write(t.slice(next, t.end(row)))
     }

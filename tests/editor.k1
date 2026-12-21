@@ -502,3 +502,45 @@
     assert-equals(a.view().cursor, 6)
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) buffer-order-and-visit-order-have-different-roles() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let first = a.install("first.txt", "first\n", :none)
+    let middle = a.install("middle.txt", "middle\n", :none)
+    let last = a.install("last.txt", "last\n", :none)
+    a.switch-to(first)
+    a.switch-to(middle)
+    assert-equals(a.alternate-id(), first.data.id)
+    a.command("bd")
+    assert-equals(a.active().data.id, last.data.id)
+    assert-equals(a.alternate-id(), first.data.id)
+    a.command("b#")
+    assert-equals(a.active().data.id, first.data.id)
+    a.command("bdelete")
+    assert-equals(a.active().data.id, last.data.id)
+    assert-equals(a.alternate-id(), 0)
+    a.command("buffer-delete")
+    assert(a.active().file.path.is-empty())
+    let id = a.active().data.id
+    a.command("enew")
+    assert-equals(a.active().data.id, id)
+    assert-equals(a.recent-buffers.len, 1)
+  }
+
+  fn(test-runtime) join-address-preserves-original-position-on-undo() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let raw = "一 two\r\n\r\n  three\r\n"
+    let b = a.install("example.txt", raw, :none)
+    a.moved(4)
+    a.command("2join")
+    assert(b.data.text.matches("一 two\r\n three\r\n"))
+    a.key("u")
+    assert-equals(a.view().cursor, 4)
+    assert(b.data.text.matches(raw))
+    a.command("1,99join")
+    assert(b.data.text.matches("一 two three\r\n"))
+  }
+}

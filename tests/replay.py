@@ -230,7 +230,8 @@ def main():
     suite = json.loads(CASES.read_text(encoding="utf-8"))
     indent = json.loads(CASES.with_name("indent-pty.json").read_text(encoding="utf-8"))
     tabs = json.loads(CASES.with_name("tabs-pty.json").read_text(encoding="utf-8"))
-    inputs = suite["cases"] + indent + tabs
+    commands = json.loads(CASES.with_name("ex-pty.json").read_text(encoding="utf-8"))
+    inputs = suite["cases"] + indent + tabs + commands
     cases = {case["id"]: case for case in inputs}
     if len(cases) != len(inputs):
         raise ValueError("Duplicate terminal scenario name")
