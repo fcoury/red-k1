@@ -8,6 +8,17 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Search highlights and remapped keys
+
+Mapping `zn` to `MoveRight` left stale highlights because the editor reported the final `n` as a repeat search. At `4da03ba`, plugins receive the action that the editor actually ran. The [Lua event test](../tests/plugin_test.py) checks movement, UTF-16 positions, search, clearing and mode changes in order.
+
+On Apple Silicon, [search background colors](../tests/parity/search_views.py) matched Rust on 80 screens at `6439df6` and all 90 at `85edf1c` after adding mapped motions. The checks include the block caret, current and secondary matches, both themes and the search plugin enabled or disabled. The rapid typing case disabled completion to keep the next row visible. Interaction with the completion popup remained open at this revision.
+
+- **At `6439df6`**, all 30 command grids matched. Each runtime build passed 166 tests, with 273 process tests, 22 keyboard protocol cases and 63 terminal replays. The AppKit check covered input, undo, the project tree and frame capture.
+- **At `85edf1c`**, all 30 command grids matched again, and 49 process tests and focused sanitizer checks passed. The [palette](../screen/palette.k1) now takes its capacity from the renderer’s color roles.
+
+**Memory and redraws.** The [lifetime test](../tests/lifetimes.k1) alternated two searches for 24 scans of 512 hits each. Reserved bytes stayed constant, and the live arena count returned to baseline after teardown. Across four paired [benchmark runs](testing.md#measure-interactive-work) on Apple Silicon with a Debian guest running, the median for 100,000 movement and redraw events was 1,679.5 ms at `5ee1dca` and 1,687.5 ms at `85edf1c`. Both used 68,808 scratch bytes and 4,394 retained frame bytes. Six terminal runs saved all 384 typed glyphs.
+
 ### Command palette layout
 
 At `b287d7f`, all 30 [terminal text grids](../tests/parity/command_views.py) matched Rust across four sizes, with the input at the top or bottom. The checks covered plugin categories, search and shortcut help. All 17 [visible choices](../tests/parity/discovery.py) matched and 34 macOS process tests passed. The caret color and active search highlight still differed at this revision.
@@ -42,7 +53,12 @@ Apple Silicon and Debian x86-64 under QEMU each passed 161 runtime tests per bui
 
 ### What the comparison inventory counts
 
-At `27ed6b6`, the 6,172 editor entries included **898 with partial evidence, 5,270 unverified and four blocked**. The four cover terminal and desktop builds on Intel Macs and native Windows. Workflows, commands and tests overlap, so these counts cannot measure a percentage of the port completed.
+The [evidence](../tests/parity/evidence.json) covers overlapping workflows, commands and tests. These counts cannot measure a percentage of the port completed. The four blocked checks cover terminal and desktop builds on Intel Macs and native Windows.
+
+| Revision | Editor entries | Partial | Unverified | Blocked |
+| --- | ---: | ---: | ---: | ---: |
+| `1960a42` | 6,172 | 918 | 5,250 | 4 |
+| `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
 
 The earlier inventory at `809b87c` counted all 6,654 entries before the scope change. It recorded 800 partial, 5,850 unverified and four blocked.
 
