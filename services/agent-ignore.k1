@@ -1,0 +1,112 @@
+// Direct editor reads and recursive discovery share a pattern grammar.
+// Their precedence differs. A walk never enters an excluded directory.
+// A named file is checked against each ancestor, even inside one.
+ns agent-ignore
+
+let RULE_LIMIT: size = 8192
+type rule = { directory: bool, exclude: bool, matcher: pattern/matcher }
+type file = { rules: list[rule] }
+
+fn read(root: string, name: string): ?string {
+  let kind = disk/os/kind("$root/$name".to-c())
+  if kind == -2 return :some ""
+  if kind != 0 return :none
+  require disk/read-beneath(root, name, 256 * 1024) is :ok image else { return :none }
+  if not std/utf8/is-valid(image.content.span-bytes()) return :none
+  :some image.content
+}
+
+ns for file {
+  // The list lives in the caller's scratch frame. PCRE2 owns each
+  // compiled matcher, including the prefix of a rejected rule file.
+  fn destroy(*self) {
+    for i in 0.until(self.rules.len) { self.rules.[i].matcher.destroy() }
+    self.rules.clear()
+  }
+
+  fn compile(*self, source: string, budget: *size): bool {
+    for raw in source.split("\n") {
+      let entry = if raw.ends-with("\r") raw.drop-right(1) else raw
+      if not entry.ends-with("\\ ") { entry = entry.drop-right-while(fn c. c.is-ascii-space()) }
+      if entry.is-empty() or entry.starts-with("#") continue
+      if budget.* <= 0 return false
+      budget.* = budget.* - 1
+      let include = entry.starts-with("!")
+      let glob = if include entry.drop(1) else entry
+      require provider-path/glob(glob, false) is :some regex and
+              pattern/compile(regex, false) is :ok matcher else { return false }
+      self.rules.append(.{ directory = glob.ends-with("/"), exclude = not include, matcher })
+    }
+    true
+  }
+
+  fn load(*self, root: string, name: string, budget: *size): bool {
+    require read(root, name) is :some source else { return false }
+    self.compile(source, budget)
+  }
+
+  // A match on this path overrides any match on its parents. Within
+  // a single ignore file, the last rule for the same path wins.
+  fn match(*self, name: string, directory: bool): ?bool {
+    let i = self.rules.len
+    while i > 0 {
+      i = i - 1
+      let rule = self.rules.[i].&
+      if rule.directory and not directory continue
+      if rule.matcher.find(name, 0).is-some() return :some rule.exclude
+      if rule.matcher.error != 0 return :some true
+    }
+    :none
+  }
+}
+
+type layer = {
+  parent: ?*layer, prefix: size, remaining: size, repository: bool, in-repository: bool,
+  local: file, git: file, exclude: file
+}
+
+ns for layer {
+  fn destroy(*self) {
+    self.local.destroy()
+    self.git.destroy()
+    self.exclude.destroy()
+  }
+
+  fn load(*self, root: string, relative: string, parent: ?*layer): bool {
+    self.parent = parent
+    self.remaining = RULE_LIMIT
+    if parent is :some above {
+      self.remaining = above.remaining
+      self.in-repository = above.in-repository
+    }
+    let dir = if relative.is-empty() "" else "$relative/"
+    self.prefix = dir.len()
+    let vcs = disk/os/kind("$root/$dir.git".to-c())
+    self.repository = vcs >= 0 or disk/os/kind("$root/$dir.jj".to-c()) >= 0
+    self.in-repository = self.in-repository or self.repository
+    if not self.local.load(root, "$dir.ignore", self.remaining.&) return false
+    if self.in-repository and not self.git.load(root, "$dir.gitignore", self.remaining.&) return false
+    if vcs == 1 and not self.exclude.load(root, "$dir.git/info/exclude", self.remaining.&) return false
+    true
+  }
+
+  fn ignored(*self, path: string, directory: bool): bool {
+    // The nearest .ignore outranks every .gitignore. Git rules stop at
+    // the nested repository boundary, then info/exclude fills any gaps.
+    let current: ?*layer = :some self
+    let git: ?bool = :none
+    let exclude: ?bool = :none
+    let search-git = self.in-repository
+    while current is :some folder {
+      let name = path.drop(folder.prefix)
+      if folder.local.match(name, directory) is :some hide return hide
+      if search-git {
+        if git.is-none() { git = folder.git.match(name, directory) }
+        if exclude.is-none() { exclude = folder.exclude.match(name, directory) }
+        if folder.repository { search-git = false }
+      }
+      current = folder.parent
+    }
+    git ? (exclude ? false)
+  }
+}

@@ -10,7 +10,7 @@ from uuid import UUID
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from conversation import BINARY, messages, setup, terminal, wait
 from agent_tools_test import (
-    boundaries, guards, navigation, notes, overlapping, pages, reads, replies, request, workspace,
+    boundaries, filtered, guards, navigation, notes, overlapping, pages, reads, replies, request, workspace,
 )
 
 
@@ -63,6 +63,8 @@ def trial(exe, reference, case):
             wait(view, "NORMAL", "雪first")
             send("vll")
             wait(view, "VISUAL")
+        elif case == "filtered":
+            calls = filtered(root)
         elif case in SEQUENCES:
             calls = SEQUENCES[case]()
         elif case == "pages":
@@ -90,7 +92,7 @@ def trial(exe, reference, case):
         if case == "navigation":
             assert not (root / "new.txt").exists() and not (root / "retired.txt").exists()
             assert data[19]["result"] == data[-1]["result"]
-        elif case != "pages" and case not in SEQUENCES:
+        elif case not in ("pages", "filtered") and case not in SEQUENCES:
             assert data[0]["result"] == data[-1]["result"]
         thread, = messages(root, "thread/start")
         tools = {tool["name"]: tool for tool in thread["dynamicTools"]}
@@ -134,4 +136,4 @@ if __name__ == "__main__":
     parser.add_argument("red", type=Path)
     parser.add_argument("cases", nargs="*")
     options = parser.parse_args()
-    compare(options.red.resolve(), options.cases or ("clean", "unsaved", "pages", "split", "vsplit", "replace", "nested", *SEQUENCES))
+    compare(options.red.resolve(), options.cases or ("clean", "unsaved", "pages", "split", "vsplit", "replace", "nested", "filtered", *SEQUENCES))

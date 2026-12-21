@@ -28,6 +28,28 @@ def workspace(root):
     (root / "link").symlink_to("dir", target_is_directory=True)
 
 
+def filtered(root):
+    with (root / ".gitignore").open("a") as ignore:
+        ignore.write("build/\n*.log\n*.d\n!rescue.log\n")
+    (root / ".git/info").mkdir(parents=True)
+    (root / ".git/info/exclude").write_text("exclude.txt\n!top.log\n")
+    (root / ".ignore").write_text("!keep.log\n*blocked.txt\n")
+    for folder in ("src", "lib", "build"):
+        directory = root / folder
+        directory.mkdir()
+        (directory / ".ignore").write_text("*.tmp\n!keep.tmp\n!inside.log\n")
+        (directory / ".gitignore").write_text("!subblocked.txt\n!local.d\n")
+        for name in ("local.d", "keep.tmp", "ordinary.tmp", "subblocked.txt", "inside.log", "hide.log", "yes.txt"):
+            (directory / name).write_text(f"fixture probe {folder} {name}")
+    for name in ("keep.log", "rescue.log", "top.log", "exclude.txt"):
+        (root / name).write_text(f"fixture probe {name}")
+    return [
+        request("list_files"), request("search_files", query="fixture probe"),
+        request("read_file", path="build/inside.log"), request("read_file", path="top.log"),
+        request("read_file", path="src/subblocked.txt"), request("read_file", path="src/keep.tmp"),
+    ]
+
+
 def reads():
     return [
         request("get_editor_state"),
@@ -293,6 +315,17 @@ class AgentToolsTest(unittest.TestCase):
         self.assertFalse((self.root / "new.txt").exists())
         self.assertFalse((self.root / "retired.txt").exists())
         self.assertEqual(self.file.read_bytes(), self.original)
+
+    def test_scans_prune_ignored_directories_before_child_whitelists(self):
+        listing, search, *named = self.ask(filtered(self.root))
+        expected = ["keep.log", "rescue.log"] + [
+            f"{directory}/{name}" for directory in ("src", "lib")
+            for name in ("inside.log", "keep.tmp", "local.d", "yes.txt")
+        ]
+        self.assertFalse(listing["truncated"] or search["truncated"])
+        self.assertEqual(listing["files"], sorted(expected + ["demo.txt", "empty.txt", "dir/notes.txt"]))
+        self.assertEqual([m["path"] for m in search["matches"]], sorted(expected))
+        self.assertTrue(all("fixture probe" in r["content"] for r in named))
 
     def test_annotation_requests_are_atomic_and_keep_focus(self):
         results = self.ask(guards())

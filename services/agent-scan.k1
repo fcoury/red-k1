@@ -25,6 +25,7 @@ fn start-scan(
   if op is :search {
     require value/field(args, "query") is :str term else { return :err failed("missing string argument query") }
     if term.is-empty() or term.len() > 1024 return :err invalid("invalid search query")
+    if params.windows return :err failed("workspace content search is unavailable on this platform")
     options.term = term
   } else {
     options.offset = value/number(value/field(args, "offset"), 0).max(0)
@@ -81,11 +82,14 @@ type walk = {
 }
 
 ns for walk {
-  fn collect(*self, relative: string, depth: size) {
+  fn collect(*self, relative: string, depth: size, parent: ?*agent-ignore/layer) {
     if depth > 64 { self.truncated = true; return }
     let root = self.options.root
     require disk/directory-beneath(root, relative) is :ok handle else { self.truncated = true; return }
     defer std/files/dir-close(handle)
+    let folder = agent-ignore/layer.0
+    defer folder.destroy()
+    if not folder.load(root, relative, parent) { self.truncated = true; return }
     while std/files/dir-next(handle) is :some entry {
       if entry == "." or entry == ".." or metadata(entry) continue
       self.visited = self.visited + 1
@@ -99,12 +103,12 @@ ns for walk {
       let path = if relative.is-empty() entry.copied() else "$relative/$entry"
       if path.len() > 4096 or not disk/valid-relative(path) continue
       let kind = disk/os/kind("$root/$path".to-c())
+      if folder.ignored(path, kind == 1) continue
       if kind == 1 {
-        self.collect(path, depth + 1)
+        self.collect(path, depth + 1, :some folder.&)
         if self.truncated return
       } else if kind == 0 {
         if (not self.options.sensitive) and conversation/sensitive-name(path) continue
-        if conversation/ignored(root, path) continue
         self.bytes = self.bytes + path.len()
         if self.bytes > MAX_BYTES { self.truncated = true; return }
         let alloc = self.memory.space()
@@ -159,7 +163,7 @@ fn worker(): i32 {
           options.term.len() <= 1024 else { eprintln("Invalid scan options"); return 1 }
   let scan = walk.0 | .{ options, started = std/time/read-cpu-counter() }
   defer scan.memory.release()
-  scan.collect("", 0)
+  scan.collect("", 0, :none)
   scan.paths.sort-by(fn path. path)
   let result = if options.term.is-empty() scan.listing() else scan.search()
   println(std/json/to-string(result))

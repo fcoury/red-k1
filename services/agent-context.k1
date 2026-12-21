@@ -13,70 +13,45 @@ type prompt = {
   file: string, buffer-id: size, revision: size, snapshot: string
 }
 
-// Search the file before its ancestors. An explicit rule for a child
-// outranks a rule matching only its parent. Later rules break ties.
 fn apply-ignore(source: string, name: string, prior: bool, budget: *size): ?bool {
-  let paths: list[string] = []
-  for c in name {
-    if c == '/' paths.append(name.take(it-index))
-    if paths.len > 64 return :none
+  if source.is-empty() return :some prior
+  let rules = agent-ignore/file.0
+  defer rules.destroy()
+  if not rules.compile(source, budget) return :none
+  if rules.match(name, false) is :some hidden return :some hidden
+  let i = name.len()
+  let depth: size = 0
+  while i > 0 {
+    i = i - 1
+    if name.[i] != '/' continue
+    depth = depth + 1
+    if depth > 64 return :none
+    if rules.match(name.take(i), true) is :some hidden return :some hidden
   }
-  paths.append(name)
-  let matched: size = 0
-  let exclude = prior
-  for raw in source.split("\n") {
-    let entry = if raw.ends-with("\r") raw.drop-right(1) else raw
-    if not entry.ends-with("\\ ") { entry = entry.drop-right-while(fn c. c.is-ascii-space()) }
-    if entry.is-empty() or entry.starts-with("#") continue
-    if budget.* <= 0 return :none
-    budget.* = budget.* - 1
-    let include = entry.starts-with("!")
-    let pattern = if include entry.drop(1) else entry
-    let end = paths.len - (if pattern.ends-with("/") 1 else 0)
-    if end <= matched continue
-    let mark = mem/current-arena().mark()
-    defer mem/current-arena().pop-to-mark(mark)
-    let regex = provider-path/glob(pattern, false).try
-    require pattern/compile(regex, false) is :ok compiled else { return :none }
-    let matcher = compiled
-    defer matcher.destroy()
-    // Match full paths, including only eligible parents for a directory rule.
-    for i in matched.until(end) {
-      if matcher.find(paths.[i], 0).is-some() {
-        matched = i
-        exclude = not include
-      }
-      if matcher.error != 0 return :none
-    }
-  }
-  :some exclude
+  :some prior
 }
 
-fn rules(path: string, name: string, prior: bool, budget: *size): ?bool {
-  let kind = disk/os/kind(path.to-c())
-  if kind == -2 return :some prior
-  if kind != 0 return :none
+fn rules(root: string, file: string, name: string, prior: bool, budget: *size): ?bool {
   let mark = mem/current-arena().mark()
   defer mem/current-arena().pop-to-mark(mark)
-  require disk/read(path, 256 * 1024) is :ok file else { return :none }
-  if not std/utf8/is-valid(file.content.span-bytes()) return :none
-  apply-ignore(file.content, name, prior, budget)
+  let source = agent-ignore/read(root, file).try
+  apply-ignore(source, name, prior, budget)
 }
 
 fn ignored(root: string, relative: string): bool {
-  let budget: size = 8192
-  let dir = root
+  let budget = agent-ignore/RULE_LIMIT
+  let dir = ""
   let name = relative
   let exclude = false
   for 0.until(65) {
     for file in [".gitignore", ".ignore"]: span[string] {
-      require rules("$dir/$file", name, exclude, budget.&) is :some next else { return true }
+      require rules(root, "$dir$file", name, exclude, budget.&) is :some next else { return true }
       exclude = next
     }
     let parts = name.split-once("/")
     require parts.after is :some rest else { break }
     name = rest
-    dir = "$dir/${parts.before}"
+    dir = "$dir${parts.before}/"
   }
   if name.contains('/') return true
   let git = "$root/.git"
@@ -87,7 +62,7 @@ fn ignored(root: string, relative: string): bool {
   let metadata = disk/os/kind(info.to-c())
   if metadata == -2 return exclude
   if metadata != 1 return true
-  rules("$info/exclude", relative, exclude, budget.&) ? true
+  rules(root, ".git/info/exclude", relative, exclude, budget.&) ? true
 }
 
 fn sensitive-name(path: string): bool {

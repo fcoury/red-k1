@@ -28,3 +28,41 @@
     assert(conversation/apply-ignore("first\nsecond", "file", false, budget.&).is-none())
   }
 }
+
+#if k1/test ns conversation-tests {
+  fn(test-runtime) directory-rules-follow-discovery-precedence() {
+    let budget: size = 32
+    let root = agent-ignore/layer.0 | .{ repository = true, in-repository = true }
+    defer root.destroy()
+    let child = agent-ignore/layer.0 | .{ parent = :some root.&, prefix = 4, in-repository = true }
+    defer child.destroy()
+    assert(root.local.compile("*.private\n!public.log", budget.&))
+    assert(root.git.compile("cache/\n*.log\n/src/hidden", budget.&))
+    assert(root.exclude.compile("!sample.log\n*.test", budget.&))
+    assert(child.git.compile("!public.private\n!child.log", budget.&))
+    assert(root.ignored("cache", true))
+    assert(not root.ignored("cache", false))
+    assert(not root.ignored("public.log", false))
+    assert(root.ignored("sample.log", false))
+    assert(child.ignored("src/name.test", false))
+    assert(child.ignored("src/public.private", false))
+    assert(child.ignored("src/hidden", false))
+    assert(not child.ignored("src/child.log", false))
+    child.repository = true
+    assert(not child.ignored("src/hidden", false))
+    assert(child.ignored("src/public.private", false))
+  }
+
+  fn(test-runtime) partial-ignore-files-release-their-compiled-prefix() {
+    for pass in 0.until(64) {
+      let scratch = mem/current-arena().mark()
+      let file = agent-ignore/file.0
+      let budget: size = 3
+      assert(not file.compile("prefix-${pass}\na/*.log\n[broken", budget.&))
+      assert-equals(file.rules.len, 2)
+      file.destroy()
+      assert(file.rules.is-empty())
+      mem/current-arena().pop-to-mark(scratch)
+    }
+  }
+}
