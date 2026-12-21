@@ -8,13 +8,19 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Keeping inline proposals in the right split
+
+At `62667d5`, only the split that started an inline request can apply its proposal, even when another split shows the same buffer. The [regression tests](../tests/assist_test.py) check that switching back allows approval and undo, and that late or reordered replies cannot replace the acknowledged provider turn. All 29 [window screens](../tests/parity/windows.py) and the [link navigation checks](../tests/parity/links.py) passed.
+
 ### Reconnecting after a client drops
 
 At `da55da8`, the [filter comparison](../tests/parity/jobs.py) disconnected the terminal client while a shell filter was still running. Both Rust Red and K1 finished the filter, accepted a new client in the same session and showed the filtered draft. Undo and redo worked after reconnection. The saved file stayed unchanged. This check used local session clients.
 
+**Two OpenSSH disconnects.** The [transport trial](testing.md#reconnect-after-losing-a-terminal) used the `da55da8` driver and the `5d28258` K1 binary inside an isolated Debian x86-64 guest. The same session owner survived one disconnect during an offline inline request and another during a filter. Reverting the assisted edit and undoing the revert preserved a later human edit and the original request IDs. Only the explicit save changed the file. Shutdown removed the session socket, PID file and token.
+
 - **Inline edits at `2c9e499`.** The undo transaction now records the originating session and request. All 19 [restored history screens](../tests/parity/inline_recovery.py) matched. Both editors undid the K1-approved edit and retained the transaction, session and request IDs.
 - **Lua plugins at `a7872d7`.** Switching buffers cancels a stale handler without unloading the plugin or losing the next command. The [plugin checks](../tests/plugin_test.py) passed 14 paired repetitions.
-- **Apple Silicon at `5d28258`.** Each runtime configuration passed 179 tests. All 285 process tests, 22 keyboard cases and 63 terminal replays passed, along with the app checks and benchmark suite.
+- **Platform checks at `5d28258`.** Apple Silicon and Debian x86-64 under QEMU each passed 179 tests per runtime configuration, 285 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package repeated all 63 successfully. Apple Silicon also passed all 1,263 per-key comparisons, both directions of the session protocol, AppKit checks and benchmarks.
 
 ### Reading release notes offline
 
@@ -111,6 +117,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `a78fb14` | 6,172 | 1,024 | 5,144 | 4 |
 | `97b5bac` | 6,172 | 998 | 5,170 | 4 |
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
