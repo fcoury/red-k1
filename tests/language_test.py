@@ -75,6 +75,55 @@ class LanguageTest(unittest.TestCase):
         e.wait(lambda: log.exists() and "didOpen" in log.read_text())
         return e, log
 
+    def test_reload_reuses_unchanged_server_and_moves_every_open_buffer(self):
+        editor, first = self.fixture()
+        config = self.root / "config/red-k1/config.toml"
+        original = config.read_text()
+        other = self.root / "other.rs"
+        other.write_text("fn other() {}\n")
+        editor.send(":e other.rs\r")
+        editor.sees("fn other()")
+        editor.wait(lambda: first.read_text().count("didOpen") == 2)
+        editor.send("A // unsaved")
+        editor.sees("// unsaved")
+        editor.send("\x1b")
+        editor.sees("NORMAL")
+        editor.send(":languages reload\r")
+        editor.sees("reloaded 0 configured languages")
+        # A new grammar can fail to load even if the TOML itself is valid.
+        config.write_text(original + '\n[languages.invalid.grammar]\nbuiltin="does-not-exist"\n')
+        editor.send(":languages reload\r")
+        editor.sees("Language reload failed")
+        editor.send("A!")
+        editor.sees("unsaved!")
+        editor.send("\x1b")
+        editor.wait(lambda: first.read_text().count("didChange") >= 2)
+        self.assertEqual(first.read_text().count('"method": "initialize"'), 1)
+        self.assertNotIn("didClose", first.read_text())
+        config.write_text('[lsp.servers.rust]\ncommand="/nonexistent/test-language-server"\n')
+        editor.send(":languages reload\r")
+        editor.sees("Language reload failed")
+        editor.send(":LspInfo\r")
+        editor.sees("ready")
+        self.assertNotIn("shutdown", first.read_text())
+        second = self.root / "new-events"
+        config.write_text(original.replace(str(first), str(second)))
+        editor.send(":languages reload\r")
+        editor.sees("reloaded 0 configured languages")
+        editor.wait(lambda: second.exists() and second.read_text().count("didOpen") == 2)
+        events = [json.loads(line) for line in second.read_text().splitlines()]
+        opened = [m["params"]["textDocument"] for m in events if m.get("method") == "textDocument/didOpen"]
+        self.assertCountEqual([doc["text"] for doc in opened], ["👋xyz\r\n", "fn other() {} // unsaved!\n"])
+        editor.wait(lambda: "shutdown" in first.read_text())
+        config.write_text("[lsp]\nenabled=false\n")
+        editor.send(":languages reload\r")
+        editor.sees("reloaded 0 configured languages")
+        editor.wait(lambda: "shutdown" in second.read_text())
+        editor.send(":LspInfo\r")
+        editor.sees("No server attached")
+        editor.quit()
+        self.assertEqual(other.read_text(), "fn other() {}\n")
+
     def test_shared_server_routes_document_ids_and_replies_to_settings(self):
         project = self.root / "one"
         folder = project / "src"

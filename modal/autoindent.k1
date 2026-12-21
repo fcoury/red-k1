@@ -28,16 +28,13 @@ ns for app {
     let cfg = value/field(self.config, "commenting")
     let option = if open "continue_on_open_line" else "continue_on_enter"
     if not value/yes(value/field(cfg, option), true) return base
-    let lang = self.active().syntax.lang
-    let format = value/prop(value/field(cfg, "languages"), lang)
-    let parts = format.split-once("%s")
-    if parts.after is :some tail and tail.non-empty() return base
-    let marker = if format.is-empty() filetype/comment(lang) else parts.before.trim-ascii-space()
+    require self.comment-template() is :some style and style.right.is-empty() else { return base }
+    let marker = style.left.trim-ascii-space()
     let content = t.slice(t.start(row), to).drop-while(fn c. c == ' ' or c == '\t')
     if marker.is-empty() or not content.starts-with(marker) return base
     let last = marker.[marker.len() - 1]
     let extra = content.drop(marker.len()).take-while(fn[last] c. c == last or c == '!')
-    let gap = if format.is-empty() " " else parts.before.drop(marker.len())
+    let gap = style.left.drop(marker.len())
     "$base$marker$extra$gap"
   }
 

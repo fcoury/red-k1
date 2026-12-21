@@ -18,11 +18,14 @@ fn selector(item: json, file: string, extension: string): size {
 // The process belongs to a server and a project root. The LSP language ID
 // belongs to a document, so one TypeScript server can serve JS and TSX.
 fn resolve(a: *editor/app, b: *editor/item): route {
-  let id = b.syntax.lang
-  let local = value/field(value/nested(a.config, "languages", id), "lsp")
-  let servers = value/nested(a.config, "lsp", "servers")
-  let overrides = value/nested(a.explicit, "lsp", "servers")
-  let file = disk/basename(b.file.path)
+  route-for(a.config, a.explicit, a.root, b.file.path, b.syntax.lang)
+}
+
+fn route-for(config: json, explicit: json, workspace: string, path: string, id: string): route {
+  let local = value/field(value/nested(config, "languages", id), "lsp")
+  let servers = value/nested(config, "lsp", "servers")
+  let overrides = value/nested(explicit, "lsp", "servers")
+  let file = disk/basename(path)
   let ext = ""
   for part in file.split(".") { if it-index > 0 { ext = part.to-ascii-lower() } }
   let name = value/str(value/field(local, "server"), id)
@@ -54,7 +57,7 @@ fn resolve(a: *editor/app, b: *editor/item): route {
     spec = value/with-field(spec, "command", :str std/sys/exe-path())
   }
   let markers = value/field(spec, "root_markers")
-  let root = if value/elements(markers).is-empty() a.root else formatter/root(b.file.path, markers)
+  let root = if value/elements(markers).is-empty() workspace else formatter/root(path, markers)
   .{
     server     = name,
     language   = if code.is-empty() id else code,
@@ -72,4 +75,12 @@ fn section(data: json, name: json): json {
     result = next
   }
   result
+}
+
+fn enabled(route, cfg: json): bool {
+  value/yes(value/nested(cfg, "lsp", "enabled"), true) and value/yes(value/field(route.spec, "enabled"), true)
+}
+
+fn available(route): bool {
+  route.configured or route.server == "husk" or diagnostics/executable(value/prop(route.spec, "command")).is-some()
 }

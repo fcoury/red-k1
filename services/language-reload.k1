@@ -1,0 +1,150 @@
+// Validate all grammars and prepare replacement servers before releasing
+// the live routes. Rejected configurations leave every open document usable.
+ns editor
+use std/json/json
+
+type language-update = {
+  buffer: *item,
+  syntax: syntax/state,
+  server: ?*lsp/server,
+  language: string
+}
+
+type reload = {
+  servers: list[*lsp/server],
+  created: list[*lsp/server],
+  updates: list[language-update]
+}
+
+fn read-languages(startup: startup-settings): result[config/loaded, string] {
+  let file = startup.file
+  if file == "${config/directory()}/config.toml" and disk/os/kind(file.to-c()) == -2 { file = "" }
+  let data = config/load(file, startup.flags).try
+  if data.restricted return :err "configuration is invalid; the previous languages remain active"
+  let installed = packages/active(data.effective).try
+  if installed.non-empty() {
+    data.effective = packages/language-config(data.effective, data.explicit, installed).try
+  }
+  data.finalize-languages(false)
+  for issue in data.issues {
+    let key = issue.key.split-once(".").before
+    if config/language-field(key) return :err "${issue.message}; the previous languages remain active"
+  }
+  let _ = grammar/validate(data.effective).try
+  :ok data
+}
+
+fn has-server(servers: span[*lsp/server], server: *lsp/server): bool {
+  for other in servers { if server.as[ptr] == other.as[ptr] return true }
+  false
+}
+
+ns for reload {
+  fn discard(*self) {
+    for i in 0.until(self.updates.len) { self.updates.[i].syntax.destroy() }
+    for s in self.created { s.shutdown() }
+  }
+
+  fn prepare-server(*self, a: *app, route: lsp/route): result[?*lsp/server, string] {
+    let spec = std/json/to-string(route.spec)
+    for server in self.servers {
+      if server.lang == route.server and server.root == route.root and server.launch == spec {
+        return :ok :some server
+      }
+    }
+    if self.servers.len >= 32 return :err "Server limit reached. Use :LspStop"
+    for server in a.servers {
+      if server.lang == route.server and server.root == route.root and server.launch == spec and not server.failed {
+        self.servers.append(server)
+        return :ok :some server
+      }
+    }
+    if not lsp/available(route) return :ok :none
+    let server = lsp/spawn(route.server, route.spec, route.root).try
+    self.servers.append(server)
+    self.created.append(server)
+    :ok :some server
+  }
+
+  fn prepare(*self, a: *app, data: config/loaded): result[empty, string] {
+    let cfg = data.effective
+    for b in a.buffers {
+      let lang = if b.manual-syntax b.syntax.lang.copied()
+                 else language/syntax-for(b.file.path, b.data.text.contents(), cfg)
+      let syntax = grammar/load(lang, cfg).try
+      self.updates.append(.{ buffer = b, syntax, server = :none, language = "" })
+      if b.file.path.is-empty() or b.readonly or b.data.text.len() > 8 * 1024 * 1024 continue
+      let route = lsp/route-for(cfg, data.explicit, a.root, b.file.path, lang)
+      if not lsp/enabled(route, cfg) continue
+      let update = self.updates.[it-index].&
+      update.language = route.language
+      update.server = self.prepare-server(a, route).try
+    }
+    for s in a.servers {
+      if s.saving and not has-server(self.servers.as-span(), s) return :err "A language server is formatting a save"
+    }
+    :ok
+  }
+
+  fn commit(*self, a: *app) {
+    for update in self.updates {
+      let b = update.buffer
+      if update.server is :some next {
+        let old = b.language.server
+        if old.is-none() or old.!.as[ptr] != next.as[ptr] or b.language.language-id != update.language {
+          b.language.close()
+          b.language.attach(next, update.language)
+        }
+      } else b.language.close()
+      b.markdown.clear()
+      b.syntax.destroy()
+      b.syntax = update.syntax
+      b.indentation.destroy()
+      b.indentation = indentation-for(a.config, a.options, b.syntax.lang)
+    }
+    for s in a.servers { if not has-server(self.servers.as-span(), s) s.shutdown() }
+    a.servers.clear()
+    a.servers.append-span-in(a.registry.space(), self.servers.as-span())
+    a.explore.parsing.stop()
+    a.explore.active.clear()
+    a.refresh = true
+  }
+}
+
+ns for app {
+  fn update-languages(*self): result[size, string] {
+    let next = lifetime/region.0
+    let changes = reload.0
+    let committed = false
+    defer {
+      if not committed { changes.discard(); next.release() }
+    }
+    let arena = next.space()
+    let loaded = mem/with-arena(arena, read-languages(self.startup))
+    let data = if loaded is { :ok cfg -> cfg, :err why -> { return :err why.copied() } }
+    let _ = changes.prepare(self, data).try
+    let overrides = self.overrides.&
+    if overrides.language-memory.memory.is-none() { overrides.launch-explicit = self.explicit }
+    let explicit = mem/with-arena(arena, config/language-sections(overrides.launch-explicit, data.explicit))
+    let previous = overrides.language-memory
+    overrides.language-memory = next
+    overrides.languages = data.effective
+    self.config = overrides.apply(self.config, :object [])
+    self.explicit = explicit
+    self.startup.problems = data.issues.as-span()
+    changes.commit(self)
+    previous.release()
+    committed = true
+    :ok(if value/field(data.effective, "languages") is :object items items.len() else 0)
+  }
+
+  fn reload-languages(*self) {
+    if self.update-languages() is {
+      :ok count -> {
+        let label = if count == 1 "language" else "languages"
+        self.say("reloaded $count configured $label")
+      },
+      :err why -> self.warn("Language reload failed: $why. Fix configuration and retry :languages reload.")
+    }
+  }
+}

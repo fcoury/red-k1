@@ -3,7 +3,36 @@
 ns config
 use std/json/json
 
-type overrides = { original: json, memory: lifetime/region, patch: json }
+type overrides = {
+  original: json,
+  memory: lifetime/region,
+  patch: json,
+  languages: json,
+  launch-explicit: json,
+  language-memory: lifetime/region
+}
+
+fn language-field(name: string): bool {
+  if name is {
+    "languages" or "filetypes" or "lsp" or "formatting" or "commenting" or
+    "tabstop" or "shiftwidth" or "softtabstop" or "vartabstop" or "varsofttabstop" or
+    "copyindent" or "preserveindent" or "shiftround" or "expandtab" or "smarttab" or "autoindent" -> true,
+    _ -> false
+  }
+}
+
+// Replace entire sections so deleting a language or server in the file
+// removes it from the editor, including after an unrelated settings save.
+fn language-sections(current: json, updated: json): json {
+  let fields: list[{ key: string, value: json }] = []
+  if current is :object existing {
+    for row in existing { if not language-field(row.key) fields.append(row) }
+  }
+  if updated is :object settings {
+    for row in settings { if language-field(row.key) fields.append(row) }
+  }
+  :object fields.as-span()
+}
 
 ns for overrides {
   fn apply(*self, current: json, changes: json): json {
@@ -13,6 +42,9 @@ ns for overrides {
     let text = std/json/to-string(self.patch.merge(changes))
     let patch = mem/with-arena(arena, std/json/parse[json](text.copied())).!
     let result = mem/with-arena(arena, self.original.merge(patch))
+    if not self.languages is :null {
+      result = mem/with-arena(arena, language-sections(result, self.languages))
+    }
     self.memory.release()
     self.memory = next
     self.patch = patch

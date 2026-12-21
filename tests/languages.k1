@@ -1,0 +1,54 @@
+#if k1/test ns test-languages {
+  fn(test-runtime) reload-language-layers-own-only-the-current-revision() {
+    let before = lifetime/census/live
+    let root = disk/temporary-directory("reload").!
+    defer { let _ = std/files/remove-dir(root) }
+    let path = "$root/config.toml"
+    defer { let _ = std/files/remove(path) }
+    let a = editor/new()
+    a.config = config/BUILTIN.merge(config/parse("[lsp]\nenabled=false").!)
+    a.startup = .{ file = path, problems = [], flags = ["lsp.enabled=false", "languages.custom.tabstop=6"] }
+    let b = a.install("$root/app.custom", "first\n", :none)
+    let mark = mem/current-arena().mark()
+    let expected: size = 0
+    for i in 0.until(12) {
+      let indent = if i % 2 == 0 2 else 3
+      let rule = "[languages.custom]\nextensions=['custom']\nindent_width=$indent\ncomment='! %s'\n"
+      assert-equals(disk/os/checkpoint(path.to-c(), rule.data-ptr(), rule.len()), 0)
+      assert-equals(a.update-languages().!, 1)
+      let patch = std/json/to-value(.{ wrap = false })
+      a.config = a.overrides.apply(a.config, patch)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(b.syntax.lang, "custom")
+      assert-equals(a.comment-template().!.left, "! ")
+      assert-equals(b.indentation.shiftwidth, indent)
+      assert-equals(b.indentation.tabstop, 6)
+      assert(not value/yes(value/field(a.config, "wrap"), true))
+      if i == 0 { expected = lifetime/census/live }
+      assert-equals(lifetime/census/live, expected)
+    }
+    let invalid = "[languages.replacement]\nindent_width=0\n"
+    assert-equals(disk/os/checkpoint(path.to-c(), invalid.data-ptr(), invalid.len()), 0)
+    assert(a.update-languages() is :err _)
+    assert-equals(lifetime/census/live, expected)
+    assert-equals(b.syntax.lang, "custom")
+    assert-equals(b.indentation.shiftwidth, 3)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) reload-comment-template-requires-one-slot-and-real-markers() {
+    assert(editor/parse-comment("   %s ").is-none())
+    assert(editor/parse-comment("<!-- -->").is-none())
+    assert(editor/parse-comment("// %s %s").is-none())
+    let line = editor/parse-comment("// %s").!
+    let wrapped = editor/parse-comment("<!-- %s -->").!
+    assert(line.marked("  //alpha"))
+    assert-equals(line.remove("  //alpha"), "  alpha")
+    assert-equals(line.insert("    ", "      beta"), "    //   beta")
+    assert-equals(wrapped.remove("    <!--hello-->"), "    hello")
+    assert-equals(wrapped.remove("    <!-- hello -->  "), "    hello  ")
+    assert-equals(wrapped.insert("  ", ""), "  <!---->")
+    assert(not wrapped.marked("  <!-- no end"))
+  }
+}

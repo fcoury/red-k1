@@ -1,0 +1,97 @@
+// The same configured template drives line toggles and continuation.
+ns editor
+
+type comment-template = { left: string, right: string }
+
+fn parse-comment(text: string): ?comment-template {
+  let parts = text.split-once("%s")
+  let end = parts.after.try
+  if end.contains-string("%s") return :none
+  if parts.before.trim-ascii-space().is-empty() and end.trim-ascii-space().is-empty() return :none
+  :some .{ left = parts.before, right = end }
+}
+
+ns for comment-template {
+  fn marked(self, line: string): bool {
+    let body = line.trim-ascii-space()
+    let start = self.left.trim-ascii-space()
+    let end = self.right.trim-ascii-space()
+    body.non-empty() and body.len() >= start.len() + end.len() and body.starts-with(start) and body.ends-with(end)
+  }
+
+  fn remove(self, line: string): string {
+    let indent = line.take-while(fn ch. ch.is-ascii-space())
+    let body = line.drop(indent.len())
+    let left = if body.starts-with(self.left) self.left else self.left.trim-ascii-space()
+    if not body.starts-with(left) return line
+    body = body.drop(left.len())
+    let trailing = ""
+    if self.right.non-empty() {
+      let stop = body.len()
+      while stop > 0 and body.[stop - 1].is-ascii-space() { stop = stop - 1 }
+      trailing = body.drop(stop)
+      body = body.take(stop)
+      let end = if body.ends-with(self.right) self.right else self.right.trim-ascii-space()
+      if not body.ends-with(end) return line
+      body = body.drop-right(end.len())
+    }
+    if body.trim-ascii-space().is-empty() return ""
+    "$indent$body$trailing"
+  }
+
+  fn insert(self, indent: string, line: string): string {
+    if line.trim-ascii-space().is-empty() {
+      return "$indent${self.left.trim-ascii-space()}${self.right.trim-ascii-space()}"
+    }
+    "$indent${self.left}${line.drop(indent.len())}${self.right}"
+  }
+}
+
+ns for app {
+  fn comment-template(*self): ?comment-template {
+    let b = self.active()
+    let lang = b.syntax.lang
+    let local = value/field(value/nested(self.config, "languages", lang), "comment")
+    if local is :str text return parse-comment(text)
+    let formats = value/nested(self.config, "commenting", "languages")
+    let extension = ""
+    for part in disk/basename(b.file.path).split(".") { if it-index > 0 { extension = part } }
+    let name = value/field(formats, lang)
+    let ext = value/field(formats, extension)
+    if (not b.manual-syntax) and ext is :str text return parse-comment(text)
+    if name is :str text return parse-comment(text)
+    if ext is :str text return parse-comment(text)
+    let marker = filetype/comment(lang)
+    if marker.is-empty() return :none
+    :some .{ left = "$marker ", right = "" }
+  }
+
+  fn comment(*self, first: size, last: size) {
+    let t = self.text()
+    require self.comment-template() is :some style else {
+      self.warn("No comment syntax for this file")
+      return
+    }
+    let remove = true
+    let common: ?string = :none
+    for row in first.until(last + 1) {
+      let line = t.line(row)
+      let indent = line.take-while(fn ch. ch.is-ascii-space())
+      if indent.len() == line.len() continue
+      if not style.marked(line) { remove = false }
+      if common.is-none() or indent.len() < common.!.len() { common = :some indent.copied() }
+    }
+    require common is :some indent else { self.normal(); return }
+    self.begin(:user)
+    let row = last
+    while row >= first {
+      let line = t.line(row)
+      let replacement = if remove style.remove(line) else style.insert(indent, line)
+      if replacement != line { let _ = self.edit(t.start(row), t.end(row), replacement) }
+      row = row - 1
+    }
+    self.moved(t.start(first))
+    self.normal()
+    let _ = self.commit()
+  }
+}
