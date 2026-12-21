@@ -8,6 +8,16 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Searching workspace paths from Lua
+
+At `2871ec8`, Lua plugins share an index of up to 100,000 eligible paths. A worker ranks matches outside the editor loop and returns up to 48 results plus their ancestors. The [API comparison](../tests/parity/workspace_paths.py) covered 35 cases. It matched 44 replies saved and read back by Lua, along with their styled screens. These checks covered the API only. Search input in the tree still needed a separate comparison.
+
+An intermediate helper build processed 100,001 disposable files, indexed 100,000 and returned 48 results marked as truncated. The first file query took 674 ms and the repeat took 58 ms. This trial also checked resets and empty results. It excluded editor and display time.
+
+- At `4d4b485`, Lua preserved large nested values while [RPC storage](../tests/plugin-storage.k1) enforced a 1 MiB limit on each serialized value.
+- At `ccfb603`, files with ignore rules use plain text when no highlighting query is available. This fixed 14 differences. All 129 syntax screens matched.
+- The focused run matched 25 directory screens, 26 Lua replies and 13 plugin scenarios with 39 bundled tests. Ten sanitizer checks passed. Of 44 process tests, 43 passed and one was skipped. Eleven pinned Rust workspace path tests and the RPC storage test passed.
+
 ### Opening the bundled NeoTree sidebar
 
 At `00f2044`, Vim’s `Ctrl-E` and `:NeoTree` open the bundled Lua tree. Press `Enter` to open a path, `Esc` to return to the editor or `q` to hide the tree. Set `k1_file_tree = true` to use the original K1 sidebar with `Ctrl-E` and `:tree`.
@@ -21,6 +31,8 @@ All 39 comparison groups passed. The 76 [NeoTree cases](../tests/parity/neotree.
 **Apple Silicon.** A frozen build passed 335 runtime tests per configuration, 22 keyboard cases and 63 terminal replays. Of 399 process tests, 398 passed and the Linux-only invalid filename case was skipped. The AppKit smoke test covered input, undo, accessibility and frame capture. Its tree check used the native toggle. The Lua tree comparisons ran in the terminal.
 
 The CLI benchmark completed 100,000 movement and redraw events in 2,685 ms with 68,784 scratch bytes and 3,641 retained frame bytes. In one 64-key terminal run per viewport on a 10 MiB file, the 95th percentile was 0.164 ms at 80×24 and 0.247 ms at 160×50. These times exclude physical display latency.
+
+**Windows at `00f2044`.** The console and desktop cross-builds passed executable format, subsystem, resource and system DLL checks. Wine 8 passed private state, plugin worker, console write, authenticated session, desktop input, undo and capture checks. Native Windows remains unverified.
 
 ### Rust colors during typing and paste
 
@@ -38,7 +50,9 @@ The Apple Silicon archive at `03dc752` passed 330 tests per runtime configuratio
 
 **Debian x86-64 under QEMU.** The invalid filename case passed. Both ordinary and optimized builds passed 330 runtime tests. All 63 terminal replays passed. The first process run passed 395 of 397 tests. Two timed out at “Loading agent” before any provider activity.
 
-Six traced runs of the same binary (SHA-256 prefix `94b0c0c5`) measured startup between 1.216 and 3.217 seconds. At `91dbda4`, only the [activity test](../tests/agent_activity_test.py) changed. It now waits for the first prompt or an explicit worker failure. All three focused tests passed four times each on Mac and Debian. The full Debian retry was still pending.
+Six traced runs of the same binary (SHA-256 prefix `94b0c0c5`) measured startup between 1.216 and 3.217 seconds. At `91dbda4`, only the [activity test](../tests/agent_activity_test.py) changed. It now waits for the first prompt or an explicit worker failure. All three focused tests passed four times each on Mac and Debian.
+
+The full Debian retry used the same binary and passed all 397 process tests in 272.273 seconds, 330 sanitized tests and 63 terminal replays. The package checksum and installed smoke test passed. The installed terminal repeated all 63 replays successfully.
 
 ### Git status in Lua plugins
 
