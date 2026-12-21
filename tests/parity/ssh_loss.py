@@ -37,6 +37,29 @@ def eventually(predicate, description, timeout=15):
     raise AssertionError(f"Timeout waiting for {description}")
 
 
+def interrupt(client):
+    # Close the transport in raw mode without sending Red's detach shortcut.
+    assert client.proc.poll() is None
+    client.proc.kill()
+    client.proc.wait(timeout=8)
+
+
+def interrupt_filter(root, client):
+    (root / "filter.sh").write_text(
+        "set -eu\ntouch filter.ready\n"
+        "while [ ! -f filter.go ]; do sleep 0.1; done\n"
+        "tr a-z A-Z\ntouch filter.done\n"
+    )
+    try:
+        client.send(":%!sh filter.sh\r")
+        client.sees("Shell running")
+        client.wait((root / "filter.ready").exists, timeout=10)
+        interrupt(client)
+    finally:
+        (root / "filter.go").touch()
+    eventually((root / "filter.done").exists, "filter output without a client")
+
+
 def run(root, command=local_command):
     if any(root.iterdir()):
         raise ValueError("The reconnect test requires an empty temporary home")
@@ -60,11 +83,6 @@ def run(root, command=local_command):
     endpoint = root / "state/red-k1/run"
     owner = endpoint / f"{SESSION}.pid"
     clients = []
-    (root / "filter.sh").write_text(
-        "set -eu\ntouch filter.ready\n"
-        "while [ ! -f filter.go ]; do sleep 0.1; done\n"
-        "tr a-z A-Z\ntouch filter.done\n"
-    )
 
     def connect(action):
         exe, *args = command(action)
@@ -72,12 +90,7 @@ def run(root, command=local_command):
         clients.append(client)
         return client
 
-    def drop(client):
-        # Do not send Red's detach shortcut. Close the transport while its
-        # remote attachment is still in raw mode.
-        assert client.proc.poll() is None
-        client.proc.kill()
-        client.proc.wait(timeout=8)
+    def check_owner():
         assert source.read_text() == INITIAL
         assert owner.read_text() == pid
         os.kill(int(pid), 0)
@@ -99,7 +112,8 @@ def run(root, command=local_command):
         first.send("j iwait for reconnect\x13")
         first.wait(lambda: (root / "provider.pid").exists(), timeout=15)
         agent = (root / "provider.pid").read_text()
-        drop(first)
+        interrupt(first)
+        check_owner()
         os.kill(int(agent), 0)
         (root / "release").touch()
         eventually((root / "provider.done").exists, "provider output without a client")
@@ -147,12 +161,8 @@ def run(root, command=local_command):
         print("Selective revert and undo kept the later human edit and the original IDs", flush=True)
 
         assert b"Stopped agent" not in again.raw
-        again.send(":%!sh filter.sh\r")
-        again.sees("Shell running")
-        again.wait((root / "filter.ready").exists)
-        drop(again)
-        (root / "filter.go").touch()
-        eventually((root / "filter.done").exists, "filter output without a client")
+        interrupt_filter(root, again)
+        check_owner()
         final = connect("attach")
         final.wait(lambda: "Filter applied" in final.screen, timeout=20)
         final.send(ESC)
@@ -173,9 +183,7 @@ def run(root, command=local_command):
         assert final.proc.returncode == 0
         print("Filter survived a second disconnect and only the explicit write changed disk", flush=True)
     finally:
-        # Unblock both helpers before requesting shutdown on a failed assertion.
         (root / "release").touch()
-        (root / "filter.go").touch()
         for client in clients:
             client.close()
         if owner.is_file():

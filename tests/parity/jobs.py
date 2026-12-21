@@ -5,7 +5,8 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from welcome import BINARY, first_launch
+from welcome import BINARY, Editor, first_launch
+from ssh_loss import interrupt_filter
 
 
 def close(editor):
@@ -51,6 +52,29 @@ def run(exe, reference):
         editor.sees("untouched")
         assert (root / "demo.txt").read_text() == "untouched\n"
 
+        editor.send("idraft ")
+        editor.sees("draft untouched")
+        editor.send("\x1b")
+        editor.sees("NORMAL")
+        endpoint = cfg / "run" if reference else root / "state/red-k1/run"
+        pid_file = endpoint / "tour.pid"
+        pid = pid_file.read_bytes()
+        interrupt_filter(root, editor)
+        assert pid_file.read_bytes() == pid
+        again = Editor(root, ["--attach", "tour"], editor.env)
+        try:
+            again.sees("Jobs · all")
+            again.sees("DRAFT UNTOUCHED")
+            close(again)
+            again.sees("DRAFT UNTOUCHED")
+            again.send("u")
+            again.sees("draft untouched")
+            again.send("\x12")
+            again.sees("DRAFT UNTOUCHED")
+            again.quit("\x1c")
+        finally:
+            again.close()
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -58,4 +82,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     for editor, reference in [(args.red.resolve(), True), (BINARY, False)]:
         run(editor, reference)
-        print(f"{editor.name} passed concurrent shell tasks, cancellation, output search, filter and undo.")
+        print(f"{editor.name} passed concurrent jobs, cancellation, search, filter, client loss and undo.")
