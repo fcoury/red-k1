@@ -1,0 +1,123 @@
+ns editor
+use std/json/json
+
+ns for app {
+  fn open-history(*self) {
+    self.inline-browser.begin(self.active().file.path)
+    self.say("")
+  }
+
+  fn last-inline(*self) {
+    let id = self.inline-history.completion
+    if id.non-empty() {
+      self.open-history()
+      for item in self.inline-browser.rows(self) {
+        if inline-log/request(item.turn) == id { self.inline-browser.index = it-index; return }
+      }
+      self.inline-browser.close()
+    }
+    self.say("no background inline completion yet · Space H opens history")
+  }
+
+  fn history-input(*self, s: stroke) {
+    let browser = self.inline-browser.&
+    let key = s.value
+    if browser.searching {
+      if s.paste or literal(key) {
+        let next = string-builder/new()
+        next.write(browser.query)
+        for c in std/utf8/code-points(key) {
+          if not unicode/is-control(c.i()) std/utf8/write-codepoint(next.&, c)
+          if next.peek().len() > 1024 return
+        }
+        browser.edit(next.build())
+      } else if key == "<Esc>" { browser.searching = false; browser.edit("") }
+      else if key == "<Enter>" { browser.searching = false }
+      else if key == "<C-w>" or key == "<C-BS>" {
+        let text = browser.query.trim-ascii-space()
+        let length = text.len()
+        while length > 0 and text.[length - 1] != ' ' { length = length - 1 }
+        browser.edit(text.take(length))
+      } else if key == "<BS>" and browser.query.non-empty() {
+        browser.edit(browser.query.take(unicode/previous(browser.query, browser.query.len())))
+      }
+      return
+    }
+    if s.paste return
+    let items = browser.rows(self)
+    let n = items.len()
+    if browser.confirm {
+      if key == "<Esc>" or key == "n" { browser.confirm = false; return }
+      if key != "y" return
+      browser.confirm = false
+      if n == 0 return
+      let id = value/prop(items.[browser.index].group, "id")
+      if self.inline-history.change-group(id, true) is :err why self.warn(why)
+      return
+    }
+    if key is {
+      "<Esc>" or "q" -> browser.close(),
+      "j" or "<Down>" -> { browser.index = (browser.index + 1) % n.max(1); browser.scroll = 0 },
+      "k" or "<Up>" -> { browser.index = (browser.index + n - 1).max(0) % n.max(1); browser.scroll = 0 },
+      "w" -> { browser.workspace = not browser.workspace; browser.index = 0; browser.scroll = 0 },
+      "v" -> { browser.view = (browser.view + 1) % inline-log/VIEWS.len(); browser.scroll = 0 },
+      "/" -> { browser.searching = true },
+      "<PageDown>" or "<C-d>" -> { browser.scroll = (browser.scroll + 4).min(browser.limit) },
+      "<PageUp>" or "<C-u>" -> { browser.scroll = (browser.scroll - 4).max(0) },
+      "D" -> { browser.confirm = true },
+      _ -> {
+        if n == 0 return
+        let item = items.[browser.index]
+        let id = value/prop(item.group, "id")
+        if key is {
+          "l" or "<Right>" -> browser.expand(id, true),
+          "h" or "<Left>" -> browser.expand(id, false),
+          "d" -> {
+            if self.inline-history.change-group(id, false) is :err why self.warn(why)
+          },
+          "g" or "<Enter>" -> self.history-jump(item),
+          _ -> {}
+        }
+      }
+    }
+  }
+
+  fn history-jump(*self, item: inline-log/row) {
+    let location = value/field(item.turn, "location")
+    let offset = value/number(value/field(location, "start_char"), -1)
+    for b in self.buffers {
+      if b.file.path != item.path continue
+      if b.data.text.scalar-byte(offset) is :some at {
+        let old = self.location-here()
+        self.inline-browser.close()
+        self.switch-to(b)
+        self.view().jumps.remember(old)
+        self.moved(at)
+        return
+      }
+    }
+    self.say("Source is detached")
+  }
+
+  fn history-click(*self, m: terminal/mouse) {
+    if m.release return
+    let browser = self.inline-browser.&
+    if browser.searching or browser.confirm return
+    let l = history-geometry(self.cols, self.rows, browser.index)
+    if m.button & 64 != 0 {
+      let key = if m.x <= l.list-width {
+        if m.button & 1 == 0 "k" else "j"
+      } else if m.button & 1 == 0 "<PageUp>" else "<PageDown>"
+      self.history-input(.{ value = key, paste = false })
+      return
+    }
+    if m.button != 0 or m.x < 1 or m.x > l.list-width or m.y < l.y + 1 return
+    let offset = (m.y - l.y - 1) / (if l.wide 2 else 1)
+    if offset >= l.page return
+    let index = l.first + offset
+    let rows = browser.rows(self)
+    if index >= rows.len() return
+    if index == browser.index self.history-jump(rows.[index])
+    else { browser.index = index; browser.scroll = 0 }
+  }
+}

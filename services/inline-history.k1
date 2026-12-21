@@ -1,0 +1,182 @@
+// Inline history belongs to the editor. Sessions retain inert records,
+// never live provider handles, subprocesses or permission to apply edits.
+ns inline-log
+use std/json/json
+use std/map
+
+let MAX-BYTES: size = 32 * 1024 * 1024
+let MAX-ANSWER: size = 64 * 1024
+let MAX-EDIT: size = 128 * 1024
+let EMPTY: json = std/json/parse[json]("{\"conversations\":[],\"sources\":{}}").!
+
+type store = {
+  memory: lifetime/region,
+  data: json,
+  generation: size,
+  latest: lifetime/bytes,
+  completion: string
+}
+
+fn enabled(cfg: json): bool { value/yes(value/field(cfg, "persist_inline_history"), true) }
+fn groups(data: json): span[json] { value/elements(value/field(data, "conversations")) }
+fn turns(group: json): span[json] { value/elements(value/field(group, "turns")) }
+fn request(turn: json): string { value/prop(turn, "request_id") }
+
+fn validate-turn(turn: json, sources: json): result[empty, string] {
+  let before = value/prop(turn, "before")
+  if before.len() > MAX-EDIT or value/prop(turn, "answer").len() > MAX-ANSWER or
+     value/prop(turn, "prompt").len() > MAX-ANSWER return :err "inline history turn exceeds its limits"
+  let target = value/field(turn, "location")
+  let start = value/number(value/field(target, "start_char"), -1)
+  let end = value/number(value/field(target, "end_char"), -1)
+  if start < 0 or end < start or not value/field(target, "file") is :str _ {
+    return :err "invalid inline history location"
+  }
+  for ref in value/elements(value/field(turn, "comment_source_ids")) {
+    if ref is :str id and sources.get(id).is-none() return :err "missing inline history source snapshot"
+  }
+  let response = value/field(turn, "result")
+  if value/prop(response, "replacement").len() > MAX-EDIT return :err "inline replacement exceeds its limit"
+  let comments = value/elements(value/field(response, "comments"))
+  if comments.len() > 16 return :err "too many inline comments"
+  for item in comments {
+    let first = value/number(value/field(item, "start_line"), 0)
+    if first < 1 or value/number(value/field(item, "end_line"), first) < first or
+       value/prop(item, "message").len() > 4096 return :err "invalid inline comment"
+  }
+  :ok
+}
+
+fn recover(turn: json): json {
+  let next = turn
+  if value/prop(turn, "state") == "pending" {
+    next = turn.merge(std/json/to-value(.{
+      state = "cancelled", error = "The editor stopped before this request completed."
+    }))
+  }
+  if value/field(turn, "agent_outcomes") is :array items {
+    let out: list[json] = []
+    for item in items {
+      if value/prop(item, "state") == "running" {
+        out.append(item.merge(std/json/to-value(.{
+          state = "cancelled", error = "The editor stopped before the Agent turn completed."
+        })))
+      } else out.append(item)
+    }
+    next = value/with-field(next, "agent_outcomes", :array out.as-span())
+  }
+  next
+}
+
+fn restored(data: json): result[json, string] {
+  if not data is :object _ return :err "Invalid inline history"
+  if std/json/to-string(data).len() > MAX-BYTES return :err "inline history exceeds its storage limit"
+  let base = EMPTY.merge(data)
+  let sources = value/field(base, "sources")
+  require sources is :object records else { return :err "Invalid inline history sources" }
+  for entry in records {
+    require entry.value is :str text and text.len() <= 256 * 1024 and entry.key == grammar/sha256(text) else {
+      return :err "invalid inline history source snapshot"
+    }
+  }
+  let ids = map/new[string, bool]()
+  let output: list[json] = []
+  require value/field(base, "conversations") is :array items else { return :err "Invalid inline conversations" }
+  for group in items {
+    let next: list[json] = []
+    let visible = value/prop(group, "visible_request")
+    let found = visible.is-empty()
+    require value/field(group, "turns") is :array entries else { return :err "Invalid inline conversation" }
+    for turn in entries {
+      let id = request(turn)
+      if id.is-empty() return :err "Missing inline history request"
+      if ids.contains(id) return :err "duplicate inline history request"
+      ids.insert(id, true)
+      let _ = validate-turn(turn, sources).try
+      if id == visible and (value/prop(turn, "state") == "completed" or
+          value/elements(value/field(turn, "agent_outcomes")).non-empty()) { found = true }
+      next.append(recover(turn))
+    }
+    if not found return :err "invalid visible inline history request"
+    output.append(value/with-field(group, "turns", :array next.as-span()))
+  }
+  :ok base.merge(std/json/to-value(.{ conversations = output.as-span() }))
+}
+
+ns for store {
+  fn destroy(*self) {
+    self.memory.release()
+    self.latest.release()
+    self.* = .0
+  }
+
+  fn snapshot(*self): json { if (self.data is :null) EMPTY else self.data }
+
+  fn replace(*self, data: json): result[empty, string] {
+    let bytes = std/json/to-string(data)
+    if bytes.len() > MAX-BYTES return :err "inline history exceeds its storage limit"
+    let next = lifetime/region.0
+    // Unescaped strings in the JSON tree borrow their input bytes.
+    let storage = next.space()
+    let owned = bytes.copied-in(storage)
+    let saved = mem/with-arena(storage, std/json/parse[json](owned))
+    require saved is :ok record else { next.release(); return :err "Could not encode inline history" }
+    self.memory.release()
+    self.memory = next
+    self.data = record
+    self.generation = self.generation + 1
+    :ok
+  }
+
+  fn restore(*self, data: json, cfg: json): result[empty, string] {
+    if not enabled(cfg) { self.destroy(); return :ok }
+    if data is :null { self.destroy(); return :ok }
+    self.replace(restored(data).try)
+  }
+
+  fn export(*self, root: string, name: string): result[empty, string] {
+    if name.is-empty() or name.contains-string("\0") return :err "Missing output path"
+    let path = if name.starts-with("/") name else "$root/$name"
+    let parent = std/files/dir-of(path)
+    let folder = disk/temporary-directory-in(parent, ".red-history").try
+    defer { let _ = std/files/remove-dir(folder) }
+    // Write privately, then publish exclusively. Even a symlink installed
+    // while serializing the report cannot make this replace another file.
+    let temp = "$folder/history.json"
+    let bytes = std/json/to-string-pretty(self.snapshot(), 2)
+    let written = disk/os/checkpoint(temp.to-c(), bytes.data-ptr(), bytes.len())
+    if written < 0 return :err disk/message(written)
+    defer { let _ = std/files/remove(temp) }
+    let rc = config/native/publish(path.to-c(), temp.to-c(), ptr/null)
+    if rc < 0 return :err "${disk/message(rc)} (os error ${rc.negated()})"
+    :ok
+  }
+}
+
+ns for store {
+  fn change-group(*self, id: string, forget: bool): result[empty, string] {
+    let groups: list[json] = []
+    let referenced = map/new[string, bool]()
+    for group in inline-log/groups(self.snapshot()) {
+      if value/prop(group, "id") == id {
+        if forget continue
+        let resolved = value/yes(value/field(group, "resolved"), false)
+        groups.append(value/with-field(group, "resolved", :bool(not resolved)))
+      } else groups.append(group)
+      if forget {
+        for turn in turns(group) {
+          for ref in value/elements(value/field(turn, "comment_source_ids")) {
+            if ref is :str key referenced.insert(key, true)
+          }
+        }
+      }
+    }
+    let next = value/with-field(self.snapshot(), "conversations", :array groups.as-span())
+    if forget and value/field(next, "sources") is :object records {
+      let keep: list[{ key: string, value: json }] = []
+      for pair in records { if referenced.contains(pair.key) keep.append(pair) }
+      next = value/with-field(next, "sources", :object keep.as-span())
+    }
+    self.replace(next)
+  }
+}

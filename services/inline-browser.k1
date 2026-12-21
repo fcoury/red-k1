@@ -1,0 +1,186 @@
+// The list is a view of the current history generation. A row is only
+// borrowed for one input event or paint, including while results arrive.
+ns inline-log
+use std/json/json
+use std/map
+
+let VIEWS: span[string] = ["Conversation", "Reviewed code", "Before", "Compare", "Changes"]
+
+type row = {
+  group: json, turn: json,
+  title: string, detail: string, path: string, state: string,
+  rank: size, time: size, score: size, order: size
+}
+
+type browser = {
+  open: bool, workspace: bool, searching: bool, confirm: bool,
+  query: string, search: lifetime/bytes,
+  index: size, view: size, scroll: size, limit: size,
+  memory: lifetime/region, origin: string, expanded: map[string, bool]
+}
+
+fn reviewed(turn: json): string {
+  value/str(value/nested(turn, "result", "replacement"), value/prop(turn, "before"))
+}
+
+fn changed(turn: json): bool {
+  value/prop(turn, "state") == "completed" and value/field(turn, "transaction_id") is :str _ and
+    reviewed(turn) != value/prop(turn, "before")
+}
+
+fn proposed(turn: json): bool {
+  value/prop(turn, "state") != "completed" and reviewed(turn) != value/prop(turn, "before")
+}
+
+fn open-label(turn: json): string {
+  if value/elements(value/field(turn, "agent_outcomes")).non-empty() "review Agent changes"
+  else if changed(turn) "review changes"
+  else if proposed(turn) "review proposal"
+  else if (value/prop(turn, "state") == "pending") "reopen request"
+  else "open answer"
+}
+
+fn response(turn: json): string {
+  let answer = value/prop(turn, "answer")
+  if value/yes(value/field(turn, "answer_truncated"), false) {
+    return "$answer\n[answer exceeded the retained-text limit]"
+  }
+  if answer.non-empty() return answer
+  let reason = value/str(value/nested(turn, "result", "needs_agent"), "")
+  if reason.non-empty() return reason
+  let comments: list[string] = []
+  for item in value/elements(value/nested(turn, "result", "comments")) {
+    comments.append(value/prop(item, "message"))
+  }
+  string/join(comments.as-span(), "\n\n")
+}
+
+fn status(turn: json): string {
+  let state = value/prop(turn, "state")
+  let result = value/field(turn, "result")
+  if (state == "ready" or state == "completed") and value/field(result, "needs_agent") is :str _ return "needs Agent"
+  let change = value/field(result, "replacement") is :str text and text != value/prop(turn, "before")
+  if state is {
+    "pending" -> "running", "ready" -> if change "ready" else "answered",
+    "rejected" -> "not applied",
+    "completed" -> if value/prop(turn, "disposition") is {
+      "undone" -> "undone", "superseded" -> "superseded", _ -> if changed(turn) "applied" else "kept"
+    },
+    _ -> state
+  }
+}
+
+fn position(location: json, side: string, field: string): size {
+  value/number(value/field(value/nested(location, "range", side), field), 0).max(0)
+}
+
+fn range-label(location: json): string {
+  let start = position(location, "start", "line") + 1
+  let last = position(location, "end", "line") + (if position(location, "end", "character") > 0 1 else 0)
+  "$start–$last"
+}
+
+fn first-line(text: string): string { text.trim-ascii-space().split-once("\n").before.trim-ascii-space() }
+
+type source = { buffer: *editor/item, start: size, end: size }
+
+fn locate(a: *editor/app, turn: json): ?source {
+  let location = value/field(turn, "location")
+  if value/yes(value/field(location, "detached"), false) return :none
+  let path = value/prop(location, "file")
+  for b in a.buffers {
+    if b.file.path != path continue
+    let t = b.data.text.&
+    let left = value/number(value/field(location, "start_char"), -1)
+    let right = value/number(value/field(location, "end_char"), -1)
+    if left < 0 or right < left return :none
+    let start = t.scalar-byte(left).try
+    let end = t.scalar-byte(right).try
+    return :some .{ buffer = b, start, end }
+  }
+  :none
+}
+
+fn source-state(a: *editor/app, turn: json): string {
+  require locate(a, turn) is :some source else { return "detached" }
+  let expected = if value/prop(turn, "state") == "completed" reviewed(turn) else value/prop(turn, "before")
+  let actual = source.buffer.data.text.slice(source.start, source.end)
+  if expected == actual "source unchanged" else "source changed"
+}
+
+ns for browser {
+  fn close(*self) {
+    self.search.release()
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn begin(*self, file: string) {
+    self.close()
+    self.open = true
+    self.workspace = true
+    self.origin = file.copied-in(self.memory.space())
+  }
+
+  fn edit(*self, query: string) {
+    if query.len() > 1024 return
+    self.query = self.search.store(query)
+    self.index = 0
+    self.scroll = 0
+  }
+
+  fn expand(*self, id: string, show: bool) {
+    if self.expanded.get-ref(id) is :some flag { flag.* = show; return }
+    let a = self.memory.space()
+    self.expanded.insert-in(a, id.copied-in(a), show)
+  }
+
+  fn rows(*self, a: *editor/app): span[row] {
+    let matches: list[row] = []
+    let query = editor/transformed(self.query, "gu")
+    for group in groups(a.inline-history.snapshot()) {
+      let entries = turns(group)
+      if entries.is-empty() continue
+      let newest = entries.[entries.len() - 1]
+      let state = value/prop(newest, "state")
+      let rank: size = if state == "pending" 0 else if state == "ready" 1 else 2
+      let time = value/number(value/field(newest, "created_at_ms"), 0)
+      let expanded = query.non-empty() or (self.expanded.get(value/prop(group, "id")) ? false)
+      let first = matches.len
+      let score: size = 0
+      for offset in 0.until(if expanded entries.len() else 1) {
+        let turn = entries.[entries.len() - offset - 1]
+        let location = value/field(turn, "location")
+        let path = value/prop(location, "file")
+        if (not self.workspace) and self.origin != path continue
+        let prompt = value/prop(turn, "prompt")
+        let range = range-label(location)
+        let snippet = first-line(value/prop(turn, "before"))
+        if query.non-empty() {
+          let haystack = "$path:$range $prompt ${response(turn)} $snippet"
+          require picker/score(editor/transformed(haystack, "gu"), query) is :some value else { continue }
+          score = score.max(value)
+        }
+        let marker = if offset > 0 "  ↳ " else if entries.len() > 1 "▸ " else ""
+        let resolved = if value/yes(value/field(group, "resolved"), false) "[resolved] " else ""
+        let name = disk/basename(path)
+        let label = status(turn)
+        let source = source-state(a, turn)
+        matches.append(.{
+          group, turn, path, rank, time, score, order = matches.len, state = source,
+          title  = "$marker$resolved${first-line(prompt)}",
+          detail = "$name:$range · $label · $source · $snippet"
+        })
+      }
+      for i in first.until(matches.len) { matches.[i].score = score }
+    }
+    matches.as-buffer().sort-with(fn (left, right) {
+      if left.rank != right.rank left.rank.compare(right.rank)
+      else if left.score != right.score right.score.compare(left.score)
+      else if left.time != right.time right.time.compare(left.time)
+      else left.order.compare(right.order)
+    })
+    self.index = self.index.min((matches.len - 1).max(0))
+    matches.as-span()
+  }
+}

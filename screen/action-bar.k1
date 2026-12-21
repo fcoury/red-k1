@@ -1,0 +1,55 @@
+// Keep whole shortcuts on narrow screens. Choose the important actions
+// first, then present them in the same order as on a wide screen.
+ns editor
+use screen/frame
+
+type bar-item = { label: string, priority: size }
+
+fn display-cells(s: string): size { unicode/column(s, s.len(), 1) }
+
+fn overflow-label(hidden: size, width: size): string {
+  let count = if hidden == 0 "" else " +$hidden"
+  let full = "F1 shortcuts$count"
+  let short = "F1$count"
+  if full.len() <= width full else if short.len() <= width short else if width >= 2 "F1" else ""
+}
+
+fn bar-label(width: size, mode: string, items: span[bar-item]): string {
+  let required: size = 0
+  let preferred: size = 0
+  for item in items {
+    let n = display-cells(item.label)
+    if item.priority <= 1 { preferred = preferred + n + (if preferred == 0 0 else 3) }
+    if item.priority == 0 { required = required + n + (if required == 0 0 else 3) }
+  }
+  let minimum = if preferred + 4 <= width preferred else required
+  let help = (width - minimum - 1).max(2).min(width)
+  let suffix = overflow-label(0, help)
+  let text = ""
+  for 0.until(5) {
+    let room = (width - suffix.len() - 1).max(0)
+    let show-mode = display-cells(mode) + required + 3 <= room
+    let used = if show-mode display-cells(mode) else 0
+    let visible = buffer/allocate[bool](items.len())
+    let count: size = 0
+    for priority in 0.until(3) {
+      for item in items {
+        if item.priority != priority continue
+        let cells = display-cells(item.label) + (if used == 0 0 else 3)
+        if used + cells > room continue
+        visible.[it-index] = true
+        used = used + cells
+        count = count + 1
+      }
+    }
+    let labels: list[string] = []
+    if show-mode labels.append(mode)
+    for item in items { if visible.[it-index] labels.append(item.label) }
+    text = string/join(labels.as-span(), " · ")
+    let next = overflow-label(items.len() - count, help)
+    if next == suffix break
+    suffix = next
+  }
+  let padding = (width - display-cells(text) - suffix.len()).max(0)
+  "$text${spaces(padding)}$suffix"
+}

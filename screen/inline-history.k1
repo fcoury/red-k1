@@ -1,0 +1,162 @@
+ns editor
+use screen/frame
+use screen/role
+use std/json/json
+
+type history-layout = {
+  y: size, height: size, width: size, list-width: size, detail: rect, first: size, page: size, wide: bool
+}
+
+fn history-geometry(cols: size, rows: size, selected: size): history-layout {
+  let width = (cols - 2).max(0)
+  let available = (rows - 2).max(0)
+  let height = (available / 2).max(5).min(16).min((available - 2).max(0))
+  let y = available - height - 2
+  let body = (height - 1).max(0)
+  let wide = width >= 70
+  let left = if wide (width * 2 / 5).min(72) else width
+  let page = if wide (body / 2).max(1) else 1
+  let detail: rect = if wide {
+    .{ x = left + 3, y = y + 1, width = width - left - 2, height = body }
+  } else { .{ x = 1, y = y + 2, width, height = (body - 1).max(0) } }
+  .{ y, width, height, list-width = left, detail, page, wide, first = (selected + 1 - page).max(0) }
+}
+
+fn history-bar(width: size, browser: *inline-log/browser, action: string): string {
+  if browser.confirm {
+    return bar-label(width, "CONFIRM", [
+      .{ label = "y forget conversation", priority = 0 }, .{ label = "Esc cancel", priority = 0 }
+    ])
+  }
+  if browser.searching {
+    return bar-label(width, "SEARCH", [
+      .{ label = "Enter done", priority = 0 }, .{ label = "Esc clear", priority = 0 }
+    ])
+  }
+  bar-label(width, "HISTORY", [
+    .{ label = "j/k browse", priority = 1 }, .{ label = "l/h turns", priority = 1 },
+    .{ label = "/ search", priority = 1 }, .{ label = "w workspace", priority = 1 },
+    .{ label = "v ${inline-log/VIEWS.[browser.view]}", priority = 1 },
+    .{ label = "Enter $action", priority = 0 }, .{ label = "r continue", priority = 1 },
+    .{ label = "R recheck", priority = 2 }, .{ label = "d resolve", priority = 2 },
+    .{ label = "D forget…", priority = 2 }, .{ label = "g jump", priority = 1 },
+    .{ label = "Esc return", priority = 0 }
+  ])
+}
+
+fn history-detail(a: *app, rows: span[inline-log/row], browser: *inline-log/browser): span[string] {
+  if rows.is-empty() return ["No inline conversations here yet. Use Space i to ask a question."]
+  let item = rows.[browser.index]
+  let turn = item.turn
+  let location = value/field(turn, "location")
+  let path = display-name(value/prop(item.group, "cwd"), item.path)
+  let first = inline-log/position(location, "start", "line") + 1
+  let extent = inline-log/range-label(location)
+  let place = if (extent == "$first–$first") "$path:$first" else "$path:$extent"
+  let before = value/prop(turn, "before")
+  let after = inline-log/reviewed(turn)
+  let status = inline-log/status(turn)
+  let current = inline-log/locate(a, turn)
+  if status == "applied" {
+    status = "✓ Applied"
+    if current is :some src and src.buffer.data.dirty and item.state == "source unchanged" {
+      status = "$status · Unsaved"
+    }
+  } else if status == "running" { status = "Working" }
+  let lines: list[string] = [place, "$status · ${item.state}", ""]
+  if browser.view == 0 {
+    lines.append("You: ${value/prop(turn, "prompt")}")
+    if inline-log/changed(turn) {
+      let count = value/elements(value/nested(turn, "change_summary", "hunks")).len().max(1)
+      let noun = if count == 1 "location" else "locations"
+      lines.append("")
+      lines.append("1 file · $count changed $noun")
+    }
+    let answer = inline-log/response(turn)
+    if answer.non-empty() { lines.append(""); lines.append(answer) }
+    if inline-log/proposed(turn) {
+      lines.append("")
+      lines.append("Proposed edit · not applied")
+      lines.append("")
+      lines.append(line-diff/unified(before, after, "before", "proposed"))
+    }
+    if value/field(turn, "error") is :str error { lines.append(""); lines.append("Outcome: $error") }
+    let reads = value/elements(value/field(turn, "context_reads"))
+    if reads.non-empty() {
+      lines.append("")
+      lines.append("Context read:")
+      for label in reads { lines.append(value/str(label, "")) }
+    }
+  } else if browser.view == 1 or browser.view == 2 {
+    lines.append("${item.path}:$extent")
+    lines.append(if browser.view == 1 "Reviewed source · read-only" else "Before edit · read-only")
+    lines.append("")
+    lines.append(if browser.view == 1 after else before)
+  } else if browser.view == 3 {
+    if current is :some src {
+      let text = src.buffer.data.text.slice(src.start, src.end)
+      lines.append(if after == text "--- before\n+++ current source" else line-diff/unified(after, text, "before", "current source"))
+    } else lines.append("Source detached; current comparison unavailable.")
+  } else if inline-log/changed(turn) {
+    lines.append(line-diff/unified(before, after, "before", "after inline edit"))
+  } else lines.append("No applied code changes in this turn.")
+  let all: list[string] = []
+  for line in lines {
+    if line.is-empty() { all.append(""); continue }
+    for part in line.split("\n") { all.append(part) }
+  }
+  all.as-span()
+}
+
+fn draw-inline-history(a: *app, f: *frame) {
+  let browser = a.inline-browser.&
+  if not browser.open return
+  f.hide = true
+  let rows = browser.rows(a)
+  let l = history-geometry(f.cols, f.rows, browser.index)
+  if l.width < 2 or l.height < 2 return
+  let y = l.y
+  let bottom = y + l.height + 1
+  for line in y.until(bottom + 1) {
+    f.fill(0, line, f.cols, :panel)
+    if line == y or line == bottom {
+      for col in 1.until(f.cols - 1) { f.put(col, line, "─", 1, :edge, :panel, false) }
+      f.put(0, line, if line == y "┌" else "└", 1, :edge, :panel, false)
+      f.put(f.cols - 1, line, if line == y "┐" else "┘", 1, :edge, :panel, false)
+    } else {
+      f.put(0, line, "│", 1, :edge, :panel, false)
+      f.put(f.cols - 1, line, "│", 1, :edge, :panel, false)
+      if l.wide and line < bottom - 1 f.put(l.list-width + 1, line, "│", 1, :edge, :panel, false)
+    }
+  }
+  let scope = if browser.workspace "workspace" else "current file"
+  let title = if browser.searching "Inline history /${browser.query}"
+    else if (not l.wide) and rows.non-empty() "Inline history · ${browser.index + 1}/${rows.len()}"
+    else "Inline history · $scope · ${inline-log/VIEWS.[browser.view]}"
+  let heading = " $title "
+  let x = ((l.width - display-cells(heading)) / 2).max(0) + 1
+  let _ = f.label(x, y, f.cols - x - 1, heading, :cyan, :panel, true)
+  for i in l.first.until((l.first + l.page).min(rows.len())) {
+    let selected = i == browser.index
+    let line = y + 1 + (i - l.first) * (if l.wide 2 else 1)
+    let bg: role = if selected :selection else :panel
+    let marker = if selected "> " else "  "
+    f.fill(1, line, l.list-width, bg)
+    let _ = f.label(1, line, l.list-width, "$marker${rows.[i].title}", :bright, bg, selected)
+    if l.wide and line + 1 < bottom - 1 {
+      f.fill(1, line + 1, l.list-width, bg)
+      let _ = f.label(1, line + 1, l.list-width, "  ${rows.[i].detail}", :dim, bg, false)
+    }
+  }
+  let detail = l.detail
+  let lines = wrap-guidance(history-detail(a, rows, browser), detail.width)
+  browser.limit = (lines.len() - detail.height).max(0)
+  browser.scroll = browser.scroll.min(browser.limit)
+  for line in lines.drop(browser.scroll) {
+    if it-index >= detail.height break
+    let _ = f.label(detail.x, detail.y + it-index, detail.width, line, :text, :panel, false)
+  }
+  let action = if rows.is-empty() "open" else inline-log/open-label(rows.[browser.index].turn)
+  let footer = history-bar(l.width, browser, action)
+  let _ = f.label(1, bottom - 1, l.width, footer, :cyan, :panel, false)
+}

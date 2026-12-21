@@ -44,6 +44,8 @@ Use `python3 tests/parity/explore.py .cache/reference/target/release/red` to com
 
 Use `python3 tests/parity/explore_project.py .cache/reference/target/release/red` for project and review indexing. Each session gets a fresh repository, two commits, an untracked source, ignored files and a directory with another call site. The test follows references in file order and checks the review summary against the parent commit.
 
+Run `python3 tests/parity/inline.py .cache/reference/target/release/red` for 25 offline history screens across three terminal sizes. The two exports must have identical bytes, private permissions and no overwrite on a second attempt. With tmux installed, `python3 tests/parity/inline_recovery.py .cache/reference/target/release/red` compares 19 frames from an imported conversation, including the view cycle, resolve, search and cancelling deletion.
+
 ## Compare command-line startup
 
 ```fish
