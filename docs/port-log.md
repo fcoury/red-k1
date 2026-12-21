@@ -6,35 +6,62 @@
 
 ## 21 December 2026
 
+### Reopening an inline conversation
+
+At `52c6ab7`, press `Space H` to search saved inline conversations. Restoring a session marks interrupted requests as cancelled without resending them. Set `persist_inline_history = false` to skip restoring history and omit it from the next snapshot.
+
+Use `:InlineHistoryExport trail.json` to save a private copy. The export refuses to overwrite an existing file or follow a symlink. The [recovery tests](../tests/inline_history_test.py) also check that deleting a conversation requires confirmation.
+
+On Apple Silicon, both editors produced the same 25 [offline history screens](../tests/parity/inline.py) across three terminal sizes. They exported empty histories as identical JSON files with mode `0600` and refused to overwrite them. All 19 [restored history screens](../tests/parity/inline_recovery.py) matched in isolated tmux sessions, including search and cancelling deletion. The exports preserved the resolved state. These tests made no live provider requests.
+
 ### Following a name across files
 
 With `:explore on`, follow a name to its definition, move between references and retrace your jumps in the active pane. The same sidebar shows headings in Markdown files. At `872eada`, all 26 [Explore screens](../tests/parity/explore.py) matched Rust Red on Apple Silicon, including the drawn and native cursor positions. The cases cover mouse targets, shortcut help, dimming, explicit types and the jump history within a file.
 
 **Project and review scope.** At `a93cec7`, `:explore index` scans the project and `:explore pr HEAD~1` focuses on changes since the parent commit. In [isolated sessions](../tests/parity/explore_project.py), both editors found the same cross-file references and review changes. The 26 local screens still matched. [Additional checks](../tests/explore_test.py) passed for cancellation, navigation through unsaved edits and keeping the previous index after an error.
 
-**Large files.** At `e680bcf`, Explore [resumes parsing](../services/explore-buffer.k1) between input frames and drops stale results after an edit or buffer switch. Explore uses syntax and spelling. Use `gd` for language-server navigation. A project scan considers up to 400 files of at most 512 KiB each.
+**Large files.** Explore stalled on a 1.4 MB Rust file when the highlighter ran out of time. Above 48 KiB, Rust Red uses a background thread. At `e680bcf`, K1 [resumes parsing](../services/explore-buffer.k1) between input frames for bundled grammars and drops stale results after an edit or buffer switch.
+
+**Limits.** Explore uses syntax and spelling. Use `gd` for language-server navigation. A project scan considers up to 400 files of at most 512 KiB each.
 
 ### Process and platform checks
 
 **Child processes.** On macOS and systems with glibc 2.34 or later, language servers and shell jobs no longer inherit unrelated file descriptors from the launcher. This prevents a child from keeping a pipe open after the editor closes it. The [shell regression](../tests/child_test.py) failed before `3231de8` and passed afterward on Apple Silicon.
 
-**Apple Silicon verification at `872eada`.** Each of the ordinary, optimized and sanitized builds passed 154 runtime tests. All 245 process tests, 51 terminal replays and 22 keyboard cases passed. The desktop app built and its signature verified.
+Apple Silicon and Debian x86-64 under QEMU passed the same checks at each revision. Runtime counts apply to each ordinary, optimized and sanitized build.
+
+| Revision | Runtime per build | Process | Terminal replays | Keyboard |
+| --- | ---: | ---: | ---: | ---: |
+| `e680bcf` | 157 | 249 | 51 | 22 |
+| `872eada` | 154 | 245 | 51 | 22 |
+
+Both Apple Silicon runs built the desktop app and verified its signature. Both Linux runs checked the archive and repeated all 51 replays against the installed terminal. At `872eada`, the installed terminal also passed its self-check.
 
 **Windows under Wine at `872eada`.** The GNU terminal and desktop binaries passed the [smoke test](../tests/windows_smoke.py), including input, undo and a capture of the project tree. Native Windows testing remains open.
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `c85c9c5` took **0.14 seconds to check and 0.38 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts. The Markdown milestone brought the port to 43,522 lines of K1 and 3,629 lines of C and Objective-C.
+After a one-line version change, the K1 terminal at `e680bcf` took **0.14 seconds to check and 0.40 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `e680bcf` | 0.14 s | 0.40 s | 1.82 s |
 | K1 `c85c9c5` | 0.14 s | 0.38 s | 1.99 s |
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
 These are medians of three runs on the same Apple M5 Max with normal caching. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
-**Full checks used a separate method.** Over five runs, [uncached K1 checks](../tools/check_time.py) after native setup took a median of 159 ms for the terminal and 161 ms for desktop. Rust took a median of 16.64 seconds to recheck all 21 first-party terminal packages with incremental compilation off. Cargo reused external dependencies. This Rust run excluded Revide and tests.
+**Full checks used a separate method.** The [uncached K1 checks](../tools/check_time.py) below exclude native setup. Each time is the median of five runs. Physical line counts include tests, comments and blank lines.
+
+| Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
+| --- | ---: | ---: | ---: | ---: |
+| `e680bcf` | 45,337 | 3,640 | 161 ms | 162 ms |
+| `c85c9c5` | 43,522 | 3,629 | 159 ms | 161 ms |
+
+Rust took a median of 16.64 seconds to recheck all 21 first-party terminal packages with incremental compilation off. Cargo reused external dependencies. This Rust run excluded Revide and tests.
+
+The Rust compiler read 387 first-party files containing 380,756 physical lines. Excluding tests and code disabled by the selected macOS configuration leaves an estimated 249,000 lines. Both counts include comments and blank lines and exclude macro expansion.
 
 ### Large Markdown outlines
 
