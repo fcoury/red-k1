@@ -8,6 +8,16 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Breadcrumbs, indent guides and split windows
+
+At `01948f5`, the [editor comparison](../tests/parity/editor_views.py) ran with the bundled Lua breadcrumb and indent guide plugins. Both editors matched on 251 full styled screens and three saves. A replacement after shifting indentation and two successive undos produced identical bytes.
+
+Seven more screens had separate checks. Five verified the [Vim cursor correction](https://github.com/codersauce/red/issues/535) after an indentation shift. In nine launches the last visible guide row varied on first attachment in Rust Red. For those two startup screens, K1 had to match the entire Rust grid at the same position after scrolling away and back.
+
+The focused checks also passed 1,263 per-key states, 117 Vim completion screens, 442 Helix completion screens, 79 requests and 65 saves. The Git hunk comparison repeated all 58 screens and index checks plus two saves. Eight sanitizer checks passed.
+
+**Full Mac run.** Four failures led to `b7dfa5b`, which exposed visual selections to accessibility and removed empty rows when the bar plugin was inactive. Eight focused sanitizer checks and two process tests passed. The full rerun uncovered additional Agent split and draft regressions.
+
 ### Inspecting and staging local Git changes
 
 At `ca1efcf`, open the bundled dashboard with `Space G` or `:GitDashboard`. Press `Tab` to inspect the patch. In the file list, `s` stages a file. In the diff it stages a line. Use `u` to unstage the corresponding change. Set `k1_git_commands = true` to restore the earlier K1 picker and shortcuts.
@@ -21,6 +31,8 @@ The [dashboard comparison](../tests/parity/git_dashboard.py) used 32 temporary l
 **Input and redraw regressions.** Full runs exposed redraws before Escape finished decoding, missing colors in Learn and stalls between small pipe reads. At `ee95191`, the terminal waits for Escape decoding and the practice view receives the frame colors. At `a22d0d0`, the editor drains active plugin pipes without waiting a full idle interval between reads.
 
 On Apple Silicon, an archive of `a22d0d0` passed 294 tests per runtime configuration, 389 process tests, 22 keyboard cases and 63 terminal replays, plus the desktop build and benchmarks. The earlier Debian run at `09e19d2` exposed the Learn color issue.
+
+Debian x86-64 under QEMU passed the same runtime, process and keyboard counts at `a22d0d0`. The first terminal run stopped at 62 of 63 when `tabs-mixed` timed out on exit. After verifying the binary’s checksum, the same case passed 12 repeats. All 63 replays then passed against both the build and the installed package.
 
 ### How the Windows build works
 
