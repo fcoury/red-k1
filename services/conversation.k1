@@ -27,14 +27,14 @@ type session = {
   expected: size,
   models: model-state,
   restoring: restoration,
-  settings-memory: lifetime/bytes,
+  settings-memory: lifetime/region,
+  settings: json,
   requests: queries,
   tool-jobs: list[agent-tools/job],
   language: list[agent-tools/language-call],
   plans: list[*agent-tools/edit-plan],
   question: ?*agent-tools/question,
   answers: list[agent-tools/decision],
-  settings: string,
   turn-start: u64,
   started: u64
 }
@@ -59,7 +59,7 @@ ns for session {
     self.cancel-tools()
     self.child.destroy()
     self.restoring.clear()
-    self.settings-memory.release()
+    self.clear-settings()
     self.models.destroy()
     self.requests.destroy()
     if self.current is :some p p.destroy()
@@ -152,19 +152,13 @@ ns for session {
       return :err "Agent permissions changed"
     }
     let settings = value/field(a.config, "agent")
-    let command = value/str(value/field(settings, "command"), "codex")
     if value/str(value/field(settings, "backend"), "codex") != "codex" {
       return :err "This conversation requires Codex. Use :Ask for a read-only Claude request"
     }
-    let args: list[string] = [command, "app-server", "--stdio"]
-    for feature in ["apps", "connectors", "plugins", "remote_plugin", "skill_mcp_dependency_install"]: span[string] {
-      args.append("-c")
-      args.append("features.$feature=false")
-    }
-    args.append("-c")
-    args.append("orchestrator.mcp.enabled=false")
+    let args = agent/read-policy(a.config).arguments(settings).try
+    let env = child/environment(value/field(settings, "env"), fn text. text).try
     self.root-id = disk/identify-root(self.root).try
-    self.child = child/spawn(args.as-span(), self.root, :none).try
+    self.child = child/spawn(args, self.root, env).try
     self.request("initialize", std/json/to-value(.{
       capabilities = .{ experimentalApi = true },
       clientInfo = .{ name = "red", title = "Red Editor", version = release/VERSION }
@@ -287,6 +281,13 @@ ns for session {
 }
 
 ns for session {
+  // Only the handshake borrows this configuration. Once thread/start
+  // has been encoded, the child's output queue owns the request bytes.
+  fn clear-settings(*self) {
+    self.settings = :null
+    self.settings-memory.release()
+  }
+
   fn response(*self, a: *app, message: json): result[empty, string] {
     if self.expected == 0 or value/prop(message, "id") != "red-${self.expected}" {
       self.receive-query(a, message)
@@ -317,22 +318,32 @@ ns for session {
       :history or :read -> { return self.restoring.page(self, result) },
       :inject -> self.adopt(a),
       :config -> {
-        require agent/restricted(message) is :some settings else { return :err "Cannot disable external tools" }
-        self.settings = self.settings-memory.store(settings)
+        require agent/read-policy(a.config).configuration(message) is :some settings else {
+          return :err "Cannot disable external tools"
+        }
+        self.settings = value/retained(settings, self.settings-memory.space())
         return self.request("configRequirements/read", :object [], :requirements)
       },
       :requirements -> {
-        if not agent/compatible(message) return :err "Managed features conflict with this agent"
+        defer self.clear-settings()
+        require agent/read-policy(a.config).required-hooks(message) is :some hooks else {
+          return :err "Managed Codex requirements prevent an agent-edit session"
+        }
+        let config = self.settings
+        let features = value/with-field(value/field(config, "features"), "hooks", :bool hooks)
         let params = std/json/to-value(.{
-          config = std/json/parse[json](self.settings).!,
+          config = value/with-field(config, "features", features),
           cwd = self.root,
           ephemeral = false,
           serviceName = "red",
           threadSource = "red",
           dynamicTools = agent-tools/available()
         })
-        if not self.native {
+        if self.native {
+          params = value/with-field(params, "developerInstructions", value/field(agent/INSTRUCTIONS, "developerInstructions"))
+        } else {
           params = params.merge(std/json/to-value(.{
+            baseInstructions = value/field(agent/INSTRUCTIONS, "baseInstructions"),
             sandbox = "read-only", environments = json:array [], approvalPolicy = "never"
           }))
         }
@@ -482,8 +493,7 @@ ns for session {
     self.turn-memory.release()
     self.answers = .0
     self.thread-memory.release()
-    self.settings = ""
-    self.settings-memory.release()
+    self.clear-settings()
     self.opening = start
     if self.stage is :initialize or self.stage is :account { self.publish(a); return }
     self.expected = 0

@@ -62,18 +62,7 @@ fn expand(text: string, path: string, root: string): string {
 }
 
 fn environment(overrides: json, path: string, root: string): result[?span[string], string] {
-  require overrides is :object vars and vars.non-empty() else { return :ok :none }
-  let result: list[string] = []
-  for entry in std/sys/list-env() {
-    let name = entry.split-once("=").before
-    if overrides.get(name).is-none() result.append(entry)
-  }
-  for pair in vars {
-    if pair.key.is-empty() or pair.key.contains('=') or not pair.value is :str _ return :err "Invalid process environment"
-    let text = expand(value/str(pair.value, ""), path, root)
-    result.append("${pair.key}=$text")
-  }
-  :ok :some result.as-span()
+  child/environment(overrides, fn[path, root] text. expand(text, path, root))
 }
 
 fn launch(a: *editor/app, path: string, saving: bool, close: bool): result[?job, string] {

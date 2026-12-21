@@ -197,3 +197,25 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns conversation-tests {
+  fn(test-runtime) required-extensions-stay-with-their-session() {
+    let none = agent/policy.0
+    let allowed = agent/read-policy(std/json/to-value(.{
+      agent = .{ enabled_codex_features = ["plugins"]: span[string] }
+    }))
+    for raw in ["false", "[]", "\"hooks\""]: span[string] {
+      let invalid = std/json/parse[std/json/json]("{\"result\":{\"requirements\":{\"featureRequirements\":$raw}}}").!
+      assert(none.required-hooks(invalid).is-none())
+      assert(allowed.required-hooks(invalid).is-none())
+    }
+    let empty = std/json/to-value(.{ result = .{ requirements = std/json/json:null } })
+    assert(not allowed.required-hooks(empty).!)
+    let required = std/json/to-value(.{
+      result = .{ requirements = .{ featureRequirements = .{ plugins = true, codex_hooks = true } } }
+    })
+    assert(allowed.required-hooks(required).!)
+    assert(none.required-hooks(required).is-none())
+    assert(not agent/compatible(required))
+  }
+}

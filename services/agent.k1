@@ -44,37 +44,6 @@ fn sensitive(path: string): bool {
     name == "auth.json" or path.contains-string("/.ssh/") or path.contains-string("/.aws/")
 }
 
-fn restricted(message: json): ?string {
-  let cfg = value/nested(message, "result", "config")
-  require value/field(cfg, "mcp_servers") is :object servers else { return :none }
-  let names: list[string] = []
-  for s in servers { names.append("${value/quote(s.key)}:{\"enabled\":false}") }
-  let mcp = string/join(names, ",")
-  :some "{\"mcp_servers\":{$mcp},\"features\":{\"apps\":false,\"connectors\":false,\"plugins\":false,\"remote_plugin\":false,\"skill_mcp_dependency_install\":false,\"hooks\":false},\"orchestrator\":{\"mcp\":{\"enabled\":false}},\"notify\":[],\"web_search\":\"disabled\"}"
-}
-
-fn compatible(msg: json): bool {
-  require msg.get("result") is :some result else { return false }
-  let r = value/field(result, "requirements")
-  if r is :null return true
-  if not r is :object _ return false
-  let flags = value/field(r, "featureRequirements")
-  if flags is :null return true
-  if not flags is :object _ return false
-  for f in [
-    "hooks",
-    "codex_hooks",
-    "apps",
-    "connectors",
-    "plugins",
-    "remote_plugin",
-    "skill_mcp_dependency_install"
-  ]: span[string] {
-    if flags.get(f) is :some v and not v is :bool false return false
-  }
-  true
-}
-
 ns for request {
   fn destroy(*self) {
     self.child.destroy()

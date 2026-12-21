@@ -50,6 +50,47 @@ class ConversationTest(unittest.TestCase):
         ed.sees("Agent prompt")
         ed.send(prompt + "\r", frame=False)
 
+    def test_only_configured_features_and_exact_mcp_names_are_enabled(self):
+        self.prefs.with_name("config.toml").write_text("""
+[agent]
+args = ["--fixture-arg", "one two"]
+env = { RED_FIXTURE_LABEL = "explicit" }
+enabled_mcp_servers = ["asset", "not-installed"]
+enabled_codex_features = ["apps", "orchestrator_mcp"]
+""")
+        (self.root / "runtime-policy.json").write_text(json.dumps({
+            "servers": {"asset": {"secret": "omit-me"}, "asset-other": {"enabled": True}},
+            "requirements": {"featureRequirements": {"hooks": True, "apps": True}},
+        }))
+        ed = self.start()
+        self.begin(ed, "policy check")
+        ed.sees("Fixture answer")
+        launch, = self.calls("fixture/launch")
+        self.assertEqual(launch["args"][:4], ["app-server", "--stdio", "--fixture-arg", "one two"])
+        self.assertIn("features.apps=true", launch["args"])
+        self.assertIn("features.plugins=false", launch["args"])
+        self.assertEqual(launch["tag"], "explicit")
+        start, = self.calls("thread/start")
+        config = start["config"]
+        self.assertEqual(config["mcp_servers"], {"asset": {"enabled": True}, "asset-other": {"enabled": False}})
+        self.assertTrue(config["orchestrator"]["mcp"]["enabled"])
+        self.assertTrue(config["features"]["hooks"])
+        self.assertFalse(config["features"]["plugins"])
+        self.assertNotIn("omit-me", json.dumps(start))
+        self.assertNotIn("web_search", config)
+        self.assertIn("apply_edits", start["baseInstructions"])
+        self.assertEqual(len(start["dynamicTools"]), 20)
+
+    def test_ungranted_required_extension_prevents_the_thread_and_turn(self):
+        (self.root / "runtime-policy.json").write_text(json.dumps({
+            "requirements": {"featureRequirements": {"plugins": True}},
+        }))
+        ed = self.start()
+        self.begin(ed, "do not send")
+        ed.sees("Managed Codex requirements")
+        self.assertFalse(self.calls("thread/start"))
+        self.assertFalse(self.calls())
+
     def test_direct_enter_sends_exact_text_and_editor_only_policy(self):
         ed = self.start()
         ed.send(" A")

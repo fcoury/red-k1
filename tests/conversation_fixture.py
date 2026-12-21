@@ -12,6 +12,8 @@ LOG = ROOT / "conversation.events"
 NOW = int(time.time())
 assert "app-server" in sys.argv
 assert (ROOT / "demo.txt").is_file()
+POLICY = ROOT / "runtime-policy.json"
+OPTIONS = json.loads(POLICY.read_text()) if POLICY.is_file() else {}
 
 
 def record(data):
@@ -64,14 +66,18 @@ for line in sys.stdin:
     ident = msg["id"]
     result = {}
     if method == "initialize":
+        if OPTIONS:
+            record({"method": "fixture/launch", "params": {
+                "args": sys.argv[1:], "tag": os.environ.get("RED_FIXTURE_LABEL"),
+            }})
         result = {"userAgent": "fixture"}
     elif method == "account/read":
         account = None if (ROOT / "signed-out").exists() else {"type": "chatgpt"}
         result = {"account": account, "requiresOpenaiAuth": True}
     elif method == "config/read":
-        result = {"config": {"mcp_servers": {}}, "origins": {}}
+        result = {"config": {"mcp_servers": OPTIONS.get("servers", {})}, "origins": {}}
     elif method == "configRequirements/read":
-        result = {"requirements": None}
+        result = {"requirements": OPTIONS.get("requirements")}
     elif method == "model/list":
         result = {"data": [], "nextCursor": None}
         if models:

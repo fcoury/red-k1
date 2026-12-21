@@ -1,0 +1,107 @@
+// Conversation tools inherit the user's explicit Codex grants. Separate
+// read-only requests use an empty policy, including when the pane is open.
+ns agent
+use std/json/json
+
+let INSTRUCTIONS: json = std/json/parse[json](catalog/read("agent-instructions.json")).!
+let FEATURES: span[string] = ["apps", "connectors", "plugins", "remote_plugin", "skill_mcp_dependency_install"]
+// Orchestrator MCP uses its own config key, outside the feature table.
+let ORCHESTRATOR: string = "orchestrator_mcp"
+
+fn feature-names(): span[string] {
+  let names = list/from-span(FEATURES)
+  names.append(ORCHESTRATOR)
+  names.as-span()
+}
+
+let ALL_FEATURES: span[string] = feature-names()
+type policy = { servers: span[json], features: span[json] }
+
+fn contains(names: span[json], name: string): bool {
+  for entry in names { if value/str(entry, "") == name return true }
+  false
+}
+
+fn read-policy(config: json): policy {
+  let settings = value/field(config, "agent")
+  .{
+    servers = value/elements(value/field(settings, "enabled_mcp_servers")),
+    features = value/elements(value/field(settings, "enabled_codex_features"))
+  }
+}
+
+ns for policy {
+  fn arguments(self, settings: json): result[span[string], string] {
+    let command = value/str(value/field(settings, "command"), "codex")
+    let args: list[string] = [command, "app-server", "--stdio"]
+    for option in value/elements(value/field(settings, "args")) {
+      require option is :str text else { return :err "Agent arguments must be strings" }
+      args.append(text)
+    }
+    // Explicit feature switches come last, matching the overrides sent
+    // at thread start even when the process has other configured defaults.
+    for feature in FEATURES {
+      args.append("-c")
+      args.append("features.$feature=${contains(self.features, feature)}")
+    }
+    args.append("-c")
+    args.append("orchestrator.mcp.enabled=${contains(self.features, ORCHESTRATOR)}")
+    :ok args.as-span()
+  }
+
+  fn configuration(self, response: json): ?json {
+    let config = value/nested(response, "result", "config")
+    require value/field(config, "mcp_servers") is :object servers else { return :none }
+    // Discard provider endpoints and credentials. Pass only an exact
+    // enabled flag for each server that the provider reported.
+    let mcp: list[{ key: string, value: json }] = []
+    for entry in servers {
+      let enabled = contains(self.servers, entry.key)
+      mcp.append(.{ key = entry.key, value = std/json/to-value(.{ enabled }) })
+    }
+    let flags: list[{ key: string, value: json }] = []
+    for feature in FEATURES {
+      flags.append(.{ key = feature, value = :bool contains(self.features, feature) })
+    }
+    flags.append(.{ key = "hooks", value = :bool false })
+    :some std/json/to-value(.{
+      mcp_servers = json:object mcp.as-span(), features = json:object flags.as-span(),
+      orchestrator = .{ mcp = .{ enabled = contains(self.features, ORCHESTRATOR) } },
+      notify = json:array []
+    })
+  }
+
+  // The provider can require managed hooks. An ungranted extension,
+  // however, must stop thread creation before any prompt is dispatched.
+  fn required-hooks(self, response: json): ?bool {
+    let requirements = value/field(response.get("result").try, "requirements")
+    if requirements is :null return :some false
+    if not requirements is :object _ return :none
+    let flags = value/field(requirements, "featureRequirements")
+    if flags is :null return :some false
+    if not flags is :object _ return :none
+    for feature in FEATURES {
+      if flags.get(feature) is :some raw {
+        require raw is :bool enabled else { return :none }
+        if enabled and not contains(self.features, feature) return :none
+      }
+    }
+    let hooks = false
+    for name in ["hooks", "codex_hooks"]: span[string] {
+      if flags.get(name) is :some raw {
+        require raw is :bool enabled else { return :none }
+        hooks = hooks or enabled
+      }
+    }
+    :some hooks
+  }
+}
+
+fn restricted(message: json): ?string {
+  let settings = policy.0.configuration(message).try
+  :some std/json/to-string(value/with-field(settings, "web_search", :str "disabled"))
+}
+
+fn compatible(message: json): bool {
+  policy.0.required-hooks(message) is :some false
+}

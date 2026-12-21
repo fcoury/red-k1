@@ -61,6 +61,21 @@ type process = {
   close-after-write: bool
 }
 
+fn environment(overrides: std/json/json, transform: some fn string -> string): result[?span[string], string] {
+  require overrides is :object vars and vars.non-empty() else { return :ok :none }
+  let result: list[string] = []
+  for entry in std/sys/list-env() {
+    let name = entry.split-once("=").before
+    if overrides.get(name).is-none() result.append(entry)
+  }
+  for pair in vars {
+    if pair.key.is-empty() or pair.key.contains('=') or not pair.value is :str _ return :err "Invalid process environment"
+    let text = transform(value/str(pair.value, ""))
+    result.append("${pair.key}=$text")
+  }
+  :ok :some result.as-span()
+}
+
 fn start(args: span[string]): result[process, string] { spawn(args, "", :none) }
 
 fn spawn(args: span[string], dir: string, env: ?span[string]): result[process, string] {

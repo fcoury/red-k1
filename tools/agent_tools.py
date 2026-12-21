@@ -42,15 +42,24 @@ def export(checkout, check):
     assert tools == native["dynamicTools"]
     assert len(tools) == len({tool["name"] for tool in tools}) > 0
     assert all(tool["type"] == "function" and isinstance(tool["inputSchema"], dict) for tool in tools)
-    # Only static descriptions and schemas belong in the editor.
-    output = ROOT / "runtime/agent-tools.json"
-    text = json.dumps(tools, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    if check:
-        if output.read_text() != text:
-            raise SystemExit("Agent tool contracts differ from the pinned Red")
-    else:
-        output.write_text(text)
-    print(f"Verified {len(tools)} editor tools in both Codex modes at {sha[:8]}")
+    # Capture only the two static provider instructions and the tool schema.
+    # Workspace-specific configuration and request IDs stay in the fixture.
+    instructions = {
+        "baseInstructions": editor["baseInstructions"],
+        "developerInstructions": native["developerInstructions"],
+    }
+    assert all(text and request["cwd"] not in text for text in instructions.values()
+               for request in (editor, native))
+    assets = {"agent-tools.json": tools, "agent-instructions.json": instructions}
+    for name, payload in assets.items():
+        output = ROOT / "runtime" / name
+        text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        if check:
+            if output.read_text() != text:
+                raise SystemExit(f"{name} differs from the pinned Red")
+        else:
+            output.write_text(text)
+    print(f"Verified {len(tools)} editor tools and both Codex instructions at {sha[:8]}")
 
 
 if __name__ == "__main__":

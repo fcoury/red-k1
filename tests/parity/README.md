@@ -90,6 +90,7 @@ Run these tests with tmux installed. The commands start the regular terminal edi
 ```fish
 python3 tests/parity/agent_prompt.py .cache/reference/target/release/red
 python3 tests/parity/conversation.py .cache/reference/target/release/red
+python3 tests/parity/agent_policy.py .cache/reference/target/release/red
 python3 tests/parity/agent_models.py .cache/reference/target/release/red
 python3 tests/parity/agent_lifecycle.py .cache/reference/target/release/red
 python3 tests/parity/agent_sessions.py .cache/reference/target/release/red
@@ -103,6 +104,8 @@ env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test age
 
 [Draft comparisons](agent_prompt.py) check modal editing, soft wraps, Unicode, help and the cursor. [Conversation comparisons](conversation.py) check the visible grid, caret and both `turn/start` payloads, including the context received by the fixture. They normalize the project path and spinner time. The decline case checks that no turn started. [Model selection](agent_models.py) uses a two-page catalog with hidden and duplicate entries. It compares the settings requests before and during a conversation and verifies that changing models never interrupts the running response. [Additional process tests](../conversation_test.py) exercise stale events, queued input, retry, cancellation, plugin ownership and files excluded after submission. These checks cover neither a live account nor the full tool protocol.
 
+[Startup comparisons](agent_policy.py) compare the executable arguments, a test environment variable, the entire `thread/start` request and the final screen. They cover both execution modes, exact MCP server grants, current and legacy hook requirements, and a required extension with no grant. No real provider or server runs. The blocked case must start neither a thread nor a turn.
+
 [Pane lifecycle tests](agent_lifecycle.py) compare Clear, Close, New, queued messages and mouse edits. [Session browser tests](agent_sessions.py) compare query and preview requests, scope changes, keyboard and mouse selection, resizing and text carried over to a fresh thread. [K1 lifetime tests](../tests/agent-sessions.k1) cover scratch resets, separate draft ownership and omission of tool calls from history transfers.
 
 [Editor tool comparisons](agent_tools.py) verify the advertised schemas, reply envelopes, source bytes, selection ranges, window identities and final screens. They check each generated annotation link and reference before substituting comparable names for fresh UUIDs. [Comment workflows](annotations.py) replay keys through the same terminal and fixture, compare the screen and cursor after each step and verify that the file on disk stayed unchanged. The filtered workspace case distinguishes recursive discovery from explicitly named reads. A child whitelist can allow a direct read even when the search walk prunes its directory. The [lifetime checks](../annotations.k1) exercise repeated dismissal, overlap order, private context, undo and redo.
@@ -113,7 +116,7 @@ env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test age
 
 [Language-server checks](agent_language.py) start separate Agent and language-server fixtures. They require an observed `didOpen`, check pull counts, compare full replies and final grids, and bound each receipt timestamp by the time of the trial. Cases include paging a changed generation, private related locations, hidden buffers, combined push and pull, edits, undo, redo and a server that never publishes. The offline case verifies that a status request does not start a server. Rename trials compare the ordered document notifications, preview diffs, affected files and unsaved results. Generated plan IDs must be distinct version 4 UUIDs and the fixture must send back the correct one. The test tracks each ID within its trial and normalizes the elapsed-time label. The [process checks](../agent_language_test.py) undo both files independently. [Sanitizer coverage](../agent-language.k1) encodes the reply after releasing the preview.
 
-Use the [schema extractor](../../tools/agent_tools.py) with `--check` to verify the bundled catalog against the pinned checkout. It runs a local fixture with a disposable home. Only tools with a registered K1 handler appear in a conversation.
+Use the [schema extractor](../../tools/agent_tools.py) with `--check` to verify the bundled catalog and both sets of provider instructions against the pinned checkout. It runs a local fixture with a disposable home. Only tools with a registered K1 handler appear in a conversation.
 
 ## Exercise the offline Copilot server
 
