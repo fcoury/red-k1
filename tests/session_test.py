@@ -2,12 +2,14 @@
 
 import hashlib
 import json
+import os
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 
 from terminal_test import BINARY, Editor, existing_user
@@ -81,14 +83,15 @@ class DetachTest(unittest.TestCase):
             },
         )
 
-    def test_foreign_owner_pid_is_checked_before_authentication(self):
+    @contextmanager
+    def reference_listener(self, owner_pid):
         directory = self.root / "config/red/run"
         directory.mkdir(parents=True, mode=0o700)
         token = directory / "ref.2.token"
         token.write_text("a" * 36)
         token.chmod(0o600)
         pid = directory / "ref.2.pid"
-        pid.write_text("999999999")
+        pid.write_text(str(owner_pid))
         pid.chmod(0o600)
         endpoint = directory / "ref.2.sock"
         with socket.socket(socket.AF_UNIX) as sock:
@@ -96,6 +99,30 @@ class DetachTest(unittest.TestCase):
             endpoint.chmod(0o600)
             sock.listen()
             sock.settimeout(2)
+            yield sock, token
+
+    def test_idle_client_polls_rust_owner_for_background_changes(self):
+        with self.reference_listener(os.getpid()) as (listener, _):
+            editor = Editor(self.root, ["--attach", "ref.2"])
+            self.addCleanup(editor.close)
+            with listener.accept()[0] as peer, peer.makefile("rwb") as stream:
+                peer.settimeout(1.5)
+                hello = json.loads(stream.readline())
+                self.assertEqual(hello["type"], "connect")
+                stream.write(b'{"type":"connected","protocol_version":5,"render":{"lines":[]}}\n')
+                stream.flush()
+                # No input or resize should be necessary to reveal the reply.
+                self.assertEqual(json.loads(stream.readline()), {"type": "heartbeat"})
+                stream.write(b'{"type":"render","sequence":0,"delta":{"lines":[{"row":0,"text":"completion ready"}]}}\n')
+                stream.flush()
+                editor.sees("completion ready")
+                stream.write(b'{"type":"stopped"}\n')
+                stream.flush()
+                editor.wait(lambda: editor.proc.poll() is not None)
+                self.assertEqual(editor.proc.returncode, 0)
+
+    def test_foreign_owner_pid_is_checked_before_authentication(self):
+        with self.reference_listener(999999999) as (sock, token):
             result = subprocess.run(
                 [BINARY, "--stop", "ref.2"],
                 cwd=self.root,

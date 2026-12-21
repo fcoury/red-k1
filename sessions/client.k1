@@ -46,7 +46,10 @@ fn dimensions(d: *terminal/device): { columns: size, rows: size } {
   .{ columns = d.cols, rows = d.rows.min(12288 / d.cols).max(1) }
 }
 
-fn attached(s: *stream, token: string): result[empty, string] {
+fn attached(s: *stream, token: string, reference: bool): result[empty, string] {
+  // A Rust owner returns background frames on heartbeat. K1 owners push
+  // them on change, so their heartbeat only has to keep the lease alive.
+  let heartbeat-ms: size = if reference 100 else 3000
   let d = terminal/device.0
   if not terminal/init(d.&) return :err "Attach requires an interactive terminal"
   defer terminal/close(d.&)
@@ -112,7 +115,7 @@ fn attached(s: *stream, token: string): result[empty, string] {
       }
       resize-check = time/read-cpu-counter()
     }
-    if time/elapsed-ms(period) >= 3000 {
+    if time/elapsed-ms(period).i() >= heartbeat-ms {
       s.send("{\"type\":\"heartbeat\"}")
       period = time/read-cpu-counter()
     }
@@ -127,7 +130,10 @@ fn attached(s: *stream, token: string): result[empty, string] {
       if event is :protocol answer terminal/update-protocol(d.&, answer)
       else send-input(s, seq.&, event)
     }
-    if s.output.view().is-empty() os/idle(s.fd, 0, -1, if decoder.escape-wait() 10 else 80)
+    if s.output.view().is-empty() {
+      let wait: i32 = if decoder.escape-wait() 10 else if reference 50 else 80
+      os/idle(s.fd, 0, -1, wait)
+    }
   }
 }
 
@@ -169,7 +175,7 @@ fn client(name: string, stop: bool): result[empty, string] {
   }
   let secret = disk/read(file(address, "token"), 256).try.content
   if secret.len() != (if reference 36 else 64) return :err "Invalid session token"
-  if stop control(s.&, secret) else attached(s.&, secret)
+  if stop control(s.&, secret) else attached(s.&, secret, reference)
 }
 
 fn attach(name: string, stop: bool): i32 {
