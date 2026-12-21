@@ -1,0 +1,35 @@
+#if k1/test ns test-statusline {
+  fn(test-runtime) hidden-sections-do-not-renumber-the-neighboring-colors() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let b = a.install("sample.rs", "fn main() {}\n", :none)
+    let f = screen/frame/new(72, 3, false)
+    editor/draw-status(a, f.&, a.view(), b)
+    let row = f.cells.as-span().drop(f.cols)
+    assert(f.row-text(1).starts-with(" NORMAL  sample.rs "))
+    assert-equals(f.rgb(row.[0].bg), "43;43;54")
+    assert-equals(f.rgb(row.[9].bg), "26;26;32")
+    assert(not row.[9].bold)
+    let icon = row.find-index(fn c. c.text == "").!
+    assert-equals(f.foreground(row.[icon]), "222;165;132")
+    assert-equals(f.rgb(row.[icon].bg), "29;29;37")
+    assert(row.[icon].bold)
+  }
+
+  fn(test-runtime) syntax-label-outlives-the-modeline-and-is-independent-of-the-parser() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    let mark = mem/current-arena().mark()
+    let b = a.install("sample.unknown", "// vim: set ft=typescriptreact :\n".copied(), :none)
+    mem/current-arena().pop-to-mark(mark)
+    assert-equals(b.syntax.lang, "tsx")
+    assert-equals(b.syntax.label, "typescriptreact")
+    a.set-syntax("off")
+    assert(b.syntax.label.is-empty())
+    a.set-syntax("auto")
+    assert-equals(b.syntax.label, "typescriptreact")
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+}

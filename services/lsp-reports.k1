@@ -79,15 +79,18 @@ ns for report {
     att.diagnostics-revision = b.data.revision
     att.before-open = self.revision.is-none()
     for note in self.items {
-      if note.removed or note.start < 0 continue
+      if note.removed continue
+      // The badge counts all reported problems. Inline decorations need
+      // usable byte offsets and have their own limit per buffer.
+      let severity = value/number(value/field(note.original, "severity"), 0)
+      if note.start < 0 or att.diagnostics.len >= 4096 { att.count-diagnostic(severity); continue }
       let row = b.data.text.row(note.start)
       let detail = value/prop(note.original, "message")
       let size = unicode/floor(detail, 8192.min(detail.len()))
       att.add-diagnostic(.{
         line = row, column = note.start - b.data.text.start(row),
-        severity = value/number(value/field(note.original, "severity"), 0), message = detail.take(size)
+        severity, message = detail.take(size)
       })
-      if att.diagnostics.len == 4096 break
     }
   }
 }

@@ -106,7 +106,7 @@ ns for app {
     self.inline-history.track(b.data.id, .0)
     b.markdown.clear()
     b.syntax.destroy()
-    b.syntax = self.syntax-for(language/syntax-for(b.file.path, b.data.text.contents(), self.config))
+    b.syntax = self.syntax-for(b.file.path, b.data.text.contents())
     b.manual-syntax = false
     b.indentation.destroy()
     b.indentation = indentation-for(self.config, self.options, b.syntax.lang)
@@ -178,16 +178,19 @@ ns for app {
       return
     }
     let key = name.to-ascii-lower().drop-while(fn c. c == '.')
-    let lang = if key is {
-      "off" -> "text",
-      "auto" -> language/syntax-for(b.file.path, b.data.text.contents(), self.config),
-      "k1" -> "k1",
-      _ -> language/highlighter(key)
+    let choice: language/choice = if key is {
+      "off" -> .{ lang = "text", label = "" },
+      "auto" -> language/choice/automatic(b.file.path, b.data.text.contents(), self.config),
+      _ -> {
+        let lang = if (key == "k1") "k1" else language/highlighter(key)
+        let custom = grammar/expand(key, self.config)
+        if value/field(self.config, "languages").get(custom).is-some() { lang = custom }
+        if lang.is-empty() { self.warn("unknown syntax ${value/quote(name)} (try :syntax)"); return }
+        .{ lang, label = lang }
+      }
     }
-    let custom = grammar/expand(key, self.config)
-    if value/field(self.config, "languages").get(custom).is-some() { lang = custom }
-    if lang.is-empty() { self.warn("unknown syntax ${value/quote(name)} (try :syntax)"); return }
-    let next = if grammar/load(lang, self.config) is {
+    let lang = choice.lang
+    let next = if choice.load(self.config) is {
       :ok state -> state, :err message -> { self.warn(message); return }
     }
     b.markdown.clear()

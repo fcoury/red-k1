@@ -539,10 +539,16 @@ ns for app {
     }
   }
 
-  fn syntax-for(*self, lang: string): syntax/state {
-    if grammar/load(lang, self.config) is {
+  fn syntax-for(*self, path: string, text: string): syntax/state {
+    let choice = language/choice/automatic(path, text, self.config)
+    if choice.load(self.config) is {
       :ok state -> state,
-      :err reason -> { self.warn(reason); syntax/state/create(lang) }
+      :err reason -> {
+        self.warn(reason)
+        let parser = syntax/state/create(choice.lang)
+        parser.set-label(choice.label)
+        parser
+      }
     }
   }
 
@@ -570,7 +576,7 @@ ns for app {
     let b = owner.pin(item.0)
     b.owner = owner
     b.data = doc/document/new(id, contents)
-    b.syntax = self.syntax-for(language/syntax-for(path, contents, self.config))
+    b.syntax = self.syntax-for(path, contents)
     b.indentation = indentation-for(self.config, self.options, b.syntax.lang)
     b.file.path = b.filename.store(path)
     if metadata is :some info { b.file.present = true; b.file.info = info }

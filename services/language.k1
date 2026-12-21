@@ -71,8 +71,27 @@ fn resolve(path: string, text: string, cfg: json, local: bool): filetype/detecti
   filetype/resolve(path, text, opts)
 }
 
-fn syntax-for(path: string, text: string, cfg: json): string {
-  let found = resolve(path, text, cfg, true)
+// Red names the detected filetype even when several filetypes share a
+// parser. Unknown files may use an internal fallback without a label.
+type choice = { lang: string, label: string }
+
+ns for choice {
+  fn automatic(path: string, text: string, cfg: json): choice {
+    let found = resolve(path, text, cfg, true)
+    let label = if found.name.non-empty() found.name else found.syntax
+    .{ lang = grammar-id(path, found, cfg), label }
+  }
+
+  fn load(self, cfg: json): result[syntax/state, string] {
+    let parser = grammar/load(self.lang, cfg).try
+    parser.set-label(self.label)
+    :ok parser
+  }
+}
+
+fn syntax-for(path: string, text: string, cfg: json): string { choice/automatic(path, text, cfg).lang }
+
+fn grammar-id(path: string, found: filetype/detection, cfg: json): string {
   let id = if found.syntax.non-empty() found.syntax else found.name
   let custom = grammar/expand(id, cfg)
   if grammar/available(custom, cfg) return custom

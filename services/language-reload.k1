@@ -69,12 +69,12 @@ ns for reload {
   fn prepare(*self, a: *app, data: config/loaded): result[empty, string] {
     let cfg = data.effective
     for b in a.buffers {
-      let lang = if b.manual-syntax b.syntax.lang.copied()
-                 else language/syntax-for(b.file.path, b.data.text.contents(), cfg)
-      let syntax = grammar/load(lang, cfg).try
+      let choice = if b.manual-syntax language/choice.{ lang = b.syntax.lang, label = b.syntax.label }
+                   else language/choice/automatic(b.file.path, b.data.text.contents(), cfg)
+      let syntax = choice.load(cfg).try
       self.updates.append(.{ buffer = b, syntax, server = :none, language = "" })
       if b.file.path.is-empty() or b.readonly or b.data.text.len() > 8 * 1024 * 1024 continue
-      let route = lsp/route-for(cfg, data.explicit, a.root, b.file.path, lang)
+      let route = lsp/route-for(cfg, data.explicit, a.root, b.file.path, syntax.lang)
       if not lsp/enabled(route, cfg) continue
       let update = self.updates.[it-index].&
       update.language = route.language

@@ -1,5 +1,5 @@
-// The first item on each side hugs its edge. Skip missing fields before
-// inserting separators, so a missing server or Git branch leaves no gap.
+// Sections keep their configured slots even when earlier values are hidden.
+// Separators belong to a change in background, never to a missing field.
 ns editor
 use screen/frame
 use screen/role
@@ -15,7 +15,7 @@ fn status-mode(a: *app): mode {
 }
 
 fn section(
-  a: *app, w: *window, b: *item, name: string, style: string
+  a: *app, w: *window, b: *item, name: string, style: string, badge: screen/file-badge
 ): string {
   let path = display-name(a.root, b.file.path)
   let t = b.data.text.&
@@ -44,7 +44,7 @@ fn section(
     "git_changes" -> b.indicators.changes,
     "filename" -> {
       let disk = if b.missing " [DELETED]" else if b.conflict " [CONFLICT]" else ""
-      let mark = if b.data.dirty " [+]" else if b.readonly " [RO]" else ""
+      let mark = if b.data.dirty and not a.shows-section("modified") " [+]" else ""
       return " $path$disk$mark "
     },
     "position" -> {
@@ -58,8 +58,8 @@ fn section(
     },
     "syntax" -> {
       if b.file.path.is-empty() return ""
-      icon = screen/file-icon(b.file.path, style)
-      b.syntax.lang
+      icon = badge.glyph
+      b.syntax.label
     },
     "diagnostics" -> { return diagnostic-counts(a, b, style) },
     "lsp_status" -> {
@@ -82,11 +82,11 @@ fn section(
       if a.vim.recording == 0 return ""
       "recording @${REGISTERS.[a.vim.recording]}"
     },
-    "encoding" -> "UTF-8",
+    "encoding" -> "utf-8",
     "line_endings" -> if (t.newline(0) == "\r\n") "CRLF" else "LF",
-    "indentation" -> if b.indentation.expandtab "Spaces: ${b.indentation.shiftwidth}" else "Tab: ${b.indentation.tabs().at(0).width}",
+    "indentation" -> if b.indentation.expandtab "spaces:${b.indentation.shiftwidth}" else "tabs:${b.indentation.tabs().at(0).width}",
     "read_only" -> if b.readonly "RO" else "",
-    "modified" -> if b.conflict "conflict" else if b.data.dirty "modified" else "",
+    "modified" -> if b.missing "deleted on disk" else if b.conflict "conflict" else if b.data.dirty "modified" else "",
     "relative_path" -> if b.file.path.non-empty() path else "",
     "workspace" -> disk/basename(a.root),
     "buffer_index" -> "${sdk/index-of(a, b.data.id) + 1}/${a.buffers.len}",
@@ -112,14 +112,23 @@ fn section(
   if icon.is-empty() " $value " else " $icon $value "
 }
 
-type status-field = { text: string, tail: bool }
+type status-tone = { fg: role, bg: role, bold: bool }
+type status-field = { text: string, width: size, key: string, tone: status-tone, badge: screen/file-badge, style: string }
+
+fn status-slot(index: size): status-tone {
+  if index is {
+    0 -> .{ fg = :status-outer-text, bg = :status-outer, bold = true },
+    1 -> .{ fg = :status-context-text, bg = :status-context, bold = true },
+    _ -> .{ fg = :status-text, bg = :status-bg, bold = false }
+  }
+}
 
 fn clipped-status(field: status-field, limit: size): string {
   if limit < 1 return ""
   let text = field.text
-  let width = unicode/column(text, text.len(), 1)
+  let width = field.width
   if width <= limit return text
-  if not field.tail return text.take(unicode/at-column(text, limit, 1))
+  if field.key != "filename" and field.key != "relative_path" return text.take(unicode/at-column(text, limit, 1))
   let at: size = 0
   let skipped: size = 0
   while at < text.len() and width - skipped >= limit {
@@ -141,55 +150,109 @@ fn segments-for(
     fields = if (key == "left") a.status.left.settings() else a.status.right.settings()
   }
   if not fields is :array _ { fields = value/nested(config/BUILTIN, "statusline", key) }
+  let colors = value/yes(value/nested(status, "icons", "color"), true)
   let result: list[status-field] = []
   for item in value/elements(fields).take(25) {
-    let key = value/str(item, "")
-    let label = section(a, w, b, key, style)
-    if label.non-empty() result.append(.{ text = label, tail = key == "filename" or key == "relative_path" })
+    let name = value/str(item, "")
+    let badge = if name == "syntax" screen/file-badge/for-path(b.file.path, style) else screen/file-badge.0
+    let text = section(a, w, b, name, style, badge)
+    if text.is-empty() continue
+    result.append(.{
+      text, width = display-cells(text), key = name, tone = status-slot(it-index), badge,
+      style = if colors style else "none"
+    })
+  }
+  if key == "right" {
+    for worker in a.workers {
+      if worker.statusline.is-empty() continue
+      let text = " ${worker.statusline} "
+      result.append(.0 | .{ text, width = display-cells(text), tone = status-slot(2) })
+    }
   }
   result
 }
 
-fn draw-status(a: *app, f: *frame, w: *window, b: *item) {
-  if f.rows < 3 return
-  let y = f.rows - 2
-  let tone = mode-color(status-mode(a))
-  let right = f.cols
-  f.fill(0, y, f.cols, :panel)
-  for field in segments-for(a, w, b, "right") {
-    // Red fits the right side first. Only its outermost segment can be
-    // truncated. Drop whole inner segments before clipping the left side.
-    let text = if it-index == 0 clipped-status(field, right - 1) else field.text
-    let width = display-cells(text)
-    // Only the two outer bands change background. Inner fields, such
-    // as agent activity, join the base without a separator.
-    let edge: size = if it-index < 2 1 else 0
-    if right < width + edge break
-    right = right - width - edge
-    let bg: role = if it-index == 0 tone else if it-index == 1 :active else :panel
-    if edge != 0 { f.put(right, y, "", 1, bg, if it-index == 0 :active else :panel, false) }
-    let _ = f.label(right + edge, y, width, text, if it-index == 0 :ink else :text, bg, it-index == 0)
+// A clipped badge must not overwrite its neighbor. Glyphs like the
+// ASCII file labels can occupy more than one display cell.
+fn status-mark(f: *frame, x: size, y: size, text: string, mark: string, fg: role, tone: status-tone) {
+  require text.index-of-string(mark) is :some at else { return }
+  let column = display-cells(text.take(at))
+  let _ = f.label(x + column, y, display-cells(mark), mark, fg, tone.bg, tone.bold)
+}
+
+ns for status-field {
+  fn draw(self, f: *frame, x: size, y: size, limit: size, b: *item): size {
+    let text = clipped-status(self, limit)
+    let tone = self.tone
+    let used = f.label(x, y, limit, text, tone.fg, tone.bg, tone.bold)
+    if self.key == "filename" and (b.conflict or b.missing) {
+      let mark = if b.missing "[DELETED]" else "[CONFLICT]"
+      status-mark(f, x, y, text, mark, :diagnostic-warning, tone)
+    }
+    if self.style == "none" return used
+    if self.key == "syntax" and self.badge.ink.non-empty() {
+      f.status-file-ink = self.badge.ink
+      status-mark(f, x, y, text, self.badge.glyph, :status-file, tone)
+    }
+    if self.key == "diagnostics" {
+      status-mark(f, x, y, text, diagnostic-mark(1, self.style), :status-error, tone)
+      status-mark(f, x, y, text, diagnostic-mark(2, self.style), :status-warning, tone)
+    }
+    used
   }
+}
+
+fn transition(f: *frame, from: role, to: role): size {
+  if from == to or f.rgb(from) == f.rgb(to) 0 else 1
+}
+
+// Both sides are stored from the edge inward. Measure the right fields
+// first so the left side can never clip the position or its separator.
+fn draw-status-right(f: *frame, fields: span[status-field], y: size, b: *item): size {
+  let right = f.cols
+  let prior: role = :status-bg
+  let shown: size = 0
+  for field in fields {
+    let bg = field.tone.bg
+    let gap: size = if shown == 0 0 else transition(f, prior, bg)
+    let room = right - gap - transition(f, bg, :status-bg)
+    if shown > 0 and field.width > room break
+    let width = if field.width <= room field.width else display-cells(clipped-status(field, room))
+    if gap != 0 f.put(right - 1, y, "", 1, prior, bg, false)
+    right = right - gap - width
+    let _ = field.draw(f, right, y, width, b)
+    prior = bg
+    shown = shown + 1
+  }
+  if transition(f, prior, :status-bg) != 0 {
+    right = right - 1
+    f.put(right, y, "", 1, prior, :status-bg, false)
+  }
+  right.max(0)
+}
+
+fn draw-status(a: *app, f: *frame, w: *window, b: *item) {
+  if f.rows < 3 or f.cols == 0 return
+  let y = f.rows - 2
+  f.fill-styled(0, y, f.cols, :status-text, :status-bg)
+  let right = draw-status-right(f, segments-for(a, w, b, "right").as-span(), y, b)
+  let left = segments-for(a, w, b, "left")
   let x: size = 0
-  for field in segments-for(a, w, b, "left") {
+  for field in left {
     if x >= right break
-    let bg: role = if it-index == 0 tone else :panel
-    if it-index > 0 {
-      f.put(x, y, "", 1, if it-index == 1 tone else :edge, bg, false)
+    let bg = field.tone.bg
+    let next = if it-index + 1 < left.len left.[it-index + 1].tone.bg else role:status-bg
+    let gap = transition(f, bg, next)
+    let room = right - x
+    x = x + field.draw(f, x, y, room, b)
+    if field.width + gap > room break
+    if gap != 0 {
+      f.put(x, y, "", 1, bg, next, false)
       x = x + 1
     }
-    let text = clipped-status(field, right - x)
-    x = x + f.label(x, y, right - x, text, if it-index == 0 :ink else :text, bg, it-index == 0)
-  }
-  for worker in a.workers {
-    if worker.statusline.is-empty() continue
-    let width = unicode/column(worker.statusline, worker.statusline.len(), 1).min(right - x - 2)
-    if width <= 0 break
-    right = right - width - 1
-    let _ = f.label(right, y, width, worker.statusline, :dim, :panel, false)
   }
   if a.zoomed {
     let width = f.cols.min(17)
-    let _ = f.label(f.cols - width, y, width, " ZOOM · Ctrl-w z ", :bright, :panel, true)
+    let _ = f.label(f.cols - width, y, width, " ZOOM · Ctrl-w z ", :status-text, :status-bg, false)
   }
 }

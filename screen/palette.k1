@@ -89,6 +89,7 @@ ns for palette {
     // Red brightens the editor surface by ten percent of the full channel.
     let paper = rgb-code(value/prop(colors, "editor.background")) ? color(:paper, light)
     let bg = channels(paper)
+    next.status-colors(colors, bg)
     next.dialog-colors(colors, bg, light)
     next.surface-colors(colors, bg, light)
     next.history-colors(theme, light)
@@ -118,6 +119,7 @@ ns for palette {
 
 ns for frame {
   fn rgb(*self, role): string {
+    if role is :status-file and self.status-file-ink.non-empty() return self.status-file-ink
     if role is :follow-added and self.follow-added.non-empty() return self.follow-added
     if role is :follow-removed and self.follow-removed.non-empty() return self.follow-removed
     if role is :caret and self.caret-color.non-empty() return self.caret-color
@@ -460,5 +462,49 @@ ns for palette {
     let colors = value/field(theme, "colors")
     self.set-color(:hx-candidate, swatch(colors, ["list.activeSelectionBackground", "quickInputList.focusBackground"],
                                         channels(color(:hx-candidate, light))))
+  }
+}
+
+fn status-accent(colors: json): string {
+  for key in [
+    "statusBarItem.prominentBackground", "statusBarItem.remoteBackground", "editor.selectionBackground"
+  ]: span[string] {
+    let code = value/prop(colors, key)
+    if code.len() == 9 and code.ends-with("00") continue
+    if rgb-code(code).is-some() return key
+  }
+  ""
+}
+
+ns for palette {
+  fn status-colors(*self, colors: json, canvas: channel-color) {
+    let inner = swatch(colors, ["statusBar.background"], .{ r = 67, g = 70, b = 89 })
+    let ink = swatch(colors, ["statusBar.foreground"], .{ r = 255, g = 255, b = 255 })
+    let key = status-accent(colors)
+    let outer = channel-color.{ r = 184, g = 144, b = 243 }
+    let text = channel-color.0
+    if key == "editor.selectionBackground" {
+      outer = card-background(colors, key, inner, outer)
+      text = ink.contrast(outer, 4.5)
+    } else if key.non-empty() {
+      let fg = if (key == "statusBarItem.prominentBackground") {
+        "statusBarItem.prominentForeground"
+      } else "statusBarItem.remoteForeground"
+      outer = card-background(colors, key, canvas, outer)
+      text = swatch(colors, [fg, "statusBar.foreground"], .0)
+    }
+    // The second slot has its own blend. Translucent accents use the
+    // status bar underneath here, even when the editor canvas differs.
+    let tint = card-background(colors, key, inner, outer)
+    let middle = tint.over(inner, 58)
+    let contrast = if key == "editor.selectionBackground" outer else card-background(colors, key, middle, outer)
+    self.set-color(:status-bg, inner)
+    self.set-color(:status-text, ink)
+    self.set-color(:status-outer, outer)
+    self.set-color(:status-outer-text, text)
+    self.set-color(:status-context, middle)
+    self.set-color(:status-context-text, contrast.contrast(middle, 3.0))
+    self.set-color(:status-error, swatch(colors, ["editorError.foreground"], .{ r = 242, g = 85, b = 90 }))
+    self.set-color(:status-warning, swatch(colors, ["editorWarning.foreground"], .{ r = 213, g = 164, b = 88 }))
   }
 }
