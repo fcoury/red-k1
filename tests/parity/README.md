@@ -90,10 +90,11 @@ Run these tests with tmux installed. The commands start the regular terminal edi
 ```fish
 python3 tests/parity/agent_prompt.py .cache/reference/target/release/red
 python3 tests/parity/conversation.py .cache/reference/target/release/red
+python3 tests/parity/agent_models.py .cache/reference/target/release/red
 env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test
 ```
 
-[Draft comparisons](agent_prompt.py) check modal editing, soft wraps, Unicode, help and the cursor. [Conversation comparisons](conversation.py) check the visible grid, caret and both `turn/start` payloads, including the context received by the fixture. They normalize the project path and spinner time. The decline case checks that no turn started. [Additional process tests](../conversation_test.py) exercise stale events, queued input, retry, cancellation, plugin ownership and files excluded after submission. These checks cover neither a live account nor the full tool protocol.
+[Draft comparisons](agent_prompt.py) check modal editing, soft wraps, Unicode, help and the cursor. [Conversation comparisons](conversation.py) check the visible grid, caret and both `turn/start` payloads, including the context received by the fixture. They normalize the project path and spinner time. The decline case checks that no turn started. [Model selection](agent_models.py) uses a two-page catalog with hidden and duplicate entries. It compares the settings requests before and during a conversation and verifies that changing models never interrupts the running response. [Additional process tests](../conversation_test.py) exercise stale events, queued input, retry, cancellation, plugin ownership and files excluded after submission. These checks cover neither a live account nor the full tool protocol.
 
 ## Exercise the offline Copilot server
 
