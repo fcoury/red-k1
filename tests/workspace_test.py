@@ -101,6 +101,24 @@ class WorkspaceTest(unittest.TestCase):
         e.wait(lambda: " " not in e.screen and e.cursor is not None and e.cursor[0] == 5)
         e.quit()
 
+    def test_fast_search_cannot_delete_or_move_files_while_the_tree_opens(self):
+        source = self.root / "src/main.rs"
+        before = {path: path.read_bytes() for path in (source, self.root / "a.txt")}
+        e = self.start("src/main.rs")
+        e.send("\x05/qdxp", frame=False)
+        e.wait(lambda: "/qdxp" in e.screen and "No matches" in e.screen, timeout=10)
+        e.send("\x15main", frame=False)
+        e.wait(lambda: e.lines.get(e.rows - 2, "").startswith("/main") and " main.rs" in e.screen, timeout=10)
+        e.send("\x1b", frame=False)
+        e.wait(lambda: e.cursor is None and not e.lines.get(e.rows - 2, "").startswith("/"))
+        e.send("q", frame=False)
+        e.wait(lambda: " " not in e.screen and e.cursor is not None and e.cursor[0] == 5)
+        e.send(":w\r")
+        e.saved(source)
+        e.quit()
+        for path, data in before.items():
+            self.assertEqual(path.read_bytes(), data)
+
     def test_tree_focus_and_mouse(self):
         e = self.start("-c", "k1_file_tree=true", "a.txt")
         e.send("\x05")

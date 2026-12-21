@@ -34,6 +34,69 @@
     assert-equals(lifetime/census/live, baseline)
   }
 
+  fn(test-runtime) search-keeps-its-own-undo-and-identifies-late-pastes() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let file = a.install("a.txt", "source", :none)
+    let w = plugins/new-worker("fixture:tree", "tree")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    let layer = w.surface-for(:panel, "tree", 0).!
+    layer.focused = true
+    layer.visible = true
+    let ceiling: size = 0
+    for pass in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      layer.search.open(a, "term-$pass", "/".copied())
+      layer.search.update("count $pass")
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(layer.search.status, "count $pass")
+      assert-equals(layer.search.prefix, "/")
+      assert(a.remember-paste())
+      desktop/type-input(a, "東京", true)
+      assert(not a.paste-current())
+      let area = layer.search.input.area.!
+      assert(area.text().matches("term-$pass東京"))
+      a.prompt-menu("undo")
+      assert(area.text().matches("term-$pass"))
+      a.prompt-menu("redo")
+      assert(area.text().matches("term-$pass東京"))
+      assert(a.remember-paste())
+      layer.search.open(a, "term-$pass東京", "/")
+      assert(not a.paste-current())
+      layer.search.close()
+      assert(file.data.text.matches("source") and not file.data.dirty)
+      if pass == 0 { ceiling = lifetime/census/live }
+      assert-equals(lifetime/census/live, ceiling)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) an-unfocused-panel-cannot-replay-its-queue-into-another-view() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    let source = a.install("a.txt", "untouched", :none)
+    let w = plugins/new-worker("fixture:tree", "tree")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    let layer = w.surface-for(:panel, "tree", 0).!
+    layer.focused = true
+    layer.visible = true
+    w.pending = 1
+    w.scope = :panel
+    a.key("x")
+    assert-equals(layer.queued.strokes.len, 1)
+    layer.focused = false
+    w.pending = 0
+    let _ = a.drain-panel-input(w)
+    assert(layer.queued.strokes.is-empty())
+    assert(source.data.text.matches("untouched"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
   fn(test-runtime) double-click-follows-the-row-id-after-a-refresh() {
     let w = plugins/worker.0
     defer w.destroy()

@@ -447,13 +447,13 @@ ns for app {
     self.send-step(w, result, true)
   }
 
-  // A whole key burst may arrive before the worker's first panel.
-  // Replay it only into that tree, never into the underlying document.
+  // The launch command publishes a loading row, then the project root.
+  // Deliver a key burst to that root before directory replies expand it.
   fn finish-tree-opening(*self, w: *worker) {
-    if not w.ready return
+    if (not w.ready) or w.pending != 0 return
     let panel = w.lookup(:panel, "neotree", 0)
-    let active = panel is :some layer and layer.visible and layer.focused and layer.content.tree.non-empty()
-    if (not active) and (w.pending != 0 or w.inbox.non-empty() or w.directories.non-empty()) return
+    let active = panel is :some layer and layer.visible and layer.focused and layer.row-count() > 0
+    if (not active) and (w.inbox.non-empty() or w.directories.non-empty()) return
     w.opening-tree = false
     let input = w.early-input
     w.early-input = .0
@@ -505,14 +505,17 @@ ns for app {
       }
       if self.drain-plugin(w) { changed = true }
       if (not w.failed) and w.symbols.non-empty() plugin-symbols/poll(self, w)
-      if (not w.failed) and w.directories.non-empty() directory/poll(self, w)
+      if w.opening-tree and (not w.failed) self.finish-tree-opening(w)
+      if (not w.failed) and w.directories.non-empty() and not (w.opening-tree and w.pending != 0) {
+        directory/poll(self, w)
+      }
       if (not w.failed) and w.git-requests.non-empty() git-status/poll(self, w)
       if (not w.failed) and w.search.poll(self, w) { changed = true }
       self.dispatch-next(w)
       if (not w.failed) and w.ready and w.processes.non-empty() plugin-process/poll(self, w)
       if (not w.rpc) and w.child.outgoing.view().non-empty() w.child.pump()
       if w.opening-composer and (not w.failed) self.finish-opening(w)
-      if w.opening-tree and (not w.failed) self.finish-tree-opening(w)
+      if (not w.failed) and self.drain-panel-input(w) { changed = true }
       let timeout = w.pending > 0 and std/time/elapsed-ms(w.started) > (if w.rpc and w.ready 30000 else 5000)
       if w.failed or w.child.ended or w.child.failed or timeout or w.child.incoming.view().len() > plugins/FRAME_LIMIT {
         let err = if timeout "Timed out" else w.child.stderr().split-once("\n").before

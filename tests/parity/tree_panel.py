@@ -9,13 +9,17 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_dashboard import settle
 from terminal_views import difference, grid, styled_cells
-from welcome import BINARY, first_launch
+from terminal_test import Editor
+from welcome import BINARY, OFFLINE, first_launch
 
 PLUGIN = """
 local red = require("red")
 local panel = "objects"
 local mode = MODE
 local events = red.array()
+if mode == "search-undo" then
+    red.on("editor:ready", function() red.ui.message("Objects ready") end)
+end
 
 local function item(id, kind, label)
     return {
@@ -49,13 +53,23 @@ red.command {name = "OpenObjects", run = function()
     red.ui.create_panel(panel, config)
     publish(false, false)
     red.ui.focus_panel(panel)
-    if mode == "status" then red.ui.set_panel_status(panel, "Ready to browse") end
+    if mode == "search-undo" then red.ui.message("Focused") end
+    if mode == "status" or mode == "search-footers" then red.ui.set_panel_status(panel, "Ready to browse") end
     if mode == "preselect" then red.ui.select_panel_row(panel, "leaf:3") end
 end}
 
 red.on("panel:event:"..panel, function(_, event)
     events[#events+1] = event
     red.storage.set("events", events)
+    if event.action == "/" then
+        red.ui.open_panel_search(panel, mode == "seed" and "🌊αβ" or "", "/")
+        red.ui.update_panel_search(panel, "Find")
+    end
+    if event.action == "search_query" then red.ui.update_panel_search(panel, "Typing") end
+    if event.action == "search_keep" then red.ui.keep_panel_search(panel) end
+    if event.action == "search_cancel" or event.action == "search_submit" or event.action == "search_reveal" then
+        red.ui.close_panel_search(panel)
+    end
     if event.action == "activate" then publish(true, false) end
     if event.action == "collapse" then publish(false, true) end
     if event.action == "expand" then publish(false, false) end
@@ -64,6 +78,16 @@ end)
 """
 
 CASES = {
+    "search": ["/", "a", "b", "\x1b[B", "\x1b[A", "\x0e", "\x10", "\r", "q"],
+    "search-footers": ["j", "/", "雪", "\x1b[13;2u", "j", "q"],
+    "seed": ["/", "\x1b[D", "\x7f", "界", "\x05", "\x1b[13;5u", "q"],
+    "search-paste": ["/", "\x1b[200~q/x🌊\x1b[201~", "\x01", "\x05", "\x15", "\x1b", "q"],
+    "search-burst": ["/qjkd", "\x03", "q"],
+    "search-multiline": ["/", "\x1b[200~ab\ncd\x1b[201~", "\x01", "\x05", "\x1b", "q"],
+    "search-tab": ["/", "x", "\t", "\x1b[Z", "\x1b", "q"],
+    "search-alt": ["/", "x", "\x1bq"],
+    "search-edit": ["/", "ab cd", "\x17", "a", "\x1b[H", "\x1b[3~", "\x1b[F", "\x1b", "q"],
+    "search-undo": ["/", "x", "y", "\x1a", "\x12", "\x03", "q"],
     "simple": ["j", "j", "k", "\r", "q"],
     "title": ["G", "g", "j", "\x1b"],
     "loading": ["G", "k", "h", "l", "q"],
@@ -74,6 +98,39 @@ CASES = {
 }
 
 
+def saved_events(cfg, reference):
+    if reference:
+        return json.loads((cfg / "preferences.json").read_bytes())["plugin_storage"]["objects:events"]
+    return json.loads((cfg.parents[1] / "state/red-k1/plugin-objects.events.json").read_bytes())
+
+
+def undo_events(binary, reference, setup):
+    # The attached client reserves Ctrl-Z for detaching. Send it to
+    # the standalone editor to check the actual prompt undo sequence.
+    with tempfile.TemporaryDirectory(prefix="rk-undo-", dir="/tmp") as tmp:
+        home = Path(tmp).resolve()
+        cfg = setup(home, None)
+        source = home / "demo.txt"
+        source.write_text("untouched\n")
+        args = [arg for flag in OFFLINE for arg in ("-c", flag)]
+        env = {"XDG_DATA_HOME": str(home / "data"), "XDG_CACHE_HOME": str(home / "cache")}
+        ed = Editor(home, [*args, "demo.txt"], env, fresh=True, binary=binary)
+        try:
+            ed.wait(lambda: "Objects" in ed.lines.get(ed.rows, ""), timeout=8)
+            ed.send(":OpenObjects\r", frame=False)
+            ed.wait(lambda: ed.lines.get(1, "").startswith("Objects") and "Focused" in ed.lines.get(ed.rows, ""))
+            for step in CASES["search-undo"]:
+                ed.send(step, frame=False)
+                settle(ed, 0.25)
+            events = saved_events(cfg, reference)
+            assert [event.get("text") for event in events] == [None, "x", "xy", "x", "xy", "xy", None]
+            ed.quit()
+            assert source.read_bytes() == b"untouched\n"
+            return events
+        finally:
+            ed.close()
+
+
 def run(binary, reference, case):
     def setup(root, _):
         folder = root / ("config/red" if reference else "config/red-k1")
@@ -81,7 +138,10 @@ def run(binary, reference, case):
         script = folder / "objects.lua"
         script.write_text(PLUGIN.replace("MODE", json.dumps(case)))
         (folder / "config.toml").write_text(f"[plugins]\nobjects={json.dumps(str(script))}\n")
+        return folder
 
+    if case == "search-undo":
+        return [], undo_events(binary, reference, setup)
     frames = []
     with first_launch(binary, reference, prepare=setup, expect_welcome=False) as (ed, cfg):
         ed.sees("untouched")
@@ -92,10 +152,7 @@ def run(binary, reference, case):
                 ed.sees("Second branch")
             settle(ed, 0.25)
             frames.append((*grid(ed), styled_cells(ed)))
-        if reference:
-            events = json.loads((cfg / "preferences.json").read_bytes())["plugin_storage"]["objects:events"]
-        else:
-            events = json.loads((cfg.parents[1] / "state/red-k1/plugin-objects.events.json").read_bytes())
+        events = saved_events(cfg, reference)
     return frames, events
 
 

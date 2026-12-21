@@ -1,0 +1,64 @@
+// A kept query still occupies its footer row. Only an active one owns
+// input. Use a private prompt so its history and undo never edit a file.
+ns plugins
+
+type row-search = {
+  input: composer/state,
+  active: bool,
+  finishing: bool,
+  label: lifetime/bytes,
+  message: lifetime/bytes,
+  prefix: string,
+  status: string
+}
+
+ns for row-search {
+  fn close(*self) {
+    self.input.close()
+    self.label.release()
+    self.message.release()
+    self.* = .0
+  }
+
+  fn open(*self, a: *editor/app, initial: string, prefix: string) {
+    self.close()
+    self.input.begin(a.allocate-buffer-id(), initial, [])
+    self.prefix = self.label.store(prefix)
+    self.active = true
+  }
+
+  fn update(*self, status: string) {
+    if self.input.area.is-some() { self.status = self.message.store(status) }
+  }
+}
+
+ns for view {
+  fn search-key(*self, key: string, paste: bool, width: size): ?string {
+    if not paste {
+      if key is {
+        "<Esc>" or "<C-c>" -> return :some "search_cancel",
+        "<S-Enter>" -> return :some "search_keep",
+        "<C-Enter>" -> return :some "search_reveal",
+        "<Enter>" -> return :some "search_submit",
+        "<Up>" or "<C-p>" -> { self.move-row(-1); return :some "search_move" },
+        "<Down>" or "<C-n>" -> { self.move-row(1); return :some "search_move" },
+        "<S-Tab>" or "<PageUp>" or "<PageDown>" -> return :none,
+        _ -> { if key.starts-with("<A-") and key.len() == 5 return :none }
+      }
+    }
+    let tab = (not paste) and key == "<Tab>"
+    let _ = self.search.input.key(if tab "\t" else key, paste or tab, width)
+    :some "search_query"
+  }
+}
+
+ns for worker {
+  fn panel-pending(*self, layer: *view): bool {
+    // Cursor motion and typing can proceed while Lua handles earlier
+    // query updates. A submit, keep or cancel may change the input owner.
+    if layer.search.active and not layer.search.finishing return self.inbox.len >= 64
+    if self.pending != 0 and self.scope is :panel return true
+    for packet in self.inbox { if packet.scope is :panel return true }
+    false
+  }
+}

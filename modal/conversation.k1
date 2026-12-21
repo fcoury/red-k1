@@ -18,9 +18,11 @@ ns for app {
     for w in self.workers {
       if w.failed continue
       for layer in w.views {
-        if layer.focused and layer.visible and layer.composer.area.is-some() and self.visible-workspace().is-none() {
+        if layer.focused and layer.visible and (layer.composer.area.is-some() or layer.search.active) and
+           self.visible-workspace().is-none() {
           let title = value/prop(layer.options.data, "title")
-          let input = if layer.filter.active() layer.filter.input.& else layer.composer.&
+          let input = if layer.search.active layer.search.input.&
+                      else if layer.filter.active() layer.filter.input.& else layer.composer.&
           return :some .{ title, input, panel = :some layer }
         }
       }
@@ -257,7 +259,10 @@ ns for app {
     }
     let draft = target.input.area.!
     if cmd == "close" or cmd == "quit" {
-      if target.panel.is-some() { self.key("<A-w>"); return }
+      if target.panel is :some panel {
+        self.key(if panel.search.active "<Esc>" else "<A-w>")
+        return
+      }
       if draft.text().len() == 0 self.key("<C-c>")
       else self.warn("Finish or cancel the prompt before closing")
       return

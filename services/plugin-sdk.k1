@@ -315,9 +315,18 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
     "FocusEditor" -> {
       for worker in a.workers { for layer in worker.views { layer.focused = false } }
     },
-    "FocusPanel" or "SetPanelStatus" or "SetTextPanelStatus" or "SelectPanelRow" or "SetPanelVisible" -> {
+    "UpdatePanelSearch" or "KeepPanelSearch" or "ClosePanelSearch" -> {
       if w.lookup(:panel, text, 0) is :some layer {
-        if method == "FocusPanel" {
+        if method == "UpdatePanelSearch" layer.search.update(value/str(second, ""))
+        else if method == "KeepPanelSearch" { layer.search.active = false }
+        else layer.search.close()
+      }
+    },
+    "OpenPanelSearch" or "FocusPanel" or "SetPanelStatus" or "SetTextPanelStatus" or
+    "SelectPanelRow" or "SetPanelVisible" -> {
+      if w.lookup(:panel, text, 0) is :some layer {
+        if method == "FocusPanel" or method == "OpenPanelSearch" {
+          if method == "OpenPanelSearch" layer.search.open(a, value/str(second, ""), value/str(third, ""))
           a.unzoom()
           a.tree.focus = false
           for worker in a.workers { for v in worker.views { v.focused = false } }

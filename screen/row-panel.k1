@@ -32,6 +32,44 @@ fn panel-segments(
   }
 }
 
+// Keep tabs and line breaks in the event payload. They occupy no cells
+// in the single line available for a row panel query.
+fn search-line(text: string): string {
+  let out = string-builder/new()
+  for c in std/utf8/code-points(text) {
+    if not unicode/is-control(c.i()) std/utf8/write-codepoint(out.&, c)
+  }
+  out.build()
+}
+
+fn draw-row-search(f: *frame, layer: *view, surface: plugin-colors) {
+  let search = layer.search.&
+  require search.input.area is :some input else { return }
+  let area = layer.dock.box
+  let y = area.y + area.height - 1
+  let prefix = display-cells(search.prefix)
+  let status = display-cells(search.status)
+  let show = area.width >= prefix + status + 4
+  let available = (area.width - prefix - (if show status + 1 else 0)).max(0)
+  let text = input.text().contents()
+  let at = input.view().cursor
+  let prefix-text = search-line(text.take(at))
+  let before = title-tail(prefix-text, (available - 1).max(0))
+  let accent = plugin-colors.0 | .{ ink = .{
+    fg = f.named("list.activeSelectionForeground") ? f.rgb(:chosen-text),
+    bg = f.named("list.activeSelectionBackground") ? f.rgb(:chosen)
+  } }
+  plugin-span(f, area.x, y, area.width, search.prefix, accent)
+  plugin-span(f, area.x + prefix, y, available, before.concat(search-line(text.drop(at))), surface)
+  if show plugin-span(f, area.x + area.width - status, y, status, search.status, surface)
+  if layer.focused and search.active {
+    f.bar = true
+    f.hide = false
+    f.cursor-x = area.x + 1 + display-cells(title-tail(prefix-text, (area.width - 2).max(0)))
+    f.cursor-y = y
+  }
+}
+
 fn draw-row-panel(a: *app, f: *frame, layer: *view) {
   let area = layer.dock.box
   let width = area.width
@@ -40,8 +78,8 @@ fn draw-row-panel(a: *app, f: *frame, layer: *view) {
   let surface = row-colors(f, value/field(options, "surface"), paper)
   let selected = panel-selection(f, surface, false)
   let title = value/prop(options, "title")
-  let heading: size = if title.non-empty() 1 else 0
-  let visible = (area.height - heading - (if layer.status.non-empty() 1 else 0)).max(0)
+  let heading = layer.row-heading()
+  let visible = layer.row-space()
   let border = layer.dock.border
   if (not (layer.dock.dragging or (layer.focused and a.resize.active))) and options.get("border") is :some spec {
     let colors = row-colors(f, spec, paper)
@@ -62,8 +100,10 @@ fn draw-row-panel(a: *app, f: *frame, layer: *view) {
     let row = n >= heading and n < heading + visible and index < count
     let chosen = row and index == layer.index
     let style = plugin-colors.0 | .{ ink = if chosen selected else surface }
-    style.face.bold = n < heading
+    let search = layer.search.input.area.is-some() and n == area.height - 1
+    style.face.bold = n < heading and not search
     plugin-span(f, area.x, y, width, blank, style)
+    if search { draw-row-search(f, layer, style); continue }
     if not row {
       if n < heading {
         plugin-span(f, area.x, y, width, title, style)

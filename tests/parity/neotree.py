@@ -95,6 +95,47 @@ CASES = {
     "long": [(69, 16), OPEN, "g", "\x1b[B", "j", "j", "G", ESC],
 }
 
+SEARCH = {
+    "search": [OPEN, "/", "ma", "in", "\x0e", "\x10", ESC, "q"],
+    "dirfind": [OPEN, "D", "s", "r", "\r", "j", "q"],
+    "filter": [OPEN, "f", "a", "\r", "j", "k", "f", "\x7f", "do", ESC, "q"],
+    "no-match": [OPEN, "/", "zzzzz", "\r", "\x7f", "\x15", ESC, "q"],
+    "search-jump": [OPEN, "/", "read", "\r", "\x0f"],
+    "burst": [OPEN, "/main", "r", ESC, "q"],
+    "fast-dir": [OPEN, "Dsrc", "\r", "k", "q"],
+    "keep-search": [OPEN, "/", "ma", "\x1b[13;2u", "j", "\r", ESC, "q"],
+    "reveal": [OPEN, "/", "main", "\x1b[13;5u", "j", "q"],
+    "search-edit": [OPEN, "/", "main", "\x1b[D", "\x7f", "\x01", "\x05", "\x15", ESC, "q"],
+    "search-nav": [OPEN, "/", "a", "\x1b[B", "\x1b[A", "\x10", "\x0e", ESC, "q"],
+    "search-narrow": [(48, 12), OPEN, "/", "a", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "\x7f", ESC],
+    "search-limit": [OPEN, "/word", "\x1b[B", "\x10", "\x1b[13;2u", "G", "k", "q"],
+    "search-many": [(64, 12), OPEN, "/word", "\x0e" * 12, "\x10" * 6, ESC, "q"],
+    "search-blank": [OPEN, "/", "\r", "j", "q"],
+    "search-filter": [OPEN, "fma", "\r", "j", "\x18", "j", "q"],
+    "search-escape": [OPEN, "/read", ESC + "q"],
+    "search-folder": [OPEN, "/docs", "\r", "j", "q"],
+    "search-folder-only": [OPEN, "Dmain", "\r", ESC, "q"],
+    "search-parent": [OPEN, "/child", "\x10", "\r", "k", "q"],
+    "search-paste": [OPEN, "/", "\x1b[200~a.txt\x1b[201~", "\x1b[13;5u", "j", "q"],
+    "search-light": [OPEN, "/", "a", "\x0e", "\x10", ESC, "q"],
+    "search-nord": [OPEN, "/ma", "\x0e", "\x10", ESC, "q"],
+    "search-glyphs": [OPEN, "/雪", "\x0e", "\x10", "\x7f", "界", ESC, "q"],
+    "search-rapid": [OPEN, "/qdxp", "\x15", "a", "\x03", "q"],
+    "search-early": [OPEN + "/main", "\x0e", ESC, "q"],
+    "search-status": [OPEN, "\t", "/", "a", "\x1b[13;2u", "j", ESC, "q"],
+    "search-restore": [OPEN, "kk", "l", "/", "extra", ESC, "k", "q"],
+    "search-mouse": [OPEN, "/a", "\x1b[<0;8;6M\x1b[<0;8;6m", "\x0e", ESC, "q"],
+    "tree-help": [OPEN, "\x1bOP", ESC, "q"],
+    "search-help": [OPEN, "/", "ma", "\x1bOP", ESC, ESC, "q"],
+    "search-shortcut": [OPEN, "/", "ma", "\x1b/", ESC, ESC, "q"],
+    "search-tab": [OPEN, "/re", "\t", "\x1b[Z", ESC, "q"],
+    "search-punctuation": [OPEN, "/a", "<", ">", "!", "?", ":", ESC, "q"],
+    "search-multi": [OPEN, "/", "\x1b[200~ma\nte\x1b[201~", "\x01", "\x05", ESC, "q"],
+    "search-words": [OPEN, "/src ma", "\x17", "a", "\x1b[13;5u", ESC, "q"],
+}
+assert CASES.keys().isdisjoint(SEARCH)
+CASES.update(SEARCH)
+
 
 def setup(root, env, case):
     git(root, env, "init", "-q", "-b", "topic/demo")
@@ -114,7 +155,7 @@ def setup(root, env, case):
         (root / "extra.py").write_text("# extra\n")
         (root / "masked.tmp").touch()
         (root / "Z.txt").unlink()
-    if case in ("many", "hundreds", "counts", "pagewheel", "scroll-tall", "move-top"):
+    if case in ("many", "hundreds", "counts", "pagewheel", "scroll-tall", "move-top", "search-limit", "search-many"):
         for i in range(300 if case == "hundreds" else 59):
             (root / f"word-{i:03}.txt").touch()
     if case == "glyphs":
@@ -127,6 +168,9 @@ def setup(root, env, case):
         (root / "renamed").write_text("add")
         git(root, env, "add", "renamed")
         git(root, env, "mv", "a.txt", "new name.txt")
+    if case == "search-glyphs":
+        (root / "snow-雪🌊.md").touch()
+        (root / "src/雪と世界.md").touch()
     if case == "long":
         (root / "this is a very long path with a wide character-雪.rs").write_text("fn wide(){}\n")
         (root / "other-name-that-is-a-very-long-one-indeed").mkdir()
@@ -137,6 +181,8 @@ def run(exe, reference, case, home):
     extra = {
         "helix": "editing_model=helix",
         "nord": "theme=nord.json",
+        "search-nord": "theme=nord.json",
+        "search-light": "theme=red-light.json",
         "remap": 'keys.normal."Ctrl-e"=MoveDown',
         "shortcut": 'keys.normal." "."."={PluginCommand="NeoTreeFileWorkspace"}',
         "disabled": 'disabled_plugins=["neotree"]',
@@ -156,6 +202,7 @@ def run(exe, reference, case, home):
         original = alternate.read_bytes()
         ed.send("q")
         ed.wait(lambda: "Take the guided tour" not in ed.screen)
+        first_open = True
         for step in ["", *CASES[case]]:
             if isinstance(step, tuple):
                 ed.resize(*step)
@@ -174,7 +221,26 @@ def run(exe, reference, case, home):
             # The worker publishes the listings, reveal and Git badges
             # separately. Layout changes can also trigger another publication.
             opening = isinstance(step, str) and step.startswith((OPEN, ":", " ."))
-            settle(ed, 0.64 if opening else 0.48 if not step or step in ("ADD", "RENAME", "HIDE") else 0.19)
+            if opening and first_open:
+                first_open = False
+                # A fresh tree first publishes a loading row, then its
+                # children and the reveal. Wait for the actual file before
+                # sending any navigation. Bursts test those phases directly.
+                if case not in ("disabled", "remap", "helix", "nickname", "explorer") and not (
+                    step.startswith(OPEN) and step != OPEN
+                ):
+                    def revealed():
+                        tree = [ed.lines.get(y, "")[:30] for y in range(1, ed.rows - 1)]
+                        return any("main.rs" in line for line in tree) and (
+                            case in ("dir", "dir-activate", "plain") or any("" in line for line in tree)
+                        )
+
+                    ed.wait(revealed, timeout=8)
+            if case in SEARCH:
+                # Lua waits for a 60 ms pause in typing before requesting paths.
+                settle(ed, 0.65 if opening else 0.36)
+            else:
+                settle(ed, 0.64 if opening else 0.48 if not step or step in ("ADD", "RENAME", "HIDE") else 0.19)
             assert alternate.read_bytes() == original
             frames.append((*grid(ed), styled_cells(ed)))
         assert git(root, ed.env, "ls-files", "--stage", "-z") == index

@@ -62,6 +62,17 @@ ns for app {
       self.view-action(target, action)
       return true
     }
+    // A plugin can turn a keystroke into a search or an input dialog.
+    // Resolve that action before interpreting the rest of a terminal burst.
+    if worker.panel-pending(layer) {
+      layer.queued.push(.{ value = key, paste })
+      return true
+    }
+    if layer.search.active and layer.search-key(key, paste, self.cols) is :some action {
+      layer.search.finishing = action != "search_query" and action != "search_move"
+      self.view-action(target, action)
+      return true
+    }
     if paste return true
     self.say("")
     if self.pending == "window" {
@@ -69,6 +80,12 @@ ns for app {
       if key != "c" and key != "q" and self.current-panel() is :some p { self.panel-key(p, key) }
       return true
     }
+    let plain = key.len() == 5 and key.starts-with("<A-") and "hjklgGqRHN ".contains(key.[3])
+    self.row-key(target, if plain key.slice(3, 4) else key)
+  }
+
+  fn row-key(*self, target: view-target, key: string): bool {
+    let layer = target.layer
     if key == "<Esc>" { layer.focused = false; return true }
     if key == "<C-e>" and layer.id == "neotree" { self.command("NeoTree"); return true }
     if key.len() == 1 and key.[0].is-ascii-digit() and (key != "0" or self.count > 0) {
@@ -89,7 +106,7 @@ ns for app {
       "g" -> { layer.move-row(0 - layer.row-count()); "top" },
       "G" -> { layer.move-row(layer.row-count()); "bottom" },
       "q" -> "close", "R" -> "refresh",
-      "<Tab>" -> "Tab", "<Enter>" -> "activate", " " -> "toggle",
+      "<Tab>" -> "Tab", "<S-Tab>" -> "Shift-BackTab", "<Enter>" -> "activate", " " -> "toggle",
       "l" or "<Right>" -> "expand", "h" or "<Left>" -> "collapse",
       "<C-w>" -> { self.pending = "window"; return true },
       "<C-r>" -> "Ctrl-r", "<C-x>" -> "Ctrl-x", "<C-c>" -> "interrupt",
@@ -106,6 +123,29 @@ ns for app {
     true
   }
 
+  fn drain-panel-input(*self, w: *plugins/worker): bool {
+    let changed = false
+    for layer in w.views {
+      let queue = layer.queued.&
+      if queue.strokes.is-empty() and not queue.truncated continue
+      if queue.truncated { self.warn("Panel input exceeded the recording limit"); changed = true }
+      else while layer.next-key < queue.strokes.len {
+        if w.panel-pending(layer) return changed
+        if w.dialog.non-empty() and w.confirm break
+        require self.input-target() is :some target and target.layer.as[ptr] == layer.as[ptr] and
+                self.mode is :normal else { break }
+        changed = true
+        let s = queue.strokes.[layer.next-key]
+        layer.next-key = layer.next-key + 1
+        if w.dialog.non-empty() self.dialog-input(w, s)
+        else { let _ = self.view-input(s.value, s.paste) }
+      }
+      layer.next-key = 0
+      queue.release()
+    }
+    changed
+  }
+
   fn view-action(*self, target: view-target, action: string) {
     let layer = target.layer
     let workspace = layer.kind is :workspace
@@ -117,6 +157,9 @@ ns for app {
     let row = if hidden json:null else layer.row-at(layer.index)
     let payload = if workspace layer.workspace-payload(action, row)
                   else std/json/to-value(.{ action, row, selected_index = layer.index, panel_id = layer.id })
+    if layer.search.active and action.starts-with("search_") {
+      payload = value/with-field(payload, "text", :str layer.search.input.area.!.text().contents())
+    }
     let scope: plugins/scope = if workspace :document else :panel
     let _ = self.enqueue-step(target.worker, std/json/to-string(.{ event, payload }), scope, 0, :none)
   }
