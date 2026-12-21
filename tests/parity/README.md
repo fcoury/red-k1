@@ -87,7 +87,7 @@ Run `python3 tests/parity/copilot.py .cache/reference/target/release/red`. The [
 
 Run `python3 tests/parity/welcome.py .cache/reference/target/release/red` to open both session owners with fresh homes. The same v5 client exercises each owner, checks that the starter file is byte-identical, protects an existing config and compares all nine snapshots of quick-tour progress. It also checks that the source file remains unchanged.
 
-Add `--guided` to compare 20 checkpoints in the seven-lesson track. On Red `705bf1bd` this currently fails two comparisons. Undo restores the original practice text but leaves the coach at lesson 1, phase 3. Esc closes the theme dialog but leaves the coach at lesson 7, phase 1. K1 advances for each completed action. The script records the discrepancy before using `:tutorial next` to inspect later cases.
+Add `--guided` to compare 22 checkpoints in the seven-lesson track. On Red `705bf1bd`, `u` restores the practice text at lesson 1, phase 3. Esc closes the theme browser at lesson 7, phase 1. The script checks the saved state at both points, then issues `:tutorial next` in both editors and checks the resulting state. The [first-run tests](../first_run_test.py) also exercise a direct `Undo` binding and K1’s opt-in `tutorial_auto_advance` setting.
 
 Run `python3 tests/parity/learn.py .cache/reference/target/release/red` to compare the four Essentials lessons. All 31 checkpoints include the set of completed lesson IDs and the bytes of any disposable practice note. Both editors must remove the temporary workspace when leaving the last lesson. [Local tests](../learn_test.py) also cover external changes, symlinks, restart, resize and restoration of unsaved split windows.
 

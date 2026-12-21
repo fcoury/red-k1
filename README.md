@@ -18,6 +18,8 @@ Run the binary from a project directory. A directory argument opens the project 
 
 On a fresh installation, press **Esc** to start editing, **Enter** for a guided tour or **i** for the quick tour. The **c** key creates an optional starter config without replacing an existing file. Use `:welcome` to reopen the panel, `:tutorial resume` to pick up a lesson, `:tutorial next` to skip it or `:tutorial quit` to return to the project. `:whats-new` opens the bundled release notes.
 
+In the guided tour, use `:tutorial next` after undoing your first practice edit with `u` and after closing the theme browser. To advance automatically at both steps, set `tutorial_auto_advance = true` at the top level of your K1 config.
+
 Inside a command or search prompt, **Up** and **Down** recall entries starting with the text before the cursor. **Tab** and **Shift-Tab** cycle command and argument choices. Helix accepts `:hsplit 'first file' 'second file'`.
 
 Run `:learn` for four hands-on Essentials lessons. `:learn essentials 2` starts the second lesson. The final lesson saves a temporary `practice.txt` outside your project. `:learn next`, `:learn restart` and `:learn quit` control the current exercise.

@@ -131,7 +131,8 @@ def run(exe, reference, guided):
         records = [("start", state(prefs))]
         steps = []
         if guided:
-            steps += [("insert", "i"), ("type", "z"), ("normal", "\x1b"), ("undo", "u")]
+            steps += [("insert", "i"), ("type", "z"), ("normal", "\x1b"), ("undo", "u"),
+                      ("next after undo", ":tutorial next\r")]
         steps += [
             ("palette", " ?"), ("close palette", "\x1b"),
             ("files", "\x10"), ("close files", "\x1b"),
@@ -144,7 +145,8 @@ def run(exe, reference, guided):
             ]
         steps += [("agent", " A"), ("accept", "a")]
         if guided:
-            steps += [("themes", " t"), ("close themes", "\x1b")]
+            steps += [("themes", " t"), ("close themes", "\x1b"),
+                      ("finish guided", ":tutorial next\r")]
         for action, keys in steps:
             editor.send(keys, frame=False)
             # Allow both the terminal escape decoder and any plugin
@@ -158,13 +160,13 @@ def run(exe, reference, guided):
                 editor.sees("AGENT · SAFE PRACTICE")
             current = state(prefs)
             records.append((action, current))
-            # Continue inspecting later lessons even if an earlier action
-            # stalled. Keep the actual state above as a failing comparison.
-            if action == "undo" and current[1]["lesson_index"] == 0:
-                editor.send(":tutorial next\r")
+            if action == "undo":
+                assert "z// Welcome to Red." not in editor.screen
+                assert "undo your practice edit" in editor.screen
+            if action == "next after undo":
                 editor.sees("Discover every command")
-            if action == "close themes" and not current[1]["completed"]:
-                editor.send(":tutorial next\r")
+            if action == "close themes":
+                editor.sees("Make Red yours")
         editor.sees("untouched")
         return starter, records
 

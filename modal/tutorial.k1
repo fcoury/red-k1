@@ -17,6 +17,18 @@ type observation = either(u8) {
   moved, deleted, redo, wrap, shortcuts, saved
 }
 
+// Red routes ordinary keys through Vim's file history. A binding on a
+// function key or Alt chord instead reaches the tutorial as an Undo action.
+fn file-key(key: string): bool {
+  if literal(key) return true
+  if key.starts-with("<C-") and key.len() == 5 return true
+  if key is {
+    "<Enter>" or "<Esc>" or "<BS>" or "<Delete>" or "<Tab>" or
+    "<Left>" or "<Right>" or "<Up>" or "<Down>" or "<Home>" or "<End>" -> true,
+    _ -> false
+  }
+}
+
 ns for progress {
   fn advance(*self) {
     if self.completed return
@@ -107,6 +119,10 @@ ns for app {
     }
   }
 
+  fn auto-advance(*self): bool {
+    value/yes(value/field(self.config, "tutorial_auto_advance"), false)
+  }
+
   fn observe-tour(*self, action: observation) {
     if self.guide.study.active { self.lesson-observe(action); return }
     if self.guide.progress.observe(action) self.save-progress()
@@ -190,7 +206,10 @@ ns for app {
     if cmd.name is {
       "tutorial" -> self.tour-command(cmd.args),
       "q" or "quit" or "qa" or "qall" -> self.tour-command("quit"),
-      "undo" or "u" -> self.training-undo(p),
+      "undo" or "u" -> {
+        if self.auto-advance() self.training-undo(p)
+        else p.warn("× unknown command ${value/quote(cmd.name)}")
+      },
       "commands" or "command-palette" -> self.open-example(p, :commands, :commands),
       "FilePicker" or "find" -> self.open-example(p, :files, :files),
       "ProjectSearch" or "grep" -> self.open-example(p, :grep, :search),
@@ -238,13 +257,13 @@ ns for app {
       p.cancel-picker()
       if kind is :themes {
         self.set-theme(path)
-        self.observe-tour(:selected)
+        if self.auto-advance() self.observe-tour(:selected)
       } else if kind is :commands { self.practice-command(p, title) }
       else { p.say("Practice preview · ${title}") }
       return
     }
     p.picker-key(key)
-    if kind is :themes and (not p.mode is :picker) self.observe-tour(:selected)
+    if kind is :themes and (not p.mode is :picker) and self.auto-advance() self.observe-tour(:selected)
   }
 
   // Use the effective keymap, including user-assigned sequences. Never
@@ -264,7 +283,7 @@ ns for app {
     :none
   }
 
-  fn practice-action(*self, p: *app, binding: json) {
+  fn practice-action(*self, p: *app, binding: json, via-file: bool) {
     let name = value/str(binding, "")
     if binding is :object fields and fields.len() == 1 {
       let member = fields.[0]
@@ -283,7 +302,13 @@ ns for app {
       name = member.key
     }
     if name is {
-      "Undo" -> self.training-undo(p),
+      "Undo" -> {
+        if self.guide.study.active self.training-undo(p)
+        else {
+          p.undo(false)
+          if (not via-file) or self.auto-advance() self.observe-tour(:undo)
+        }
+      },
       "Redo" -> { p.undo(true); self.observe-tour(:redo) },
       "KeyboardShortcuts" -> { if self.guide.study.active self.lesson-command(p, "keys", "") },
       "ToggleWrap" -> { if self.guide.study.active self.lesson-command(p, "set", "wrap!") },
@@ -331,11 +356,11 @@ ns for app {
       if self.practice-map(p, key) is :some mapping {
         if mapping is :array sequence {
           for item in sequence {
-            self.practice-action(p, item)
+            self.practice-action(p, item, sequence.len() == 1 and file-key(key))
             require self.guide.practice is :some current and current.as[ptr] == p.as[ptr] else { break }
             if not self.guide.page is :none break
           }
-        } else self.practice-action(p, mapping)
+        } else self.practice-action(p, mapping, file-key(key))
         return
       }
     }

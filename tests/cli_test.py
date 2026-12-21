@@ -179,6 +179,15 @@ class UtilityTest(unittest.TestCase):
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("vim_register_prefix must be true or false", bad.stderr)
 
+    def test_tutorial_auto_advance_requires_a_boolean(self):
+        default = self.cli("--print-config")
+        self.assertNotIn("tutorial_auto_advance", default.stdout)
+        opt_in = self.cli("--print-config", "-c", "tutorial_auto_advance=true")
+        self.assertIn("tutorial_auto_advance = true", opt_in.stdout)
+        bad = self.cli("--check-config", "-c", "tutorial_auto_advance=1", check=False)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("tutorial_auto_advance must be true or false", bad.stderr)
+
     def test_theme_extends_resolves_parent_and_rejects_cycles(self):
         themes = self.home / "themes"
         themes.mkdir()

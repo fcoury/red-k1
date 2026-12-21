@@ -124,8 +124,32 @@ class FirstRunTest(unittest.TestCase):
         self.assertTrue((self.home / "red.log").is_file())
         self.assertFalse((self.home / "config.toml").exists())
 
+    def test_guided_default_distinguishes_file_history_from_an_undo_action(self):
+        e = self.start("show_whats_new=false", "keys.normal.x=Undo", "keys.normal.F6=Undo")
+        e.sees("Take the guided tour")
+        e.send("t")
+        e.sees("Editing that feels familiar")
+        e.send("iZ")
+        e.sees("Z// Welcome to Red.")
+        e.send("\x1b")
+        e.sees("undo your practice edit")
+        e.send(":undo\r")
+        e.sees('unknown command "undo"')
+        e.sees("Z// Welcome to Red.")
+        e.send("x")
+        e.wait(lambda: "Z// Welcome to Red." not in e.screen)
+        progress = self.state()["tutorial_progress"]
+        self.assertEqual((progress["lesson_index"], progress["phase"]), (0, 3))
+        e.send("\x1b[17~")
+        e.sees("Discover every command")
+        self.assertEqual(self.state()["tutorial_progress"]["lesson_index"], 1)
+        e.send(":tutorial quit\r")
+        e.sees("untouched")
+        e.quit()
+        self.assertEqual(self.source.read_bytes(), b"untouched\n")
+
     def test_guided_tour_exercises_every_lesson_and_restores_unsaved_work(self):
-        e = self.start("show_whats_new=false")
+        e = self.start("show_whats_new=false", "tutorial_auto_advance=true")
         e.send("q")
         e.send("iwork ")
         e.send("\x1b")
