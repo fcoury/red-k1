@@ -8,6 +8,20 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Opening a directory and selecting text by mouse
+
+At `ffac9b4`, running `red-k1 .` in a terminal opens a read-only directory buffer. In Vim mode, press `Enter` or double-click a row to open it, `-` to go up and `R` to refresh. A single directory passed to the desktop app sets the workspace root. The original K1 sidebar behavior remains available with `k1_file_tree = true`.
+
+- **Directories.** The first basic run matched none of nine screens. The updated [terminal comparison](../tests/parity/directory_buffers.py) matched 216 styled screens across 35 workflows. A separate case with 50,001 files matched four screens. The [standalone session comparison](../tests/parity/directory_restore.py) matched 67 frames and reopened 16 snapshots across editors.
+- **Vim mouse selection.** Double-click a word, triple-click a line or Alt-drag a block. The [mouse comparison](../tests/parity/mouse_selection.py) matched 147 screens and 66 saves after paste and undo. Save-time formatting was disabled to preserve spaces at the selection boundaries.
+- **Related checks.** All 29 groups passed, including 107 NeoTree screens and 87 window-bar screens. An earlier AppKit event smoke test and 22 focused sanitizer checks passed. They included 48 directory reloads and 32 interrupted mouse presses. The Windows x64 cross-build passed executable checks.
+
+### Scrolling in short windows and wrapping a search
+
+At `1e42d3c`, Vim paging handles windows where the top and bottom scroll margins overlap. A clean archive matched all 367 scrolling screens, including 34 new short-window cases, plus 144 command screens and 90 search screens. At `54e5575`, the wrapped-search warning comparison improved from three of six matching screens to all six.
+
+The first Mac archive run at `ffac9b4` stopped at 362 of 363 tests. An older test expected the warning without the `!` marker. At `d7944c9`, only the [test](../tests/editor.k1) changed to check both marker and style. Eight focused sanitizer checks passed.
+
 ### Restoring NeoTree across editors
 
 At `53edb4b`, NeoTree keeps expanded workspace folders when a filter is active and includes any changes to marked paths in the next checkpoint. The [restore code](../sessions/tree.k1) holds the selected row while directory replies arrive. New input cancels a pending focus change.
@@ -20,7 +34,9 @@ On Mac, the [schema 2 comparison](../tests/parity/neotree_restore.py) matched 10
 
 **Frozen Apple Silicon archive at `53edb4b`.** All 360 runtime tests passed in each build mode, along with 22 keyboard cases and 63 terminal replays. The process suite took 131.920 seconds, with 403 passes and two Linux-only skips. The desktop build, benchmarks and hidden AppKit checks for input, undo, selection, commands, tree and frame capture passed.
 
-**Timing in the combined tree comparison.** The initial run passed 65 of 67 groups. K1’s README search result and Rust Red’s deletion badge arrived after their checks. The affected groups passed six and five isolated retries respectively. At `b11cfdd`, the driver waits for the actual [search result](../tests/parity/neotree.py) and [deletion badge](../tests/parity/neotree_files.py) before comparing screens. The full rerun was still pending.
+**Timing in the combined tree comparison.** The initial run passed 65 of 67 groups. K1’s README search result and Rust Red’s deletion badge arrived after their checks. The affected groups passed six and five isolated retries respectively. At `b11cfdd`, the driver waits for the actual [search result](../tests/parity/neotree.py) and [deletion badge](../tests/parity/neotree_files.py) before comparing screens.
+
+The updated driver passed all 31 groups from those two suites against the frozen `53edb4b` Mac archive. It matched 803 styled tree screens, 117 unchanged Git indexes and 159 file operation screens with disk snapshots across 33 workspaces. At `7e0b897`, the [shared standalone driver](../tests/parity/standalone.py) also matched all 107 recovery screens.
 
 ### Commands typed while a panel is opening
 
