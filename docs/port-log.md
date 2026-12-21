@@ -8,6 +8,24 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Guided tour progress
+
+At `e07456e`, the guided tour waits for `:tutorial next` after undoing the first practice edit with `u` and after closing the theme browser. Set `tutorial_auto_advance = true` to advance automatically at both steps.
+
+On Apple Silicon, the [tour comparison](../tests/parity/welcome.py) matched the starter configuration, all 22 guided progress checkpoints and all nine quick-tour checkpoints. These checks compare saved progress. Individual tutorial screens still need comparison.
+
+### Diagnostics, wrapping and scrolling
+
+At `bc8a53d`, the editor indexes each new set of diagnostics by line and replaces the old index with the messages. The [shared layout](architecture.md) places the caret, mouse targets and diagnostic text using the same wrapped column. With `breakindent`, continuation rows keep their indentation without adding spaces to the file. With wrapping off, use `zs` and `ze` to bring the cursor column to either edge.
+
+Apple Silicon comparisons against Rust Red matched all three sets of checks.
+
+- **Position and input.** All 105 [terminal screens](../tests/parity/positions.py) matched across mouse clicks, horizontal scrolling, wrapped indentation, tabs and emoji.
+- **Diagnostic display.** All 42 [controlled screens](../tests/parity/diagnostics.py) matched, including severity signs, inline notes, colors, italics and status counts.
+- **Live completion.** The [clangd comparison](../tests/parity/clang_completion.py) matched all eight settled screens in both default asynchronous and synchronous modes. Both editors completed `value.radius`, updated the diagnostics through undo and redo, and wrote identical C files without modifying the originals.
+
+**Platform checks at `bc8a53d`.** Apple Silicon passed 173 runtime tests per build mode, 277 process tests, 63 terminal replays, 22 keyboard protocol cases and the benchmark suite. After `386e42c` isolated [test preferences](../tests/linux_desktop.py) from recovery data, the GTK app passed both directly and after installation under QEMU. Intel Mac binary checks and a second Wine smoke test passed. Native Intel Mac and Windows sessions remain unverified.
+
 ### Typing while completion results arrive
 
 At `839113b`, words from open buffers and language-server suggestions share one menu while Insert mode stays active. K1 computes [matched characters](../services/skim.k1) for visible labels on demand. If you keep typing before a reply arrives, `5a8a8b2` adjusts validated UTF-16 edit ranges for the new prefix.
@@ -20,7 +38,7 @@ On Apple Silicon, the comparisons against Rust Red covered the following cases.
 
 **Typing latency.** Keeping an empty filter available for Backspace reduced the 95th percentile from 4.857 ms to 0.312 ms in one 10 MiB, 80×24 [completion benchmark](testing.md#measure-interactive-work). The slowest sample afterward was 4.345 ms. The timer stops when the typed glyph reaches the terminal stream, before the display draws it.
 
-**Platform checks at `839113b`.** Apple Silicon passed 171 runtime tests in each ordinary, optimized and sanitized build, plus 277 process tests, 22 keyboard protocol cases and 63 terminal replays. The signed AppKit app passed input, undo, project tree and frame capture checks. Four cross-built binaries passed checks for Intel macOS and Windows. Native launch and input remain unverified.
+**Platform checks at `839113b`.** Apple Silicon and Debian x86-64 under QEMU each passed 171 runtime tests per build mode, 277 process tests and 63 terminal replays. Linux verified the package checksums and repeated all 63 replays after installation. Apple Silicon passed 22 keyboard protocol cases and the signed AppKit checks for input, undo, the project tree and frame capture. Four cross-built binaries passed checks for Intel macOS and Windows. Wine covered file and console operations, session ownership, plugins, desktop input and frame capture.
 
 ### Cursor positions and attached sessions
 
@@ -77,6 +95,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `97b5bac` | 6,172 | 998 | 5,170 | 4 |
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
@@ -190,7 +209,7 @@ At [`8998cbe`](https://github.com/fcoury/red-k1/commit/8998cbeade2df6cef171ddf49
 - **Editing.** At [`5637fac`](https://github.com/fcoury/red-k1/commit/5637facd5cebd49a8c0ae33ff353543358cfc217), 1,200 default per-key states matched Rust. Another 63 matched with `vim_register_prefix = false`. All 29 split-window grids matched, including cursor positions. A separate [panel comparison](../tests/parity/panels.py) matched all 16 NeoTree positions and preference snapshots.
 - **Helix and plugins.** All 240 Helix scenarios matched across 5,556 key events. The [plugin comparison](testing.md#compare-plugin-runs) ran 39 bundled tests and compared scripted sessions for all 13 packages. The full plugin API remains open.
 - **Vim registers at `5637fac`.** K1 enabled register prefixes by default. Typing `"ap` pasted from register `a`. With `vim_register_prefix = false`, K1 instead appended a literal `p`, matching [Rust Red at `705bf1bd`](https://github.com/codersauce/red/issues/533).
-- **Guided tour.** [18 of 20 checkpoints matched](../tests/parity/README.md#compare-a-fresh-installation). K1 advanced after Undo and after closing the theme picker. Rust stayed on each step.
+- **Guided tour.** The original comparison matched 18 of 20 checkpoints. K1 advanced after Undo and after closing the theme picker. Rust stayed on each step. The [later comparison](#guided-tour-progress) checks both transitions explicitly.
 
 ### Platforms and services
 
