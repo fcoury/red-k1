@@ -57,6 +57,21 @@ int rk_lstat(const char *path, struct rk_stamp *out) {
     struct stat st;
     return lstat(path, &st) ? -errno : stamp(out, &st);
 }
+/* Watchers need directory timestamps too. Keep normal file opens restricted
+ * to regular files and never descend through a link in a recursive watch. */
+int rk_watch_stat(const char *path, int64_t out[3]) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return -errno;
+#ifdef __APPLE__
+    struct timespec m = st.st_mtimespec;
+#else
+    struct timespec m = st.st_mtim;
+#endif
+    out[0] = st.st_size;
+    out[1] = m.tv_sec;
+    out[2] = m.tv_nsec;
+    return S_ISDIR(st.st_mode) ? 1 : S_ISLNK(st.st_mode) ? 2 : 0;
+}
 int rk_resolve(const char *path, char *dst, size_t cap) {
     char resolved[PATH_MAX];
     if (!realpath(path, resolved)) return -errno;

@@ -129,7 +129,11 @@ ns for process {
 
   fn done(*self): bool { self.ended and self.fds.[1] == -1 and self.fds.[2] == -1 }
 
-  fn pump(*self) {
+  fn pump(*self) { self.pump-split(:none) }
+
+  // A plugin consumes stderr as events. Other clients keep a bounded
+  // message for the command's final result.
+  fn pump-split(*self, stderr: ?*queue) {
     if self.pid <= 0 return
     let out = self.outgoing.view()
     if self.fds.[0] >= 0 {
@@ -152,6 +156,8 @@ ns for process {
         let chunk = string/wrap-raw(buf.data-ptr(), n.as-size())
         if i == 1 {
           if not self.incoming.append(chunk) { self.failed = true; break }
+        } else if stderr is :some stream {
+          if not stream.append(chunk) { self.failed = true; break }
         } else {
           let limit = self.error-limit.max(8192)
           if self.error-limit > 0 and self.errors.len + chunk.len() > limit { self.failed = true; break }

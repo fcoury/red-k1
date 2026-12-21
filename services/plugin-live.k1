@@ -53,6 +53,7 @@ ns for app {
 
   fn dispatch-next(*self, w: *worker) {
     if w.rpc or (not w.ready) or w.failed return
+    for i in 0.until(w.watches.len) { w.watches.[i].&.poll(self, w) }
     let count: size = 0
     for timer in w.timers {
       if std/time/elapsed-ms(timer.start).i() < timer.delay {
@@ -169,6 +170,18 @@ ns for app {
         self.messages.resolve-issue(w.path, text)
         return :ok :null
       },
+      "WatchDirectory" or "UnwatchDirectory" -> { return plugin-watch/change(w, args, method == "WatchDirectory") },
+      "SpawnProcess" or "KillProcess" -> {
+        if w.activating {
+          for prior in self.workers {
+            if prior.path == w.path and prior.ready {
+              return :err "$method is not allowed while a plugin reload is being staged"
+            }
+          }
+        }
+        if method == "SpawnProcess" return plugin-process/spawn(self, w, first)
+        return plugin-process/kill(self, w, first)
+      },
       "MonotonicTime" -> { return :ok :int std/time/elapsed-ms(w.clock).i() },
       "SetTimeout" -> {
         let delay = value/number(first, -1)
@@ -260,7 +273,9 @@ ns for app {
       w.pending = 0
       if w.activating self.publish-plugin(w)
       if w.staged.non-empty() and unchanged {
-        if w.staged-warning self.warn(w.staged) else self.say(w.staged)
+        if w.path == "builtin:git" {
+          if w.staged-warning self.routine-warning(w.staged) else self.notice(w.staged)
+        } else if w.staged-warning self.warn(w.staged) else self.say(w.staged)
       }
       w.set-text(w.staged.&, "")
       return

@@ -1,0 +1,70 @@
+#if k1/test ns test-plugin-process {
+  use std/json/json
+
+  fn(test-runtime) process-events-outlive-both-pipes-and-keep-their-owner() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("sample.txt", "", :none)
+    let w = plugins/new-worker("builtin:git", "git")
+    // Hold a step while the job completes. The queued events must own
+    // their contents when both the child and the tick have gone away.
+    w.pending = 1
+    let high: size = 0
+    for pass in 0.until(12) {
+      let mark = mem/current-arena().mark()
+      let options = std/json/to-value(.{ command = "git", args = ["--version"]: span[string] })
+      let id = plugin-process/spawn(a, w, options).!
+      assert(id is :str token and token.len() == 36)
+      let time = std/time/read-cpu-counter()
+      while w.processes.non-empty() and std/time/elapsed-ms(time) < 5000 {
+        plugin-process/poll(a, w)
+        if w.processes.non-empty() std/thread/sleep-ms(1)
+      }
+      assert(w.processes.is-empty())
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(w.inbox.len, 2)
+      let first = std/json/parse[json](w.inbox.[0].data).!
+      let last = std/json/parse[json](w.inbox.[1].data).!
+      assert-equals(value/prop(first, "event"), value/prop(last, "event"))
+      let out = value/field(first, "payload")
+      assert-equals(value/prop(out, "type"), "stdout")
+      assert(value/prop(out, "line").starts-with("git version "))
+      assert-equals(value/prop(out, "plugin_name"), "git")
+      assert-equals(value/prop(first, "event"), "process:${value/prop(out, "process_id")}")
+      assert-equals(value/str(value/nested(last, "payload", "type"), ""), "exit")
+      assert-equals(value/number(value/nested(last, "payload", "code"), -1), 0)
+      for i in 0.until(w.inbox.len) { w.inbox.[i].storage.release() }
+      w.inbox.clear()
+      mem/current-arena().pop-to-mark(mark)
+      if pass == 0 { high = lifetime/census/live }
+      assert-equals(lifetime/census/live, high)
+    }
+    w.destroy()
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) replacing-watch-ids-releases-their-old-snapshots() {
+    let baseline = lifetime/census/live
+    let w = plugins/new-worker("fixture", "reader")
+    let other = plugins/new-worker("peer", "peer")
+    let dir = disk/temporary-directory("red-watch").!
+    defer { let _ = std/files/remove-dir(dir) }
+    for n in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let args: span[json] = [:str dir.copied(), :int 5, :bool(n % 2 == 0), :int 5]
+      let _ = plugin-watch/change(w, args, true).!
+      let _ = plugin-watch/change(other, [:int 5], false).!
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(w.watches.len, 1)
+      assert-equals(w.watches.[0].path, dir)
+      assert-equals(w.watches.[0].interval, 100)
+    }
+    let _ = plugin-watch/change(w, [:int 5], false).!
+    assert(w.watches.is-empty())
+    other.destroy()
+    w.destroy()
+    assert-equals(lifetime/census/live, baseline)
+  }
+}

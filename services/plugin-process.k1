@@ -1,0 +1,240 @@
+// Only the originating worker sees process IDs, output and exit events.
+// Keep the pipes off the worker's own protocol and drain both before exit.
+ns plugin-process
+use std/json/json
+use plugins/worker
+use editor/app
+
+let MAX_ACTIVE: size = 16
+let MAX_EVENTS: size = 16
+let LINE_LIMIT: size = 256 * 1024
+let RAW_LIMIT: size = 2 * 1024 * 1024
+let INPUT_LIMIT: size = 16 * 1024 * 1024
+
+type stream = { skipping: bool, scanned: size }
+type job = {
+  memory: lifetime/region,
+  id: string,
+  child: child/process,
+  raw: bool,
+  killed: bool,
+  output: stream,
+  error: stream,
+  stderr: child/queue
+}
+
+// A basename alone does not identify the plugin. In particular, a file
+// named git.lua outside the configured package must not inherit Git's grant.
+fn owner(a: *app, w: *worker): ?string {
+  if w.path == "builtin:${w.name}" return :some w.name
+  if value/field(a.config, "plugins") is :object entries {
+    for entry in entries {
+      require a.plugin-path(entry.key) is :some path else { continue }
+      if path.starts-with("builtin:") continue
+      if disk/canonical(path) is :ok file and file == w.path return :some entry.key
+    }
+  }
+  for pkg in a.packages {
+    if pkg.lua and pkg.enabled and pkg.root == w.path return :some pkg.id
+  }
+  :none
+}
+
+fn permission(a: *app, w: *worker): result[span[json], string] {
+  if owner(a, w) is :some name {
+    let options = value/nested(a.config, "plugin_permissions", name)
+    let allowed = value/elements(value/field(options, "process"))
+    if allowed.non-empty() return :ok allowed
+  }
+  :err "plugin `${w.name}` does not have process permissions configured"
+}
+
+fn allowed-variable(name: string): bool {
+  if name is {
+    "GIT_PAGER" or "GIT_EDITOR" or "GIT_SEQUENCE_EDITOR" or "GIT_TERMINAL_PROMPT" or
+    "GIT_OPTIONAL_LOCKS" or "LC_ALL" or "LANG" or "NO_COLOR" or "RED_PROCESS_EDITOR_CONTENT" -> true,
+    _ -> false
+  }
+}
+
+fn environment(options: json): result[span[string], string] {
+  let env: list[string] = []
+  let overrides = options.get("env") ? json:object []
+  require overrides is :object vars else { return :err value/mismatch(overrides, "a map") }
+  for key in [
+    "HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "TERM",
+    "SSH_AUTH_SOCK", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME",
+    "SYSTEMROOT", "SystemRoot", "WINDIR", "COMSPEC", "ComSpec", "PATHEXT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"
+  ]: span[string] {
+    if overrides.get(key).is-none() and std/sys/env(key) is :some v env.append("$key=$v")
+  }
+  for entry in vars {
+    if not allowed-variable(entry.key) return :err "plugin process environment variable `${entry.key}` is not allowed"
+    require entry.value is :str text else { return :err value/mismatch(entry.value, "a string") }
+    env.append("${entry.key}=$text")
+  }
+  :ok env.as-span()
+}
+
+fn optional-text(v: json): result[string, string] {
+  if v is { :str s -> :ok s, :null -> :ok "", _ -> :err value/mismatch(v, "a string") }
+}
+
+fn spawn(a: *app, w: *worker, options: json): result[json, string] {
+  require options is :object fields else { return :err "SpawnProcess requires process options" }
+  let keys: span[string] = ["command", "args", "cwd", "stdin", "env", "raw_output"]
+  for field in fields {
+    if not keys.contains(field.key) return :err "unknown field `${field.key}`, expected ${value/expected(keys)}"
+  }
+  require options.get("command") is :some key else { return :err "missing field `command`" }
+  require key is :str command else { return :err value/mismatch(key, "a string") }
+  let allowed = permission(a, w).try
+  if allowed.find-index(fn[command] entry. value/str(entry, "") == command).is-none() {
+    return :err "plugin `${w.name}` is not allowed to run `$command`"
+  }
+  let args: list[string] = [command]
+  if options.get("args") is :some data {
+    require data is :array items else { return :err value/mismatch(data, "a sequence") }
+    for arg in items {
+      require arg is :str s else { return :err value/mismatch(arg, "a string") }
+      args.append(s)
+    }
+  }
+  let raw = options.get("raw_output") ? json:bool false
+  require raw is :bool bytes else { return :err value/mismatch(raw, "a boolean") }
+  let dir = optional-text(value/field(options, "cwd")).try
+  if dir.contains-string("\0") return :err "Invalid process directory"
+  let input = optional-text(value/field(options, "stdin")).try
+  if input.len() > INPUT_LIMIT return :err "plugin `${w.name}` process stdin exceeds $INPUT_LIMIT bytes"
+  if w.processes.len >= MAX_ACTIVE {
+    return :err "plugin `${w.name}` already has the maximum of $MAX_ACTIVE active processes"
+  }
+  let vars = environment(options).try
+  let proc = child/spawn(args.as-span(), dir, :some vars).try
+  proc.close-after-write = true
+  proc.allow-closed-input = true
+  if input.non-empty() and not proc.send(input) { proc.destroy(); return :err "Failed to queue process stdin" }
+  let token = doc/transaction-id()
+  let memory = lifetime/region.0
+  let id = token.copied-in(memory.space())
+  w.processes.append-in(w.memory.space(), .0 | .{ memory, id, child = proc, raw = bytes })
+  :ok :str token
+}
+
+fn kill(a: *app, w: *worker, id: json): result[json, string] {
+  let _ = permission(a, w).try
+  require id is :str token else { return :err "KillProcess requires a process id" }
+  for i in 0.until(w.processes.len) {
+    let j = w.processes.[i].&
+    if j.id != token or j.child.ended or j.killed continue
+    j.killed = true
+    child/os/stop(j.child.pid, 1)
+    break
+  }
+  :ok :null
+}
+
+ns for job {
+  fn destroy(*self) {
+    self.child.destroy()
+    self.stderr.destroy()
+    self.memory.release()
+    self.* = .0
+  }
+}
+
+// A command can print arbitrary bytes. Keep valid UTF-8 and embedded NULs,
+// replacing invalid subsequences only at the text protocol boundary.
+fn decoded(bytes: string): string {
+  if std/utf8/is-valid(bytes.span-bytes()) return bytes
+  let out = string-builder/with-capacity(bytes.len())
+  let at: size = 0
+  while at < bytes.len() {
+    let next = unicode/decode(bytes, at)
+    std/utf8/write-codepoint(out.&, next.value.u())
+    at = next.end
+  }
+  out.build()
+}
+
+fn deliver(a: *app, w: *worker, id: string, kind: string, field: string, item: json): bool {
+  let event: json = :object [
+    .{ key = "plugin_name", value = :str w.name },
+    .{ key = "process_id", value = :str id },
+    .{ key = "type", value = :str kind },
+    .{ key = field, value = item }
+  ]
+  let data = std/json/to-string(.{ event = "process:$id", payload = event })
+  if data.len() > plugins/FRAME_LIMIT - 256 {
+    return deliver(a, w, id, "error", "message", :str "Process output too large for a plugin event")
+  }
+  a.enqueue-step(w, data, :event, 0, :none)
+}
+
+// Pause at a full worker mailbox. Keep the undelivered bytes in the pipe
+// queue, including a partial line that may span several editor ticks.
+ns for stream {
+  fn drain(
+    *self, a: *app, w: *worker, id: string, kind: string, q: *child/queue, raw: bool, closed: bool
+  ): bool {
+    loop {
+      let bytes = q.view()
+      if bytes.is-empty() return true
+      if w.inbox.len >= MAX_EVENTS return false
+      if raw {
+        if not self.skipping {
+          if bytes.len() > RAW_LIMIT {
+            if not deliver(a, w, id, "error", "message", :str "raw process output exceeds $RAW_LIMIT bytes") return false
+            self.skipping = true
+          } else if not closed { return true }
+          else if not deliver(a, w, id, kind, "line", :str decoded(bytes)) { return false }
+        }
+        q.consume(bytes.len())
+        return true
+      }
+
+      let stop = bytes.drop(self.scanned).index-of-string("\n")
+      let count = if stop is :some n self.scanned + n + 1 else bytes.len()
+      if not self.skipping {
+        if count > LINE_LIMIT {
+          if not deliver(a, w, id, "error", "message", :str "process output line exceeds $LINE_LIMIT bytes") return false
+          self.skipping = stop.is-none()
+        } else if (not closed) and stop.is-none() {
+          self.scanned = count
+          return true
+        } else {
+          let line = bytes.take(count).drop-right-while(fn c. c == '\n' or c == '\r')
+          if not deliver(a, w, id, kind, "line", :str decoded(line)) return false
+        }
+      } else if stop.is-some() { self.skipping = false }
+      self.scanned = 0
+      q.consume(count)
+    }
+  }
+}
+
+ns for job {
+  fn poll(*self, a: *app, w: *worker): bool {
+    if w.inbox.len >= MAX_EVENTS return false
+    let p = self.child.&
+    p.pump-split(:some self.stderr.&)
+    if not self.output.drain(a, w, self.id, "stdout", p.incoming.&, self.raw, p.fds.[1] < 0) return false
+    if not self.error.drain(a, w, self.id, "stderr", self.stderr.&, self.raw, p.fds.[2] < 0) return false
+    if (not p.done()) or w.inbox.len >= MAX_EVENTS return false
+    let code: json = if self.killed :null else :int p.status.as-size()
+    deliver(a, w, self.id, "exit", "code", code)
+  }
+}
+
+fn poll(a: *app, w: *worker) {
+  let kept: size = 0
+  for i in 0.until(w.processes.len) {
+    let j = w.processes.[i].&
+    if j.poll(a, w) { j.destroy() }
+    else {
+      if kept != i { w.processes.[kept] = j.* }
+      kept = kept + 1
+    }
+  }
+  w.processes.len = kept
+}

@@ -65,6 +65,23 @@ int rk_lstat(const char *name, struct rk_stamp *out) {
     return rc;
 }
 
+int rk_watch_stat(const char *name, int64_t out[3]) {
+    wchar_t *path = rk_path(name);
+    if (!path) return -EINVAL;
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    BOOL ok = GetFileAttributesExW(path, GetFileExInfoStandard, &info);
+    int error = ok ? 0 : rk_win_error(GetLastError());
+    free(path);
+    if (!ok) return error;
+    int64_t write = ((int64_t)info.ftLastWriteTime.dwHighDateTime << 32) |
+                    info.ftLastWriteTime.dwLowDateTime;
+    out[0] = ((int64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+    out[1] = write / 10000000 - 11644473600LL;
+    out[2] = (write % 10000000) * 100;
+    if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return 2;
+    return (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
+}
+
 int rk_kind(const char *name) {
     wchar_t *path = rk_path(name);
     if (!path) return -EINVAL;

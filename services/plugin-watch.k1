@@ -1,0 +1,137 @@
+// Directory subscriptions belong to the worker, including their numeric IDs.
+// A replacement can reuse an ID without keeping the previous path or scan.
+ns plugin-watch
+use std/files
+use std/json/json
+use plugins/worker
+use std/time
+
+ns(lib("rk")) os {
+  fn(extern("rk_watch_stat")) stat(path: *u8, info: ptr): i32
+}
+
+type mark = { kind: i32, length: i64, seconds: i64, nanos: i64 }
+type watch = {
+  memory: lifetime/region,
+  id: size,
+  path: string,
+  interval: size,
+  recursive: bool,
+  checked: u64,
+  storage: lifetime/bytes,
+  snapshot: string
+}
+
+fn inspect(path: string): mark {
+  let info: array[i64, 3] = .0
+  let kind = os/stat(path.to-c(), info.data-ptr())
+  .{ kind, length = info.[0], seconds = info.[1], nanos = info.[2] }
+}
+
+fn join(dir: string, name: string): string {
+  if dir.ends-with("/") "$dir$name" else "$dir/$name"
+}
+
+type file = { name: string, path: string, kind: string }
+type entry = { path: string, directory: bool, length: i64, modified: json }
+let MAX_ENTRIES: size = 50000
+
+fn listing(dir: string): string {
+  let entries: list[file] = []
+  let error: ?string = :none
+  let truncated = false
+  if files/dir-open(dir) is {
+    :err reason -> { error = :some std/sys/error-string(reason) },
+    :ok folder -> {
+      defer files/dir-close(folder)
+      while files/dir-next(folder) is :some name {
+        if name == "." or name == ".." or not std/utf8/is-valid(name.span-bytes()) continue
+        if entries.len >= MAX_ENTRIES { truncated = true; break }
+        let path = join(dir, name)
+        let kind = disk/os/kind(path.to-c())
+        let directory = kind == 1
+        if kind == 2 and disk/resolve(path) is :ok real { directory = disk/os/kind(real.to-c()) == 1 }
+        entries.append(.{ name = disk/basename(path), path, kind = if directory "directory" else "file" })
+      }
+    }
+  }
+  entries.as-buffer().sort-with(fn (a, b) {
+    if a.kind == b.kind a.name.to-ascii-lower().compare(b.name.to-ascii-lower()) else a.kind.compare(b.kind)
+  })
+  std/json/to-string(.{ path = dir, entries = entries.as-span(), truncated, error })
+}
+
+fn tree(root: string): string {
+  let pending: list[string] = [""]
+  let entries: list[entry] = []
+  while pending.non-empty() and entries.len < MAX_ENTRIES {
+    let base = pending.[pending.len - 1]
+    pending.len = pending.len - 1
+    let dir = if base.is-empty() root else join(root, base)
+    require files/dir-open(dir) is :ok folder else { continue }
+    defer files/dir-close(folder)
+    while files/dir-next(folder) is :some name {
+      if name == "." or name == ".." or not std/utf8/is-valid(name.span-bytes()) continue
+      let path = if base.is-empty() name.copied() else join(base, name)
+      let info = inspect(join(root, path))
+      if info.kind < 0 continue
+      let directory = info.kind == 1
+      if directory pending.append(path)
+      let modified: json = if info.seconds < 0 :null else std/json/to-value([info.seconds, info.nanos]: span[i64])
+      entries.append(.{ path, directory, length = info.length, modified })
+      if entries.len >= MAX_ENTRIES break
+    }
+  }
+  entries.sort-by(fn item. item.path)
+  std/json/to-string(.{ path = root, entries = entries.as-span(), recursive = true })
+}
+
+ns for watch {
+  fn scan(*self): string {
+    if self.recursive return tree(self.path)
+    // On Windows the directory time alone can miss entry changes.
+    #if params.windows return listing(self.path)
+    else std/json/to-string([inspect(self.path), inspect(join(self.path, ".gitignore")), inspect(join(self.path, ".ignore"))]: span[mark])
+  }
+
+  fn destroy(*self) {
+    self.storage.release()
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn poll(*self, a: *editor/app, w: *worker) {
+    if time/elapsed-ms(self.checked).i() < self.interval return
+    self.checked = time/read-cpu-counter()
+    let next = self.scan()
+    if next == self.snapshot return
+    let payload = if self.recursive next else listing(self.path)
+    let event = "{\"event\":\"filesystem:changed:${self.id}\",\"payload\":$payload}"
+    if event.len() <= plugins/FRAME_LIMIT and not a.enqueue-step(w, event, :event, 0, :none) return
+    self.snapshot = self.storage.store(next)
+  }
+}
+
+fn change(w: *worker, args: span[json], add: bool): result[json, string] {
+  let key = value/arg(args, if add 1 else 0)
+  let id = value/number(key, 1)
+  let path = value/str(value/arg(args, 0), ".")
+  if add and path.contains-string("\0") return :err "Invalid watch path"
+  for i in 0.until(w.watches.len) {
+    if w.watches.[i].id != id continue
+    w.watches.[i].&.destroy()
+    w.watches.[i] = w.watches.[w.watches.len - 1]
+    w.watches.len = w.watches.len - 1
+    break
+  }
+  if not add return :ok :null
+  let item = watch.0 | .{
+    id, checked = time/read-cpu-counter(),
+    interval = value/number(value/arg(args, 3), 250).max(100),
+    recursive = value/yes(value/arg(args, 2), false)
+  }
+  item.path = path.copied-in(item.memory.space())
+  item.snapshot = item.storage.store(item.scan())
+  w.watches.append-in(w.memory.space(), item)
+  :ok :null
+}

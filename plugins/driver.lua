@@ -47,6 +47,11 @@ local function event(name, payload)
         if item.name == name then enqueue(item.run, instance.red, payload or {}) end
     end
     for _, fn in ipairs(listeners[name] or {}) do enqueue(fn, instance.red, payload or {}) end
+    -- Process IDs are single-use. The queued tasks keep their callbacks
+    -- through exit, then the closures and any captured output can go away.
+    if name:sub(1, 8) == "process:" and type(payload) == "table" and payload.type == "exit" then
+        listeners[name] = nil
+    end
 end
 
 local function arguments(spec, args)
