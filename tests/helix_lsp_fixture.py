@@ -22,6 +22,8 @@ def capabilities(case):
         "referencesProvider": True,
         "signatureHelpProvider": {"triggerCharacters": ["("]},
     }
+    if case == "overloads":
+        caps["signatureHelpProvider"]["retriggerCharacters"] = [","]
     if case == "unsupported":
         caps = {"textDocumentSync": caps["textDocumentSync"]}
     return dict(capabilities=caps)
@@ -42,6 +44,27 @@ def reply(method, params, case):
     if method == "rangeFormatting":
         return [dict(range=params["range"], newText="FOO")]
     if method == "signatureHelp":
+        if case == "nested":
+            pos = params["position"]["character"]
+            if pos >= 19:
+                return None
+            name = "inner" if 12 <= pos < 15 else "outer"
+            return dict(signatures=[dict(label=name + "(left, right)")])
+        if case == "overloads":
+            return dict(signatures=[
+                dict(label="call(int, int)", documentation="The whole function",
+                     parameters=[dict(label="int"), dict(label="int", documentation="Second\n  parameter")]),
+                dict(label="bar(👋: T, value: i32)", activeParameter=0,
+                     parameters=[dict(label=[4, 9]), dict(label=[11, 21])],
+                     documentation=dict(kind="markdown", value="A  short  **description**.")),
+            ], activeSignature=0, activeParameter=1)
+        if case == "wrapped":
+            label = "long_function(" + "very_wide_parameter, " * 10 + "last: i32)"
+            return dict(signatures=[dict(label=label, parameters=[dict(label="last: i32")])])
+        if case == "surrogate":
+            return dict(signatures=[dict(label="f(👋, x)", parameters=[dict(label=[3, 5])])])
+        if case == "reordered":
+            return dict(signatures=[dict(label="offset_" + str(params["position"]["character"]) + "(arg)")])
         return dict(signatures=[dict(label="bar(value: i32)", parameters=[dict(label="value: i32")])],
                     activeSignature=0, activeParameter=0)
     if method in ("definition", "typeDefinition", "implementation", "declaration", "references"):
@@ -55,6 +78,7 @@ def reply(method, params, case):
 def main(case):
     root = Path.cwd()
     ready = root / "opened"
+    withheld = None
     for msg in incoming():
         method = msg.get("method", "")
         params = msg.get("params") or {}
@@ -81,10 +105,16 @@ def main(case):
                 request["error"] = dict(code=-32603, message="fixture rejected request")
             else:
                 request["result"] = reply(action, params, case)
+            if case == "reordered" and withheld is None:
+                withheld = request
+                continue
             (root / "sent").touch()
         else:
             request["result"] = None
         send(request)
+        if withheld is not None:
+            send(withheld)
+            withheld = None
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ fn completion-label(
   }
 }
 
-fn draw-completion(a: *app, f: *frame) {
+fn draw-completion(a: *app, f: *frame): ?rect {
   let menu = a.completion.&
   let query = a.text().slice(menu.start, menu.origin.caret)
   let inner: size = 15
@@ -41,14 +41,14 @@ fn draw-completion(a: *app, f: *frame) {
     if inner >= 78 break
   }
   inner = inner.min(78).min(f.cols - 2)
-  if inner < 1 return
+  if inner < 1 return :none
   // Keep the labels aligned with the typed prefix as the filter changes.
   let x = (f.cursor-x - display-cells(query) - 4).max(0).min(f.cols - inner - 2)
   let below = f.rows - f.cursor-y - 1
   let needed = menu.hits.len.min(completion/PAGE) + 2
   let above = below < needed and f.cursor-y > below
   let height = needed.min(if above f.cursor-y else below)
-  if height < 3 return
+  if height < 3 return :none
   let y = if above f.cursor-y - height else f.cursor-y + 1
   let count = height - 2
   let first = menu.first.min(menu.index).max(menu.index + 1 - count).min(menu.hits.len - count).max(0)
@@ -84,4 +84,5 @@ fn draw-completion(a: *app, f: *frame) {
     completion-label(f, x + 4, row, title, item.label, query, fg, bg)
     if side > 0 { let _ = f.label(x + 1 + inner - side, row, side, " $hint", :hint, bg, false) }
   }
+  :some .{ x, y, width = inner + 2, height }
 }

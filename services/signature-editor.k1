@@ -1,0 +1,99 @@
+ns editor
+use std/time
+use std/json/json
+
+ns for app {
+  fn signature-server(*self): ?*lsp/server {
+    if not (self.mode is :insert or self.mode is :normal) return :none
+    if self.prompt-active() or self.current-panel().is-some() or self.visible-workspace().is-some() return :none
+    if self.browser.open or self.tree.focus or self.comparison.open or self.shortcuts.open or self.status.open return :none
+    require self.active().language.server is :some server and server.ready and not server.failed else { return :none }
+    if not value/field(server.capabilities, "signatureHelpProvider") is :object _ return :none
+    :some server
+  }
+
+  // Run after the action settles, including any automatically inserted
+  // closing delimiter. The position on the wire is the final caret.
+  fn observe-signature(*self, before: lsp/anchor, key: string, completed: bool) {
+    let state = self.signature.&
+    if before.document == 0 or before.current(self) return
+    if (not self.mode is :insert) or self.view().identity != before.window or self.view().buffer-id != before.document {
+      state.clear()
+      return
+    }
+    if state.scheduled.is-some() and state.origin.current(self) return
+    require self.signature-server() is :some server else { state.clear(); return }
+    let active = state.active()
+    let options = value/field(server.capabilities, "signatureHelpProvider")
+    let trigger = signature-help/trigger(options, key, active)
+    if not active {
+      if not value/yes(value/nested(self.config, "signature_help", "auto_trigger"), true) return
+      if trigger.is-none() and not completed return
+    }
+    state.scheduled = :some (if trigger is :some cp { signature-help/cause:character cp }
+                              else if completed and not active { :manual } else :content)
+    state.origin = lsp/anchor/capture(self)
+    state.server = server.started
+    state.pending = 0
+    state.changed = time/read-cpu-counter()
+    // Hide the inner call immediately, but send its context once more.
+    if key == ")" or key == "]" or key == "}" { state.dismissed = true }
+  }
+
+  fn invoke-signature(*self) {
+    require self.signature-server() is :some server else { return }
+    let state = self.signature.&
+    if state.visible() and state.data.signatures.len() > 1 and state.origin.current(self) {
+      let selected = state.data.activeSignature ? 0
+      state.data.activeSignature = :some (if selected >= 0 and selected < state.data.signatures.len() - 1 selected + 1 else 0)
+      return
+    }
+    self.send-signature(server, :manual)
+  }
+
+  fn send-signature(*self, server: *lsp/server, reason: signature-help/cause) {
+    let b = self.active()
+    b.language.publish(b.data.&, b.file.path)
+    let state = self.signature.&
+    let params = std/json/to-value(.{
+      textDocument = .{ uri = b.language.uri },
+      position = lsp/locate(self.text(), self.view().cursor)
+    })
+    let request = value/with-field(params, "context", state.request-context(reason))
+    // The server's interactive request slot may already hold a completion.
+    // An independent ID allows both responses in either order.
+    state.pending = server.request("textDocument/signatureHelp", std/json/to-string(request))
+    state.changed = time/read-cpu-counter()
+    state.server = server.started
+    state.origin = lsp/anchor/capture(self)
+    state.scheduled = :none
+  }
+
+  fn poll-signature(*self): bool {
+    let state = self.signature.&
+    if not state.active() return false
+    require state.origin.current(self) and self.signature-server() is :some server and server.started == state.server else {
+      state.clear()
+      return true
+    }
+    if state.scheduled is :some reason {
+      let ms = value/number(value/nested(self.config, "signature_help", "debounce_ms"), 120).max(0).min(5000)
+      if time/elapsed-ms(state.changed).i() >= ms self.send-signature(server, reason)
+    } else if state.pending != 0 and time/elapsed-ms(state.changed) > 20000 {
+      state.clear()
+      return true
+    }
+    false
+  }
+
+  fn signature-reply(*self, server: *lsp/server, id: size, message: json): bool {
+    let state = self.signature.&
+    if id == 0 or id != state.pending or server.started != state.server return false
+    require state.origin.current(self) and self.signature-server() is :some current and current.started == state.server else {
+      state.clear()
+      return true
+    }
+    state.show(value/field(message, "result"))
+    true
+  }
+}

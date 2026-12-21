@@ -1,0 +1,62 @@
+#if k1/test ns test-signature {
+  use std/json/json
+
+  fn(test-runtime) duplicate-labels-and-utf16-parameters-use-grapheme-boundaries() {
+    let state = signature-help/state.0
+    defer state.clear()
+    state.show(std/json/parse[json](
+      "{\"signatures\":[{\"label\":\"fn(T, T)\",\"parameters\":[{\"label\":\"T\"},{\"label\":\"T\"}]}],\"activeParameter\":1}"
+    ).!)
+    assert(state.visible())
+    let repeated = state.data.selected().active-range(state.data.index()).!
+    assert-equals(repeated.start, 6)
+    assert-equals(repeated.stop, 7)
+    let call = signature-help/signature.0 | .{
+      label = "f(👋: T, x)",
+      parameters = :some [
+        .{ label = std/json/to-value([2, 7]: span[size]), documentation = :none },
+        .{ label = std/json/to-value([3, 5]: span[size]), documentation = :none }
+      ]
+    }
+    let first = call.active-range(0).!
+    assert-equals(call.label.slice(first.start, first.stop), "👋: T")
+    assert(call.active-range(1).is-none())
+  }
+
+  fn(test-runtime) signature-replacement-releases-old-labels-and-keeps-the-current-documentation() {
+    let baseline = lifetime/census/live
+    let state = signature-help/state.0
+    let retained: size = 0
+    for i in 0.until(64) {
+      let mark = mem/current-arena().mark()
+      let params = [.{ label = "arg", documentation = .{ kind = "markdown", value = "Number  $i" } }]
+      let entries = [.{ label = "call$i(arg)", parameters = params.as-span() }]
+      state.show(std/json/to-value(.{ signatures = entries.as-span() }))
+      mem/current-arena().pop-to-mark(mark)
+      assert(state.visible())
+      assert-equals(state.data.selected().docs(0), "Number $i")
+      let ctx = state.request-context(:content)
+      assert(value/yes(value/field(ctx, "isRetrigger"), false))
+      let entries = value/elements(value/nested(ctx, "activeSignatureHelp", "signatures"))
+      assert-equals(value/prop(entries.[0], "label"), "call$i(arg)")
+      if i == 0 { retained = lifetime/census/live }
+      assert-equals(lifetime/census/live, retained)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    state.show(:null)
+    assert(not state.active())
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) signature-box-avoids-completion-and-never-leaves-its-pane() {
+    let view: editor/rect = .{ x = 50, y = 1, width = 60, height = 20 }
+    let menu: editor/rect = .{ x = 58, y = 11, width = 23, height = 7 }
+    let box = editor/signature-bounds(view, 102, 10, 30, 4, :some menu).!
+    assert-equals(box.x + box.width, 110)
+    assert-equals(box.y + box.height, 10)
+    assert(editor/signature-bounds(view, 75, 8, 42, 3, :some view).is-none())
+    let wide = editor/signature-bounds(view, 99, 4, 55, 2, :none).!
+    assert-equals(wide.x, 51)
+    assert-equals(wide.y, 5)
+  }
+}

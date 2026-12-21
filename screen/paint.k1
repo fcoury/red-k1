@@ -143,9 +143,16 @@ fn draw-source(
       let last = part.start + g.end
       let colors: source-colors = .{ fg = token.color, bg = highlights.background(first, last, paper) }
       let marked = if l.brackets is :some pair (first == pair.first or first == pair.last) else false
+      let selection = hx-cell(ranges, first, last)
+      // A block cursor replaces this cell. An unseen bracket fill must
+      // not affect the contrast of the cursor layered over the selection.
+      if marked and w.cursor == first and (a.mode is :normal or a.visual()) and
+         commands/key-prefix(a).is-empty() and a.pending.is-empty() {
+        marked = false
+      }
       if marked { colors = .{ fg = :pair-ink, bg = :pair-paper } }
       if focus and a.hx.enabled {
-        colors = helix-colors(hx-cell(ranges, first, last), colors, active)
+        colors = helix-colors(selection, colors, active)
       } else if focus and selected(a, t, first, part.row, col) { colors.bg = :selection }
       let bg = colors.bg
       let x = area.x + l.gutter + (col - left).max(0)
@@ -156,7 +163,8 @@ fn draw-source(
         f.put(x, y, "·", 1, :dim, bg, false)
       } else {
         f.put(x, y, text.slice(at, g.end), g.cells, colors.fg, bg, false)
-        if (b.syntax.builtin-highlights or marked) and x >= 0 and y >= 0 and x < f.cols and y < f.rows {
+        if (b.syntax.builtin-highlights or marked) and (not selection is :point) and (not selection is :empty) and
+           x >= 0 and y >= 0 and x < f.cols and y < f.rows {
           let cell = f.cells.[y * f.cols + x].&
           let face = f.syntax-face(token.color)
           cell.bold = face.bold
@@ -183,14 +191,14 @@ fn draw-source(
   (col - left).max(0)
 }
 
-fn draw-pane(a: *app, f: *frame, id: size) {
+fn draw-pane(a: *app, f: *frame, id: size, viewport: *rect) {
   let pane = a.panes.[id].&
   let w = pane.view.&
   let area = w.area
   if area.width < 1 or area.height < 1 return
   if pane.first != 0 {
-    draw-pane(a, f, pane.first)
-    draw-pane(a, f, pane.second)
+    draw-pane(a, f, pane.first, viewport)
+    draw-pane(a, f, pane.second, viewport)
     return
   }
   let b = a.lookup(w.buffer-id).!
@@ -224,6 +232,7 @@ fn draw-pane(a: *app, f: *frame, id: size) {
   if focus {
     draw-explore(a, f, w, b, l)
     draw-suggestion(a, f, w, b, l)
+    viewport.* = area | .{ y = l.y, height = l.height }
     f.cursor-y = l.y + l.cursor-line
     f.cursor-x = area.x + l.gutter + l.cursor-column
     f.bar = a.mode is :insert
@@ -340,16 +349,18 @@ fn paint(a: *app): frame {
   let theme = a.displayed-theme()
   let f = frame/new(a.cols, a.rows, theme.light)
   if theme.colors.name.non-empty() { f.palette = :some theme.colors }
+  let viewport = rect.0
   if a.zoomed {
-    if a.current-panel().is-none() draw-pane(a, f.&, a.focus)
-  } else { draw-pane(a, f.&, 0); draw-dividers(a, f.&) }
+    if a.current-panel().is-none() draw-pane(a, f.&, a.focus, viewport.&)
+  } else { draw-pane(a, f.&, 0, viewport.&); draw-dividers(a, f.&) }
   draw-tree(a, f.&)
   if agent-follow/visible(a) is :some preview draw-follow(a, f.&, preview)
   else draw-status(a, f.&, a.view(), a.active())
   footer(a, f.&)
   if a.splash { intro(a, f.&) }
   draw-plugin-views(a, f.&)
-  if a.completion.visible(a) draw-completion(a, f.&)
+  let menu = if a.completion.visible(a) draw-completion(a, f.&) else :none
+  if a.signature.visible() and a.signature.origin.current(a) draw-signature(a, f.&, viewport, menu)
   if (a.mode is :picker) draw-picker(a, f.&)
   if (a.mode is :help) draw-info(a, f.&)
   if (a.mode is :agent) draw-agent(a, f.&)

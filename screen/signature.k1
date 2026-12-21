@@ -1,0 +1,78 @@
+ns editor
+
+// Work in terminal cells for layout. Label ranges stay in UTF-8 bytes
+// so a parameter color always applies to a complete grapheme.
+type signature-piece = { x: size, row: size, cells: size, text: string, active: bool }
+type signature-lines = { pieces: span[signature-piece], count: size, width: size, active: size }
+
+fn wrap-signature(label: string, range: ?signature-help/segment, width: size): signature-lines {
+  let pieces: list[signature-piece] = []
+  let x: size = 0
+  let row: size = 0
+  let at: size = 0
+  let widest: size = 0
+  let selected: ?size = :none
+  while at < label.len() and pieces.len < 4096 {
+    let g = unicode/next(label, at, x, 1)
+    let text = if g.printable label.slice(at, g.end) else " "
+    let cells = if g.printable g.cells else 1
+    if x + cells > width { row = row + 1; x = 0 }
+    let active = if range is :some r at < r.stop and g.end > r.start else false
+    if active and selected.is-none() { selected = :some row }
+    pieces.append(.{ x, row, cells, text, active })
+    x = x + cells
+    widest = widest.max(x)
+    at = g.end
+  }
+  .{ pieces = pieces.as-span(), count = row + 1, width = widest, active = selected ? 0 }
+}
+
+fn signature-bounds(view: rect, x: size, y: size, width: size, height: size, menu: ?rect): ?rect {
+  let top = y
+  let bottom = y
+  if menu is :some other {
+    top = top.min(other.y)
+    bottom = bottom.max(other.y + other.height - 1)
+  }
+  let below = (view.y + view.height - bottom - 3).max(0)
+  let above = (top - view.y - 2).max(0)
+  let up = below < height and above > below
+  let rows = height.min(if up above else below)
+  if rows == 0 return :none
+  let room = view.width - width - 2
+  let offset = if width + 2 >= view.width * 2 / 3 1.min(room) else (x - view.x).max(0).min(room)
+  :some .{
+    x = view.x + offset, y = if up top - rows - 2 else bottom + 1,
+    width = width + 2, height = rows + 2
+  }
+}
+
+fn draw-signature(a: *app, f: *screen/frame, view: rect, menu: ?rect) {
+  let limit = (view.width - 2).min(88)
+  if limit < 8 or view.height < 3 return
+  let data = a.signature.data
+  let item = data.selected()
+  let index = data.index()
+  let lines = wrap-signature(item.label, item.active-range(index), limit)
+  let docs = if value/yes(value/nested(a.config, "signature_help", "show_documentation"), true) item.docs(index) else ""
+  let width = lines.width.max(display-cells(docs)).max(20).min(limit)
+  let desired = lines.count.min(3) + (if docs.is-empty() 0 else 1)
+  require signature-bounds(view, f.cursor-x, f.cursor-y, width, desired, menu) is :some box else { return }
+  rounded-box(f, box, :choice, :popup, :popup-edge)
+  let total = data.signatures.len()
+  let current = (data.activeSignature ? 0).min(total - 1).max(0) + 1
+  let title = if total > 1 "Signature $current/$total · Ctrl-k next" else "Signature"
+  box-title(f, box, title, :choice, :popup)
+  // Prefer the active parameter over leading text in a short pane.
+  let rows = lines.count.min(3).min(box.height - 2)
+  let first = (lines.active - (rows - 1) / 2).max(0).min(lines.count - rows)
+  for part in lines.pieces {
+    if part.row < first continue
+    if part.row >= first + rows break
+    f.put(box.x + 1 + part.x, box.y + 1 + part.row - first, part.text, part.cells,
+          if part.active :chosen-text else :choice, if part.active :chosen else :popup, part.active)
+  }
+  if docs.non-empty() and box.height - 2 > rows {
+    let _ = f.label(box.x + 1, box.y + 1 + rows, width, docs, :hint, :popup, false)
+  }
+}

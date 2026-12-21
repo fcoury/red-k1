@@ -1,0 +1,130 @@
+// Signature requests have their own sequence. Typing can schedule both
+// completion and parameter help without either consuming the other's reply.
+ns signature-help
+use std/json/json
+
+// Keep the protocol spellings. On retrigger, Red sends the complete
+// typed signature set including the selected overload and nullable fields.
+type help = { signatures: span[signature], activeSignature: ?size, activeParameter: ?size }
+type signature = { label: string, documentation: ?json, parameters: ?span[parameter], activeParameter: ?size }
+type parameter = { label: json, documentation: ?json }
+type cause = either { manual, content, character(u32) }
+type state = {
+  memory: lifetime/region,
+  data: help,
+  origin: lsp/anchor,
+  server: u64,
+  scheduled: ?cause,
+  changed: u64,
+  pending: size,
+  dismissed: bool
+}
+
+ns for state {
+  fn clear(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn active(*self): bool {
+    self.pending != 0 or self.scheduled.is-some() or self.data.signatures.non-empty()
+  }
+
+  fn visible(*self): bool { self.data.signatures.non-empty() and not self.dismissed }
+
+  fn show(*self, reply: json) {
+    self.memory.release()
+    self.data = .0
+    self.pending = 0
+    self.dismissed = false
+    // The tree decoder borrows nested strings. Both the decoded lists
+    // and labels must survive the scratch rewind after this message.
+    let a = self.memory.space()
+    let owned = value/retained(reply, a)
+    require mem/with-arena(a, std/json/from-value[help](owned)) is :ok data and data.signatures.non-empty() else {
+      self.clear()
+      return
+    }
+    self.data = data
+  }
+
+  fn request-context(*self, reason: cause): json {
+    let kind: size = if reason is { :manual -> 1, :character _ -> 2, :content -> 3 }
+    let retrigger = self.data.signatures.non-empty()
+    let data = std/json/to-value(.{ triggerKind = kind, isRetrigger = retrigger })
+    if reason is :character cp {
+      let out = string-builder/new()
+      std/utf8/write-codepoint(out.&, cp)
+      data = value/with-field(data, "triggerCharacter", :str out.build())
+    }
+    if retrigger {
+      data = value/with-field(data, "activeSignatureHelp", std/json/to-value(self.data))
+    }
+    data
+  }
+}
+
+ns for help {
+  fn selected(self): signature {
+    let index = self.activeSignature ? 0
+    self.signatures.[if index >= 0 and index < self.signatures.len() index else 0]
+  }
+  fn index(self): size {
+    let item = self.selected()
+    let pos = item.activeParameter ? (self.activeParameter ? 0)
+    if pos >= 0 and item.parameters is :some entries and pos < entries.len() { pos } else 0
+  }
+}
+
+type segment = { start: size, stop: size }
+
+ns for signature {
+  fn active-range(self, index: size): ?segment {
+    require self.parameters is :some entries and index < entries.len() else { return :none }
+    let label = entries.[index].label
+    if label is :array offsets and offsets.len() == 2 {
+      let from = value/number(offsets.[0], -1)
+      let to = value/number(offsets.[1], -1)
+      if from < 0 or from >= to return :none
+      require unicode/from-utf16(self.label, from) is :some start and
+        unicode/from-utf16(self.label, to) is :some stop else { return :none }
+      return :some .{ start, stop }
+    }
+    // A repeated textual label such as "int" belongs to the next
+    // occurrence after all previous parameters with textual labels.
+    let after: size = 0
+    for param in entries.take(index + 1) {
+      require param.label is :str name and name.non-empty() else { continue }
+      let part = self.label.drop(after).split-once(name)
+      if part.after.is-none() continue
+      let start = after + part.before.len()
+      after = start + name.len()
+      if it-index == index return :some .{ start, stop = after }
+    }
+    :none
+  }
+
+  fn docs(self, index: size): string {
+    let doc = self.documentation ? json:null
+    if self.parameters is :some entries and index < entries.len() {
+      doc = entries.[index].documentation ? doc
+    }
+    let text = value/str(doc, value/prop(doc, "value"))
+    string/join(text.split-by-ascii-space().as-span().take(80), " ")
+  }
+}
+
+fn matches(options: json, field: string, key: string): bool {
+  for trigger in value/elements(value/field(options, field)) {
+    if trigger is :str text and text == key return true
+  }
+  false
+}
+
+fn trigger(options: json, key: string, active: bool): ?u32 {
+  if key.is-empty() or key.len() > 4 or std/utf8/count-code-points(key) != 1 return :none
+  if matches(options, "triggerCharacters", key) or (active and matches(options, "retriggerCharacters", key)) {
+    return :some unicode/decode(key, 0).value.u()
+  }
+  :none
+}

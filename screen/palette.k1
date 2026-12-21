@@ -91,13 +91,14 @@ ns for palette {
     let bg = channels(paper)
     next.dialog-colors(colors, bg, light)
     next.surface-colors(colors, bg, light)
-    next.helix-colors(colors, bg, light)
     next.history-colors(theme, light)
     let match = card-background(colors, "editorBracketMatch.background", bg, bg)
     let edge = swatch(colors, ["editorBracketMatch.foreground", "editorBracketMatch.border", "editor.foreground"],
                       channels(color(:text, light)))
     next.set-color(:pair-paper, match)
-    next.set-color(:pair-ink, edge.contrast(match, 4.5))
+    let pair-ink = edge.contrast(match, 4.5)
+    next.set-color(:pair-ink, pair-ink)
+    next.helix-colors(colors, bg, light, match, pair-ink)
     next.syntax-colors(theme)
     let raised: channel-color = .{
       r = (bg.r + 25).min(255),
@@ -343,6 +344,7 @@ fn(test-runtime) dialog-colors-match-the-embedded-themes() {
     let roles: span[role] = [
       :surface-text, :surface-muted, :surface-accent, :surface-secondary,
       :hx-selection, :hx-selection-ink, :hx-active-selection, :hx-active-ink,
+      :hx-pair-selection, :hx-pair-ink, :hx-pair-point, :hx-pair-point-ink,
       :hx-point, :hx-active-point, :hx-point-ink, :hx-empty, :hx-empty-ink, :hx-candidate, :hx-hint,
       :pair-ink, :pair-paper, :action-bg, :action-text, :result-selection, :preview-focus,
       :prompt-bg, :prompt-edge, :prompt-text, :prompt-active-bg, :prompt-active-edge, :prompt-active-text,
@@ -410,7 +412,7 @@ ns for palette {
 ns for palette {
   // Felix draws a caret on every range. The terminal may then place
   // its own block cursor over the active caret.
-  fn helix-colors(*self, colors: json, paper: channel-color, light: bool) {
+  fn helix-colors(*self, colors: json, paper: channel-color, light: bool, pair: channel-color, pair-ink: channel-color) {
     let ink = swatch(colors, ["editor.foreground"], channels(color(:text, light)))
     let active = card-background(colors, "editor.lineHighlightBackground", paper, paper)
     let selection = card-background(colors, "editor.selectionBackground", paper, ink).contrast(paper, 3.0)
@@ -428,6 +430,14 @@ ns for palette {
     self.set-color(:hx-active-point, active-point)
     let background = swatch(colors, ["editorCursor.background"], paper)
     self.set-color(:hx-point-ink, background.contrast(point, 4.5))
+    // The matching bracket is painted first. Compute the selection and
+    // synthetic caret against that fill, including during insertion.
+    let marked = card-background(colors, "editor.selectionBackground", pair, ink).contrast(pair, 3.0)
+    let caret = requested.contrast(marked, 3.0)
+    self.set-color(:hx-pair-selection, marked)
+    self.set-color(:hx-pair-ink, swatch(colors, ["editor.selectionForeground"], pair-ink).contrast(marked, 4.5))
+    self.set-color(:hx-pair-point, caret)
+    self.set-color(:hx-pair-point-ink, background.contrast(caret, 4.5))
     // Empty ranges have no selection paint beneath the synthetic cursor.
     let empty = requested.contrast(paper, 3.0)
     self.set-color(:hx-empty, empty)

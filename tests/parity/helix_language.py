@@ -1,4 +1,4 @@
-"""Compare Helix LSP requests, source selections and delayed responses."""
+"""Compare language requests, Helix selections and signature help through real sessions."""
 
 import argparse
 import json
@@ -42,6 +42,35 @@ for command in ("gd", "gD", "gi", "gy", "gr"):
     CASES[command] = "ready", ["4l", command, "\x0f", "\t"]
 
 
+ALT_K = ESC + "k"
+CTRL_K = "\x0b"
+SIGNATURE = {
+    "nested": ("nested", ["j5li", "(", "inner(", "12", ")", ", 34", ")", ESC]),
+    "nested-vim": ("nested", ["j5li", "(", "inner(", "12", ")", ", 34", ")", ESC]),
+    "reenter": ("hold", ["i", ALT_K, ESC, "i", "reply", ESC]),
+    "eol": ("ready", ["jA", ALT_K, ESC]),
+    "right": ("ready", ["j5li", ALT_K, "\x1b[C", "\x1b[D", ESC]),
+    "manual": ("ready", ["i", ALT_K, ESC, ESC]),
+    "manual-light": ("ready", ["i", ALT_K, ESC]),
+    "manual-vim": ("ready", ["i", CTRL_K, ESC]),
+    "trigger": ("ready", ["j5li", "(", "x", ",", ESC, "write", "u", "write"]),
+    "trigger-light": ("ready", ["j5li", "(", "x", ESC]),
+    "dismiss": ("ready", ["j5li", "(", "x", ")", ESC]),
+    "trigger-vim": ("ready", ["j5li", "(", "x", ",", ESC, "write", "u", "write"]),
+    "off": ("ready", ["i", "(", ALT_K, ESC]),
+    "disabled": ("unsupported", ["i", ALT_K, "(", ESC]),
+    "no-help": ("empty", ["i", ALT_K, ESC]),
+    "overloads": ("overloads", ["i", ALT_K, ALT_K, ALT_K, ",", ESC]),
+    "overloads-vim": ("overloads", ["i", CTRL_K, CTRL_K, ",", ESC]),
+    "no-docs": ("overloads", ["i", ALT_K, ALT_K, ESC]),
+    "wide": ("wrapped", ["i", ALT_K, ESC]),
+    "half-pair": ("surrogate", ["i", ALT_K, ESC]),
+    "late": ("hold", ["i", ALT_K, ESC, "reply"]),
+    "reverse": ("reordered", ["i", ALT_K, "x", ESC]),
+}
+CASES.update({f"sig-{name}": case for name, case in SIGNATURE.items()})
+
+
 def records(root):
     path = root / "server.log"
     if not path.exists():
@@ -63,8 +92,17 @@ def settle(ed, seconds=0.2):
 
 def trial(exe, reference, case):
     behavior, steps = CASES[case]
-    options = ["editing_model=helix", "key_hints.enabled=false", "tabstop=6", "shiftwidth=3"]
-    if case == "choices-light":
+    signature = case.startswith("sig-")
+    options = ["key_hints.enabled=false", "tabstop=6", "shiftwidth=3"]
+    if not case.endswith("-vim"):
+        options.append("editing_model=helix")
+    if signature:
+        options.append("completion.auto_trigger=false")
+    if case == "sig-off":
+        options.append("signature_help.auto_trigger=false")
+    if case == "sig-no-docs":
+        options.append("signature_help.show_documentation=false")
+    if case.endswith("-light"):
         options.append("theme=red-light.json")
     if case == "choices-top":
         options.append("picker.input_position=top")
@@ -95,9 +133,10 @@ def trial(exe, reference, case):
                 saved.append(source.read_bytes())
             else:
                 ed.send(step, frame=False)
-                if behavior == "hold" and step in (" h", "=", "gd", "gi", "gy"):
+                if behavior in ("hold", "reordered") and step in (" h", "=", "gd", "gi", "gy", ALT_K):
                     ed.wait(lambda: bool(requests(root)))
-                settle(ed, 0.35 if step in (" h", "=", ESC + "k", "gd", "gi", "gy", "gr", "gD") else 0.15)
+                request = step in (" h", "=", "gd", "gi", "gy", "gr", "gD") or signature and step not in (ESC, "i")
+                settle(ed, 0.4 if request else 0.15)
             lines, cursor, native, styles = painted(ed)
             lines[-1] = lines[-1].replace(str(source), "<file>")
             frames.append((step, (lines, cursor, native, styles)))
@@ -105,8 +144,9 @@ def trial(exe, reference, case):
         for _, params in actual:
             assert params["textDocument"]["uri"] == source.as_uri()
             params["textDocument"]["uri"] = "<source>"
-        if behavior in ("ready", "hold", "reject", "many", "empty") and case != "multiple":
-            assert actual, case
+        assert bool(actual) == (behavior not in ("disabled", "unsupported") and case != "multiple"), case
+        if signature:
+            assert all(method == "textDocument/signatureHelp" for method, _ in actual), (case, actual)
         if saved:
             assert saved[-1] == SOURCE.encode()
             assert saved[0] != saved[-1]
@@ -127,7 +167,7 @@ def compare(red, cases):
             if diff := difference(a, b):
                 failed += 1
                 print(f"{case} {key!r} {diff}")
-    print(f"{count-failed}/{count} Helix language screens, {protocol} requests and {writes} saves matched.")
+    print(f"{count-failed}/{count} language-server screens, {protocol} requests and {writes} saves matched.")
     return failed == 0
 
 
