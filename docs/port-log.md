@@ -8,21 +8,35 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Following symbolic links in Find in Files
+
+At `529b13f`, **following links is off by default**. Press `Alt-F` to toggle it in the picker, which remembers the choice. Any Lua plugin can request `follow = true` for a search. This can include files outside the workspace. K1 [rechecks the linked target](../services/search-links.k1) before previewing or opening a result.
+
+The [content scanner](../tests/parity/workspace_content.py) now matched all 162 Rust cases, including the 12 external-link cases that differed at `928293e`. The picker matched 304 screens and nine saves. The Lua API matched 28 screens, 34 callbacks and 28 first-match events. Nine sanitizer checks passed. The process suite included 74 tests with two platform skips.
+
+### Configuration warnings and TOML previews
+
+At `f54d102`, opening `:config-diagnostics` cleared the warning in K1. A live comparison showed that Rust Red marks diagnostics as viewed while leaving the notice visible. At `60e60c5`, K1 follows that behavior. A malformed file that requires falling back to the entire default configuration opens the diagnostics picker automatically.
+
+The [configuration comparison](../tests/parity/config_diagnostics.py) improved from 21 of 116 matching screens to all 116. All 171 syntax screens matched, including 42 TOML cases. The [bracket comparison](../tests/parity/bracket_themes.py) matched 268 active and inactive examples across 134 themes. The 64 related process tests and eight focused sanitizer checks ran before the final bracket fallback change.
+
 ### Typing into Find in Files
 
 At `44ec59e`, use `Space g` in Vim or `:ProjectSearch` in either mode. In Helix, `Space g` opens changed files. A query sent together with the search shortcut now goes into the picker and leaves the document untouched.
 
 The first [picker comparison](../tests/parity/project_search.py) matched two of 14 screens, both after dismissal. The expanded run matched all 286 styled screens and nine exact saves, including undo. It covered pointer controls, preview paging, badges, export and opening a split. The [keyboard help comparison](../tests/parity/shortcut_help.py) matched 116 screens for the active context and the read-only **All** catalog.
 
-The broad run passed 87 of 90 groups. After adjusting the symbol queue, all 48 focused groups passed. Alongside the picker and help cases, these checks covered 235 symbol screens, 147 messages and two saves, 171 reference screens and 75 messages, and the content API cases below. The 25 sanitizer checks and 107 process tests ran before the queue adjustment. Input typed immediately after `Ctrl-T` while a symbol response is pending still needs separate verification.
+The broad run passed 87 of 90 groups. After adjusting the symbol queue, all 48 focused groups passed. Alongside the picker and help cases, these checks covered 235 symbol screens, 147 messages and two saves, 171 reference screens and 75 messages, and the content API cases below. The 25 sanitizer checks and 107 process tests ran before the queue adjustment.
 
-At `f54d102`, a configuration fallback warning remains visible until you open `:config-diagnostics`.
+**Separate Document Symbols issue.** In [Rust Red #546](https://github.com/codersauce/red/issues/546), typing a filter immediately after `Ctrl-T` could edit the document before the server replied. K1 verification of that input sequence was still pending at this checkpoint.
+
+The Apple Silicon archive at `44ec59e` passed 373 runtime tests per configuration, 22 keyboard cases and 63 terminal replays. The process suite took 157.952 seconds, with 407 passes and two skips. Desktop signature verification passed. The benchmark recorded 100,000 moves and redraws in 2,134 ms. Both Windows x64 binaries passed resource and DLL checks. The virtual machine failed to start, so this run produced no Wine result.
 
 ### Find in Files backend
 
 At `928293e`, a worker searches file contents and sends the first match before the full result. Both messages carry the same request ID. The earlier [workspace path index](#searching-workspace-paths-from-lua) ranks filenames. These checks covered the content scanner and Lua API. The [picker comparison](#typing-into-find-in-files) followed separately.
 
-On Apple Silicon, the [scanner comparison](../tests/parity/workspace_content.py) matched **150 of 162 cases** against Rust Red’s search engine. All 12 differences involved symlinks outside the workspace. K1 kept the search inside the project.
+On Apple Silicon at `928293e`, the [scanner comparison](../tests/parity/workspace_content.py) matched **150 of 162 cases** against Rust Red’s search engine. All 12 differences involved symlinks outside the workspace. K1 kept the search inside the project until the [explicit link-following change](#following-symbolic-links-in-find-in-files).
 
 | Test set | Matches |
 | --- | ---: |
