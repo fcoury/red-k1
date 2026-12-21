@@ -212,6 +212,7 @@ type app = {
   op-count: size,
   drag: ?text-drag,
   last-click: text-click,
+  mouse-selection: pointer-selection,
   quit: bool,
   suspend: bool,
   refresh: bool,
@@ -381,10 +382,11 @@ ns for app {
   fn clamp(*self, allow-end: bool) {
     let w = self.view()
     let t = self.text()
-    let row = t.row(w.cursor).min(if allow-end t.starts.len - 1 else t.rows() - 1)
+    let keep-end = allow-end or (self.mouse-selection.owns(w) and (self.visual() or self.mouse-selection.insert))
+    let row = t.row(w.cursor).min(if keep-end t.starts.len - 1 else t.rows() - 1)
     let line = t.line(row)
     let rel = (w.cursor - t.start(row)).max(0).min(line.len())
-    let byte = if (not allow-end) and rel == line.len() unicode/previous(line, rel)
+    let byte = if (not keep-end) and rel == line.len() unicode/previous(line, rel)
                else unicode/floor(line, rel)
     w.cursor = t.start(row) + byte
   }
@@ -634,6 +636,7 @@ ns for app {
       old.cursor = w.cursor
     }
     if previous > 0 self.keep-visual()
+    self.mouse-selection = .0
     self.mode = :normal
     w.* = window.0 | .{
       identity  = w.identity,

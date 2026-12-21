@@ -5,10 +5,21 @@ ns editor
 type text-click = {
   window: size, document: size, revision: size, x: size, y: size, time: u64, count: size
 }
+
+// A completed drag still owns its visual endpoints. Preserve the
+// insertion boundary until the command that finishes the selection.
+type pointer-selection = { window: size, document: size, insert: bool }
+
+ns for pointer-selection {
+  fn owns(self, w: *window): bool {
+    self.window != 0 and self.window == w.identity and self.document == w.buffer-id
+  }
+}
+
 type text-unit = either(u8) { character, word, line, block }
 type text-drag = {
   window: size, document: size, revision: size, x: size, y: size,
-  at: size, end: size, unit: text-unit, started: bool
+  at: size, end: size, unit: text-unit, started: bool, from-insert: bool
 }
 
 fn pointer-class(line: string, byte: size): size {
@@ -46,6 +57,17 @@ ns for app {
     self.last-click = .0
   }
 
+  fn finish-pointer-command(*self) {
+    let selection = self.mouse-selection
+    if selection.window == 0 return
+    let owned = selection.owns(self.view())
+    if owned and self.visual() return
+    self.mouse-selection = .0
+    // A change already opened its insertion transaction. Deletion has
+    // committed, so subsequent typing starts a separate undo group.
+    if owned and selection.insert and self.mode is :normal { self.start-insert(self.view().cursor) }
+  }
+
   fn count-click(*self, m: terminal/mouse): size {
     let w = self.view()
     let revision = self.active().data.revision
@@ -64,6 +86,7 @@ ns for app {
 
   fn drag-text(*self, gesture: text-drag, at: size) {
     let w = self.view()
+    self.mouse-selection = .{ window = gesture.window, document = gesture.document, insert = gesture.from-insert }
     self.mode = if gesture.unit is {
       :line -> :lines, :block -> :block, _ -> :visual
     }
@@ -72,14 +95,7 @@ ns for app {
       let word = pointer-word(self.text(), at)
       if at < gesture.at { w.anchor = gesture.end; self.moved(word.lo()) }
       else self.moved(word.hi())
-    } else {
-      self.moved(at)
-      // Dragging past the last grapheme can include the line ending.
-      // A plain press remains constrained by Normal mode.
-      if gesture.unit is :character and at < self.text().len() and at == self.text().end(self.text().row(at)) {
-        w.cursor = at
-      }
-    }
+    } else self.moved(at)
     if not gesture.started { self.last-click = .0 }
     self.drag = :some(gesture | .{ started = true })
   }
@@ -87,6 +103,8 @@ ns for app {
   fn press-text(*self, m: terminal/mouse, at: size, on-row: bool) {
     let w = self.view()
     let count = self.count-click(m)
+    let from-insert = self.mode is :insert
+    self.mouse-selection = .0
     let extend = m.button & (4 | 8) != 0
     let from = w.cursor
     let unit: text-unit = :character
@@ -113,7 +131,7 @@ ns for app {
     }
     let gesture = text-drag.0 | .{
       window = w.identity, document = w.buffer-id, revision = self.active().data.revision,
-      x = m.x, y = m.y, at = if extend from else w.cursor, unit
+      x = m.x, y = m.y, at = if extend from else w.cursor, unit, from-insert
     }
     if unit is :word {
       let word = pointer-word(self.text(), w.cursor)
@@ -121,6 +139,7 @@ ns for app {
       gesture.at = word.lo()
       gesture.end = word.hi()
       gesture.started = true
+      self.mouse-selection = .{ window = gesture.window, document = gesture.document, insert = from-insert }
       self.mode = :visual
       w.anchor = word.anchor
       self.moved(word.head)

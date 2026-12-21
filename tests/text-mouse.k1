@@ -40,3 +40,52 @@
     assert-equals(lifetime/census/live, before)
   }
 }
+
+#if k1/test ns test-text-mouse {
+  fn(test-runtime) insertion-after-a-pointer-selection-belongs-to-the-same-document-and-window() {
+    let baseline = lifetime/census/live
+    for leave in ["<Esc>", "d", "c", "switch", "split"]: span[string] {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let a = editor/new()
+      defer editor/destroy(a)
+      a.config = config/BUILTIN
+      let b = a.install("", "abcdef\n", :none)
+      let _ = editor/paint(a)
+      a.key("i")
+      a.key("X")
+      a.event(:mouse .{ button = 0, x = 7, y = 0, release = false })
+      a.event(:mouse .{ button = 0, x = 70, y = 0, release = true })
+      assert(a.mode is :visual and a.mouse-selection.insert)
+      if leave == "switch" {
+        let other = a.install("", "other\n", :none)
+        a.key("<Esc>")
+        assert(a.mode is :normal and not other.data.recording)
+        assert(b.data.text.matches("Xabcdef\n"))
+        continue
+      }
+      if leave == "split" {
+        a.normal()
+        assert(a.split(true))
+        a.key("<Esc>")
+        assert(a.mode is :normal and not b.data.recording)
+        continue
+      }
+      a.key(leave)
+      assert(a.mode is :insert and b.data.recording)
+      assert-equals(a.view().cursor, if leave == "<Esc>" 7 else 3)
+      a.key("Y")
+      a.key("<Esc>")
+      assert(b.data.text.matches(if (leave == "<Esc>") "XabcdefY\n" else "XabY\n"))
+      a.key("u")
+      if leave == "d" {
+        assert(b.data.text.matches("Xab\n"))
+        a.key("u")
+      }
+      assert(b.data.text.matches("Xabcdef\n"))
+      a.key("u")
+      assert(b.data.text.matches("abcdef\n"))
+    }
+    assert-equals(lifetime/census/live, baseline)
+  }
+}
