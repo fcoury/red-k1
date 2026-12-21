@@ -40,6 +40,7 @@ make verify
 ```
 
 - `make bootstrap` checks the SHA-256 digest of [K1 v2026.12.02](https://github.com/kolemannix/k1/releases/tag/v2026.12.02) and extracts the matching compiler, modules and bindgen into `.toolchain/`. Set `K1_HOME` to reuse an existing installation of that version.
+- For a linked worktree, use a directory name like `red-k1-feature`. A dot in the final directory name can break [K1's generated JSON decoders](meta/k1_wishlist.md#language-gaps) with the pinned compiler.
 - The first build checksums and compiles the native sources listed in [vendor/sources.json](vendor/sources.json) and [tools/patterns.sh](tools/patterns.sh). Matching Cargo archives can be reused. Native builds use the K1 release compiler. Cross-builds also need Cargo to build a patched compiler.
 - `make desktop` builds and locally signs `bin/Red K1.app` on macOS. Double-click the app and use **⌘O** to open files or a directory. The terminal binary also works on its own.
 - On Linux, `make desktop` builds `bin/red-k1-desktop` with GTK 3 development files and pkg-config. The [cross-build instructions](docs/testing.md#cross-build-for-intel-macs-and-windows) cover Windows and Intel Mac builds from Apple Silicon.

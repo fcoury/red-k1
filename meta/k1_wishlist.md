@@ -7,6 +7,30 @@ toolchain upgrades and remove requests once Red can use the replacement.
 
 ## Language Gaps
 
+- **Support dots in module directory names during code generation.**
+  The [command registry](../services/commands.k1) decodes a span of named
+  records. With K1 v2026.12.02, `k1 check --no-cache` passes in `red-k1`
+  and `red-k1-feature`, but the generated decoder fails to parse in
+  `red-k1.feature`. To reproduce, put the same two files in each directory
+  and run `k1 check DIRECTORY --no-cache`. The compiler reports an error
+  in `std/codec.k1` while expanding the list element type.
+
+  `build.k1`
+
+  ```k1
+  fn module(build: k1/build-config): k1/module { .0 }
+  ```
+
+  `main.k1`
+
+  ```k1
+  type entry = { label: string }
+  fn main(): i32 {
+    let rows = std/json/parse[span[entry]]("[]").!
+    rows.len().low[i32]
+  }
+  ```
+
 - **Track files read at compile time in submodule cache keys.** Let a module
   declare inputs or track reads automatically. With [asset loading](../services/assets.k1)
   in a submodule, check once, then add a missing path to `runtime/assets.txt`.

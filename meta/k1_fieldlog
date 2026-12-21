@@ -51,6 +51,22 @@ results in the [port log](../docs/port-log.md).
   byte offset. [The same range list](../tests/lifetimes.k1) survives a
   scratch reset and reuses the document's arena across pattern changes.
 
+## 2026-12-21 · JSON ownership at fe3fa21
+
+- **Pattern matching and explicit arenas.** [One function](../services/value.k1)
+  can copy strings, nested arrays and object keys into the destination arena.
+  The other union cases copy by value, so the distinction between signed and
+  unsigned numbers survives. [The lifetime test](../tests/lifetimes.k1)
+  resets scratch before reading the result. A new JSON variant with borrowed
+  data would need its own copy case.
+- **Local measurement.** In an optimized scratch build on the same M5 Max,
+  I copied 1,000 completion items with nested label details, 136,671 bytes of
+  JSON. Six alternating batches per method each reset the destination and
+  copied the catalog 48 times. I checked the serialized result at the end of
+  each batch. Median batch time was 18 ms for direct copies and 24 ms for
+  encoding and reparsing. Reserved bytes in the destination were 430,544 and
+  469,568 respectively. A Linux guest was running during this sample.
+
 ## Source size and compile time
 
 | Revision | K1 lines | Native C/ObjC lines |
