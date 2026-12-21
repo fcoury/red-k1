@@ -1,5 +1,13 @@
 #if k1/test ns test-helix-completion {
   fn(test-runtime) navigating-candidates-preserves-history-and-releases-both-window-previews() {
+    // Hold parser availability constant within each run. A window without
+    // a current syntax tree renders source and owns no Markdown index.
+    syntax/replaying-fixtures = true
+    defer { syntax/replaying-fixtures = false }
+    for unavailable in 0.until(3) { preview-cycle(unavailable) }
+  }
+
+  fn preview-cycle(unavailable: size) {
     let baseline = lifetime/census/live
     let a = editor/new()
     a.config = config/BUILTIN
@@ -17,19 +25,27 @@
     menu.rank("f", :none)
     assert(menu.selected().is-none())
     let idle = lifetime/census/live
-    let retained: size = 0
+    let retained: array[size, 2] = .0
     for i in 0.until(24) {
       let mark = mem/current-arena().mark()
       a.key("<Tab>")
       assert-equals(menu.preview.pages.len, 2)
       mem/current-arena().pop-to-mark(mark)
+      // Model sync's cached timeout without depending on a timer firing.
+      for page in menu.preview.pages.as-span().take(unavailable) {
+        page.file.syntax.invalidate()
+        page.file.syntax.revision = page.file.data.revision
+      }
       let frame = editor/paint(a)
+      for page in menu.preview.pages {
+        assert-equals(page.file.markdown.loaded, it-index >= unavailable)
+      }
       assert(frame.row-text(0).contains-string(menu.selected().!.label.split-once("\n").before))
       assert(origin.current(a))
       assert(b.data.text.matches(content))
       assert-equals(b.data.nodes.len, 1)
-      if i == 1 { retained = lifetime/census/live }
-      if i > 1 and i % 2 == 1 assert-equals(lifetime/census/live, retained)
+      if i < 2 { retained.[i] = lifetime/census/live }
+      else assert-equals(lifetime/census/live, retained.[i % 2])
       mem/current-arena().pop-to-mark(mark)
     }
     a.key("<C-c>")
