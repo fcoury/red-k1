@@ -91,6 +91,8 @@ Use `--update` only with a reviewed reference build after changing a scenario or
 
 Run `python3 tests/parity/servers.py` with Taplo and clangd on PATH. The script opens temporary TOML and C documents in a real terminal, checks the visible edits and undo steps, and verifies that only the explicit write changes the file. Use `--taplo PATH` and `--clangd PATH` to select specific installations.
 
+Run `python3 tests/parity/clang_completion.py .cache/reference/target/release/red` to drive a real C member completion with both editors. Use `--sync` for clangd's single-threaded test mode or `--clangd PATH` to select a binary. The test verifies eight settled screens, including diagnostics, the styled menu and undo, and checks that the original file stays untouched while a second file receives the expected bytes.
+
 ## Measure interactive work
 
 ```fish

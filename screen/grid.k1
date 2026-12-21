@@ -25,12 +25,33 @@ type role = either(u8) {
   chosen,
   chosen-text,
   hint,
+  gutter,
+  current-gutter,
+  diagnostic-error,
+  diagnostic-warning,
+  diagnostic-info,
+  diagnostic-hint,
+  diagnostic-bg,
   ink,
   caret,
   under-caret
 }
 
-type cell = { text: string, fg: role, bg: role, wide: bool, tail: bool, bold: bool }
+type cell = {
+  text: string,
+  fg: role,
+  bg: role,
+  wide: bool,
+  tail: bool,
+  bold: bool,
+  italic: bool
+}
+
+ns for cell {
+  fn same-style(self, other: cell): bool {
+    self.fg == other.fg and self.bg == other.bg and self.bold == other.bold and self.italic == other.italic
+  }
+}
 
 type frame = {
   palette: ?*palette,
@@ -67,6 +88,9 @@ fn color(role, light: bool): string {
       :other-match -> "248;226;227",
       :popup -> "255;255;255", :popup-edge -> "246;243;242", :choice -> "58;57;64",
       :chosen -> "198;123;129", :chosen-text -> "31;30;36", :hint -> "161;158;166",
+      :gutter -> "181;177;184", :current-gutter -> "119;117;127",
+      :diagnostic-error -> "196;43;51", :diagnostic-warning -> "154;101;16",
+      :diagnostic-info -> "59;95;146", :diagnostic-hint -> "146;143;153", :diagnostic-bg -> "255;255;255",
       :ink -> "255;255;255", :caret -> "217;58;64", :under-caret -> "250;248;247"
     }
   }
@@ -79,6 +103,9 @@ fn color(role, light: bool): string {
     :other-match -> "51;38;42",
     :popup -> "21;21;26", :popup-edge -> "26;26;32", :choice -> "200;200;208",
     :chosen -> "98;98;103", :chosen-text -> "232;232;236", :hint -> "94;94;106",
+    :gutter -> "60;60;70", :current-gutter -> "110;110;120",
+    :diagnostic-error -> "242;85;90", :diagnostic-warning -> "213;164;88",
+    :diagnostic-info -> "143;168;200", :diagnostic-hint -> "94;94;106", :diagnostic-bg -> "41;41;45",
     :ink -> "16;16;20", :caret -> "229;72;77", :under-caret -> "16;16;20"
   }
 }
@@ -103,7 +130,7 @@ ns for frame {
       self.cells.[at + 1] = blank(bg) | .{ tail = true }
     }
     let text = if width == 2 and not wide " " else s
-    self.cells.[at] = .{ text, fg, bg, wide, tail = false, bold }
+    self.cells.[at] = .{ text, fg, bg, wide, tail = false, bold, italic = false }
   }
 
   fn fill(*self, x: size, y: size, width: size, bg: role) {
@@ -139,9 +166,12 @@ ns for frame {
     for x in 0.until(self.cols) {
       let c = self.cells.[y * self.cols + x]
       if c.tail continue
-      if x == 0 or c.fg != previous.fg or c.bg != previous.bg or c.bold != previous.bold {
+      if x == 0 or not c.same-style(previous) {
         out.write(terminal/ESC)
-        out.write(if c.bold "[0;1;38;2;" else "[0;38;2;")
+        out.write("[0")
+        if c.bold out.write(";1")
+        if c.italic out.write(";3")
+        out.write(";38;2;")
         out.write(self.rgb(c.fg))
         out.write(";48;2;")
         out.write(self.rgb(c.bg))

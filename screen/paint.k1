@@ -92,7 +92,7 @@ fn draw-source(
   y: size,
   focus: bool,
   highlights: *search-highlights
-) {
+): size {
   let t = b.data.text.&
   let area = w.area
   let cursor-row = t.row(w.cursor)
@@ -100,25 +100,23 @@ fn draw-source(
   let paper: role = if active and not a.completion.visible(a) :active else :paper
   f.fill(area.x, y, area.width, paper)
   if l.gutter > 1 {
-    if part.column == 0 and b.language.diagnostics-revision == b.data.revision {
-      for d in b.language.diagnostics {
-        if d.line != part.row continue
-        f.put(area.x, y, "●", 1, if d.severity == 1 :accent else :amber, paper, true)
-        break
-      }
-    }
     let num = if a.options.relative and part.row != cursor-row (part.row - cursor-row).abs() else part.row + 1
     let label = if part.column > 0 or part.continuation "" else "$num"
     let x = if a.options.relative and part.row == cursor-row area.x + 2
             else area.x + l.gutter - 1 - (if part.column > 0 1 else label.len())
-    let _ = f.label(x, y, l.gutter - 2, label, if active :dim else :edge, paper, active)
+    let tone: role = if active :current-gutter else :gutter
+    for col in area.x.until(area.x + l.gutter) {
+      f.put(col, y, " ", 1, if col >= x tone else :gutter, :paper, false)
+    }
+    let _ = f.label(x, y, l.gutter - 2, label, tone, :paper, false)
   }
   highlights.start(part.start)
+  let left = part.left(w.left)
   if part.projection is :some cells {
     draw-markup(a, f, part, cells, area.x + l.gutter, y, l.width, paper, highlights, w.left)
-    return
+    require cells.last() is :some last else { return 0 }
+    return (last.column + last.width - left).max(0)
   }
-  let left = part.left(w.left)
   let col = part.column
   let text = t.slice(part.start, part.end)
   let at: size = 0
@@ -151,6 +149,7 @@ fn draw-source(
     let start = (col - left).max(0).min(l.width)
     f.fill(area.x + l.gutter + start, y, l.width - start, :selection)
   }
+  (col - left).max(0)
 }
 
 fn draw-pane(a: *app, f: *frame, id: size) {
@@ -169,7 +168,12 @@ fn draw-pane(a: *app, f: *frame, id: size) {
   let l = measure(a, id)
   if l.header draw-header(a, f, w, b, focus, id)
   let highlights = if focus visible-hits(a, b, w.cursor) else search-highlights.0
-  for part in l.lines { draw-source(a, f, w, b, l, part, l.y + it-index, focus, highlights.&) }
+  let notes = visible-diagnostics(a, b)
+  for part in l.lines {
+    let y = l.y + it-index
+    let used = draw-source(a, f, w, b, l, part, y, focus, highlights.&)
+    if notes draw-diagnostic(a, b, f, w.area.x, l, part, y, used)
+  }
   for worker in a.workers {
     for layer in worker.views {
       if layer.visible and (layer.kind is :decorations or layer.kind is :gutter) {

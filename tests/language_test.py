@@ -223,7 +223,8 @@ class LanguageTest(unittest.TestCase):
 
     def test_diagnostics_hover_and_definition(self):
         e, _ = self.fixture()
-        e.wait(lambda: "●" in e.lines.get(2, ""))
+        e.wait(lambda: e.lines.get(2, "").startswith(""))
+        self.assertIn("■ fixture diagnostic", e.lines[2])
         e.send("D")
         e.sees("fixture diagnostic")
         e.send("\x1b")

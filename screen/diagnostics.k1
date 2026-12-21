@@ -1,0 +1,89 @@
+ns editor
+use screen/frame
+use screen/role
+
+fn visible-diagnostics(a: *app, b: *item): bool {
+  b.language.diagnostics.non-empty() and b.language.diagnostics-revision == b.data.revision and
+    value/yes(value/field(a.config, "show_diagnostics"), true)
+}
+
+fn diagnostic-mark(level: size, style: string): string {
+  if style == "none" return ""
+  let signs: array[string, 3] = if level is {
+    2 -> ["", "▲", "W"],
+    3 -> ["", "ⓘ", "I"],
+    4 -> ["", "•", "H"],
+    _ -> ["", "●", "E"]
+  }
+  signs.[if style == "ascii" 2 else if style == "unicode" 1 else 0]
+}
+
+fn diagnostic-tone(level: size): role {
+  if level is {
+    2 -> :diagnostic-warning,
+    3 -> :diagnostic-info,
+    4 -> :diagnostic-hint,
+    _ -> :diagnostic-error
+  }
+}
+
+fn diagnostic-counts(a: *app, b: *item, style: string): string {
+  if not visible-diagnostics(a, b) return ""
+  let errors = b.language.errors
+  let warnings = b.language.warnings
+  if errors + warnings == 0 return ""
+  let compact = style == "none" or style == "ascii"
+  let icons = if compact "ascii" else style
+  let gap = if compact "" else " "
+  let out = string-builder/new()
+  out.write(" ")
+  if errors > 0 out.write("${diagnostic-mark(1, icons)}$gap$errors")
+  if errors > 0 and warnings > 0 out.write(if compact " " else "  ")
+  if warnings > 0 out.write("${diagnostic-mark(2, icons)}$gap$warnings")
+  out.write(" ")
+  out.build()
+}
+
+fn diagnostic-text(count: size, message: string, room: size): string {
+  let out = string-builder/new()
+  for 0.until(count.min(room + 1)) { out.write("■") }
+  let body = message.trim-ascii-space()
+  if body.non-empty() {
+    out.write(" ")
+    for c in body { out.write-char(if c == '\n' or c == '\r' ' ' else c) }
+  }
+  elide-right(out.build(), room)
+}
+
+// The sign belongs on the first screen row. The note follows the last
+// visible glyph of the logical line, including a wrapped continuation.
+fn draw-diagnostic(
+  a: *app, b: *item, f: *frame, left: size, l: layout, part: segment, y: size, used: size
+) {
+  if y < 0 or y >= f.rows return
+  require b.language.by-line.get(part.row) is :some note else { return }
+  let d = b.language.diagnostics.[note.primary]
+  let tone = diagnostic-tone(d.severity)
+  if l.gutter > 1 and part.column == 0 and not part.continuation {
+    let cfg = value/field(a.config, "diagnostics")
+    if value/yes(value/field(cfg, "gutter_signs"), true) {
+      let style = value/str(value/field(cfg, "icon_style"), "nerd_font")
+      let mark = diagnostic-mark(d.severity, style)
+      if mark.non-empty() f.put(left, y, mark, 1, tone, :paper, false)
+    }
+  }
+  // Reuse the cells just painted. Rescanning the source here can traverse
+  // a multi-megabyte line even when the right edge is already clipped.
+  let start = used + 5
+  let room = l.width - start
+  if room < 3 or part.end < b.data.text.end(part.row) return
+  let x = left + l.gutter + start
+  let text = diagnostic-text(note.count, d.message, room)
+  let _ = f.label(x, y, room, text, tone, :diagnostic-bg, false)
+  for offset in x.until((x + room).min(f.cols)) {
+    let cell = f.cells.[y * f.cols + offset].&
+    cell.fg = tone
+    cell.bg = :diagnostic-bg
+    cell.italic = true
+  }
+}

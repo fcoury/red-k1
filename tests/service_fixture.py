@@ -66,19 +66,20 @@ def main():
             )
         elif method == "textDocument/didOpen":
             uri = doc["uri"]
+            diagnostics = [{
+                "range": change(0, 2, "")["range"],
+                "message": "fixture diagnostic",
+                "severity": 1,
+            }]
+            if len(sys.argv) > 2:
+                diagnostics = json.loads(Path(sys.argv[2]).read_text())
             send(
                 {
                     "method": "textDocument/publishDiagnostics",
                     "params": {
                         "uri": uri,
                         "version": doc["version"],
-                        "diagnostics": [
-                            {
-                                "range": change(0, 2, "")["range"],
-                                "message": "fixture diagnostic",
-                                "severity": 1,
-                            }
-                        ],
+                        "diagnostics": diagnostics,
                     },
                 }
             )

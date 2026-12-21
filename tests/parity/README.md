@@ -95,7 +95,9 @@ Run `python3 tests/parity/learn.py .cache/reference/target/release/red` to compa
 
 `python3 tests/parity/prompts.py .cache/reference/target/release/red` compares 101 live drafts and the saved command and search history through the v5 client. It includes caret movement, prefix recall, forward and reverse Tab, file paths, nested `bufdo` commands and multiline paste. [Prompt tests](../prompt_test.py) also exercise Unicode suffixes, a fresh process and quoted Helix split arguments.
 
-Run `python3 tests/parity/positions.py .cache/reference/target/release/red` to compare the status line, physical cursor and mouse targets with variable tabs, wide glyphs, combining marks and emoji sequences.
+Run `python3 tests/parity/positions.py .cache/reference/target/release/red` to compare status positions, physical cursor cells and mouse targets across variable tabs, wide glyphs, combining marks and emoji. It covers wrapped indentation, counted horizontal motions and the Normal-mode `z` commands.
+
+Run `python3 tests/parity/diagnostics.py .cache/reference/target/release/red` to compare the signs, inline text, colors, italic styling, truncation and status counts for controlled server messages. The [live clangd workflow](../../docs/testing.md#check-live-language-servers) exercises diagnostic updates while completing a C field.
 
 ## Compare Insert-mode completion
 

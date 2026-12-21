@@ -56,6 +56,7 @@ For another migration, check both native implementations and test the failure pa
 - Every text change crosses `document.replace` in an active transaction. It records absolute byte and scalar offsets and owns the old and new bytes. Undo reverses the changes. Redo traverses the selected branch.
 - Content revisions increase even on undo. Dirty state means the current bytes differ from the saved baseline. Several windows can share the same document and history.
 - Cursor movement uses graphemes. Terminal geometry uses display cells. Language servers use UTF-16 units. Plugin ranges use scalar positions. Each boundary has a conversion with explicit units.
+- A [screen row](../screen/layout.k1) keeps its source column and wrapped indent separately. The same conversion places the caret, diagnostic text and mouse targets. Indentation on continuation rows occupies screen cells without inserting bytes.
 - Scratch memory lasts through an event or frame. Retained strings, output queues, undo records and previous frame rows have explicit owners. The TOML tree has one arena for the launch.
 - Before an existing file is written, the editor checkpoints local state, locks a non-truncating descriptor and compares identity and bytes. A failed write attempts rollback. An in-place write cannot guarantee atomicity against power loss or a competing process ignoring locks.
 - A late service result cannot silently edit a more recent document. Provider proposals also require a user decision. Only successful writes publish a new saved baseline.
@@ -81,7 +82,7 @@ The event loop owns the editor. A retained allocation belongs to the shortest li
 | Completion | One Insert-mode request through dismissal or acceptance | The [menu](../services/completion.k1) owns word candidates and one copy of the server reply. Filtering reuses indices, including after an empty result. A late reply needs the original request, server, document generation, window and current edit position. |
 | Prompt history | Accepted commands and searches last through the session | Each list retains up to 100 entries. Completion candidates and the recalled draft live in a separate region released on the next edit. |
 | Modal commands | One prompt, recording, search, substitution or snippet | Replace register contents independently. Bound jump, selection and command histories. |
-| Language server | Start through shutdown or restart | Each document attachment owns its mirror and current diagnostics. Detach all clients before releasing a server. |
+| Language server | Start through shutdown or restart | Each document attachment owns its mirror, current diagnostics and the line index for the same server publication. The list and index reset together. Detach all clients before releasing a server. |
 | Plugin | One worker generation | A failed reload leaves the old worker running. Release consumed inbox entries and replaced views while the worker is live. A queued clear applies only to the search generation that sent it. |
 | Child process | Spawn through cancellation or exit | Reuse pipe capacity as bytes drain. Close descriptors and reap children before releasing their storage. |
 | Renderer | A terminal, desktop or attached client's display | Each retained row must survive scratch reset. Replace changed rows without accumulating old frames. |

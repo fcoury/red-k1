@@ -32,7 +32,9 @@ let STYLE_KEYS: span[{ role, name: string }] = [
   .{ role = :text, name = "editor.foreground" },
   .{ role = :active, name = "editor.lineHighlightBackground" },
   .{ role = :panel, name = "statusBar.background" },
-  .{ role = :edge, name = "editorLineNumber.foreground" },
+  .{ role = :edge, name = "editorGroup.border" },
+  .{ role = :gutter, name = "editorLineNumber.foreground" },
+  .{ role = :current-gutter, name = "editorLineNumber.activeForeground" },
   .{ role = :dim, name = "descriptionForeground" },
   .{ role = :accent, name = "terminal.ansiBrightRed" },
   .{ role = :bright, name = "tab.activeForeground" },
@@ -50,6 +52,10 @@ let STYLE_KEYS: span[{ role, name: string }] = [
   .{ role = :chosen, name = "quickInputList.focusBackground" },
   .{ role = :chosen-text, name = "quickInputList.focusForeground" },
   .{ role = :hint, name = "input.placeholderForeground" },
+  .{ role = :diagnostic-error, name = "editorError.foreground" },
+  .{ role = :diagnostic-warning, name = "editorWarning.foreground" },
+  .{ role = :diagnostic-info, name = "editorInfo.foreground" },
+  .{ role = :diagnostic-hint, name = "editorHint.foreground" },
   .{ role = :ink, name = "editor.background" },
   .{ role = :caret, name = "editorCursor.foreground" },
   .{ role = :under-caret, name = "editorCursor.background" }
@@ -74,6 +80,19 @@ ns for palette {
       }
     }
     let light = light-canvas(colors)
+    // Red brightens the editor surface by ten percent of the full channel.
+    let paper = rgb-code(value/prop(colors, "editor.background")) ? color(:paper, light)
+    let bg = channels(paper)
+    let raised: channel-color = .{
+      r = (bg.r + 25).min(255),
+      g = (bg.g + 25).min(255),
+      b = (bg.b + 25).min(255)
+    }
+    next.rgb.[role:diagnostic-bg.enum-value().as-size()] = raised.decimal().copied-in(a)
+    let hint = role:diagnostic-hint.enum-value().as-size()
+    if next.rgb.[hint].is-empty() and rgb-code(value/prop(colors, "editorInlayHint.foreground")) is :some fallback {
+      next.rgb.[hint] = fallback.copied-in(a)
+    }
     self.clear()
     self.* = next
     :ok light
