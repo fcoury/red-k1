@@ -68,8 +68,8 @@ fn delta(f: *screen/frame, cache: *screen/cache, revision: size): string {
     revision, lines = lines.as-span(), cursor = [x, y]: span[size],
     cursor_state = .{
       position = pos,
-      shape    = if f.bar "steady_bar" else "steady_block",
-      color    = json:null
+      shape    = f.shape,
+      color    = std/json/to-value(rgb-value(f, :caret))
     }
   })
 }
@@ -127,7 +127,16 @@ fn display(j: json, width: size, height: size): string {
   if cursor.len() == 2 {
     let x = value/number(cursor.[0], 0).max(0).min(width - 1) + 1
     let y = value/number(cursor.[1], 0).max(0).min(height - 1) + 1
-    let shape = if value/prop(state, "shape").ends-with("bar") 6 else 2
+    let shape = screen/cursor-shape(value/prop(state, "shape"))
+    if value/nested(state, "color", "Rgb") is :object _ {
+      let color = value/nested(state, "color", "Rgb")
+      let channels: screen/channel-color = .{
+        r = value/number(value/field(color, "r"), 0).max(0).min(255),
+        g = value/number(value/field(color, "g"), 0).max(0).min(255),
+        b = value/number(value/field(color, "b"), 0).max(0).min(255)
+      }
+      out.write("${esc}]12;${channels.hex()}${esc}\\")
+    }
     out.write("${esc}[0m${esc}[${shape} q${esc}[$y;${x}H${esc}[?25h")
   }
   out.write("${esc}[?2026l")

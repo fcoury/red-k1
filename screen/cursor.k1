@@ -1,0 +1,124 @@
+// A terminal paints its block inside the text cell. Native windows
+// receive the logical caret instead, including during IME composition.
+ns screen
+
+type channel-color = { r: size, g: size, b: size }
+
+fn channels(css: string): channel-color {
+  let start = css.split-once(";")
+  let tail = (start.after ? "").split-once(";")
+  .{
+    r = terminal/number(start.before, 0).min(255).max(0),
+    g = terminal/number(tail.before, 0).min(255).max(0),
+    b = terminal/number(tail.after ? "", 0).min(255).max(0)
+  }
+}
+
+ns for channel-color {
+  fn level(self): f64 {
+    0.2126 * linear(self.r) + 0.7152 * linear(self.g) + 0.0722 * linear(self.b)
+  }
+
+  fn ratio(self, base: f64): f64 {
+    let level = self.level()
+    if level > base (level + 0.05) / (base + 0.05) else (base + 0.05) / (level + 0.05)
+  }
+
+  fn contrast(self, background: channel-color, minimum: f64): channel-color {
+    let level = background.level()
+    if self.ratio(level) >= minimum return self
+    let best = self
+    let distance: size = 196608
+    // Find the nearest sufficient contrast toward black or white without
+    // losing a user's chosen hue when it is already legible.
+    for goal in [0, 255]: span[size] {
+      let end: channel-color = .{ r = goal, g = goal, b = goal }
+      if end.ratio(level) < minimum continue
+      let low: f64 = 0.0
+      let high: f64 = 1.0
+      let choice = end
+      for 0.until(16) {
+        let amount = (low + high) / 2.0
+        let next: channel-color = .{
+          r = mix-channel(goal, self.r, amount),
+          g = mix-channel(goal, self.g, amount),
+          b = mix-channel(goal, self.b, amount)
+        }
+        if next.ratio(level) >= minimum { high = amount; choice = next } else { low = amount }
+      }
+      let r = self.r - choice.r
+      let g = self.g - choice.g
+      let b = self.b - choice.b
+      let total = r * r + g * g + b * b
+      if total < distance { distance = total; best = choice }
+    }
+    best
+  }
+
+  fn decimal(self): string { "${self.r};${self.g};${self.b}" }
+
+  fn hex(self): string {
+    let digits = "0123456789abcdef"
+    let buffer = string-builder/new()
+    buffer.write-char('#')
+    for n in [self.r, self.g, self.b]: span[size] {
+      buffer.write-char(digits.[(n / 16) & 15])
+      buffer.write-char(digits.[n & 15])
+    }
+    buffer.build()
+  }
+}
+
+fn cursor-shape(name: string): size {
+  if name is {
+    "blinking_block" -> 1, "steady_block" -> 2,
+    "blinking_underscore" -> 3, "steady_underscore" -> 4,
+    "blinking_bar" -> 5, "steady_bar" -> 6,
+    _ -> 0
+  }
+}
+
+fn terminal-cursor(a: *editor/app, f: *frame) {
+  if a.guide.practice is :some practice and not f.hide {
+    terminal-cursor(practice, f)
+    return
+  }
+  let waiting = a.pending.non-empty() or a.op.non-empty() or a.count > 0 or a.mapping.prefix.non-empty()
+  let key = if waiting "waiting" else if a.mode is {
+    :command -> "command", :search -> "search", :insert or :select-query -> "insert",
+    :visual -> "visual", :block -> "visual_block", :lines -> "visual_line",
+    _ -> if f.bar "insert" else "normal"
+  }
+  let fallback = if waiting "steady_underscore" else if f.bar "steady_bar" else "default"
+  f.shape = value/str(value/nested(a.config, "cursor", key), fallback)
+  if f.hide { f.cursor-x = 0; f.cursor-y = 0 }
+  if a.unfocused { f.hide = true }
+  if f.hide or f.cols < 1 or f.rows < 1 return
+  let x = f.cursor-x.max(0).min(f.cols - 1)
+  let y = f.cursor-y.max(0).min(f.rows - 1)
+  let cell = f.cells.[y * f.cols + x].&
+  let surface = channels(f.rgb(cell.bg))
+  let fill = channels(f.rgb(:caret)).contrast(surface, 3.0)
+  f.caret-color = fill.decimal()
+  if waiting or a.tree.focus or a.browser.open or a.shortcuts.open return
+  if (a.mode is :normal or a.visual()) and not cell.tail {
+    f.caret-ink = channels(f.rgb(:under-caret)).contrast(fill, 4.5).decimal()
+    cell.fg = :under-caret
+    cell.bg = :caret
+    cell.bold = false
+    f.hide = true
+  }
+}
+
+fn(test-runtime) caret-contrast-and-wire-color() {
+  let paper = channels("16;16;20")
+  let requested = channels("229;72;77")
+  assert-equals(requested.contrast(paper, 3.0).hex(), "#e5484d")
+  let muted = channels("98;99;108")
+  let visible = muted.contrast(muted, 3.0)
+  assert(visible.ratio(muted.level()) >= 3.0)
+  let ink = muted.contrast(visible, 4.5)
+  assert(ink.ratio(visible.level()) >= 4.5)
+  assert-equals(cursor-shape("blinking_underscore"), 3)
+  assert-equals(cursor-shape("steady_bar"), 6)
+}

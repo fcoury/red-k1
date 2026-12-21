@@ -12,6 +12,7 @@ import tempfile
 import termios
 import time
 import unittest
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +20,26 @@ BINARY = Path(os.getenv("RED_K1_BINARY", ROOT / "bin/red-k1")).resolve()
 FRAME = b"\x1b[?2026l"
 SGR = re.compile(rb"\x1b\[[\d;]*m")
 POSITION = re.compile(rb"\x1b\[(\d+);(\d+)H")
+
+
+# The default editor palette draws its Normal-mode caret in the text grid.
+# Match the cell's actual paper, independently of the native cursor position.
+CURSOR_PAPER = re.compile(rb"\x1b\[[\d;]*48;2;(?:229;72;77|217;58;64)m")
+
+
+def visible_columns(text):
+    width = 0
+    joining = False
+    for ch in text:
+        if ch == "\u200d":
+            joining = True
+            continue
+        if unicodedata.combining(ch) or ch == "\ufe0f" or "🏻" <= ch <= "🏿":
+            continue
+        if not joining:
+            width += 2 if unicodedata.east_asian_width(ch) in "FW" else 1
+        joining = False
+    return width
 
 
 def existing_user(root):
@@ -62,6 +83,8 @@ class Editor:
         self.raw = b""
         self.lines = {}
         self.cursor = None
+        self.native_cursor = None
+        self.blocks = {}
         self.frames = 0
 
     def resize(self, cols, rows):
@@ -81,16 +104,26 @@ class Editor:
         while FRAME in self.pending:
             frame, self.pending = self.pending.split(FRAME, 1)
             self.frames += 1
-            for m in POSITION.finditer(frame):
+            self.native_cursor = None
+            positions = list(POSITION.finditer(frame))
+            for i, m in enumerate(positions):
                 y, x = map(int, m.groups())
-                rest = frame[m.end() :]
+                stop = positions[i + 1].start() if i + 1 < len(positions) else len(frame)
+                rest = frame[m.end() : stop]
                 if rest.startswith(b"\x1b[?25h"):
-                    self.cursor = (x, y)
+                    self.native_cursor = (x, y)
                 elif x == 1:
+                    self.blocks.pop(y, None)
+                    block = CURSOR_PAPER.search(rest)
+                    if block:
+                        prefix = SGR.sub(b"", rest[:block.start()]).removeprefix(b"\x1b[2K")
+                        self.blocks[y] = 1 + visible_columns(prefix.decode())
                     line = (
                         SGR.sub(b"", rest).removeprefix(b"\x1b[2K").split(b"\x1b", 1)[0]
                     )
                     self.lines[y] = line.decode("utf-8", errors="strict").rstrip()
+            cells = [(x, y) for y, x in self.blocks.items() if y <= self.rows]
+            self.cursor = self.native_cursor or (cells[-1] if cells else None)
 
     @property
     def screen(self):
@@ -254,6 +287,29 @@ class EditorTest(unittest.TestCase):
         e.proc.send_signal(signal.SIGCONT)
         e.wait(lambda: e.raw.count(b"\x1b[?1049h") == 2)
         e.quit()
+
+    def test_block_cursor_and_hardware_cursor_switch_with_focus_and_mode(self):
+        self.file.write_text("alpha\n")
+        e = self.start()
+        self.assertIsNone(e.native_cursor)
+        self.assertEqual(e.cursor, (5, 2))
+        e.send("\x17")
+        self.assertEqual(e.native_cursor, (5, 2))
+        self.assertIn(b"\x1b[4 q", e.raw)
+        e.send("v")
+        self.assertIsNone(e.native_cursor)
+        self.assertEqual(e.cursor, (53, 2))
+        e.send("i")
+        self.assertEqual(e.native_cursor, (53, 2))
+        self.assertIn(b"\x1b]12;#e5484d\x1b\\", e.raw)
+        self.assertIn(b"\x1b[6 q", e.raw)
+        e.send("\x1b[O")
+        self.assertIsNone(e.native_cursor)
+        e.send("\x1b[I")
+        self.assertEqual(e.native_cursor, (53, 2))
+        e.send("\x1b")
+        e.quit()
+        self.assertIn(b"\x1b]112\x1b\\", e.raw)
 
     def test_escape_sequences_and_resize(self):
         self.file.write_text("界xx\né🧑🏽‍💻y\n")

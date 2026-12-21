@@ -110,6 +110,25 @@ class DetachTest(unittest.TestCase):
                 self.assertEqual(peer.recv(1), b"")
         self.assertTrue(token.exists())
 
+    def test_wire_reports_logical_cursor_even_when_the_native_caret_is_hidden(self):
+        self.owner()
+        stream, state = self.connect(focused=True)
+        render = state["render"]
+        self.assertEqual(render["cursor"], [4, 1])
+        self.assertIsNone(render["cursor_state"]["position"])
+        self.assertEqual(render["cursor_state"]["shape"], "default")
+        color = {"Rgb": {"r": 229, "g": 72, "b": 77}}
+        self.assertEqual(render["cursor_state"]["color"], color)
+        self.assertTrue(any(
+            item["style"]["bg"] == color and item["text"] == "a"
+            for row in render["lines"] for item in row["spans"]
+        ))
+        active = self.key(stream, "i", 1)["delta"]
+        self.assertEqual(active["cursor_state"]["position"], [4, 1])
+        self.assertEqual(active["cursor_state"]["shape"], "steady_bar")
+        self.assertEqual(active["cursor_state"]["color"], color)
+        self.exchange(stream, {"type": "detach"})
+
     def test_authentication_size_and_lease(self):
         p = self.owner()
         for kwargs in (

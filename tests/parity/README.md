@@ -30,6 +30,8 @@ python3 tests/parity/editor.py .cache/reference/target/debug/examples/red_k1_ora
 
 The check requires the original states to match before comparing extended data. It accounts for temporary paths, capture times, distinct generated transaction IDs, unordered marks and omitted fields with their schema defaults. It verifies UUID uniqueness within each snapshot. Differences in content, order of edits, transaction boundaries, labels, saved revisions, marks, registers, jumps and split state fail the command. Each difference in the report identifies the case, key number and field. A match covers these scenarios only.
 
+Use `python3 tests/parity/windows.py .cache/reference/target/release/red` to compare 29 entire text grids and both drawn and native cursor positions. The script includes dragging a divider with the mouse, terminal resize, window zoom, edge moves, balancing and focus changes.
+
 ## Compare command-line startup
 
 ```fish

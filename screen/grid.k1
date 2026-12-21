@@ -18,7 +18,9 @@ type role = either(u8) {
   violet,
   selection,
   match,
-  ink
+  ink,
+  caret,
+  under-caret
 }
 
 type cell = { text: string, fg: role, bg: role, wide: bool, tail: bool, bold: bool }
@@ -29,6 +31,9 @@ type frame = {
   rows: size,
   cells: buffer[cell],
   light: bool,
+  shape: string,
+  caret-color: string,
+  caret-ink: string,
   cursor-x: size,
   cursor-y: size,
   bar: bool,
@@ -52,7 +57,7 @@ fn color(role, light: bool): string {
       :accent -> "189;45;57", :bright -> "20;20;27", :cyan -> "44;114;104",
       :blue -> "59;95;146", :green -> "59;117;57", :amber -> "154;101;16",
       :violet -> "142;74;121", :selection -> "226;193;199", :match -> "250;221;158",
-      :ink -> "255;255;255"
+      :ink -> "255;255;255", :caret -> "217;58;64", :under-caret -> "250;248;247"
     }
   }
   if role is {
@@ -61,7 +66,7 @@ fn color(role, light: bool): string {
     :accent -> "241;91;99", :bright -> "242;242;248", :cyan -> "126;202;192",
     :blue -> "143;178;218", :green -> "152;193;145", :amber -> "230;185;113",
     :violet -> "204;155;194", :selection -> "65;64;89", :match -> "105;73;41",
-    :ink -> "16;16;20"
+    :ink -> "16;16;20", :caret -> "229;72;77", :under-caret -> "16;16;20"
   }
 }
 
@@ -194,7 +199,11 @@ ns for cache {
     if not f.hide {
       let y = f.cursor-y.max(0).min(f.rows - 1)
       let x = f.cursor-x.max(0).min(f.cols - 1)
-      let shape = if f.bar 6 else 2
+      let shape = cursor-shape(f.shape)
+      if f.caret-color.non-empty() {
+        let hex = channels(f.caret-color).hex()
+        out.write("${esc}]12;$hex${esc}\\")
+      }
       out.write("${esc}[0m${esc}[${shape} q${esc}[${y + 1};${x + 1}H${esc}[?25h")
     }
     out.write("${esc}[?2026l")

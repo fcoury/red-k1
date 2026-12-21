@@ -3,7 +3,7 @@ ns screen
 use std/math/pow
 use std/json/json
 
-type palette = { memory: lifetime/region, name: string, rgb: array[string, 16] }
+type palette = { memory: lifetime/region, name: string, rgb: array[string, 18] }
 
 fn hex-digit(b: u8): size {
   if b >= 48 and b <= 57 return b.as-size() - 48
@@ -40,7 +40,9 @@ let STYLE_KEYS: span[{ role, name: string }] = [
   .{ role = :violet, name = "terminal.ansiMagenta" },
   .{ role = :selection, name = "editor.selectionBackground" },
   .{ role = :match, name = "editor.findMatchBackground" },
-  .{ role = :ink, name = "editor.background" }
+  .{ role = :ink, name = "editor.background" },
+  .{ role = :caret, name = "editorCursor.foreground" },
+  .{ role = :under-caret, name = "editorCursor.background" }
 ]
 
 ns for palette {
@@ -70,9 +72,13 @@ ns for palette {
 
 ns for frame {
   fn rgb(*self, role): string {
+    if role is :caret and self.caret-color.non-empty() return self.caret-color
+    if role is :under-caret and self.caret-ink.non-empty() return self.caret-ink
     if self.palette is :some p {
       let value = p.rgb.[role.enum-value().as-size()]
       if value.non-empty() return value
+      if role is :caret return self.rgb(:text)
+      if role is :under-caret return self.rgb(:paper)
     }
     color(role, self.light)
   }
@@ -132,6 +138,10 @@ fn(test-runtime) comments-in-themes() {
 fn linear(n: size): f64 {
   let f = n.to-f64() / 255.0
   if f <= 0.04045 f / 12.92 else ((f + 0.055) / 1.055).pow(2.4)
+}
+
+fn mix-channel(fg: size, bg: size, amount: f64): size {
+  (bg.to-f64() + (fg - bg).to-f64() * amount + 0.5).trunc[size]
 }
 
 fn is-light(r: size, g: size, b: size): bool {
