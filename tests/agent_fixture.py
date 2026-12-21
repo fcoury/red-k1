@@ -66,8 +66,13 @@ def main():
             result = {"thread": {"id": "test"}}
         elif name == "turn/start":
             assert p["environments"] == [] and p["sandboxPolicy"]["type"] == "readOnly"
-            send(id_=req["id"], result={"turn": {"id": "turn"}})
             info = json.loads(p["input"][0]["text"])
+            if info["instruction"] == "missing turn":
+                send(id_=req["id"], result={"turn": {}})
+                continue
+            if info["instruction"] == "reordered":
+                send("turn/completed", {"threadId": "test", "turn": {"id": "old", "status": "failed"}})
+            send(id_=req["id"], result={"turn": {"id": "turn"}})
             if info["instruction"] == "slow":
                 time.sleep(0.5)
             if info["instruction"] == "wait for reconnect":
@@ -86,6 +91,17 @@ def main():
                     "item": {"type": "agentMessage", "text": json.dumps(reply)},
                 },
             )
+            if info["instruction"] in ("late", "reordered"):
+                wrong = json.dumps({"message": "Stale reply", "replacement": "Wrong"})
+                for params in [
+                    {"threadId": "test", "turnId": "old"},
+                    {"threadId": "another", "turnId": "turn"},
+                    {"threadId": "test"},
+                ]:
+                    send("item/completed", {
+                        **params, "item": {"type": "agentMessage", "text": wrong},
+                    })
+                send("turn/completed", {"threadId": "test", "turn": {"id": "old", "status": "failed"}})
             send(
                 "turn/completed",
                 {"threadId": "test", "turn": {"id": "turn", "status": "completed"}},

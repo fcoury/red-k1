@@ -14,6 +14,7 @@ type request = {
   discussion: string,
   prior: string,
   provider: string,
+  window: size,
   id: size,
   revision: size,
   from: size,
@@ -179,8 +180,10 @@ ns for request {
         return
       }
       let params = value/field(msg, "params")
-      if self.thread.is-empty() or value/prop(params, "threadId") != self.thread return
+      // An earlier turn can finish while turn/start is still in flight.
+      if self.turn.is-empty() or value/prop(params, "threadId") != self.thread return
       if method == "item/completed" {
+        if value/prop(params, "turnId") != self.turn return
         let item = value/field(params, "item")
         if value/prop(item, "type") == "agentMessage" {
           let answer = value/prop(item, "text")
@@ -189,14 +192,14 @@ ns for request {
         }
       } else if method == "turn/completed" {
         let turn = value/field(params, "turn")
-        if self.turn.non-empty() and value/prop(turn, "id") != self.turn return
+        if value/prop(turn, "id") != self.turn return
         if value/prop(turn, "status") != "completed" {
           self.fail(value/str(value/nested(turn, "error", "message"), "Turn did not complete"))
         } else self.response-json(self.response)
       }
       return
     }
-    if value/number(value/field(msg, "id"), -1) != self.step return
+    if self.turn.non-empty() or value/number(value/field(msg, "id"), -1) != self.step return
     if msg.get("error") is :some e { self.fail(value/prop(e, "message")); return }
     let result = value/field(msg, "result")
     if self.step is {
@@ -232,7 +235,11 @@ ns for request {
           "{\"threadId\":${value/quote(thread)},\"input\":[$input],\"outputSchema\":$SCHEMA,\"approvalPolicy\":\"never\",\"sandboxPolicy\":{\"type\":\"readOnly\"},\"environments\":[]}"
         )
       },
-      5 -> { self.turn = value/str(value/nested(result, "turn", "id"), "").copied-in(self.memory.space()) },
+      5 -> {
+        let turn = value/str(value/nested(result, "turn", "id"), "")
+        if turn.is-empty() { self.fail("Missing turn identifier"); return }
+        self.turn = turn.copied-in(self.memory.space())
+      },
       _ -> {}
     }
   }
