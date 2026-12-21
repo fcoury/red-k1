@@ -28,7 +28,11 @@ class ActivityTest(AgentFixture):
         (self.root / "server-events.json").write_text(json.dumps(events))
         ed = self.editor
         ed.send(" A", frame=False)
-        ed.sees("Agent prompt")
+        # First use starts the Lua worker and then opens the composer.
+        # Give both phases time to run under emulation. Fail immediately
+        # if the worker stops, before sending any prompt or approval.
+        ed.wait(lambda: "Agent prompt" in ed.screen or "Stopped agent" in ed.screen, timeout=10)
+        self.assertIn("Agent prompt", ed.screen)
         ed.send("review activity\r", frame=False)
         ed.sees("Trust this workspace?")
         time.sleep(0.42)
