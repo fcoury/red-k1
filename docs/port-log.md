@@ -12,7 +12,9 @@
 
 At `cf2cb7c`, a multiline completion preview moves the Markdown table below it in both panes. Moving between candidates leaves the undo history alone. If a server’s extra edit overlaps a second cursor’s replacement, K1 rejects the conflicting batch. The [preview](../services/completion-preview.k1) limits the visible slice to 1 MiB.
 
-The [comparison against Rust Red](../tests/parity/helix_completion.py) matched 222 screens, 26 requests and 24 saves, including cancellation and undo. The focused run passed 22 process tests and 42 sanitizer checks, including eight Felix suites. The [lifetime check](../tests/helix-completion.k1) repeated 24 preview cycles. Snippet support remained open at this revision.
+The [comparison against Rust Red](../tests/parity/helix_completion.py) matched 222 screens, 26 requests and 24 saves, including cancellation and undo. The focused run passed 22 process tests and 42 sanitizer checks, including eight Felix suites. The [lifetime check](../tests/helix-completion.k1) repeated 24 preview cycles.
+
+**Linked snippet fields.** At `2d0ff5c`, typing in one field also updates its mirrors at both cursors. A single undo restores the original text. Five additional cases matched 67 screens, 35 requests and ten saves across light and dark themes. Thirteen sanitizer checks and 22 process tests passed. Repeat behavior and broader Tab handling still needed separate checks.
 
 ### Signature help in Vim and Helix
 
@@ -24,7 +26,7 @@ At `a6d5dbf`, Insert mode can show a function’s parameters, emphasize the curr
 
 At `80239e2`, completion and other language-server replies began sharing a check that the target document and window still match. All 33 server completion screens and 152 language screens matched. Ten sanitizer checks and 22 process tests passed.
 
-At `a6d5dbf`, Apple Silicon passed 272 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. All 324 Helix screens and four saves matched. AppKit and the Windows x64 cross-build under Wine passed their checks. Debian under Xvfb verified the GTK package hash and ran the hidden-window smoke test on both the build and the extracted app.
+At `a6d5dbf`, Apple Silicon and Debian x86-64 under QEMU each passed 272 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package also passed all 63. On Apple Silicon, all 324 Helix screens and four saves matched. AppKit and the Windows x64 cross-build under Wine passed their checks. Debian under Xvfb verified the GTK package hash and ran the hidden-window smoke test on both the build and the extracted app.
 
 ### Helix language-server navigation
 
@@ -474,10 +476,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `8015e39` took **0.13 seconds to check and 0.40 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `2d0ff5c` took **0.16 seconds to check and 0.49 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `2d0ff5c` | 0.16 s | 0.49 s | 2.65 s |
 | K1 `8015e39` | 0.13 s | 0.40 s | 1.98 s |
 | K1 `85edf1c` | 0.15 s | 0.47 s | 2.10 s |
 | K1 `e680bcf` | 0.14 s | 0.40 s | 1.82 s |
@@ -485,12 +488,13 @@ After a one-line version change, the K1 terminal at `8015e39` took **0.13 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. At `2d0ff5c`, the optimized builds took 4.14, 2.65 and 2.61 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
 **Full checks used a separate method.** The [uncached K1 checks](../tools/check_time.py) below exclude native setup. Each time is the median of five runs. Physical line counts include tests, comments and blank lines.
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `2d0ff5c` | 67,468 | 4,017 | 183 ms | 186 ms |
 | `8015e39` | 51,495 | 3,888 | 160 ms | 166 ms |
 | `85edf1c` | 48,505 | 3,640 | 163 ms | 162 ms |
 | `e680bcf` | 45,337 | 3,640 | 161 ms | 162 ms |
