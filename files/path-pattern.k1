@@ -1,0 +1,149 @@
+// Brace expansion is part of the create operation. Complete and validate
+// the entire list before opening any of its destinations.
+ns path-pattern
+
+let LIMIT: size = 256
+let TOO_MANY: string = "brace expansion exceeds 256 paths"
+type braces = { open: size, close: size }
+
+fn first(text: string): result[?braces, string] {
+  let depth: size = 0
+  let open: size = 0
+  for ch in text {
+    if ch == '{' {
+      if depth == 0 { open = it-index }
+      depth = depth + 1
+    } else if ch == '}' {
+      if depth == 0 return :err "brace expansion has an unmatched closing brace"
+      depth = depth - 1
+      if depth == 0 return :ok :some .{ open, close = it-index }
+    }
+  }
+  if depth == 0 :ok :none else :err "brace expansion has an unmatched opening brace"
+}
+
+fn split(text: string, separator: char): span[string] {
+  let parts: list[string] = []
+  let depth: size = 0
+  let start: size = 0
+  for ch in text {
+    if ch == '{' { depth = depth + 1 }
+    else if ch == '}' { depth = depth - 1 }
+    else if ch == separator and depth == 0 {
+      if separator == ',' or start < it-index parts.append(text.slice(start, it-index))
+      start = it-index + 1
+    }
+  }
+  if separator == ',' or start < text.len() parts.append(text.drop(start))
+  parts.as-span()
+}
+
+fn number(text: string): result[i64, string] {
+  let raw = if text.starts-with("+") text.drop(1) else text
+  if raw.is-empty() or (text.starts-with("+") and raw.starts-with("-")) return :err "invalid digit found in string"
+  if i64/from-string(raw) is {
+    :ok n -> :ok n,
+    :err reason -> {
+      if reason.contains-string("overflow") {
+        if raw.starts-with("-") :err "number too small to fit in target type"
+        else :err "number too large to fit in target type"
+      } else :err "invalid digit found in string"
+    }
+  }
+}
+
+fn scalar(text: string): ?i64 {
+  if text.is-empty() return :none
+  let cp = unicode/decode(text, 0)
+  if cp.end == text.len() :some cp.value.as-size() else :none
+}
+
+fn padded(n: i64, width: size): string {
+  let text = "$n"
+  if text.len() >= width return text
+  let zeros = string/wrap-byte-buffer(buffer/filled(width - text.len(), 48u8))
+  if n < 0 "-$zeros${text.drop(1)}" else "$zeros$text"
+}
+
+fn sequence(start: i64, stop: i64, parts: span[string], numeric: bool): result[span[string], string] {
+  let step = if parts.len() == 3 number(parts.[2]).try else if start <= stop 1 else -1
+  if step == 0 return :err "brace expansion step cannot be zero"
+  let width = parts.[0].len().max(parts.[1].len())
+  let values: list[string] = []
+  let n = start
+  while (step > 0 and n <= stop) or (step < 0 and n >= stop) {
+    if values.len == LIMIT return :err TOO_MANY
+    if numeric values.append(padded(n, width)) else {
+      if n >= 0xd800 and n <= 0xdfff return :err "invalid character range"
+      let text = string-builder/with-capacity(4)
+      std/utf8/write-codepoint(text.&, n.low[u32])
+      values.append(text.build())
+    }
+    let next = n.add-overflow(step)
+    if next.overflowed break
+    n = next.value
+  }
+  :ok values.as-span()
+}
+
+fn choices(text: string): result[span[string], string] {
+  let names = split(text, ',')
+  if names.len() > 1 return :ok names
+  let parts = split(text, '.')
+  if parts.len() == 2 or parts.len() == 3 {
+    if number(parts.[0]) is :ok a and number(parts.[1]) is :ok b return sequence(a, b, parts, true)
+    if scalar(parts.[0]) is :some a and scalar(parts.[1]) is :some b return sequence(a, b, parts, false)
+  }
+  :ok [text]
+}
+
+fn expand(pattern: string): result[span[string], string] {
+  let current: span[string] = [pattern]
+  let budget: size = 8 * 1024 * 1024
+  loop {
+    let next: list[string] = []
+    let changed = false
+    for text in current {
+      require first(text).try is :some pair else { next.append(text); continue }
+      changed = true
+      let prefix = text.take(pair.open)
+      let suffix = text.drop(pair.close + 1)
+      for choice in choices(text.slice(pair.open + 1, pair.close)).try {
+        if next.len >= LIMIT return :err TOO_MANY
+        // Bound scratch across all passes, including deeply nested groups.
+        budget = budget - prefix.len() - choice.len() - suffix.len()
+        if budget < 0 return :err "Expanded paths are too large"
+        next.append("$prefix$choice$suffix")
+      }
+    }
+    if next.len > LIMIT return :err TOO_MANY
+    if not changed return :ok current
+    current = next.as-span()
+  }
+}
+
+#if k1/test ns tests {
+  fn(test-runtime) expands-nested-lists-and-signed-ranges-in-order() {
+    let files = expand("{src,{a,b}}/{01..02}.rs").!
+    assert-equals(string/join(files, ","), "src/01.rs,src/02.rs,a/01.rs,a/02.rs,b/01.rs,b/02.rs")
+    assert-equals(string/join(expand("p{03..-3..-2}").!, ","), "p03,p01,p-1,p-3")
+    assert-equals(string/join(expand("x{a..e..2}").!, ","), "xa,xc,xe")
+    assert-equals(string/join(expand("雪{α..γ}").!, ","), "雪α,雪β,雪γ")
+    assert-equals(string/join(expand("abc{,d}").!, ","), "abc,abcd")
+    assert(expand("{a..b..-1}").!.is-empty())
+  }
+
+  fn(test-runtime) stops-at-both-integer-bounds-and-rejects-excess-work() {
+    for n in [i64/max-value, i64/min-value]: span[i64] {
+      let step: i64 = if n > 0 1 else -1
+      assert-equals(choices("$n..$n..$step").!.[0], "$n")
+    }
+    assert-equals(expand("{1..256}").!.len(), 256)
+    assert(expand("{1..257}") is :err _)
+    assert(expand("{a,b}{0..128}") is :err _)
+    assert(expand("{a..界}") is :err _)
+    assert(expand("{1..2..0}") is :err _)
+    assert(expand("{oops") is :err _)
+    assert(expand("{a,b}}") is :err _)
+  }
+}
