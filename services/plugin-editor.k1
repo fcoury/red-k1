@@ -61,6 +61,7 @@ ns for app {
 
   fn start-plugins(*self) {
     self.plan-lua-order()
+    self.deferred-progress = true
     // These plugins supply persistent window content before any command
     // runs. Explicit user replacements are loaded below.
     for name in ["barbecue", "git", "indent_guides"]: span[string] {
@@ -95,7 +96,20 @@ ns for app {
     }
   }
 
+  // A command can start the worker before its first progress event.
+  // Queue that event on the same instance, even during activation.
+  fn start-progress-plugin(*self, name: string) {
+    require self.plugin-path(name) is :some path and path == "builtin:$name" else { return }
+    for w in self.workers { if w.path == path return }
+    self.load-plugin(path, false, "", announce = false)
+  }
+
   fn plugin-event(*self, name: string, payload: string) {
+    if self.deferred-progress and name == "lsp:progress" {
+      self.deferred-progress = false
+      self.start-progress-plugin("lsp_symbols")
+      self.start-progress-plugin("fidget")
+    }
     if self.deferred-search-plugin and name == "search:highlighted" {
       self.deferred-search-plugin = false
       self.load-plugin("builtin:cool_search", false, "", announce = false)

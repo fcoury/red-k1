@@ -1,0 +1,116 @@
+#if k1/test ns test-progress {
+  use std/json/json
+
+  fn push(s: *lsp/server, token: json, kind: string, message: string) {
+    let params = .{ token, value = .{ kind, message } }
+    let body = std/json/to-string(.{ method = "\$/progress", params })
+    assert(s.child.incoming.append(lsp/frame(body)))
+  }
+
+  fn(test-runtime) progress-keeps-the-token-client-and-nested-work-done-fields() {
+    let s = lsp/server.0 | .{ lang = "rust", root = "/project" }
+    let params = std/json/to-value(.{
+      token = 17,
+      value = .{
+        kind = "begin", title = "Index", message = "Reading", percentage = "25.5",
+        cancellable = true, workspaceURI = "file:///project"
+      }
+    })
+    let event = s.progress(params).!
+    assert-equals(value/number(value/field(event, "token"), 0), 17)
+    assert-equals(value/prop(event, "kind"), "begin")
+    assert-equals(value/prop(event, "message"), "Reading")
+    assert(value/field(event, "percentage") is :float amount and amount == 25.5)
+    assert(value/yes(value/field(event, "cancellable"), false))
+    let client = value/field(event, "lsp_client")
+    assert-equals(value/prop(client, "workspace_root"), "/project")
+    assert-equals(value/prop(client, "name"), "rust")
+    let data = value/field(event, "value")
+    assert-equals(value/prop(data, "percentage"), "25.5")
+    assert-equals(value/prop(data, "workspace_uri"), "file:///project")
+    assert(s.progress(value/with-field(params, "token", :int -1)).is-none())
+    assert(s.progress(value/with-field(params, "token", :null)).is-none())
+    assert(s.progress(:null).is-none())
+    assert(lsp/percentage(:str "NaN").is-none())
+  }
+
+  fn(test-runtime) reports-coalesce-by-client-and-token-before-end-and-survive-message-scratch() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("test.txt", "body\n", :none)
+    let w = plugins/new-worker("fixture", "trace")
+    w.events.append-in(w.memory.space(), "lsp:progress")
+    w.ready = true
+    w.pending = 1
+    a.workers.append-in(a.registry.space(), w)
+    let s = lsp/server.0 | .{ started = 1, lang = "a", root = "/here" }
+    let other = lsp/server.0 | .{ started = 2, lang = "b", root = "/there" }
+    let expected: span[string] = ["first", "second", "latest", "done", "last", "closed", "other"]
+    for 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let tick = lsp/tick.0
+      push(s.&, :int 7, "begin", "first")
+      push(s.&, :int 7, "report", "stale")
+      push(s.&, :str "7", "begin", "second")
+      push(s.&, :str "7", "report", "stale")
+      assert(not a.receive-language(s.&, tick.&))
+      push(other.&, :int 7, "report", "other")
+      assert(not a.receive-language(other.&, tick.&))
+      push(s.&, :int 7, "report", "latest")
+      push(s.&, :str "7", "report", "last")
+      push(s.&, :int 7, "end", "done")
+      push(s.&, :str "7", "end", "closed")
+      assert(not a.receive-language(s.&, tick.&))
+      tick.finish(a)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(w.inbox.len, expected.len())
+      for i in 0.until(w.inbox.len) {
+        let packet = std/json/parse[json](w.inbox.[i].data).!
+        let payload = value/field(packet, "payload")
+        assert-equals(value/prop(payload, "message"), expected.[i])
+        let client = value/field(payload, "lsp_client")
+        assert-equals(value/prop(client, "name"), if (i == 6) "b" else "a")
+        w.inbox.[i].storage.release()
+      }
+      w.inbox.clear()
+      mem/current-arena().pop-to-mark(mark)
+    }
+    s.child.incoming.destroy()
+    other.child.incoming.destroy()
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) a-burst-yields-to-input-and-does-not-block-a-queued-hover() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("test.rs", "fn example() {}", :none)
+    let s = lsp/server.0 | .{ started = 1, ready = true, lang = "rust" }
+    s.capabilities = std/json/to-value(.{ hoverProvider = true })
+    b.language.attach(s.&, "rust")
+    defer s.child.incoming.destroy()
+    a.hover.phase = :waiting
+    a.hover.origin = lsp/anchor/capture(a)
+    a.hover.request = 42
+    a.hover.server = s.started
+    let tick = lsp/tick.0
+    for i in 0.until(12) { push(s.&, :int 1, "report", "update $i") }
+    let hover = std/json/to-string(.{
+      id = 42, result = .{ contents = .{ kind = "plaintext", value = "After progress" } }
+    })
+    assert(s.child.incoming.append(lsp/frame(hover)))
+    assert(a.receive-language(s.&, tick.&))
+    tick.finish(a)
+    assert(a.hover.open())
+    assert-equals(a.hover.source, "After progress")
+    for i in 0.until(65) { push(s.&, :int 7, "report", "update $i") }
+    assert(not a.receive-language(s.&, tick.&))
+    assert-equals(tick.received, 64)
+    assert-equals(tick.reports.len, 1)
+    tick.finish(a)
+    let remaining = lsp/next(s.child.incoming.&).!.!
+    let data = value/nested(remaining, "params", "value")
+    assert-equals(value/prop(data, "message"), "update 64")
+    s.ready = false
+  }
+}

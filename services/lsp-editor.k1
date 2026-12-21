@@ -200,29 +200,49 @@ ns for app {
     false
   }
 
+  fn receive-language(*self, s: *lsp/server, tick: *lsp/tick): bool {
+    let update = false
+    while tick.received < lsp/MESSAGES_PER_TICK {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let message = if lsp/next(s.child.incoming.&) is {
+        :ok :none -> { break },
+        :ok :some msg -> msg,
+        :err reason -> {
+          self.warn(reason)
+          s.failed = true
+          return true
+        }
+      }
+      tick.received = tick.received + 1
+      if value/prop(message, "method") == "\$/progress" and message.get("id").is-none() {
+        // Only a visible change from a listener requires a new frame.
+        tick.queue(self, s, value/field(message, "params"))
+        continue
+      }
+      self.language-message(s, message)
+      update = true
+    }
+    update
+  }
+
   fn poll-languages(*self): bool {
-    if self.servers.len == 0 return false
+    let count = self.servers.len
+    if count == 0 return false
     let update = false
     for b in self.buffers { if self.publish-language(b) { update = true } }
-    for index in 0.until(self.servers.len) {
+    let tick = lsp/tick.0
+    defer tick.finish(self)
+    let first = self.next-server
+    for offset in 0.until(count) {
+      let index = (first + offset) % count
       let s = self.servers.[index]
       if s.child.pid == 0 continue
       s.child.pump()
-      for 0.until(24) {
-        let mark = mem/current-arena().mark()
-        let parsed = lsp/next(s.child.incoming.&)
-        if parsed is {
-          :ok :none -> { break },
-          :ok :some msg -> self.language-message(s, msg),
-          :err reason -> {
-            self.warn(reason)
-            s.failed = true
-            update = true
-            break
-          }
-        }
-        update = true
-        mem/current-arena().pop-to-mark(mark)
+      if tick.received < lsp/MESSAGES_PER_TICK {
+        if self.receive-language(s, tick.&) { update = true }
+        // A noisy server yields first turn to its neighbor next time.
+        if tick.received == lsp/MESSAGES_PER_TICK { self.next-server = (index + 1) % count }
       }
       if (not s.ready) and std/time/elapsed-ms(s.started) > 15000 {
         self.warn("Language server initialization timed out")

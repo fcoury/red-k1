@@ -1,0 +1,109 @@
+// The server's token is local to its workspace. Lua receives the original
+// value as well as the work-done fields and the host's client identity.
+ns lsp
+use std/json/json
+
+fn plugin-key(key: string): string {
+  let out = string-builder/new()
+  for ch in key {
+    if ch.is-ascii-upper() and it-index > 0 {
+      let lower = key.[it-index - 1].is-ascii-lower()
+      let next = it-index + 1
+      if lower or (next < key.len() and key.[next].is-ascii-lower()) out.write-char('_')
+    }
+    out.write-char(ch.to-ascii-lower())
+  }
+  out.build()
+}
+
+// Like Rust's plugin_json, convert nested protocol keys too. The JSON
+// decoder has already bounded the depth of the incoming server message.
+fn plugin-value(data: json): json {
+  if data is {
+    :object entries -> {
+      let fields: list[{ key: string, value: json }] = []
+      for entry in entries {
+        fields.append(.{ key = plugin-key(entry.key), value = plugin-value(entry.value) })
+      }
+      :object fields.as-span()
+    },
+    :array items -> {
+      let values: list[json] = []
+      for item in items { values.append(plugin-value(item)) }
+      :array values.as-span()
+    },
+    _ -> data
+  }
+}
+
+fn percentage(input: json): ?json {
+  if input is {
+    :int _ or :uint _ or :float _ -> :some input,
+    :str text -> {
+      let n = f64/from-string(text).as-ok().try
+      if n > f64/neg-inf and n < f64/inf :some :float n else :none
+    },
+    _ -> :none
+  }
+}
+
+ns for server {
+  fn progress(*self, params: json): ?json {
+    let token = params.get("token").try
+    let valid = if token is { :str _ or :uint _ -> true, :int n -> n >= 0, _ -> false }
+    if not valid return :none
+    let data = params.get("value").try
+    let event = std/json/to-value(.{
+      token, value = plugin-value(data), lsp_client = .{ name = self.lang, workspace_root = self.root }
+    })
+    for key in ["kind", "title", "message"]: span[string] {
+      if data.get(key) is :some :str text { event = value/with-field(event, key, :str text) }
+    }
+    if percentage(value/field(data, "percentage")) is :some amount {
+      event = value/with-field(event, "percentage", amount)
+    }
+    if data.get("cancellable") is :some :bool flag {
+      event = value/with-field(event, "cancellable", :bool flag)
+    }
+    :some event
+  }
+}
+
+// Only the latest report for a token needs to reach the plugin in one tick.
+// Flush it before that token's next boundary. Other tokens keep their order.
+let MESSAGES_PER_TICK: size = 64
+type progress-report = { server: u64, token: string, payload: string }
+type tick = { memory: lifetime/region, reports: list[progress-report], received: size }
+
+ns for tick {
+  fn queue(*self, a: *editor/app, s: *server, params: json) {
+    require s.progress(params) is :some event else { return }
+    let payload = std/json/to-string(event)
+    if payload.len() >= plugins/FRAME_LIMIT - 256 return
+    // Wire spelling keeps the number 7 distinct from the string "7".
+    let token = std/json/to-string(value/field(event, "token"))
+    let report = value/prop(event, "kind") == "report"
+    for old in self.reports {
+      if old.server != s.started or old.token != token continue
+      if report {
+        self.reports.[it-index].payload = payload.copied-in(self.memory.space())
+        return
+      }
+      a.plugin-event("lsp:progress", old.payload)
+      self.reports.remove(it-index)
+      break
+    }
+    if not report { a.plugin-event("lsp:progress", payload); return }
+    // Per-message scratch ends before the next frame is decoded.
+    let alloc = self.memory.space()
+    self.reports.append-in(alloc, .{
+      server = s.started, token = token.copied-in(alloc), payload = payload.copied-in(alloc)
+    })
+  }
+
+  fn finish(*self, a: *editor/app) {
+    for update in self.reports { a.plugin-event("lsp:progress", update.payload) }
+    self.memory.release()
+    self.* = .0
+  }
+}
