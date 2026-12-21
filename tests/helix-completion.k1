@@ -76,4 +76,30 @@
     test-editor/keys(a, ["<Esc>", "u"])
     assert(t.matches("👋\nfoo foo\n"))
   }
+
+  fn(test-runtime) mirrored-placeholders-remain-linked-after-the-menu-and-input-arena-close() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    a.hx.enabled = true
+    let b = a.install("example.rs", "fn f()\n", :none)
+    test-editor/keys(a, ["%", "s", "f", "<Enter>", "i"])
+    let mark = mem/current-arena().mark()
+    let menu = a.completion.&
+    menu.begin(a, a.view().cursor)
+    let items = [.{ label = "fun", insertTextFormat = 2, insertText = "fun(\${1:arg}, \$1)\$0" }]
+    menu.merge(std/json/to-value(items.as-span()), "")
+    test-editor/keys(a, ["<Tab>", "<Enter>"])
+    assert(menu.memory.memory.is-none())
+    assert(menu.preview.memory.memory.is-none())
+    mem/current-arena().pop-to-mark(mark)
+    assert-equals(a.hx-set().ranges.len, 4)
+    test-editor/keys(a, ["é", "<Tab>", "!", "<Esc>"])
+    assert(b.data.text.matches("fun(é, é)!fn fun(é, é)!f()\n"))
+    assert(a.snippet.memory.memory.is-none())
+    a.key("u")
+    assert(b.data.text.matches("fn f()\n"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
 }

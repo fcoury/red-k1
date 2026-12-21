@@ -69,9 +69,11 @@ ns for app {
       self.hx-apply(plan.&, :insert)
       return :ok
     }
+    let snippet = p.snippet.!
+    if p.edits.len() * snippet.stops.len > 10000 return :err "Too many snippet fields"
     let shift: size = 0
     let next: size = 0
-    let base: size = 0
+    let bases: list[size] = []
     for edit in p.edits {
       // Additional edits run once, even for many selection ranges.
       // Stable ordering puts a primary insertion ahead of a tie.
@@ -81,14 +83,14 @@ ns for app {
         shift = shift + patch.text.len() - (patch.stop - patch.start)
         next = next + 1
       }
-      if it-index == p.primary { base = edit.start + shift }
+      bases.append(edit.start + shift)
       let caret = edit.start + shift + p.inset
       plan.ranges.append(.{ anchor = caret, head = caret })
       shift = shift + edit.text.len() - (edit.stop - edit.start)
     }
     self.active().hx-continue = false
     self.hx-apply(plan.&, :insert)
-    if p.snippet is :some snippet and plan.ranges.len == 1 self.start-snippet(snippet, base)
+    self.start-snippets(snippet, bases.as-span(), p.primary)
     :ok
   }
 }

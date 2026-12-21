@@ -23,7 +23,13 @@ BS = "\x7f"
 WORDS = "firstArg finalArg secondArg\n  aaa\nlast\n"
 SOURCE = "fn f() {\n  call();\n}\n"
 MANUAL = ["j2li", CTRL_X]
+FILL = [CTRL_X, DOWN, "\r", "z", "\t", "abc", "\t", "!", ESC, "save", "u", "save"]
 CASES = {
+    "snippet": ["j2li", *FILL],
+    "snippet-light": ["j2li", *FILL],
+    "mirror": ["j2li", *FILL],
+    "multi-fields": ["%sf\r", "i", *FILL],
+    "multi-mirror": ["%sf\r", "i", *FILL],
     "auto": ["o", "f", "i", DOWN, "\t", "\r", ESC, "u", "U"],
     "words": ["j2li", "f", CTRL_SPACE, DOWN, "\t", "\r", ESC, "u", "U"],
     "additional": ["%sf\r", "a", CTRL_X, "i", DOWN, "\r", ESC, "save", "u", "save"],
@@ -55,9 +61,15 @@ CASES = {
 def trial(exe, reference, case):
     server = "words" not in case and case not in ("auto", "none")
     mode = case if case in ("additional", "overlap", "multiline", "snippet", "mirror") else "combined"
+    if case in ("multi-fields", "snippet-light"):
+        mode = "snippet"
+    if case == "multi-mirror":
+        mode = "mirror"
     content = SOURCE if server else WORDS
     name = "sample.rs" if server else "sample.txt"
     options = ["editing_model=helix", "key_hints.enabled=false"]
+    if case == "snippet-light":
+        options.append("theme=red-light.json")
     if case in ("additional", "overlap"):
         content = "👋\nfoo foo\n"
     if case == "multiline":
@@ -99,6 +111,10 @@ def trial(exe, reference, case):
             params["textDocument"]["uri"] = "<file>"
         if server and case != "trigger":
             assert any(method == "textDocument/completion" for method, _ in protocol), (case, protocol)
+        if mode in ("snippet", "mirror"):
+            expected = b"function(z, abc)!" if mode == "snippet" else b"fun(z, z, abc)!"
+            assert saved[0].count(expected) == (2 if case.startswith("multi-") else 1)
+            assert saved[1] == content.encode()
         if case == "additional":
             assert saved == ["λ\nFilledoo Filledoo\n".encode(), content.encode()]
         if case == "cancel":

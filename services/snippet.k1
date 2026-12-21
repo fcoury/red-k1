@@ -8,7 +8,10 @@ type parser = { text: string, at: size, out: string-builder, stops: list[stop] }
 type state = {
   memory: lifetime/region,
   id: size,
+  window: size,
   revision: size,
+  primary: size,
+  stride: size,
   stops: list[stop],
   current: size,
   replace: bool
@@ -90,11 +93,15 @@ ns for state {
     let pick: size = -1
     let best = if forward 10001 else -1
     let current = if self.current < 0 0 else self.stops.[self.current].index
-    for s in self.stops {
+    // All instances have the same field order. Navigate from the
+    // primary one and apply the selected index across all instances.
+    let base = self.primary * self.stride
+    for offset in 0.until(self.stride) {
+      let s = self.stops.[base + offset]
       if s.index < 0 continue
       let n = if s.index == 0 10000 else s.index
       if (forward and n > current and n < best) or ((not forward) and n < current and n > best) {
-        pick = it-index
+        pick = base + offset
         best = n
       }
     }

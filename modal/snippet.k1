@@ -2,13 +2,22 @@ ns editor
 
 ns for app {
   fn start-snippet(*self, expansion: snippet/expansion, base: size) {
+    self.start-snippets(expansion, [base], 0)
+  }
+
+  fn start-snippets(*self, expansion: snippet/expansion, bases: span[size], primary: size) {
     let snip = self.snippet.&
     snip.close()
     snip.id = self.view().buffer-id
+    snip.window = self.window-identity()
     snip.revision = self.active().data.revision
     snip.current = -1
-    for s in expansion.stops {
-      snip.stops.append-in(snip.memory.space(), .{ index = s.index, from = base + s.from, to = base + s.to })
+    snip.primary = primary
+    snip.stride = expansion.stops.len
+    for base in bases {
+      for s in expansion.stops {
+        snip.stops.append-in(snip.memory.space(), .{ index = s.index, from = base + s.from, to = base + s.to })
+      }
     }
     self.select-stop(true)
   }
@@ -16,17 +25,35 @@ ns for app {
   fn select-stop(*self, forward: bool) {
     let snip = self.snippet.&
     if snip.select(forward) is :some s {
-      self.moved(s.from)
+      if self.hx.enabled self.hx-snippet-ranges(s.index != 0)
+      else self.moved(s.from)
       if s.index == 0 snip.close()
-      else self.say("Field ${s.index} · Tab next   Shift-Tab previous")
+      else if not self.hx.enabled self.say("Field ${s.index} · Tab next   Shift-Tab previous")
     }
+  }
+
+  fn hx-snippet-ranges(*self, select: bool) {
+    let snip = self.snippet.&
+    let current = snip.stops.[snip.current]
+    let ranges: list[doc/directed] = []
+    let primary: size = 0
+    for s in snip.stops {
+      if s.index != current.index continue
+      if it-index == snip.current { primary = ranges.len }
+      if select {
+        ranges.append(hx-aligned(self.text(), .{ anchor = s.from, head = s.to }))
+      } else ranges.append(point(self.text(), s.to))
+    }
+    self.hx-set().set(ranges.as-span(), primary)
+    self.hx-cursor()
   }
 
   fn snippet-input(*self, key: string, paste: bool): bool {
     let snip = self.snippet.&
     if snip.id == 0 return false
     let b = self.active()
-    if (not self.mode is :insert) or b.data.id != snip.id or b.data.revision != snip.revision {
+    if (not self.mode is :insert) or b.data.id != snip.id or b.data.revision != snip.revision or
+       self.view().identity != snip.window {
       snip.close()
       return false
     }
@@ -57,7 +84,8 @@ ns for app {
     }
     snip.revision = b.data.revision
     snip.replace = false
-    self.moved(snip.stops.[snip.current].to)
+    if self.hx.enabled self.hx-snippet-ranges(false)
+    else self.moved(snip.stops.[snip.current].to)
     true
   }
 }
