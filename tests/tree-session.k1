@@ -1,0 +1,98 @@
+#if k1/test ns test-tree-session {
+  use std/json/json
+
+  fn(test-runtime) workspace-tree-outlives-listings-without-retaining-search-results() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("", "unchanged", :none)
+    let w = plugins/new-worker(workspace/TREE, "neotree")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    let layer = w.surface-for(:panel, "neotree", 0).!
+    let tree = a.session.sidebar.&
+    let ceiling: size = 0
+    let live: size = 0
+    for i in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let expanded: span[string] = [".", "./folder-$i"]
+      let selected: span[string] = ["./file-$i"]
+      let ordinary: span[json] = [
+        :str ".", :array [], std/json/to-value(expanded), std/json/to-value(selected), :array [], :str "", :array []
+      ]
+      tree.published(a, layer, ordinary)
+      let generation = tree.generation
+      tree.published(a, layer, ordinary)
+      let results: span[json] = [
+        :str ".", :array [], :array [:str ".", :str "./matches"], ordinary.[3], :array [], :str "", :array [], :array []
+      ]
+      tree.published(a, layer, results)
+      tree.scoped = true
+      tree.published(a, layer, value/elements(test-tree-panel/files(3, false)))
+      tree.scoped = false
+      assert-equals(tree.generation, generation)
+      mem/current-arena().pop-to-mark(mark)
+
+      let saved = workspace/panels(a, :object [])
+      let state = value/nested(saved, "plugin_extensions", workspace/TREE_KEY)
+      assert-equals(value/str(value/elements(value/field(state, "expanded")).[1], ""), "./folder-$i")
+      assert-equals(value/str(value/elements(value/field(state, "selected")).[0], ""), "./file-$i")
+      if i == 0 { ceiling = tree.storage.owner.reserved(); live = lifetime/census/live }
+      assert-equals(tree.storage.owner.reserved(), ceiling)
+      assert-equals(lifetime/census/live, live)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) a-late-restored-row-cannot-steal-the-editors-focus() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("", "source", :none)
+    let w = plugins/new-worker(workspace/TREE, "neotree")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    let tree = a.session.sidebar.&
+    let mark = mem/current-arena().mark()
+    let data = std/json/parse[json](`{
+      "panels":{"focused":"neotree","panels":[
+        {"id":"other","kind":"row","selected_row_id":"saved"},
+        {"id":"neotree","kind":"row","visible":true,"side":"right",
+         "vertical_size":38,"selected_row_id":"./row2","row_scroll":1}]},
+      "plugin_extensions":{"neotree:pane_session":{"expanded":[".","./../outside"],
+                           "selected":["/other"]},"other:data":7}
+    }`).!
+    a.session.keep(data)
+    workspace/read-panels(a, data)
+    mem/current-arena().pop-to-mark(mark)
+    assert(tree.focus and tree.restoring)
+    assert-equals(tree.selected, "./row2")
+    let state = std/json/parse[json](tree.data).!
+    assert-equals(value/elements(value/field(state, "expanded")).len(), 1)
+    assert(value/elements(value/field(state, "selected")).is-empty())
+    let layer = w.surface-for(:panel, "neotree", 0).!
+    tree.place(layer)
+    assert(layer.dock.position.edge is :right)
+    assert-equals(layer.dock.position.width, 38)
+    let partial = test-tree-panel/files(1, false)
+    let _ = w.publish-tree(layer, partial, true).!
+    tree.published(a, layer, value/elements(partial))
+    assert(tree.restoring and not layer.focused)
+    a.event(:key "l")
+    let full = test-tree-panel/files(4, false)
+    let _ = w.publish-tree(layer, full, true).!
+    tree.published(a, layer, value/elements(full))
+    assert((not tree.restoring) and not layer.focused)
+    assert-equals(layer.current-id(), "./row2")
+    assert-equals(layer.top, 1)
+    let saved = workspace/panels(a, a.session.fields())
+    let panels = value/elements(value/nested(saved, "panels", "panels"))
+    assert-equals(panels.len(), 2)
+    assert-equals(value/prop(panels.[0], "selected_row_id"), "saved")
+    assert-equals(value/number(value/nested(saved, "plugin_extensions", "other:data"), 0), 7)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

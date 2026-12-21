@@ -6,7 +6,7 @@ use editor/app
 
 fn tree-path(root: string, raw: string): ?string {
   if raw == "." return :some root
-  if not raw.starts-with("./") return :none
+  if raw.len() > 4096 or not raw.starts-with("./") return :none
   for component in raw.drop(2).split("/") {
     if not assets/valid(component) return :none
   }
@@ -17,10 +17,10 @@ fn relative-path(root: string, path: string): string {
   if path.starts-with("$root/") "./${path.drop(root.len() + 1)}" else "."
 }
 
-fn read-panels(a: *app, saved: json) {
+fn read-legacy-tree(a: *app, saved: json) {
   if a.plugin-path("neotree").is-none() return
   let controls = value/field(saved, "panels")
-  let stored = value/nested(saved, "plugin_extensions", "neotree:pane_session")
+  let stored = value/nested(saved, "plugin_extensions", TREE_KEY)
   let tree = a.tree.&
   for dir in value/elements(value/field(stored, "expanded")).take(5000) {
     require tree-path(a.root, value/str(dir, "")) is :some full else { continue }
@@ -42,40 +42,51 @@ fn read-panels(a: *app, saved: json) {
   }
 }
 
-fn panels(a: *app, base: json): json {
-  let tree = a.tree.&
-  if tree.memory.is-none() and tree.expanded.items.is-empty() and tree.selected.items.is-empty() return :object []
+// Both tree implementations store one row panel. Preserve other plugins'
+// descriptors and extensions when the user moves or closes this one.
+fn tree-record(layout: dock/layout, row: string, scroll: size, visible: bool): json {
+  layout.to-data().merge(std/json/to-value(.{
+    id              = "neotree",
+    kind            = "row",
+    visible,
+    z_index         = 0,
+    row_scroll      = scroll,
+    selected_row_id = if row.is-empty() json:null else json:str row,
+    text            = json:null
+  }))
+}
+
+fn merge-tree(base: json, current: ?json, focus: bool, extensions: json): json {
   let old = value/field(base, "panels")
   let controls: list[json] = []
   let focused = value/field(old, "focused")
-  if tree.focus { focused = :str "neotree" }
+  if focus { focused = :str "neotree" }
   else if value/str(focused, "") == "neotree" { focused = :null }
   for panel in value/elements(value/field(old, "panels")) {
     if value/prop(panel, "id") != "neotree" controls.append(panel)
   }
-  let selected: json = :null
+  if current is :some panel controls.append(panel)
+  std/json/to-value(.{
+    panels            = .{ panels = controls.as-span(), focused },
+    plugin_extensions = extensions
+  })
+}
+
+fn legacy-tree(a: *app, base: json): json {
+  let tree = a.tree.&
+  if tree.memory.is-none() and tree.expanded.items.is-empty() and tree.selected.items.is-empty() return :object []
+  let selected = ""
   if tree.index >= 0 and tree.index < tree.rows.len {
-    selected = :str relative-path(a.root, tree.rows.[tree.index].path)
+    selected = relative-path(a.root, tree.rows.[tree.index].path)
   }
-  controls.append(std/json/to-value(.{
-    id              = "neotree",
-    kind            = "row",
-    side            = tree.dock.position.edge.name(),
-    visible         = tree.visible,
-    z_index         = 0,
-    row_scroll      = tree.top,
-    vertical_size   = if tree.dock.position.width > 0 tree.dock.position.width else 30,
-    horizontal_size = if tree.dock.position.height > 0 json:int tree.dock.position.height else json:null,
-    selected_row_id = selected
-  }))
+  let layout = tree.dock.position
+  if layout.width == 0 { layout.width = 30 }
+  let panel = tree-record(layout, selected, tree.top, tree.visible)
   let expanded: list[string] = ["."]
   for dir in tree.expanded.items { expanded.append(relative-path(a.root, dir)) }
   let marked: list[string] = []
   for row in tree.selected.items { marked.append(relative-path(a.root, row)) }
   let pane = std/json/to-value(.{ expanded = expanded.as-span(), selected = marked.as-span() })
-  let state = value/with-field(value/field(base, "plugin_extensions"), "neotree:pane_session", pane)
-  std/json/to-value(.{
-    panels            = .{ panels = controls.as-span(), focused },
-    plugin_extensions = state
-  })
+  let state = value/with-field(value/field(base, "plugin_extensions"), TREE_KEY, pane)
+  merge-tree(base, :some panel, tree.focus, state)
 }

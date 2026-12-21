@@ -82,21 +82,23 @@ fn restore-view(a: *editor/app, info: json, i: size, red: bool, depth: size): re
   restore-view(a, value/field(info, if vertical "right" else "bottom"), right, red, depth + 1)
 }
 
+type restore-kind = either { named, imported, resume, project }
+
 // This is a startup operation. A changed, duplicate or out-of-workspace
 // path is detached. The user can inspect all recovered bytes before Save As.
-fn restore(a: *editor/app, file: string, require-red: bool): result[empty, string] {
+fn restore(a: *editor/app, file: string, kind: restore-kind): result[empty, string] {
   if a.buffers.len != 0 return :err "Restore requires a fresh session"
   let bytes = disk/read(file, MAX_BYTES).try.content
   if not std/utf8/is-valid(bytes.span-bytes()) return :err "Invalid session encoding"
   require std/json/parse[json](bytes) is :ok data else { return :err "Invalid session JSON" }
-  restore-data(a, data, require-red)
+  restore-data(a, data, kind)
 }
 
-fn restore-data(a: *editor/app, data: json, require-red: bool): result[empty, string] {
+fn restore-data(a: *editor/app, data: json, kind: restore-kind): result[empty, string] {
   let version = value/number(value/field(data, "version"), 0)
   let red = value/prop(data, "format") != "red-k1"
   if red and version != 1 and version != 2 return :err "Unsupported Red session version"
-  if (not red) and (version != 1 or require-red) return :err "Unknown session format"
+  if (not red) and (version != 1 or not kind is :named) return :err "Unknown session format"
   if red {
     let _ = a.inline-history.restore(value/field(data, "inline_history"), a.config).try
     a.session.keep(data)
@@ -153,6 +155,6 @@ fn restore-data(a: *editor/app, data: json, require-red: bool): result[empty, st
   a.layout()
   a.normal()
   if detached > 0 a.warn("$detached buffers recovered without a disk path. Use :w another-path")
-  else a.say("Restored ${buffers.len()} buffers and ${windows.len} windows")
+  else if (not kind is :resume) a.say("Restored ${buffers.len()} buffers and ${windows.len} windows")
   :ok
 }

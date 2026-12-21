@@ -1,0 +1,146 @@
+// A saved tree supplies view state to the configured built-in plugin.
+// It never chooses the workspace, a path to execute or a plugin to load.
+ns workspace
+use editor/app
+use std/json/json
+use plugins/view
+
+let TREE: string = "builtin:neotree"
+let TREE_KEY: string = "neotree:pane_session"
+
+type tree-session = {
+  storage: lifetime/bytes,
+  data: string,
+  generation: size,
+  keep-original: bool,
+  disabled: bool,
+  scoped: bool,
+  restoring: bool,
+  placed: bool,
+  focus: bool,
+  selected: string,
+  scroll: size,
+  layout: dock/layout
+}
+
+fn stored-paths(root: string, value: json): span[string] {
+  let names: list[string] = []
+  for item in value/elements(value).take(5000) {
+    require item is :str path and tree-path(root, path).is-some() else { continue }
+    names.append(path)
+  }
+  names.as-span()
+}
+
+fn read-panels(a: *app, saved: json) {
+  if value/yes(value/field(a.config, "k1_file_tree"), false) { read-legacy-tree(a, saved); return }
+  let tree = a.session.sidebar.&
+  require a.plugin-path("neotree") is :some source else { tree.disabled = true; return }
+  if source != TREE return
+  let controls = value/field(saved, "panels")
+  for panel in value/elements(value/field(controls, "panels")) {
+    if value/prop(panel, "id") != "neotree" or value/prop(panel, "kind") != "row" or
+       not value/yes(value/field(panel, "visible"), false) continue
+    let stored = value/nested(saved, "plugin_extensions", TREE_KEY)
+    let expanded = stored-paths(a.root, value/field(stored, "expanded"))
+    let selected = stored-paths(a.root, value/field(stored, "selected"))
+    if not value/field(stored, "expanded") is :array _ { expanded = ["."] }
+    tree.remember(std/json/to-string(.{ expanded, selected }))
+    tree.keep-original = stored is :object _
+    tree.layout = dock/layout/from-data(panel)
+    tree.scroll = num(panel, "row_scroll")
+    tree.focus = value/prop(controls, "focused") == "neotree"
+    tree.restoring = true
+    let wanted = value/prop(panel, "selected_row_id")
+    if tree-path(a.root, wanted).is-some() { tree.selected = wanted.copied-in(a.session.paths.space()) }
+    break
+  }
+}
+
+fn tree-panel(a: *app): ?*view {
+  for w in a.workers {
+    if w.ready and (not w.failed) and w.path == TREE return w.lookup(:panel, "neotree", 0)
+  }
+  :none
+}
+
+ns for tree-session {
+  fn remember(*self, state: string) {
+    if self.data == state return
+    self.keep-original = false
+    self.data = self.storage.store(state)
+    self.generation = self.generation + 1
+  }
+
+  fn view-state(*self): json {
+    if self.data.non-empty() return std/json/parse[json](self.data).!
+    std/json/to-value(.{ expanded = ["."]: span[string], selected = json:array [] })
+  }
+
+  fn notify(*self, a: *app, w: *plugins/worker) {
+    if not self.restoring return
+    let entry = tree-record(self.layout, self.selected, self.scroll, true)
+    let focused = if self.focus json:str "neotree" else json:null
+    let payload = .{ panels = [entry]: span[json], focused }
+    a.send-step(w, std/json/to-string(.{ event = "editor:panes_restore", payload }), false)
+  }
+
+  fn place(*self, layer: *view) {
+    if (not self.restoring) or self.placed return
+    self.placed = true
+    if self.layout.extent() > 0 {
+      layer.dock.position = self.layout
+      layer.dock.user-sized = true
+    }
+  }
+
+  fn published(*self, a: *app, layer: *view, args: span[json]) {
+    // During search Lua adds match ranges and expands only the result
+    // paths. Marks still belong to the real tree. A temporary document
+    // directory has its own expansion and its own marks.
+    if not self.scoped {
+      let expanded = if args.len() == 7 args.[2] else value/field(self.view-state(), "expanded")
+      self.remember(std/json/to-string(.{ expanded, selected = args.[3] }))
+    }
+    if not (self.restoring and self.placed) return
+    if self.selected.non-empty() {
+      require layer.position(self.selected) is :some at else { return }
+      layer.index = at
+    }
+    layer.top = self.scroll.min(layer.index)
+    self.restoring = false
+    if self.focus and a.mode is :normal and a.current-panel().is-none() { layer.focused = true }
+  }
+
+  fn signature(*self, a: *app, out: *string-builder) {
+    if self.data.non-empty() out.write("/tree/${self.generation}")
+    if tree-panel(a) is :some layer and layer.visible {
+      let d = layer.dock.position
+      out.write("/pane/${layer.focused}/${layer.index}/${layer.top}/${d.edge.name()}/${d.width}/${d.height}/")
+      out.write(layer.current-id())
+    }
+  }
+}
+
+fn panels(a: *app, base: json): json {
+  if a.tree.memory.is-some() or value/yes(value/field(a.config, "k1_file_tree"), false) return legacy-tree(a, base)
+  let tree = a.session.sidebar.&
+  if tree.data.is-empty() and (not tree.disabled) and (a.plugin-path("neotree") ? "") != TREE return :object []
+  let live = tree-panel(a)
+  if tree.restoring and live.is-none() return :object []
+  let current: ?json = :none
+  let focus = false
+  // Closing a panel hides it immediately, before Lua's ClosePanel reply.
+  if live is :some layer and layer.visible {
+    focus = layer.focused
+    current = :some tree-record(layer.dock.position, layer.current-id(), layer.top, true)
+  }
+  // The imported record can contain unknown fields or ignored paths.
+  // Preserve it verbatim while unchanged, but only expose validated paths
+  // to the plugin. A disabled plugin must not recreate a visible panel.
+  let extensions = value/field(base, "plugin_extensions")
+  if not (tree.keep-original or tree.disabled) {
+    extensions = value/with-field(extensions, TREE_KEY, tree.view-state())
+  }
+  merge-tree(base, current, focus, extensions)
+}

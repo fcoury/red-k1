@@ -348,8 +348,8 @@ class DetachTest(unittest.TestCase):
         expected = {p: p.read_bytes() for p in root.rglob("*.json")}
         e = Editor(self.root, ["--resume"])
         self.addCleanup(e.close)
-        e.sees("draft")
-        e.sees("2 windows")
+        e.wait(lambda: any(line.count("draft") == 2 and "│" in line for line in e.lines.values()))
+        e.sees("[1/2]")
         e.quit(":wqa\r")
         self.assertEqual(target.read_text(), "draft\n")
         self.assertEqual(expected, {p: p.read_bytes() for p in root.rglob("*.json")})
@@ -473,9 +473,9 @@ class DetachTest(unittest.TestCase):
         e = Editor(self.root, ["-c", "vim_register_prefix=true", "--import-red", source])
         self.addCleanup(e.close)
         e.sees("visible.txt")
-        e.sees("▾ nested")
+        e.sees(" nested")
         e.send("\t")
-        e.sees("✓ nested")
+        e.wait(lambda: any("✓" in line and "nested" in line for line in e.lines.values()))
         e.send("\x1b")
         e.send(":SessionSave restored\r")
         e.sees("Saved workspace")
@@ -513,9 +513,67 @@ class DetachTest(unittest.TestCase):
         e.quit()
         reopened = Editor(self.root, ["--session", "restored"])
         self.addCleanup(reopened.close)
-        reopened.sees("✓ nested")
+        reopened.wait(lambda: any("✓" in line and "nested" in line for line in reopened.lines.values()))
         reopened.sees("visible.txt")
         reopened.quit()
+
+    def test_saved_plugin_tree_uses_the_workspace_instead_of_the_search_projection(self):
+        folder = self.root / "src"
+        folder.mkdir()
+        file = folder / "source.txt"
+        file.write_text("protected\n")
+        e = Editor(self.root, ["src/source.txt"])
+        self.addCleanup(e.close)
+        e.sees("protected")
+        e.send("\x05", frame=False)
+        # The directory listing is published before the selected row.
+        e.wait(lambda: any("󰈙 source.txt" in line and b"48;2;97;97;102m" in e.ansi_rows[y]
+                           for y, line in e.lines.items()))
+        e.send("\t", frame=False)
+        e.wait(lambda: any("✓" in line and "source.txt" in line for line in e.lines.values()))
+        e.send("fmain", frame=False)
+        e.wait(lambda: "fmain" in e.screen and "󰈙 main.txt" in e.screen and " src" not in e.screen)
+        e.send("\r", frame=False)
+        e.wait(lambda: "fmain" in e.screen and e.cursor is None)
+        e.send(":SessionSave filtered\r", frame=False)
+        e.sees("Saved workspace")
+        out = self.root / "state/red-k1/workspace-filtered.json"
+        saved = json.loads(out.read_bytes())
+        self.assertEqual(saved["plugin_extensions"]["neotree:pane_session"],
+                         {"expanded": [".", "./src"], "selected": ["./src/source.txt"]})
+        pane, = saved["panels"]["panels"]
+        self.assertEqual(pane["selected_row_id"], "./main.txt")
+        self.assertEqual(saved["panels"]["focused"], "neotree")
+        e.quit()
+        again = Editor(self.root, ["--session", "filtered"])
+        self.addCleanup(again.close)
+        again.wait(lambda: any("✓" in line and "source.txt" in line for line in again.lines.values()))
+        self.assertNotIn("fmain", again.screen)
+        self.assertIn(" src", again.screen)
+        again.send("q", frame=False)
+        again.wait(lambda: " src" not in again.screen and again.cursor is not None)
+        again.send(":SessionSave closed\r", frame=False)
+        again.sees("Saved workspace")
+        closed = json.loads((out.parent / "workspace-closed.json").read_bytes())
+        self.assertEqual(closed["panels"], {"focused": None, "panels": []})
+        self.assertEqual(closed["plugin_extensions"], saved["plugin_extensions"])
+        again.quit()
+        self.assertEqual(file.read_bytes(), b"protected\n")
+
+    def test_legacy_tree_remains_an_explicit_option_for_imported_workspaces(self):
+        fixture = Path(__file__).with_name("schema2-navigation.json")
+        data = json.loads(fixture.read_text().replace("/example", str(self.root)))
+        source = self.root / "input.json"
+        source.write_text(json.dumps(data))
+        (self.root / "demo.rs").write_text(data["buffers"][0]["contents"])
+        (self.root / "aaa/nested").mkdir(parents=True)
+        e = Editor(self.root, ["-c", "k1_file_tree=true", "--import-red", source])
+        self.addCleanup(e.close)
+        e.sees("▾ nested")
+        self.assertNotIn(" nested", e.screen)
+        e.send("\x1b", frame=False)
+        e.wait(lambda: e.cursor is not None)
+        e.quit()
 
     def test_imported_undo_tree_preserves_redo_and_rejects_bad_offsets(self):
         path = self.root / "history.json"
@@ -664,7 +722,8 @@ class DetachTest(unittest.TestCase):
         e.sees("NORMAL")
         e.send("i👋")
         e.sees("👋abc")
-        e.send("\x1b")
+        e.send("\x1b", frame=False)
+        e.wait(lambda: "NORMAL" in e.lines.get(e.rows - 1, ""))
         e.quit("\x1c")
         second = Editor(self.root, ["--attach", "refactor"])
         self.addCleanup(second.close)
