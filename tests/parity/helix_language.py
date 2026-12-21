@@ -7,13 +7,45 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from helix_views import ESC, WIN, painted
+from helix_views import ESC, WIN, click, painted, pointer
 from terminal_views import difference
 from welcome import BINARY, first_launch
 
 SERVER = Path(__file__).resolve().parents[1] / "helix_lsp_fixture.py"
 SOURCE = "👋ab foo = foo\n  bar();\nfinal\n"
 CASES = {
+    "hover-action": ("hover-links", ["4l", " k", "K", "\r", "\x0f"]),
+    "hover-number": ("hover-links", ["4l", " k", "1", "\x0f"]),
+    "hover-shortcuts": ("ready", ["4l", " k", "\x1bOP", ESC, ESC]),
+    "hover-type-shortcuts": ("hover-types", ["4l", " k", "K", "\x1bOP", ESC, ESC]),
+    "hover-click": ("hover-types", ["4l", " k", "K", click(13,4), "\r", ESC]),
+    "hover-outside": ("ready", ["4l", " k", click(2, 8), "l"]),
+    "hover-wheel": ("hover-scroll", ["4l", " k", pointer(12,5,65), pointer(12,5,64), ESC]),
+    "hover": ("ready", ["4l", " k", ESC]),
+    "hover-vim": ("ready", ["4l", "K", ESC]),
+    "hover-pass": ("ready", ["4l", " k", "l", " k", "j", " k", "q", ESC]),
+    "hover-target": ("ready", ["4l", " k", "K", "\r", "\x0f"]),
+    "hover-target-vim": ("ready", ["4l", "K", "K", "\r", "iX", ESC, "write", "u", "write", "\x0f"]),
+    "hover-erase-vim": ("ready", ["5l", "K", "K", "\r", "x", "write", "u", "write"]),
+    "hover-same-row-vim": ("hover-types", ["4l", "K", "K", "j", "\r", "x", "write", "u", "write"]),
+    "hover-types": ("hover-types", ["4l", " k", "\t", "j", "k", "\t", "\r", ESC]),
+    "hover-no-types": ("hover-no-types", ["4l", " k", "K", "j", ESC]),
+    "hover-scroll": ("hover-scroll", ["4l", " k", "K", "\x04", "G", "g", "\x15", ESC]),
+    "hover-plain": ("hover-plain", ["4l", " k", ESC]),
+    "hover-legacy": ("hover-legacy", ["4l", " k", ESC]),
+    "hover-code": ("hover-code", ["4l", " k", ESC]),
+    "hover-wrap": ("hover-wrap", ["4l", " k", ESC]),
+    "hover-light": ("ready", ["4l", " k", "K", ESC]),
+    "hover-narrow": ("ready", ["4l", " k", ESC]),
+    "hover-split": ("ready", ["4l", WIN + "v", " k", ESC]),
+    "hover-blank": ("hover-blank", ["4l", " k", ESC]),
+    "hover-unsupported": ("unsupported", ["4l", " k", ESC]),
+    "hover-disabled": ("disabled", ["4l", " k", ESC]),
+    "hover-late": ("hold", ["4l", " k", "l", "reply"]),
+    "hover-early-focus": ("hold", ["4l", " k", "K", "reply", ESC]),
+    "hover-early-focus-vim": ("hold", ["4l", "K", "K", "reply", ESC]),
+    "hover-repeated": ("hold", ["4l", " k", " k", "reply", ESC]),
+    "hover-late-types": ("hold-types", ["4l", " k", "K", ESC, "reply"]),
     "highlights": ("ready", ["10l", " h", "cBOX", ESC, "write", "u", "write"]),
     "first": ("ready", ["4l", " h", "y", "p", "u"]),
     "format": ("ready", ["4l", "vll", "=", ESC, "write", "u", "write", "U"]),
@@ -111,9 +143,12 @@ def trial(exe, reference, case):
             "lsp.enabled=true", f"lsp.servers.rust.command={json.dumps(sys.executable)}",
             f"lsp.servers.rust.args={json.dumps([str(SERVER), behavior])}",
         ])
-    with first_launch(exe, reference, content=SOURCE, options=options, name="sample.rs") as (ed, folder):
+    content = "name foo\n  bar();\nfinal\n" if case == "hover-erase-vim" else SOURCE
+    with first_launch(exe, reference, content=content, options=options, name="sample.rs") as (ed, folder):
         root = folder.parents[1]
         source = root / "sample.rs"
+        if case == "hover-narrow":
+            ed.resize(31, 10)
         if case == "choices-wide":
             ed.resize(130, 32)
         ed.send("q")
@@ -135,10 +170,15 @@ def trial(exe, reference, case):
                 ed.send(step, frame=False)
                 if behavior in ("hold", "reordered") and step in (" h", "=", "gd", "gi", "gy", ALT_K):
                     ed.wait(lambda: bool(requests(root)))
-                request = step in (" h", "=", "gd", "gi", "gy", "gr", "gD") or signature and step not in (ESC, "i")
+                if case.startswith("hover-") and step in (" k", "K") and behavior in ("hold", "hold-types"):
+                    if behavior == "hold" or step == "K":
+                        ed.wait((root / "blocked").exists)
+                request = step in (" k", "K", "\t", " h", "=", "gd", "gi", "gy", "gr", "gD") or signature and step not in (ESC, "i")
                 settle(ed, 0.4 if request else 0.15)
             lines, cursor, native, styles = painted(ed)
             lines[-1] = lines[-1].replace(str(source), "<file>")
+            if case.startswith("hover"):
+                lines = [line.replace(root.name, "<session>") for line in lines]
             frames.append((step, (lines, cursor, native, styles)))
         actual = requests(root)
         for _, params in actual:
@@ -148,13 +188,41 @@ def trial(exe, reference, case):
         if signature:
             assert all(method == "textDocument/signatureHelp" for method, _ in actual), (case, actual)
         if saved:
-            assert saved[-1] == SOURCE.encode()
+            assert saved[-1] == content.encode()
             assert saved[0] != saved[-1]
+            if case == "hover-erase-vim":
+                assert saved[0] == content.replace("bar()", "ar()").encode()
+            if case == "hover-target-vim":
+                assert saved[0] == content.replace("bar()", "Xbar()").encode()
+            if case == "hover-same-row-vim":
+                assert saved[0] == content.replace("= foo", "= oo").encode()
         return frames, saved, actual
 
 
+# https://github.com/codersauce/red/issues/535
+# Rust paints the old Vim goal column until the next movement. Check the
+# exact two cells that switch styles, then compare the actual edits too.
+HOVER_CURSOR = {
+    "hover-target-vim": ((10, 2), (7, 2), 9, 6),
+    "hover-erase-vim": ((10, 2), (7, 2), 9, 6),
+    "hover-same-row-vim": ((10, 1), (16, 1), 8, 14),
+}
+
+
+def check_hover_cursor(case, old, new):
+    previous, target, old_cell, new_cell = HOVER_CURSOR[case]
+    assert old[0] == new[0] and old[1:3] == (previous, None) and new[1:3] == (target, None)
+    changes = {(y, x): (a, b) for (y, x, a), (v, u, b) in zip(old[3], new[3], strict=True)
+               if a != b or (y, x) != (v, u)}
+    row = target[1]
+    assert set(changes) == {(row, old_cell), (row, new_cell)}, changes
+    caret = b"", b"16;16;20", b"229;72;77"
+    assert changes[row, old_cell][0] == changes[row, new_cell][1] == caret
+    assert old[0][row - 1][new_cell] == ("f" if row == 1 else "b")
+
+
 def compare(red, cases):
-    count = failed = writes = protocol = 0
+    count = failed = writes = protocol = corrected = 0
     for case in cases:
         expected, old, requested = trial(red, True, case)
         actual, new, sent = trial(BINARY, False, case)
@@ -163,11 +231,17 @@ def compare(red, cases):
         writes += len(old)
         protocol += len(requested)
         for (key, a), (_, b) in zip(expected, actual, strict=True):
+            if case in HOVER_CURSOR and key == "\r":
+                check_hover_cursor(case, a, b)
+                corrected += 1
+                continue
             count += 1
             if diff := difference(a, b):
                 failed += 1
                 print(f"{case} {key!r} {diff}")
     print(f"{count-failed}/{count} language-server screens, {protocol} requests and {writes} saves matched.")
+    if corrected:
+        print(f"Verified {corrected} intentional Vim cursor corrections separately (#535).")
     return failed == 0
 
 

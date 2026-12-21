@@ -1,0 +1,166 @@
+ns editor
+use std/json/json
+
+ns for app {
+  // An empty Helix selection prompt can take focus while a hover reply
+  // is in flight. Preserve typed input and reject a reply after any edit.
+  fn hover-over-prompt(*self): bool {
+    let h = self.hover.&
+    if (not h.phase is :waiting) or (not self.mode is :select-query) or self.prompt.non-empty() return false
+    let owner = h.origin | .{ mode = self.mode }
+    owner.current(self) and not shell-query(self.hx.op)
+  }
+
+  fn hover-server(*self): ?*lsp/server {
+    if not (self.mode is :normal or self.visual() or self.hover-over-prompt()) return :none
+    if self.current-panel().is-some() or self.visible-workspace().is-some() or self.tree.focus return :none
+    if self.comment-view.open or self.comparison.open or self.browser.open return :none
+    if self.shortcuts.open and not self.hover.open() return :none
+    require self.active().language.server is :some server and server.ready and not server.failed else { return :none }
+    if lsp/capability(server.capabilities, "hoverProvider") :some server else :none
+  }
+
+  fn send-hover(*self, server: *lsp/server, method: string) {
+    let b = self.active()
+    b.language.publish(b.data.&, b.file.path)
+    let params = std/json/to-string(.{
+      textDocument = .{ uri = b.language.uri }, position = lsp/locate(self.text(), self.view().cursor)
+    })
+    self.hover.started = std/time/read-cpu-counter()
+    self.hover.request = server.request(method, params)
+  }
+
+  fn request-hover(*self) {
+    require self.hover-server() is :some server else { return }
+    let h = self.hover.&
+    if h.origin.current(self) and h.server == server.started {
+      if h.phase is :waiting and not self.hx.enabled { h.focus-next = true; return }
+      if h.open() { self.focus-hover(server); return }
+    }
+    h.close()
+    h.origin = lsp/anchor/capture(self)
+    h.server = server.started
+    h.phase = :waiting
+    self.send-hover(server, "textDocument/hover")
+  }
+
+  fn focus-hover(*self, server: *lsp/server) {
+    let h = self.hover.&
+    if not h.phase is :preview return
+    h.phase = :focused
+    for choice in h.choices { if choice.action is :visit _ return }
+    if lsp/capability(server.capabilities, "typeDefinitionProvider") {
+      h.phase = :loading
+      self.send-hover(server, "textDocument/typeDefinition")
+    }
+  }
+
+  fn hover-response(*self, server: *lsp/server, id: size, msg: json): bool {
+    let h = self.hover.&
+    if id == 0 or h.request != id or h.server != server.started return false
+    h.request = 0
+    let prompt = self.hover-over-prompt()
+    let valid = h.origin.current(self) or prompt
+    require valid and self.hover-server() is :some current and current.started == h.server else {
+      h.close()
+      return true
+    }
+    let data = value/field(msg, "result")
+    if h.phase is :loading {
+      h.types(data)
+      h.phase = :focused
+    } else if h.phase is :waiting {
+      if not h.receive(data) { h.close(); return true }
+      if prompt {
+        h.prompt-column = :some display-cells(hx-query-label(self.hx.op))
+        self.hx-query("<Esc>")
+      }
+      if h.focus-next self.focus-hover(server)
+    }
+    true
+  }
+
+  fn poll-hover(*self): bool {
+    let h = self.hover.&
+    if h.phase is :closed return false
+    let valid = h.origin.current(self) or self.hover-over-prompt()
+    if valid and self.hover-server() is :some s and s.started == h.server {
+      if h.request == 0 or std/time/elapsed-ms(h.started) < 20000 return false
+    }
+    h.close()
+    true
+  }
+
+  fn open-hover-action(*self, index: size) {
+    let h = self.hover.&
+    if index < 0 or index >= h.choices.len return
+    require h.origin.current(self) and self.hover-server() is :some s and s.started == h.server else {
+      h.close()
+      return
+    }
+    // Only a deliberate action on the original card can issue a server
+    // command. Navigation links are resolved locally in UTF-16 coordinates.
+    if h.choices.[index].action is {
+      :command params -> {
+        let _ = s.request("workspace/executeCommand", std/json/to-string(params))
+        h.close()
+      },
+      :visit dest -> {
+        let path = dest.path.copied()
+        h.close()
+        let from = self.view().buffer-id
+        if self.open(path) is :err reason { self.warn(reason); return }
+        self.land-at(dest.line, dest.column, true, from == self.view().buffer-id)
+      }
+    }
+  }
+
+  fn hover-click(*self, m: terminal/mouse) {
+    let h = self.hover.&
+    if m.release return
+    if m.button & 64 != 0 { h.shift(if m.button & 1 == 0 -3 else 3); return }
+    if m.button & 32 != 0 return
+    let l = h.layout.&
+    let box = l.box
+    let row = m.y - box.y - 1
+    if m.x <= box.x or m.x >= box.x + box.width - 1 or row < 0 or row >= l.height {
+      h.close()
+      return
+    }
+    let i = row + h.scroll
+    if i < l.lines.len and l.lines.[i].action is :some action { h.selected = action }
+  }
+
+  fn hover-input(*self, stroke): bool {
+    let h = self.hover.&
+    if not h.open() return false
+    let key = if stroke.paste "" else stroke.value
+    if key == "<Esc>" or key == "q" { h.close(); return true }
+    if h.phase is :preview and (key == "K" or key == "<Tab>" or key == "<S-Tab>") {
+      self.request-hover()
+      return true
+    }
+    if key.len() == 1 and key.[0] >= '1' and key.[0] <= '9' {
+      let index = key.[0].as-u8().as-size() - 49
+      if index < h.choices.len { self.open-hover-action(index); return true }
+    }
+    if h.phase is :preview {
+      // A preview never consumes a motion or the start of a command.
+      h.close()
+      return false
+    }
+    let step: size = if key is {
+      "j" or "<Down>" or "<Tab>" -> 1,
+      "k" or "<Up>" or "<S-Tab>" -> -1,
+      _ -> 0
+    }
+    if h.choices.non-empty() and step != 0 h.choose(step)
+    else if key == "<Enter>" self.open-hover-action(h.selected)
+    else if key == "g" or key == "<Home>" h.shift(0 - h.scroll)
+    else if key == "G" or key == "<End>" h.shift(h.layout.lines.len)
+    else if key == "<C-d>" or key == "<PageDown>" h.shift(h.layout.height)
+    else if key == "<C-u>" or key == "<PageUp>" h.shift(0 - h.layout.height)
+    else h.shift(step)
+    true
+  }
+}

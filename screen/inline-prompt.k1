@@ -42,19 +42,6 @@ fn prompt-rows(text: string, width: size): span[prompt-row] {
   rows.as-span()
 }
 
-// Leave the whole target visible when there is room. A selection taller
-// than the viewport still needs an editable row next to the cursor.
-fn fit-prompt(view: rect, width: size, desired: size, x: size, first: size, last: size): rect {
-  let max-x = (view.width - width - 2).max(0)
-  let left = if width + 2 >= view.width * 2 / 3 max-x.min(1) else x.max(0).min(max-x)
-  let below = (view.height - last - 3).max(0)
-  let above = (first - 2).max(0)
-  let up = below < desired and above > below
-  let height = desired.min(if up above else below)
-  let y = if up (first - height - 2).max(0) else last + 1
-  .{ x = view.x + left, y = view.y + y, width = width + 2, height = height + 2 }
-}
-
 // Red reveals the target while the saved card still occupies rows. A
 // viewport change discards that placement and measures the source again.
 type prompt-reveal = { width: size, height: size, shift: size }
@@ -108,9 +95,9 @@ fn inline-prompt-layout(a: *app): prompt-layout {
     first = first - shift
     last = last - shift
   }
-  let box = fit-prompt(view, width, desired, x, first, last)
+  let box = fit-popup(view, width, desired, x, first, last)
   if box.height < 4 {
-    box = fit-prompt(view, width, desired, x, l.cursor-line, l.cursor-line)
+    box = fit-popup(view, width, desired, x, l.cursor-line, l.cursor-line)
   }
   let body = box.height - 2
   let top = box.y + 1

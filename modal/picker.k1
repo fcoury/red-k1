@@ -105,18 +105,24 @@ ns for app {
         if entry.id != 0 and self.lookup(entry.id) is :some b self.switch-to(b)
         else if self.open(path) is :err err { self.warn(err); return }
         if entry.row > 0 {
-          let t = self.text()
-          let row = (entry.row - 1).min(t.rows() - 1)
-          let byte = if entry.utf16 unicode/from-utf16(t.line(row), entry.column) ? 0 else entry.column
-          let at = t.start(row) + byte.max(0).min(t.end(row) - t.start(row))
-          // Switching files already records the departing selection.
-          if kind is :destinations and self.hx.enabled and from == self.view().buffer-id and at != self.view().cursor {
-            self.hx-save-jump(self.hx-set())
-          }
-          self.moved(at)
+          // Switching files already recorded the departing selection.
+          let record = kind is :destinations and from == self.view().buffer-id
+          self.land-at(entry.row - 1, entry.column, entry.utf16, record)
         }
       }
     }
+  }
+
+  fn land-at(*self, line: size, column: size, utf16: bool, record: bool) {
+    let t = self.text()
+    let row = line.min(t.rows() - 1)
+    let byte = if utf16 unicode/from-utf16(t.line(row), column) ? 0 else column
+    let at = t.start(row) + byte.max(0).min(t.end(row) - t.start(row))
+    if record and at != self.view().cursor {
+      if self.hx.enabled self.hx-save-jump(self.hx-set())
+      else { self.jump(at); return }
+    }
+    self.moved(at)
   }
 
   fn filter-picker(*self) {

@@ -1,0 +1,133 @@
+// Only the active hover and its optional type lookup retain data. A
+// matching response can advance a card but cannot recreate a closed one.
+ns hover
+use std/json/json
+
+type phase = either { closed, waiting, preview, loading, focused }
+type target = { path: string, line: size, column: size }
+type action = either { visit(target), command(json) }
+type choice = { label: string, action }
+type state = {
+  memory: lifetime/region,
+  flow: lifetime/region,
+  phase,
+  origin: lsp/anchor,
+  server: u64,
+  request: size,
+  started: u64,
+  focus-next: bool,
+  prompt-column: ?size,
+  source: string,
+  markup: bool,
+  choices: list[choice],
+  selected: size,
+  scroll: size,
+  layout
+}
+
+fn marked(item: json): string {
+  if item is :str text return text
+  let body = value/prop(item, "value")
+  if body.trim-ascii-space().is-empty() return ""
+  let lang = value/prop(item, "language").trim-ascii-space().take-while(fn c. not c.is-ascii-space())
+  lang = lang.drop-while(fn c. c.as-u8() == 96).drop-right-while(fn c. c.as-u8() == 96)
+  // Embedded backticks must not close a legacy language block early.
+  let length: size = 3
+  let count: size = 0
+  for byte in body {
+    if byte.as-u8() == 96 { count = count + 1; length = length.max(count + 1) }
+    else { count = 0 }
+  }
+  let fence = editor/repeated("`", length)
+  "$fence$lang\n$body\n$fence"
+}
+
+fn document(contents: json): { text: string, markup: bool } {
+  if contents is :array items {
+    let parts: list[string] = []
+    for item in items {
+      let part = marked(item)
+      if part.trim-ascii-space().non-empty() parts.append(part)
+    }
+    return .{ text = string/join(parts.as-span(), "\n\n"), markup = true }
+  }
+  let kind = value/prop(contents, "kind")
+  if kind.non-empty() return .{ text = value/prop(contents, "value"), markup = kind == "markdown" }
+  .{ text = marked(contents), markup = true }
+}
+
+fn location(item: json): ?target {
+  let uri = value/str(value/field(item, "targetUri"), value/prop(item, "uri"))
+  let path = lsp/path(uri).try
+  let range = item.get("targetSelectionRange") ? (item.get("targetRange") ? value/field(item, "range"))
+  let start = lsp/position/read(value/field(range, "start")).try
+  let end = lsp/position/read(value/field(range, "end")).try
+  if end.before(start) return :none
+  :some .{ path, line = start.line, column = start.character }
+}
+
+ns for state {
+  fn open(*self): bool { self.phase is :preview or self.phase is :loading or self.phase is :focused }
+
+  fn close(*self) {
+    self.flow.release()
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn visit(*self, place: target, label: string) {
+    if self.choices.len >= 1000 return
+    let a = self.memory.space()
+    let dest = place | .{ path = place.path.copied-in(a) }
+    self.choices.append-in(a, .{ label = label.copied-in(a), action = :visit dest })
+  }
+
+  fn types(*self, result: json) {
+    let items = if result is :array values values else [result]: span[json]
+    let seen = std/set/new[string]()
+    for item in items {
+      require location(item) is :some dest else { continue }
+      let label = "Go to ${dest.path}:${dest.line + 1}:${dest.column + 1}"
+      if not seen.contains(label) {
+        let _ = seen.add(label)
+        self.visit(dest, label)
+      }
+      if self.choices.len >= 1000 break
+    }
+  }
+
+  fn receive(*self, result: json): bool {
+    let data = if result is :array items value/arg(items, 0) else result
+    let doc = document(value/field(data, "contents"))
+    if doc.text.trim-ascii-space().is-empty() return false
+    let a = self.memory.space()
+    // Keep the same input bound as the editor's other information
+    // panels. A remote server can return a much larger JSON envelope.
+    let max: size = 131072
+    let text = if doc.text.len() > max doc.text.take(unicode/floor(doc.text, max - 3)).concat("…") else doc.text
+    self.source = text.copied-in(a)
+    self.markup = doc.markup
+    for group in value/elements(value/field(data, "actions")) {
+      let title = value/prop(group, "title").trim-ascii-space()
+      for entry in value/elements(value/field(group, "commands")) {
+        if self.choices.len >= 1000 break
+        let name = value/prop(entry, "command")
+        let text = value/prop(entry, "title")
+        if name.is-empty() or text.is-empty() continue
+        let args = value/elements(value/field(entry, "arguments"))
+        if name == "rust-analyzer.gotoLocation" {
+          require location(value/arg(args, 0)) is :some dest else { continue }
+          let note = value/prop(entry, "tooltip")
+          let suffix = if note.non-empty() and note != text " ($note)" else ""
+          self.visit(dest, "Go to $text$suffix")
+        } else if not name.starts-with("rust-analyzer.") {
+          let label = if title.non-empty() "$title: $text" else text
+          let command = std/json/to-value(.{ command = name, arguments = args })
+          self.choices.append-in(a, .{ label = label.copied-in(a), action = :command value/retained(command, a) })
+        }
+      }
+    }
+    self.phase = :preview
+    true
+  }
+}

@@ -98,7 +98,7 @@ fn draw-source(
   let cursor-row = t.row(w.cursor)
   let ranges: span[doc/directed] = if focus and a.hx.enabled b.hx-ranges(w.identity) else []
   let active = focus and part.row == cursor-row and (not a.completion.filtering(a)) and
-    not (a.mode is :picker and a.chooser.kind is :destinations)
+    (not a.hover.open()) and not (a.mode is :picker and a.chooser.kind is :destinations)
   let paper: role = if active :active else :paper
   f.fill(area.x, y, area.width, paper)
   let numbers = l.gutter - l.lane
@@ -227,7 +227,9 @@ fn draw-pane(a: *app, f: *frame, id: size, site: *popup-site) {
     l.source = highlight/visible(b.syntax.&, b.data.&, l.lines.[0].start, l.lines.last().!.end)
   }
   defer l.source.release()
-  if focus and not (a.hx.enabled and a.completion.filtering(a)) { l.brackets = brackets/visible(a, b) }
+  if focus and (not a.hover.open()) and not (a.hx.enabled and a.completion.filtering(a)) {
+    l.brackets = brackets/visible(a, b)
+  }
   if l.header draw-header(a, f, w, b, focus, id)
   let highlights = if focus visible-hits(a, b, w.cursor) else search-highlights.0
   let notes = visible-diagnostics(a, b)
@@ -385,6 +387,11 @@ fn paint(a: *app): frame {
   // signature bubble follow the projected insertion instead.
   if site.preview is :some pos { f.cursor-x = pos.x; f.cursor-y = pos.y }
   if a.signature.visible() and a.signature.origin.current(a) draw-signature(a, f.&, site.viewport, menu)
+  if a.hover.open() and a.hover.origin.current(a) {
+    // A documentation card can span a vertical divider. Its height
+    // still follows the rows available in the active window.
+    a.hover.paint(f.&, site.viewport | .{ x = 0, width = f.cols })
+  }
   if (a.mode is :picker) draw-picker(a, f.&)
   if (a.mode is :help) draw-info(a, f.&)
   if (a.mode is :agent) draw-agent(a, f.&)

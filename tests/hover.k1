@@ -1,0 +1,49 @@
+#if k1/test ns test-hover {
+  fn(test-runtime) documentation-keeps-legacy-fences-and-plaintext-separate() {
+    let value = std/json/to-value(.{ language = "rust metadata", value = "let sample = \"```\";" })
+    let text = hover/marked(value)
+    assert(text.starts-with("````rust\n") and text.ends-with("\n````"))
+    let raw = hover/document(std/json/to-value(.{ kind = "plaintext", value = "**literal**" }))
+    assert(not raw.markup)
+    assert-equals(raw.text, "**literal**")
+    let h = hover/state.0
+    assert(not h.receive(std/json/to-value(.{ contents = "  " })))
+    assert(not h.open())
+  }
+
+  fn(test-runtime) type-links-own-paths-deduplicate-locations-and-release-on-dismissal() {
+    let baseline = lifetime/census/live
+    let h = hover/state.0
+    let scratch = mem/current-arena()
+    for cycle in 0.until(24) {
+      let mark = scratch.mark()
+      let uri = "file:///tmp/hover%20${cycle}.rs"
+      let start = .{ line = 3, character = 8 }
+      let end = .{ line = 3, character = 12 }
+      let range = .{ start, end }
+      let links: span[std/json/json] = [
+        std/json/to-value(.{ uri, range }),
+        std/json/to-value(.{ targetUri = uri, targetSelectionRange = range }),
+        std/json/to-value(.{ uri, range = .{ start = end, end = start } }),
+        std/json/to-value(.{ uri = "https://invalid.example/", range })
+      ]
+      let doc = std/json/to-value(.{ contents = "**help** for $cycle" })
+      assert(h.receive(doc))
+      h.types(:array links)
+      h.phase = :focused
+      scratch.pop-to-mark(mark)
+      assert-equals(h.choices.len, 1)
+      assert-equals(h.choices.[0].label, "Go to /tmp/hover $cycle.rs:4:9")
+      for width in [98, 29, 98]: span[size] {
+        let f = screen/frame/new(width, 19, false)
+        h.paint(f.&, .{ x = 0, y = 0, width, height = 17 })
+        assert(h.layout.box.x + h.layout.box.width <= width)
+        assert(h.layout.box.y + h.layout.box.height <= 17)
+        assert(h.source.contains-string("for $cycle"))
+        scratch.pop-to-mark(mark)
+      }
+      h.close()
+      assert-equals(lifetime/census/live, baseline)
+    }
+  }
+}

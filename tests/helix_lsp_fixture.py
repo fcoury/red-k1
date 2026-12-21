@@ -16,6 +16,7 @@ def capabilities(case):
         "documentHighlightProvider": True,
         "documentRangeFormattingProvider": True,
         "definitionProvider": True,
+        "hoverProvider": True,
         "implementationProvider": True,
         "declarationProvider": True,
         "typeDefinitionProvider": True,
@@ -26,6 +27,8 @@ def capabilities(case):
         caps["signatureHelpProvider"]["retriggerCharacters"] = [","]
     if case in ("combined", "additional", "overlap", "snippet", "multiline", "mirror"):
         caps["completionProvider"] = {"triggerCharacters": ["."]}
+    if case == "hover-no-types":
+        caps.pop("typeDefinitionProvider")
     if case == "unsupported":
         caps = {"textDocumentSync": caps["textDocumentSync"]}
     return dict(capabilities=caps)
@@ -35,6 +38,27 @@ def reply(method, params, case):
     uri = params["textDocument"]["uri"]
     if case == "empty":
         return []
+    if method == "hover":
+        if case == "hover-links":
+            dest = dict(uri=uri, range=span(0, 11, 14))
+            return dict(contents="Follow the symbol.", actions=[dict(commands=[
+                dict(title="foo", command="rust-analyzer.gotoLocation", arguments=[dest]),
+                dict(title="ignore", command="rust-analyzer.unsupported", arguments=[]),
+            ])])
+        if case == "hover-plain":
+            return dict(contents=dict(kind="plaintext",value="**literal**  # header\ncode: `a`"))
+        if case == "hover-legacy":
+            return dict(contents=["First *paragraph*",dict(language="rust",value="fn demo() {}"),"    "])
+        if case == "hover-code":
+            return dict(contents=dict(kind="markdown",value="# Title\n\n```rust\nfn demo() { let x = 2; }\n```\n\n- **bold** and *italic*\n- [local](docs/a)"))
+        if case == "hover-scroll":
+            return dict(contents=dict(kind="markdown",value="\n\n".join("Paragraph " + str(i) for i in range(25))))
+        if case == "hover-wrap":
+            return dict(contents=dict(kind="markdown",value="One sentence " * 13))
+        if case == "hover-blank":
+            return dict(contents=[])
+        return dict(contents={"kind":"markdown","value":"**foo** is a value.\n\n`bar()` returns 👋."},
+                    range=span(0,5,8))
     if method == "documentHighlight":
         # The first range deliberately bisects a surrogate pair. Ignore
         # that one, reversed and empty results, and retain both valid words.
@@ -84,7 +108,7 @@ def reply(method, params, case):
                     activeSignature=0, activeParameter=0)
     if method in ("definition", "typeDefinition", "implementation", "declaration", "references"):
         destinations = [dict(uri=uri, range=span(1, 2, 5))]
-        if case == "many":
+        if case in ("many", "hover-types"):
             destinations.append(dict(uri=uri, range=span(0, 11, 14)))
         return destinations
     return None
@@ -110,7 +134,8 @@ def main(case):
             request["result"] = capabilities(case)
         elif method.startswith("textDocument/"):
             action = method.split("/")[1]
-            if case == "hold":
+            if case == "hold" or (case == "hold-types" and action == "typeDefinition"):
+                (root / "blocked").touch()
                 deadline = time.monotonic() + 8
                 while not (root / "release").is_file():
                     if time.monotonic() > deadline:
@@ -123,7 +148,8 @@ def main(case):
             if case == "reordered" and withheld is None:
                 withheld = request
                 continue
-            (root / "sent").touch()
+            if case != "hold-types" or action == "typeDefinition":
+                (root / "sent").touch()
         else:
             request["result"] = None
         send(request)

@@ -1,0 +1,190 @@
+ns hover
+use editor/display-cells
+use editor/rect
+use screen/frame
+use screen/role
+
+type row = {
+  text: text-panel/row,
+  action: ?size,
+  rule: bool,
+  code: bool,
+  spans: span[highlight/run]
+}
+type layout = { lines: list[row], phase, rule-width: size, width: size, height: size, limit: size, box: rect }
+
+ns for layout {
+  fn add(*self, text: string, markup: bool, action: ?size, code: bool, base: size, spans: span[highlight/run]) {
+    let rows: list[text-panel/row] = []
+    let links: list[text-panel/link] = []
+    text-panel/append(rows.&, links.&, text, base, self.limit, markup)
+    for line in rows {
+      let width = line.indent
+      for c in line.cells { width = width + c.width }
+      self.width = self.width.max(width)
+      self.lines.append(.{ text = line, action, rule = false, code, spans })
+    }
+  }
+
+  fn code-block(*self, lang: string, body: string) {
+    let doc = doc/document.0 | .{ text = doc/text/new(body) }
+    defer doc.destroy()
+    let parser = syntax/state/create(language/highlighter(lang))
+    defer parser.destroy()
+    parser.sync-view(doc.&, false)
+    let tree = highlight/visible(parser.&, doc.&, 0, body.len())
+    defer tree.release()
+    let spans = highlight/runs(parser.&, tree, doc.text.&, 0, body.len())
+    let start: size = 0
+    for line in body.split("\n") {
+      self.add(line, false, :none, true, start, spans)
+      start = start + line.len() + 1
+    }
+  }
+
+  fn build(h: *state, width: size): layout {
+    let view = layout.0 | .{ phase = h.phase, limit = width, width = width.min(5) }
+    if not h.phase is :preview {
+      for choice in h.choices {
+        view.add("${it-index + 1}. ${choice.label}", false, :some it-index, false, 0, [])
+      }
+      if h.choices.non-empty() view.lines.append(.0 | .{ rule = true })
+    }
+    let fence = ""
+    let language = ""
+    let code = string-builder/new()
+    let space = false
+    for raw in h.source.split("\n") {
+      let line = raw.trim-ascii-space()
+      if fence.non-empty() {
+        if line.starts-with(fence) {
+          view.code-block(language, code.build())
+          code = string-builder/new()
+          fence = ""
+        } else {
+          if code.peek().non-empty() code.write("\n")
+          code.write(raw)
+        }
+        continue
+      }
+      if line.is-empty() {
+        space = view.lines.non-empty()
+        continue
+      }
+      if space { view.lines.append(.0); space = false }
+      if h.markup and (line.starts-with("```") or line.starts-with("~~~")) {
+        let c = line.[0]
+        fence = line.take-while(fn[c] other. c == other)
+        language = line.drop(fence.len()).trim-ascii-space().split-once(" ").before
+        continue
+      }
+      let text = if h.markup line else string/join(line.split-by-ascii-space().as-span(), " ")
+      view.add(text, h.markup, :none, false, 0, [])
+    }
+    if fence.non-empty() view.code-block(language, code.build())
+    view.rule-width = view.width.min(width)
+    view.width = view.width.max(36).min(width)
+    view
+  }
+}
+
+ns for state {
+  fn shift(*self, amount: size) {
+    let limit = (self.layout.lines.len - self.layout.height).max(0)
+    self.scroll = (self.scroll + amount).max(0).min(limit)
+  }
+
+  fn choose(*self, delta: size) {
+    let count = self.choices.len
+    if count == 0 return
+    self.selected = (self.selected + delta + count) % count
+    for line in self.layout.lines {
+      if line.action is :some index and index == self.selected {
+        self.scroll = self.scroll.min(it-index).max(it-index + 1 - self.layout.height).max(0)
+        break
+      }
+    }
+  }
+
+  fn actions(*self): list[editor/dialog-action] {
+    let bar: list[editor/dialog-action] = []
+    let preview = self.phase is :preview
+    if preview {
+      let label = if self.choices.is-empty() "focus" else "navigate (${self.choices.len})"
+      bar.append(.{ key = "K", label, token = "K", priority = 0 })
+    }
+    bar.append(.{ key = "Esc", label = "close", token = "<Esc>", priority = 0 })
+    if (not preview) and self.choices.non-empty() {
+      bar.append(.{ key = "j/k", label = "select", token = "j", priority = 2 })
+      bar.append(.{ key = "Enter", label = "open", token = "<Enter>", priority = 0 })
+      bar.append(.{ key = "Tab", label = "actions", token = "<Tab>", priority = 2 })
+    }
+    if (not preview) and self.layout.lines.len > self.layout.height {
+      bar.append(.{ key = "Ctrl-d/u", label = "scroll", token = "<C-d>", priority = 2 })
+    }
+    bar
+  }
+
+  fn paint(*self, f: *frame, view: rect) {
+    if view.width < 5 or view.height < 4 return
+    let limit = (view.width - 2).min(if self.markup and
+      (self.source.contains-string("```") or self.source.contains-string("~~~")) 120 else 80)
+    if self.layout.limit != limit or self.layout.phase != self.phase {
+      self.flow.reset()
+      self.layout = mem/with-arena(self.flow.space(), layout/build(self, limit))
+    }
+    let l = self.layout.&
+    let at = if self.prompt-column.is-some() view.height - 1 else f.cursor-y - view.y
+    let x = self.prompt-column ? f.cursor-x
+    let box = editor/fit-popup(view, l.width, l.lines.len + 1, x - view.x, at, at)
+    if box.height < 3 return
+    l.box = box
+    l.height = box.height - 3
+    self.shift(0)
+    let max = l.lines.len - l.height
+    let title = if max > 0 "Hover · ${self.scroll + 1}/${max + 1}" else "Hover"
+    editor/bordered-box(f, box, :dialog-text, :dialog, :dialog-edge, :square)
+    editor/box-title(f, box, title, :dialog-text, :dialog)
+    if self.phase is :loading {
+      let _ = f.label(box.x + box.width - 17, box.y, 16, " Finding types… ", :hint, :dialog, false)
+    }
+    for line in l.lines.as-span().drop(self.scroll).take(l.height) {
+      let chosen = if line.action is :some index index == self.selected else false
+      draw-line(f, box.x + 1, box.y + 1 + it-index, if line.rule l.rule-width else l.width, line, chosen)
+    }
+    editor/draw-dialog-bar(f, box.x + 1, box.y + box.height - 2, l.width, self.actions().as-span())
+  }
+}
+
+fn draw-line(f: *frame, x: size, y: size, width: size, line: row, chosen: bool) {
+  if line.rule {
+    for i in 0.until(width) { f.put(x + i, y, "─", 1, :hint, :dialog, false) }
+    return
+  }
+  let bg: role = if chosen :list-selection else :dialog
+  if chosen f.fill-styled(x, y, width, :dialog-selected-text, bg)
+  let r = line.text
+  let heading = r.heading
+  let _ = f.label(x, y, width, r.marker, if heading :syntax-keyword else :dialog-text, bg, heading)
+  let col = r.indent
+  for cell in r.cells {
+    if col + cell.width > width break
+    let link = line.action.is-some() or cell.style is :link
+    let fg: role = if chosen :selected-link else if link :surface-accent
+      else if heading :syntax-keyword
+      else if line.code or cell.style is :code { :syntax-string }
+      else :dialog-text
+    if line.code {
+      fg = highlight/override(line.spans, 0, cell.at, .{ color = fg, end = cell.at + cell.text.len() }).color
+    }
+    let face = if line.code f.syntax-face(fg) else screen/face.0
+    let bold = heading or (cell.style is :strong) or face.bold
+    if cell.text.non-empty() {
+      f.put(x + col, y, cell.text, cell.width, fg, bg, bold)
+      let painted = f.cells.[y * f.cols + x + col].&
+      painted.italic = (cell.style is :emphasis) or face.italic
+      painted.underline = link or face.underline
+    }
+    col = col + cell.width
+  }
+}

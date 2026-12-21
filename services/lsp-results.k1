@@ -1,19 +1,6 @@
 ns editor
 use std/json/json
 
-fn hover-text(content: json): string {
-  if content is {
-    :str s -> s,
-    :object _ -> value/prop(content, "value"),
-    :array parts -> {
-      let out = string-builder/new()
-      for p in parts { out.writeln(value/str(p, value/prop(p, "value"))) }
-      out.build()
-    },
-    _ -> ""
-  }
-}
-
 ns for app {
   fn apply-patches(*self, changes: *list[lsp/patch], source: doc/origin): result[empty, string] {
     let b = self.active()
@@ -74,10 +61,6 @@ ns for app {
   fn language-result(*self, b: *item, request: lsp/request, result: json) {
     if result is :null { self.say("No result"); return }
     if request.action is {
-      :hover -> {
-        let text = hover-text(value/field(result, "contents"))
-        if text.non-empty() self.show-info("Hover", text) else self.say("No documentation here")
-      },
       :format or :rename -> {
         if self.apply-response(b, result, request.action is :rename) is :err err self.warn(err)
       },
