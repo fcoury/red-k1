@@ -8,6 +8,22 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Reading the workspace from an Agent conversation
+
+At `12960aa` and `1582f1c`, the first four read tools report editor state, list files, search the workspace and read file contents. Window IDs remain stable across split changes. [Local checks](../tests/agent_tools_test.py) cover unsaved selections, revision checks, line limits and excluded files.
+
+The [tool comparison](../tests/parity/agent_tools.py) matched Rust Red on all 110 replies and seven final screens on Apple Silicon. It included failed requests and checked that reading another file left the active view unchanged. The fixture exercised these four tools only.
+
+Apple Silicon passed 207 runtime tests per build mode, 330 process tests, 22 keyboard cases, 63 terminal replays and benchmarks. The Windows smoke test passed under Wine and the Intel Mac cross-build passed signature checks.
+
+### Previewing and continuing an earlier session
+
+At `f6ef991`, open `:AgentSessions` or press `Alt-S` in the pane. Use `Tab` to change scope, `Alt-P` to preview the last exchange and `Esc` to restore your draft. **The preview hides attached editor context. Continuing sends the original message text, including that context, to a new thread.** A failed read or transfer keeps the old thread and draft.
+
+On Apple Silicon, all 54 [session browser screens](../tests/parity/agent_sessions.py) and 53 requests to the local fixture matched Rust Red. The comparison covered five resizes. The [lifetime tests](../tests/agent-sessions.k1) repeated 48 cycles. Directly rejoining the old thread and reading older compressed metadata remained open at this revision.
+
+Apple Silicon and Debian x86-64 under QEMU each passed 202 runtime tests per configuration, 328 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package repeated all 63 successfully. The Windows smoke test passed under Wine.
+
 ### Changing the Agent model and starting a new thread
 
 At `0eb40b5`, use `:AgentModel` before a question or `Alt-M` inside the pane to choose a model and reasoning effort. Opening the picker can query provider metadata. Changing models during a response leaves that turn running.
@@ -176,6 +192,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `5d8e5a1` | 6,172 | 1,165 | 5,003 | 4 |
 | `ad7ad8b` | 6,172 | 1,130 | 5,038 | 4 |
 | `f6923b1` | 6,172 | 1,111 | 5,057 | 4 |
 | `7898ca6` | 6,172 | 1,061 | 5,107 | 4 |
