@@ -143,6 +143,17 @@ make windows
 - `bin/windows/` contains two x86-64 programs and two test executables. The build checks the console and GUI subsystems, imported DLLs, manifest, icon and version metadata. It uses the GNU Windows ABI. The programs do not require an installed MinGW toolchain.
 - To reuse a verified local LLVM installation, run `python3 tools/windows.py --llvm-root .cache/intel-macos/k1-source` after `make intel-mac`. The driver still checks the pinned archive digest.
 
+### How Red targets Windows
+
+Red carries a [Windows patch](../packaging/k1-windows.patch) for K1 v2026.12.02. Stock K1 at that revision has no Windows target. The [build driver](../tools/windows.py) applies the patch to a separate compiler checkout and runs the compiler and module setup on macOS.
+
+- **Compiler.** `--target intel64-windows` selects LLVM’s `x86_64-w64-windows-gnu` target. Clang and LLD link the application against MinGW-w64 libraries and a separate `libk1rt-windows.a`. [Win32 runtime hooks](../native/windows/runtime.c) supply arena memory, heap allocation and console I/O.
+- **Editor.** [`-Dwindows`](../build.k1) selects the Win32 adapters and omits libuv. Adding `-Ddesktop` builds the [native window](../desktop/window-win.c) with the same K1 editor. The patch covers only part of the standard library. For example, `std/watch` is unavailable. [Plugin watches](../services/plugin-watch.k1) poll [Win32 file metadata](../native/windows/files.c) directly.
+
+### Check the Windows programs
+
+The [recorded checks](compatibility.md#decisions-that-matter-when-switching) cover the GNU binaries and installer under Wine. Native Windows execution and the MSVC target remain unverified.
+
 Run `python tests/windows_smoke.py bin/windows` in a Windows desktop login. The [smoke test](../tests/windows_smoke.py) copies all four executables into a fresh temporary directory, checks file operations and worker startup, sends Unicode input to a private console, starts and stops a session, and captures a hidden desktop frame. Use `--capture test.png` to keep the image. With a font covering U+1F4A1, check that each lightbulb occupies one two-cell slot in both the text and the tree. If running the test executables directly, use an empty directory because they create files in their working directory.
 
 For an additional compatibility check, pass `--wine wine64` in an isolated Wine environment with an X display and the standard Z drive mapping. Keep native Windows results separate from Wine results.
