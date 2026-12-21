@@ -6,6 +6,8 @@
 
 When a port needs a workaround for a missing language feature, standard library API or package, record a concrete request in the [K1 wishlist](../meta/k1_wishlist.md).
 
+At each milestone, update the [K1 field log](../meta/k1_fieldlog) with wins, setbacks, differences from Rust Red, source size and compile times.
+
 | Purpose | Revision | How to use it |
 |---|---|---|
 | Style baseline | Red K1 `f99dd493854fd8382b695caa9da582b5e9319bb0` | Compare the cleaned-up editor with this build. |
