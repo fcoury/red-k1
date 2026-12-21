@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Undoing text in a new prompt
+
+Typing `x`, then `y`, then `Ctrl-Z` in a fresh prompt used to erase both characters in K1. At `8f0c229`, it leaves `x`, matching Rust Red. Explicit Vim insert and change operations still form a single undo group.
+
+The [offline prompt comparison](../tests/parity/agent_prompt.py) initially tried to remove the temporary home while the editor was still writing its final checkpoint. After the driver waited for the pane process to exit, all 88 draft frames matched, including 11 new undo and redo steps.
+
+Seventeen sanitizer checks passed. The repeat comparisons matched 54 session browser screens, 53 lifecycle screens, 145 inline prompt screens and 12 inline style checks. History matched on 122 screens with the two corrected previews checked separately.
+
 ### Searching workspace paths from Lua
 
 At `2871ec8`, Lua plugins share an index of up to 100,000 eligible paths. A worker ranks matches outside the editor loop and returns up to 48 results plus their ancestors. The [API comparison](../tests/parity/workspace_paths.py) covered 35 cases. It matched 44 replies saved and read back by Lua, along with their styled screens. These checks covered the API only. Search input in the tree still needed a separate comparison.
@@ -17,6 +25,10 @@ An intermediate helper build processed 100,001 disposable files, indexed 100,000
 - At `4d4b485`, Lua preserved large nested values while [RPC storage](../tests/plugin-storage.k1) enforced a 1 MiB limit on each serialized value.
 - At `ccfb603`, files with ignore rules use plain text when no highlighting query is available. This fixed 14 differences. All 129 syntax screens matched.
 - The focused run matched 25 directory screens, 26 Lua replies and 13 plugin scenarios with 39 bundled tests. Ten sanitizer checks passed. Of 44 process tests, 43 passed and one was skipped. Eleven pinned Rust workspace path tests and the RPC storage test passed.
+
+**Apple Silicon at `2871ec8`.** The frozen build passed 340 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 161.715 seconds, with 396 passes and one Linux-only skip. The desktop build and benchmarks passed.
+
+A 100,000-event redraw run took 4,814 ms with 68,784 scratch bytes and 3,641 retained frame bytes. Two QEMU guests were running and timing varied considerably. This sample cannot establish a change in performance under idle conditions.
 
 ### Opening the bundled NeoTree sidebar
 
@@ -33,6 +45,8 @@ All 39 comparison groups passed. The 76 [NeoTree cases](../tests/parity/neotree.
 The CLI benchmark completed 100,000 movement and redraw events in 2,685 ms with 68,784 scratch bytes and 3,641 retained frame bytes. In one 64-key terminal run per viewport on a 10 MiB file, the 95th percentile was 0.164 ms at 80×24 and 0.247 ms at 160×50. These times exclude physical display latency.
 
 **Windows at `00f2044`.** The console and desktop cross-builds passed executable format, subsystem, resource and system DLL checks. Wine 8 passed private state, plugin worker, console write, authenticated session, desktop input, undo and capture checks. Native Windows remains unverified.
+
+**GTK at `00f2044`.** Both the build and the installed app passed under Xvfb. The checks covered Alt-click, menu undo, a late paste, native input and tree, resize, clipboard, save, undo, redo, quit and a 1080×655 capture. The packaged executable matched the build byte for byte and by SHA-256.
 
 ### Rust colors during typing and paste
 
