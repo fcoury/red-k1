@@ -75,6 +75,10 @@ def trial(binary, reference, home, case):
                 ed.resize(*step)
             else:
                 ed.send(step, frame=False)
+            # Removal reaches disk before the directory's Git status settles.
+            if case.startswith("delete-") and step in (ENTER, "y"):
+                ed.wait(lambda: any("src" in row[:30] and "✖" in row[:30]
+                                    for row in ed.lines.values()), timeout=8)
             # A completed operation can publish several nested listings and Git badges.
             settle(ed, 0.75 if step in (ENTER, "y", "p") else 0.28)
             frames.append((*grid(ed), styled_cells(ed), snapshot(home)))

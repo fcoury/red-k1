@@ -241,6 +241,10 @@ def run(exe, reference, case, home):
                         )
 
                     ed.wait(revealed, timeout=8)
+            if case == "search-jump" and step == "read":
+                # Enter opens the selected result. Wait for the filtered tree,
+                # even if the debounce and scan span several redraws.
+                ed.wait(lambda: "README.md" in ed.lines.get(2, "") and "/read" in ed.screen, timeout=8)
             if case in SEARCH:
                 # Lua waits for a 60 ms pause in typing before requesting paths.
                 settle(ed, 0.65 if opening else 0.36)
