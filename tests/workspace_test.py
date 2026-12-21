@@ -72,7 +72,10 @@ class WorkspaceTest(unittest.TestCase):
         e.send("\x16")
         e.sees("NORMAL")
         e.sees("src/main.rs")
-        self.assertIn("a.txt", e.screen)
+        e.wait(lambda: "a.txt" in e.lines.get(1, "") and "main.rs" in e.lines.get(1, ""))
+        left, right = e.lines[1].split("│")
+        self.assertIn("a.txt", left)
+        self.assertIn("main.rs", right)
         # The Rust query resolves fn and the function name to distinct
         # token scopes. The block caret can cover the first letter.
         e.sees("fn main()")
