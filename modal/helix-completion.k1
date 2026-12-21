@@ -1,0 +1,94 @@
+ns editor
+
+ns for app {
+  // Filter input joins the preceding insertion on dismissal. Only
+  // accepting a candidate establishes an undo boundary at the request.
+  fn hx-filter-start(*self) {
+    let b = self.active()
+    if (not b.data.recording) or b.data.pending.changes.is-empty() return
+    self.hx-commit()
+    self.hx-begin()
+    b.hx-continue = true
+  }
+
+  fn hx-completion-key(*self, key: string): bool {
+    let menu = self.completion.&
+    if key == "<C-c>" { menu.close(); return true }
+    if menu.hits.non-empty() {
+      let step: size = if key is {
+        "<Up>" or "<C-p>" or "<S-Tab>" -> -1,
+        "<Down>" or "<C-n>" or "<Tab>" -> 1,
+        _ -> 0
+      }
+      if step != 0 {
+        menu.move(step)
+        if menu.selected() is :some item menu.preview.prepare(self, item)
+        return true
+      }
+    }
+    if menu.selected().is-some() {
+      let before = menu.origin
+      if self.hx-accept-completion() is :err issue {
+        self.warn(issue)
+        return true
+      }
+      // Enter accepts. For any other key Felix first accepts the
+      // preview, then lets the normal insert action handle the key.
+      if key == "<Enter>" {
+        self.observe-signature(before, "", true)
+        return true
+      }
+      return false
+    }
+    if literal(key) or key == "<BS>" or key == "<C-h>" {
+      self.hx-insert-key(key)
+      let at = self.view().cursor
+      if at < menu.start { menu.close(); return true }
+      menu.origin = lsp/anchor/capture(self)
+      menu.rank(self.text().slice(menu.start, at), :none)
+      return true
+    }
+    menu.close()
+    false
+  }
+
+  fn hx-accept-completion(*self): result[empty, string] {
+    let menu = self.completion.&
+    defer menu.close()
+    let p = menu.preview.&
+    if p.issue.non-empty() return :err p.issue.copied()
+    if (not menu.current(self)) or p.edits.is-empty() return :err "Stale completion"
+    if self.active().readonly return :err "Read-only buffer"
+    let plan = hx-plan.0 | .{ primary = p.primary }
+    plan.edits.append-span(p.edits)
+    plan.edits.append-span(p.extra)
+    if p.snippet.is-none() {
+      let _ = lsp/validate(self.text(), plan.edits.&).try
+      plan.map(p.original)
+      self.active().hx-continue = false
+      self.hx-apply(plan.&, :insert)
+      return :ok
+    }
+    let shift: size = 0
+    let next: size = 0
+    let base: size = 0
+    for edit in p.edits {
+      // Additional edits run once, even for many selection ranges.
+      // Stable ordering puts a primary insertion ahead of a tie.
+      while next < p.extra.len() {
+        let patch = p.extra.[next]
+        if patch.start > edit.start or (patch.start == edit.start and patch.stop >= edit.stop) break
+        shift = shift + patch.text.len() - (patch.stop - patch.start)
+        next = next + 1
+      }
+      if it-index == p.primary { base = edit.start + shift }
+      let caret = edit.start + shift + p.inset
+      plan.ranges.append(.{ anchor = caret, head = caret })
+      shift = shift + edit.text.len() - (edit.stop - edit.start)
+    }
+    self.active().hx-continue = false
+    self.hx-apply(plan.&, :insert)
+    if p.snippet is :some snippet and plan.ranges.len == 1 self.start-snippet(snippet, base)
+    :ok
+  }
+}

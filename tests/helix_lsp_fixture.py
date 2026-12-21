@@ -24,6 +24,8 @@ def capabilities(case):
     }
     if case == "overloads":
         caps["signatureHelpProvider"]["retriggerCharacters"] = [","]
+    if case in ("combined", "additional", "overlap", "snippet", "multiline", "mirror"):
+        caps["completionProvider"] = {"triggerCharacters": ["."]}
     if case == "unsupported":
         caps = {"textDocumentSync": caps["textDocumentSync"]}
     return dict(capabilities=caps)
@@ -43,6 +45,19 @@ def reply(method, params, case):
         ]
     if method == "rangeFormatting":
         return [dict(range=params["range"], newText="FOO")]
+    if method == "completion":
+        if case in ("additional", "overlap"):
+            where = span(0, 0, 2) if case == "additional" else span(1, 4, 5)
+            return [dict(label="Filled", textEdit=dict(range=span(1, 0, 1), newText="Filled"),
+                         additionalTextEdits=[dict(range=where, newText="λ")])]
+        if case == "mirror":
+            return [dict(label="function", insertTextFormat=2, insertText="fun(${1:alpha}, $1, ${2:other})$0")]
+        if case == "snippet":
+            return [dict(label="function", insertTextFormat=2,
+                         insertText="function(${1:value}, ${2:other})$0")]
+        if case == "multiline":
+            return [dict(label="fruit", textEdit=dict(range=span(0, 0, 1), newText="one\ntwo"))]
+        return [dict(label=name, insertText=name, kind=6) for name in ("firstArg", "secondArg", "finalArg")]
     if method == "signatureHelp":
         if case == "nested":
             pos = params["position"]["character"]

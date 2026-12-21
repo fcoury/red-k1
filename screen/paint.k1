@@ -97,8 +97,9 @@ fn draw-source(
   let area = w.area
   let cursor-row = t.row(w.cursor)
   let ranges: span[doc/directed] = if focus and a.hx.enabled b.hx-ranges(w.identity) else []
-  let active = focus and part.row == cursor-row and not (a.mode is :picker and a.chooser.kind is :destinations)
-  let paper: role = if active and not a.completion.visible(a) :active else :paper
+  let active = focus and part.row == cursor-row and (not a.completion.filtering(a)) and
+    not (a.mode is :picker and a.chooser.kind is :destinations)
+  let paper: role = if active :active else :paper
   f.fill(area.x, y, area.width, paper)
   let numbers = l.gutter - l.lane
   if numbers > 1 {
@@ -117,6 +118,15 @@ fn draw-source(
     f.fill(area.x + numbers, y, l.lane, :paper)
     draw-connector(f, area.x + numbers, y, l, part)
   }
+  draw-content(a, f, w, b, l, part, y, focus, highlights, ranges, active, paper)
+}
+
+fn draw-content(
+  a: *app, f: *frame, w: *window, b: *item, l: layout, part: segment, y: size,
+  focus: bool, highlights: *search-highlights, ranges: span[doc/directed], active: bool, paper: role
+): size {
+  let area = w.area
+  let t = b.data.text.&
   highlights.start(part.start)
   let left = part.left(w.left)
   if part.projection is :some cells {
@@ -191,14 +201,14 @@ fn draw-source(
   (col - left).max(0)
 }
 
-fn draw-pane(a: *app, f: *frame, id: size, viewport: *rect) {
+fn draw-pane(a: *app, f: *frame, id: size, site: *popup-site) {
   let pane = a.panes.[id].&
   let w = pane.view.&
   let area = w.area
   if area.width < 1 or area.height < 1 return
   if pane.first != 0 {
-    draw-pane(a, f, pane.first, viewport)
-    draw-pane(a, f, pane.second, viewport)
+    draw-pane(a, f, pane.first, site)
+    draw-pane(a, f, pane.second, site)
     return
   }
   let b = a.lookup(w.buffer-id).!
@@ -209,7 +219,7 @@ fn draw-pane(a: *app, f: *frame, id: size, viewport: *rect) {
     l.source = highlight/visible(b.syntax.&, b.data.&, l.lines.[0].start, l.lines.last().!.end)
   }
   defer l.source.release()
-  if focus { l.brackets = brackets/visible(a, b) }
+  if focus and not (a.hx.enabled and a.completion.filtering(a)) { l.brackets = brackets/visible(a, b) }
   if l.header draw-header(a, f, w, b, focus, id)
   let highlights = if focus visible-hits(a, b, w.cursor) else search-highlights.0
   let notes = visible-diagnostics(a, b)
@@ -229,10 +239,13 @@ fn draw-pane(a: *app, f: *frame, id: size, viewport: *rect) {
       }
     }
   }
+  if a.completion.preview.pages.non-empty() and a.completion.current(a) {
+    draw-candidate(a, f, w, b, l, focus, site)
+  }
   if focus {
     draw-explore(a, f, w, b, l)
     draw-suggestion(a, f, w, b, l)
-    viewport.* = area | .{ y = l.y, height = l.height }
+    site.viewport = area | .{ y = l.y, height = l.height }
     f.cursor-y = l.y + l.cursor-line
     f.cursor-x = area.x + l.gutter + l.cursor-column
     f.bar = a.mode is :insert
@@ -349,10 +362,10 @@ fn paint(a: *app): frame {
   let theme = a.displayed-theme()
   let f = frame/new(a.cols, a.rows, theme.light)
   if theme.colors.name.non-empty() { f.palette = :some theme.colors }
-  let viewport = rect.0
+  let site = popup-site.0
   if a.zoomed {
-    if a.current-panel().is-none() draw-pane(a, f.&, a.focus, viewport.&)
-  } else { draw-pane(a, f.&, 0, viewport.&); draw-dividers(a, f.&) }
+    if a.current-panel().is-none() draw-pane(a, f.&, a.focus, site.&)
+  } else { draw-pane(a, f.&, 0, site.&); draw-dividers(a, f.&) }
   draw-tree(a, f.&)
   if agent-follow/visible(a) is :some preview draw-follow(a, f.&, preview)
   else draw-status(a, f.&, a.view(), a.active())
@@ -360,7 +373,10 @@ fn paint(a: *app): frame {
   if a.splash { intro(a, f.&) }
   draw-plugin-views(a, f.&)
   let menu = if a.completion.visible(a) draw-completion(a, f.&) else :none
-  if a.signature.visible() and a.signature.origin.current(a) draw-signature(a, f.&, viewport, menu)
+  // Keep the completion list at the typed prefix. The caret and
+  // signature bubble follow the projected insertion instead.
+  if site.preview is :some pos { f.cursor-x = pos.x; f.cursor-y = pos.y }
+  if a.signature.visible() and a.signature.origin.current(a) draw-signature(a, f.&, site.viewport, menu)
   if (a.mode is :picker) draw-picker(a, f.&)
   if (a.mode is :help) draw-info(a, f.&)
   if (a.mode is :agent) draw-agent(a, f.&)

@@ -118,7 +118,7 @@ ns for app {
     }
   }
 
-  fn complete-item(*self, candidate: completion/item, commit: string): result[empty, string] {
+  fn completion-change(*self, candidate: completion/item): result[completion/change, string] {
     let item = candidate.payload
     let snip = value/number(value/field(item, "insertTextFormat"), 1) == 2
     let patches: list[lsp/patch] = []
@@ -145,6 +145,13 @@ ns for app {
     }
     if primary.start > at or primary.stop < at return :err "Completion does not cover the cursor"
     let _ = lsp/read-edits(t, value/field(item, "additionalTextEdits"), patches.&, change).try
+    :ok .{ main = primary, extra = patches, snippet = if snip :some expansion else :none }
+  }
+
+  fn complete-item(*self, candidate: completion/item, commit: string): result[empty, string] {
+    let change = self.completion-change(candidate).try
+    let primary = change.main
+    let patches = change.extra
     if commit.non-empty() { primary.text = primary.text.concat(commit) }
     let dest = primary.start + primary.text.len()
     for patch in patches {
@@ -153,7 +160,9 @@ ns for app {
     patches.append(primary)
     let _ = self.apply-patches(patches.&, :lsp).try
     self.moved(dest)
-    if snip and (self.mode is :insert) self.start-snippet(expansion, dest - primary.text.len())
+    if self.mode is :insert and change.snippet is :some expansion {
+      self.start-snippet(expansion, dest - primary.text.len())
+    }
     :ok
   }
 

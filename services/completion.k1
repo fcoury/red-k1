@@ -17,8 +17,12 @@ type item = {
 }
 
 type hit = { index: size, rank: size, score: size }
+type change = { main: lsp/patch, extra: list[lsp/patch], snippet: ?snippet/expansion }
+
 type state = {
   memory: lifetime/region,
+  helix: bool,
+  preview: projection,
   origin: lsp/anchor,
   start: size,
   scheduled: ?u64,
@@ -34,6 +38,7 @@ type state = {
 
 ns for state {
   fn close(*self) {
+    self.preview.clear()
     self.memory.release()
     self.* = .0
   }
@@ -47,8 +52,14 @@ ns for state {
 
   fn visible(*self, a: *editor/app): bool { self.hits.non-empty() and self.current(a) }
 
+  // A filter with no hits can still be shortened with Backspace.
+  fn filtering(*self, a: *editor/app): bool {
+    (self.hits.non-empty() or (self.helix and self.items.non-empty())) and self.current(a)
+  }
+
   fn begin(*self, a: *editor/app, start: size) {
     self.close()
+    self.helix = a.hx.enabled
     self.origin = lsp/anchor/capture(a)
     self.start = start
   }
@@ -114,7 +125,12 @@ ns for state {
 
   fn move(*self, delta: size) {
     if self.hits.is-empty() return
-    self.index = (self.index + delta).max(0).min(self.hits.len - 1)
+    if self.helix {
+      // Helix starts with no candidate selected. A backward motion
+      // starts at the last candidate and subsequent motions wrap.
+      let first = if self.index < 0 and delta < 0 0 else self.index
+      self.index = (first + delta % self.hits.len + self.hits.len) % self.hits.len
+    } else { self.index = (self.index + delta).max(0).min(self.hits.len - 1) }
     self.manual = true
     self.first = self.first.min(self.index).max(self.index + 1 - PAGE).max(0)
   }
@@ -122,7 +138,8 @@ ns for state {
   fn rank(*self, query: string, keep: ?string) {
     self.hits.clear()
     self.first = 0
-    self.index = 0
+    self.preview.clear()
+    self.index = if self.helix -1 else 0
     self.manual = false
     let lower = editor/transformed(query, "gu")
     for candidate in self.items {
@@ -154,7 +171,7 @@ ns for state {
         self.manual = true
         return
       }
-      if candidate.preferred and not preferred { self.index = it-index; preferred = true }
+      if (not self.helix) and candidate.preferred and not preferred { self.index = it-index; preferred = true }
     }
   }
 }

@@ -1,0 +1,79 @@
+#if k1/test ns test-helix-completion {
+  fn(test-runtime) navigating-candidates-preserves-history-and-releases-both-window-previews() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    a.hx.enabled = true
+    let content = "f\n\n| Fruit | Value |\n| --- | --- |\n| **pear** | 7 |\n"
+    let b = a.install("food.md", content, :none)
+    assert(a.split(true))
+    a.key("A")
+    let _ = editor/paint(a)
+    let origin = lsp/anchor/capture(a)
+    let menu = a.completion.&
+    menu.begin(a, 0)
+    menu.add-word("fruit\ncake")
+    menu.add-word("fresh")
+    menu.rank("f", :none)
+    assert(menu.selected().is-none())
+    let idle = lifetime/census/live
+    let retained: size = 0
+    for i in 0.until(24) {
+      let mark = mem/current-arena().mark()
+      a.key("<Tab>")
+      assert-equals(menu.preview.pages.len, 2)
+      mem/current-arena().pop-to-mark(mark)
+      let frame = editor/paint(a)
+      assert(frame.row-text(0).contains-string(menu.selected().!.label.split-once("\n").before))
+      assert(origin.current(a))
+      assert(b.data.text.matches(content))
+      assert-equals(b.data.nodes.len, 1)
+      if i == 1 { retained = lifetime/census/live }
+      if i > 1 and i % 2 == 1 assert-equals(lifetime/census/live, retained)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    a.key("<C-c>")
+    assert(a.mode is :insert)
+    assert(not b.data.dirty)
+    assert(menu.preview.pages.is-empty())
+    assert(lifetime/census/live <= idle)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) conflicting-secondary-edit-preserves-filter-and-undo() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    a.hx.enabled = true
+    let b = a.install("source.rs", "👋\nfoo foo\n", :none)
+    test-editor/keys(a, ["%", "s", "f", "<Enter>", "a"])
+    let t = a.text()
+    let menu = a.completion.&
+    menu.begin(a, t.start(1))
+    menu.original = .{ start = .{ line = 1, character = 0 }, end = .{ line = 1, character = 1 } }
+    let extra = .{
+      range = .{ start = .{ line = 1, character = 4 }, end = .{ line = 1, character = 5 } },
+      newText = "conflict"
+    }
+    let edits = [extra]
+    let data = [.{ label = "Filled", additionalTextEdits = edits.as-span() }]
+    menu.merge(std/json/to-value(data.as-span()), "f")
+    test-editor/keys(a, ["i", "<Tab>"])
+    let before = lsp/anchor/capture(a)
+    let pending = b.data.pending.changes.len
+    let ranges = a.hx-set().snapshot(mem/current-arena())
+    assert(menu.preview.issue.non-empty())
+    a.key("<Enter>")
+    assert(before.current(a))
+    assert(t.matches("👋\nfioo fioo\n"))
+    assert-equals(b.data.pending.changes.len, pending)
+    assert-equals(a.hx-set().ranges.len, 2)
+    for r in a.hx-set().ranges {
+      assert-equals(r.anchor, ranges.ranges.[it-index].anchor)
+      assert-equals(r.head, ranges.ranges.[it-index].head)
+    }
+    test-editor/keys(a, ["<Esc>", "u"])
+    assert(t.matches("👋\nfoo foo\n"))
+  }
+}

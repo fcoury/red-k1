@@ -1,0 +1,144 @@
+ns completion
+
+// A selection borrows its candidate from the menu. Its replacement
+// ranges, any expanded snippet and the pictured text expire together
+// when navigation moves to another choice.
+type projection = {
+  memory: lifetime/region,
+  pages: list[page],
+  original: span[doc/directed],
+  edits: span[lsp/patch],
+  extra: span[lsp/patch],
+  primary: size,
+  inset: size,
+  snippet: ?snippet/expansion,
+  issue: string
+}
+
+ns for projection {
+  fn clear(*self) {
+    for page in self.pages { editor/destroy-item(page.file) }
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn prepare(*self, a: *editor/app, candidate: item) {
+    self.clear()
+    let alloc = self.memory.space()
+    if mem/with-arena(alloc, self.project(a, candidate)) is :err reason {
+      self.issue = reason.copied-in(alloc)
+    }
+  }
+
+  fn project(*self, a: *editor/app, candidate: item): result[empty, string] {
+    let change = a.completion-change(candidate).try
+    let s = a.hx-set()
+    let t = a.text()
+    let at = a.view().cursor
+    let main = change.main
+    let removed = t.slice(main.start, main.stop)
+    let previous: size = 0
+    let edits: list[lsp/patch] = []
+    let original: list[doc/directed] = []
+    for range in s.ranges {
+      let cursor = editor/caret(t, range)
+      let start = cursor - (at - main.start)
+      let stop = cursor + (main.stop - at)
+      // Equal UTF-8 prefixes have the same byte length. Otherwise the
+      // secondary cursor replaces its own word, never a partial scalar.
+      if start < 0 or stop > t.len() or t.slice(start, stop) != removed {
+        start = editor/prefix-start(t, cursor)
+        stop = cursor
+      }
+      if start < previous continue
+      if it-index <= s.primary { self.primary = edits.len }
+      original.append(range)
+      edits.append(.{ start, stop, text = main.text })
+      previous = stop
+    }
+    if edits.is-empty() return :err "Completion has no valid selection"
+    let _ = lsp/validate(t, edits.&).try
+    self.original = original.as-span()
+    self.inset = main.text.len()
+    self.snippet = change.snippet
+    if change.snippet is :some snippet and snippet.stops.len > 0 {
+      let first = snippet.stops.[0]
+      self.inset = if first.to > first.from unicode/previous(main.text, first.to) else first.from
+    }
+    self.edits = edits.as-span()
+    for id in a.windows() {
+      let w = a.panes.[id].view.&
+      if w.buffer-id == a.view().buffer-id self.preview-page(a.active(), w)
+    }
+    // Only the main edit is visible. A conflict with an additional edit
+    // must reject acceptance before any part of the transaction runs.
+    let all: list[lsp/patch] = []
+    all.append-span(edits.as-span())
+    let extra = change.extra
+    let _ = lsp/validate(t, extra.&).try
+    all.append-span(extra.as-span())
+    if lsp/validate(t, all.&) is :err reason {
+      if reason == "Overlapping edits" return :err "invalid LSP completion edit: overlapping ranges"
+      return :err reason
+    }
+    self.extra = extra.as-span()
+    :ok
+  }
+}
+
+// Keep a bounded slice per visible window. A preview can add lines
+// above another cursor without copying the entire document or touching
+// its undo history, syntax tree or language-server mirror.
+type page = {
+  window: size,
+  source-top: size,
+  file: *editor/item,
+  top: size,
+  carets: span[doc/directed],
+  primary: ?size
+}
+
+ns for projection {
+  fn preview-page(*self, source: *editor/item, w: *editor/window) {
+    let text = source.data.text.&
+    let first = text.row(w.top)
+    let start = text.start((first - 8).max(0))
+    let stop = text.after((first + w.area.height.max(24) + 8).min(text.rows() - 1))
+    if stop - start > 1024 * 1024 return
+    let at = start
+    let top = w.top - start
+    let out = string-builder/new()
+    let carets: list[doc/directed] = []
+    let primary: ?size = :none
+    for edit in self.edits {
+      if edit.stop < start continue
+      if edit.start > stop break
+      if edit.start < start or edit.stop > stop return
+      if edit.stop <= w.top and edit.start < w.top {
+        top = top + edit.text.len() - (edit.stop - edit.start)
+      }
+      out.write(text.slice(at, edit.start))
+      if out.peek().len() + edit.text.len() > 1024 * 1024 return
+      let pos = out.peek().len() + self.inset
+      if it-index == self.primary { primary = :some carets.len }
+      carets.append(.{ anchor = pos, head = pos })
+      out.write(edit.text)
+      at = edit.stop
+    }
+    if carets.is-empty() return
+    out.write(text.slice(at, stop))
+    let file = self.memory.space().new(editor/item.0)
+    file.data.id = source.data.id
+    file.data.text = doc/text/new(out.build())
+    file.indentation.tabstop = source.indentation.tabstop
+    for col in source.indentation.hard-stops {
+      file.indentation.hard-stops.append-in(self.memory.space(), col)
+    }
+    file.syntax = syntax/state/create(source.syntax.lang)
+    file.syntax.sync-view(file.data.&, false)
+    self.pages.append-in(self.memory.space(), .{
+      window = w.identity, source-top = w.top, file, top,
+      carets = carets.as-span(), primary
+    })
+  }
+}

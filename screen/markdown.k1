@@ -27,9 +27,8 @@ ns for app {
     }
   }
 
-  fn reveal-source(*self, b: *item, row: size): bool {
+  fn reveal-source(*self, b: *item, w: *window, row: size): bool {
     if self.multi.id == b.data.id or b.hx-ranges(self.view().identity).len() > 1 return true
-    let w = self.view()
     let t = b.data.text.&
     let current = t.row(w.cursor)
     if self.visual() {
@@ -41,7 +40,7 @@ ns for app {
 
   fn display-line(*self, b: *item, w: *window, row: size, active: bool, width: size): ?markdown/line {
     if width < 2 or b.syntax.lang != "markdown" or b.data.text.len() > markdown/LIMIT return :none
-    if active and self.reveal-source(b, row) return :none
+    if active and self.reveal-source(b, w, row) return :none
     let data = b.markdown.&
     if data.in-code(row) return :none
     if data.table-at(row).is-some() and (w.markup.tables ? value/yes(value/field(self.config, "markdown_tables"), true)) return :none
@@ -98,6 +97,10 @@ fn draw-markup(
     let fg: role = if cell.style is {
       :link -> :blue, :strong -> :bright, :emphasis -> :violet, :code -> :green,
       :strike or :edge -> :dim, :mark -> :amber, :note -> :cyan, _ -> :text
+    }
+    if part.table {
+      if cell.style is :edge { fg = if cell.text == " " :text else :gutter }
+      if cell.style is :strong { fg = :text }
     }
     let bold = cell.style is :strong or cell.style is :note
     let base = if (cell.style is :mark) role:other-match else paper

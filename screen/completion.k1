@@ -86,3 +86,54 @@ fn draw-completion(a: *app, f: *frame): ?rect {
   }
   :some .{ x, y, width = inner + 2, height }
 }
+
+type popup-site = { viewport: rect, preview: ?{ x: size, y: size } }
+
+fn draw-candidate(a: *app, f: *frame, w: *window, b: *item, base: layout, focus: bool, site: *popup-site) {
+  for page in a.completion.preview.pages {
+    if page.window != w.identity or page.source-top != w.top continue
+    let file = page.file
+    let t = file.data.text.&
+    let view = w.*
+    let cursor = if page.primary is :some index page.carets.[index].head else page.top
+    view.cursor = cursor
+    view.anchor = cursor
+    let first = t.row(page.top)
+    let rows = content-lines(a, view.&, file, base.width, focus, first, (first + base.height).min(t.rows()))
+    let top: size = 0
+    for line in rows {
+      if line.start > page.top + w.skip break
+      top = it-index
+    }
+    let visible = rows.as-span().drop(top).take(base.height)
+    let l = base | .{ brackets = :none, lines = visible }
+    if visible.non-empty() {
+      l.source = highlight/visible(file.syntax.&, file.data.&, visible.[0].start, visible.last().!.end)
+    } else { l.source = .0 }
+    defer l.source.release()
+    let marks = search-highlights.0
+    let x = w.area.x + l.gutter
+    let carets: span[doc/directed] = if focus page.carets else []
+    for part in visible {
+      let y = l.y + it-index
+      if focus and page.primary.is-some() and cursor >= part.start and cursor <= part.end {
+        let column = unicode/source-column(t.line(part.row), cursor - t.start(part.row), b.indentation.tabs(), true)
+        let left = part.left(w.left)
+        if column >= left and column < left + l.width {
+          site.preview = :some .{ x = x + column - left, y }
+        }
+      }
+      // Leave decorations on rows unaffected by the proposed edit.
+      if it-index < base.lines.len() {
+        let old = base.lines.[it-index]
+        if part.projection.is-none() and old.projection.is-none() and old.column == part.column and
+           old.end - old.start == part.end - part.start and
+           b.data.text.slice(old.start, old.end) == t.slice(part.start, part.end) continue
+      }
+      f.fill(x, y, l.width, :paper)
+      let _ = draw-content(a, f, view.&, file, l, part, y, focus, marks.&, carets, false, :paper)
+    }
+    for i in visible.len().until(base.lines.len()) { f.fill(x, l.y + i, l.width, :paper) }
+    return
+  }
+}
