@@ -15,7 +15,6 @@ type role = either(u8) {
   status-outer-text,
   status-context,
   status-context-text,
-  status-file,
   status-error,
   status-warning,
   dim,
@@ -96,6 +95,7 @@ type role = either(u8) {
   ink,
   caret,
   under-caret,
+  syntax-heading,
   syntax-attribute,
   syntax-comment,
   syntax-comment-documentation,
@@ -121,6 +121,8 @@ type role = either(u8) {
   syntax-variable-parameter
 }
 
+type override-color = { fg: string, bg: string }
+
 type cell = {
   text: string,
   fg: role,
@@ -129,12 +131,14 @@ type cell = {
   tail: bool,
   bold: bool,
   italic: bool,
-  underline: bool
+  underline: bool,
+  ink: u8
 }
 
 ns for cell {
   fn same-style(self, other: cell): bool {
-    self.fg == other.fg and self.bg == other.bg and self.bold == other.bold and self.italic == other.italic and self.underline == other.underline
+    self.fg == other.fg and self.ink == other.ink and self.bg == other.bg and
+      self.bold == other.bold and self.italic == other.italic and self.underline == other.underline
   }
 }
 
@@ -148,7 +152,7 @@ type frame = {
   shape: string,
   caret-color: string,
   caret-ink: string,
-  status-file-ink: string,
+  inks: list[override-color],
   follow-added: string,
   follow-removed: string,
   cursor-x: size,
@@ -266,7 +270,31 @@ ns for frame {
       self.cells.[at + 1] = blank(bg) | .{ tail = true }
     }
     let text = if width == 2 and not wide " " else s
-    self.cells.[at] = .{ text, fg, bg, wide, tail = false, bold, italic = false, underline = false }
+    self.cells.[at] = .0 | .{ text, fg, bg, wide, bold }
+  }
+
+  // File icons and plugin segments can supply their own RGB color. Keep
+  // the strings once per frame. Slot zero falls back to the theme role.
+  fn ink-index(*self, fg: string, bg: string): u8 {
+    if fg.is-empty() and bg.is-empty() return 0
+    let n = self.inks.as-span().find-index(fn[fg, bg] c. c.fg == fg and c.bg == bg) ? self.inks.len
+    if n >= 255 return 0
+    if n == self.inks.len self.inks.append(.{ fg, bg })
+    (n + 1).low[u8]
+  }
+
+  fn tint(*self, x: size, y: size, width: size, rgb: string) {
+    if rgb.is-empty() or y < 0 or y >= self.rows or width <= 0 return
+    let ink = self.ink-index(rgb, "")
+    for i in x.max(0).until((x + width).min(self.cols)) { self.cells.[y * self.cols + i].ink = ink }
+  }
+
+  fn background(*self, c: cell): string {
+    if c.ink != 0 {
+      let bg = self.inks.[c.ink.as-size() - 1].bg
+      if bg.non-empty() return bg
+    }
+    self.rgb(c.bg)
   }
 
   fn fill(*self, x: size, y: size, width: size, bg: role) {
@@ -315,7 +343,7 @@ ns for frame {
         out.write(";38;2;")
         out.write(self.foreground(c))
         out.write(";48;2;")
-        out.write(self.rgb(c.bg))
+        out.write(self.background(c))
         out.write("m")
       }
       out.write(c.text)

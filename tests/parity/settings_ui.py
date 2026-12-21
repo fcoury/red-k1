@@ -6,7 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from helix_views import ESC, click, pointer
-from terminal_views import STYLE, capture, difference, grid
+from terminal_views import capture, difference, grid, styled_cells
 from welcome import BINARY, first_launch
 
 
@@ -66,15 +66,7 @@ SAVED = {"narrow", "small", "pointer", "no-icons", "help-save", "arrows", "no-fi
 
 
 def painted(ed):
-    cells = []
-    for row in range(1, ed.rows + 1):
-        x = 0
-        for flags, fg, bg, run in STYLE.findall(ed.ansi_rows[row]):
-            for ch in run.decode():
-                cells.append((row, x, ch, flags, fg, bg))
-                x += 1
-        assert x, (row, ed.ansi_rows[row])
-    return (*grid(ed), cells)
+    return (*grid(ed), styled_cells(ed))
 
 
 def layout(exe, reference, case):

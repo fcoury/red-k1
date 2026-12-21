@@ -1,0 +1,67 @@
+// A diff uses the editor canvas, including inside a plugin workspace.
+// Resolve theme-dependent blends once instead of decoding colors per glyph.
+ns screen
+use std/json/json
+
+type patch-tone = { marker: channel-color, line: channel-color, word: channel-color }
+type patch-theme = { added: patch-tone, removed: patch-tone, hunk: channel-color }
+
+fn patch-colors(colors: json, paper: channel-color, added: bool): patch-tone {
+  let keys: span[string] = if added [
+    "gitDecoration.addedResourceForeground", "editorGutter.addedBackground", "terminal.ansiGreen"
+  ] else ["gitDecoration.deletedResourceForeground", "editorGutter.deletedBackground", "terminal.ansiRed"]
+  let accent = swatch(colors, keys, if added channel-color.{ r = 80, g = 160, b = 100 }
+                                  else channel-color.{ r = 210, g = 85, b = 95 })
+  let stem = if added "diffEditor.inserted" else "diffEditor.removed"
+  let soft = card-background(colors, stem.concat("TextBackground"), paper, accent.over(paper, 32))
+  let line = card-background(colors, stem.concat("LineBackground"), paper, soft)
+  let word = card-background(colors, stem.concat("TextBackground"), line, accent.over(line, 72))
+  .{ marker = accent.contrast(paper, 3.0), line, word = word.over(line, 160) }
+}
+
+ns for palette {
+  fn patch-colors-for(*self, colors: json, paper: channel-color, light: bool) {
+    let added = patch-colors(colors, paper, true)
+    let shade = swatch(colors, ["textLink.foreground", "focusBorder"], added.marker).over(paper, if light 20 else 28)
+    let fallback = card-background(colors, "editor.lineHighlightBackground", paper, shade)
+    self.patch = .{
+      added, removed = patch-colors(colors, paper, false),
+      hunk = card-background(colors, "multiDiffEditor.headerBackground", paper, fallback)
+    }
+  }
+}
+
+type patch-ink = { code: u8, gutter: u8, base: u8, word: u8 }
+
+ns for frame {
+  fn patch-ink-for(*self, kind: string, selected: bool, cursor: bool): patch-ink {
+    let paper = channels(self.rgb(:paper))
+    let bg = paper
+    let fg = channels(self.rgb(if (kind == "hunk") :surface-secondary else :text))
+    let edited = kind == "added" or kind == "removed"
+    let tone = patch-tone.0
+    if self.palette is :some p {
+      tone = if (kind == "added") p.patch.added else p.patch.removed
+      if kind == "hunk" { bg = p.patch.hunk }
+    } else {
+      tone.marker = channels(self.rgb(if (kind == "added") :added else :caret))
+      tone.line = tone.marker.over(paper, 32)
+      tone.word = tone.marker.over(tone.line, 72).over(tone.line, 160)
+      if kind == "hunk" { bg = channels(self.rgb(:active)) }
+    }
+    if edited { bg = tone.line }
+    if selected or cursor {
+      let surface = channels(self.rgb(if selected :selection else :active))
+      if selected and self.palette.is-none() { surface = channels(if self.light "198;123;129" else "43;43;54") }
+      bg = surface.contrast(bg, 3.0)
+      fg = fg.contrast(bg, 4.5)
+    }
+    let surface = bg.decimal()
+    let base = self.ink-index(fg.decimal(), surface)
+    .{
+      base, code = self.ink-index("", surface),
+      word = if edited and not (selected or cursor) self.ink-index("", tone.word.decimal()) else base,
+      gutter = if edited self.ink-index(tone.marker.decimal(), surface) else base
+    }
+  }
+}

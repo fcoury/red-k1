@@ -14,6 +14,18 @@ MENU_ROW = re.compile(r"╭[^╮]*╮|│[^│]*│|╰[^╯]*╯")
 STYLE = re.compile(rb"\x1b\[0;((?:[134];)*)38;2;(\d+;\d+;\d+);48;2;(\d+;\d+;\d+)m([^\x1b]+)")
 
 
+def styled_cells(ed):
+    cells = []
+    for row in range(1, ed.rows + 1):
+        x = 0
+        for flags, fg, bg, run in STYLE.findall(ed.ansi_rows[row]):
+            for ch in run.decode():
+                cells.append((row, x, ch, flags, fg, bg))
+                x += 1
+        assert x, (row, ed.ansi_rows[row])
+    return cells
+
+
 def menu_grid(ed, pattern=MENU_ROW):
     colors = []
     for row, text in enumerate(ed.screen.split("\n"), 1):

@@ -1,0 +1,80 @@
+ns plugins
+use std/json/json
+
+type line-highlights = { base: size, spans: span[highlight/run] }
+
+// The two sides of a replacement may have different multiline syntax.
+// Preserve patch row indices with empty lines on the opposite side. Only
+// byte offsets and capture roles survive the temporary document and tree.
+fn project-diff(
+  alloc: *arena, path: string, lines: span[json], colors: buffer[line-highlights], old: bool
+) {
+  let source = string-builder/new()
+  let prefix = string-builder/new()
+  let expected: size = 1
+  let offsets = buffer/allocate[size](lines.len())
+  let side = if old "old_line" else "new_line"
+  let chosen = if old "removed" else "added"
+  for line in lines {
+    if it-index > 0 source.write("\n")
+    offsets.[it-index] = source.peek().len()
+    let kind = value/prop(line, "kind")
+    if kind != chosen and kind != "context" continue
+    let text = value/prop(line, "text")
+    source.write(text)
+    let number = value/number(value/field(line, side), 0)
+    if number == expected and number <= 100 and prefix.peek().len() < 16384 {
+      let len = (16384 - prefix.peek().len()).min(text.len())
+      prefix.write(text.take(unicode/floor(text, len)))
+      prefix.write("\n")
+      expected = expected + 1
+    }
+  }
+  let file = language/resolve(path, prefix.build(), config/BUILTIN, false)
+  let lang = language/highlighter(if file.syntax.non-empty() file.syntax else file.name)
+  if lang.is-empty() return
+  let parser = syntax/state/create(lang)
+  defer parser.destroy()
+  if lang == "markdown" {
+    // A diff shows source markers as well as heading text. The document
+    // view can conceal them, so it has its own Markdown projection.
+    let query = "(atx_heading (_) @punctuation.bracket (inline) @markup.heading) (setext_heading (paragraph) @markup.heading) [(setext_h1_underline) (setext_h2_underline)] @punctuation.bracket"
+    require grammar/compile(parser.language, query, "highlight") is :ok result else { return }
+    parser.highlights = result
+    parser.builtin-highlights = true
+  } else highlight/prepare(parser.&)
+  if parser.highlights == ptr/null return
+  let body = source.build()
+  let doc = doc/document.0 | .{ text = doc/text/new(body) }
+  defer doc.destroy()
+  parser.sync-view(doc.&, false)
+  let tree = highlight/visible(parser.&, doc.&, 0, body.len())
+  defer tree.release()
+  let ranges = highlight/runs(parser.&, tree, doc.text.&, 0, body.len())
+  if ranges.is-empty() return
+  let retained = alloc.alloc-list[highlight/run](ranges.len())
+  retained.append-span-in(alloc, ranges)
+  let first: size = 0
+  for line in lines {
+    let kind = value/prop(line, "kind")
+    if kind != chosen and (old or kind != "context") continue
+    let base = offsets.[it-index]
+    let end = base + value/prop(line, "text").len()
+    while first < ranges.len() and ranges.[first].last <= base { first = first + 1 }
+    let last = first
+    while last < ranges.len() and ranges.[last].first < end { last = last + 1 }
+    colors.[it-index] = .{ base, spans = retained.as-span().slice(first, last) }
+  }
+}
+
+fn diff-highlights(alloc: *arena, path: string, lines: span[json]): span[line-highlights] {
+  if path.is-empty() or lines.is-empty() return []
+  let colors = alloc.alloc-buffer[line-highlights](lines.len())
+  colors.fill(.0)
+  for old in [true, false]: span[bool] {
+    let mark = mem/current-arena().mark()
+    project-diff(alloc, path, lines, colors, old)
+    mem/current-arena().pop-to-mark(mark)
+  }
+  colors.as-span()
+}

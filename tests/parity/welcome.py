@@ -26,7 +26,7 @@ OFFLINE = [
 @contextmanager
 def first_launch(
     exe, reference, scratch=None, *, options=(), name="demo.txt",
-    content="untouched\n", prepare=None, extra_env=None,
+    content="untouched\n", prepare=None, extra_env=None, enable_git=False,
 ):
     with tempfile.TemporaryDirectory(prefix="rk-ui-", dir="/tmp") as tmp:
         root = Path(tmp).resolve()
@@ -51,6 +51,10 @@ def first_launch(
             prepare(root, env)
         args = [exe, "--core-session", "tour"]
         for option in (*OFFLINE, *options):
+            if enable_git and option.startswith("disabled_plugins="):
+                # Repeating the array override leaves Git disabled in Red.
+                disabled = json.loads(option.split("=", 1)[1])
+                option = "disabled_plugins=" + json.dumps([p for p in disabled if p != "git"])
             args.extend(["-c", option])
         proc = subprocess.Popen(
             [*args, source], env=env, cwd=root,

@@ -159,7 +159,7 @@ class WorkspaceTest(unittest.TestCase):
             "initial",
         )
         (self.root / "a.txt").write_text("new text\n")
-        e = self.start("a.txt")
+        e = self.start("-c", "k1_git_commands=true", "a.txt")
         e.send(" G")
         e.sees("Git changes")
         e.send("a.txt\x04")

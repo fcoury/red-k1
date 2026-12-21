@@ -36,7 +36,8 @@ fn workspace-bounds(layer: *view, cols: size, rows: size): workspace-layout {
   .{ list, detail, first }
 }
 
-fn draw-workspace(f: *frame, layer: *view) {
+fn draw-workspace(a: *app, f: *frame, layer: *view) {
+  if (not layer.workspace.transaction-rows) and not (a.mode is :command or a.mode is :search) { f.hide = true }
   let content = layer.content.data
   let options = layer.options.data
   let heading = value/prop(options, "title")
@@ -45,8 +46,9 @@ fn draw-workspace(f: *frame, layer: *view) {
   for y in 0.until(status + 1) { f.fill(0, y, f.cols, :paper) }
   if f.cols < 4 or f.rows < 4 return
   let _ = f.label(2, 0, f.cols - 3, heading, :text, :paper, false)
-  let header = sdk/lines(value/field(content, "header"), "")
-  let _ = f.label(1, 1, f.cols - 2, header, :text, :paper, false)
+  workspace-segments(f, 1, 1, f.cols - 2, value/field(content, "header"), :text, :paper, false)
+  let style = picker-style(a)
+  let colors = value/yes(value/field(value/nested(a.config, "picker", "icons"), "color"), true)
   let layout = workspace-bounds(layer, f.cols, f.rows)
   let width = layout.list.width
   let state = layer.workspace.&
@@ -66,22 +68,33 @@ fn draw-workspace(f: *frame, layer: *view) {
     let selected = index == layer.index and layer.row-selectable(row)
     let active = selected and not state.detail
     let bg: role = if active :action-bg else :paper
-    let fg: role = if active :action-text else :text
+    let fg: role = if active :chosen-text else :text
     if selected {
-      f.fill(0, y, width, bg)
+      f.fill-styled(0, y, width, fg, bg)
       f.put(0, y, if active "›" else "·", 1, if active :chosen-text else :text, bg, false)
     }
     let x = 1 + 2 * value/number(value/field(row, "depth"), 0).max(0).min(width)
     let id = value/prop(row, "id")
     if id.starts-with("section:") and value/elements(value/field(content, "actions")).non-empty() {
       let symbol = if state.collapsed.contains(id) "▸ " else "▾ "
-      let _ = f.label(x, y, (width - x).max(0), symbol, fg, bg, selected)
+      let _ = f.label(x, y, (width - x).max(0), symbol, fg, bg, false)
       x = x + 2
     }
-    let right = sdk/lines(value/field(row, "right_segments"), "")
-    let n = display-cells(right)
-    let _ = f.label(x, y, (width - x - n - 2).max(0), row-label(row), fg, bg, selected)
-    if n > 0 and n + 1 < width { let _ = f.label(width - n - 1, y, n, right, fg, bg, selected) }
+    if value/field(row, "path") is :str path and style != "none" {
+      let badge = screen/file-badge/for-path(path, style)
+      let icon = badge.glyph.concat(spaces((2 - display-cells(badge.glyph)).max(0)))
+      let used = f.label(x, y, width - x, icon, fg, bg, false)
+      if colors and badge.ink.non-empty() {
+        f.tint(x, y, used, workspace-ink(f, badge.ink, bg, selected))
+      }
+      x = x + 3
+    }
+    let right = value/field(row, "right_segments")
+    let n = display-cells(sdk/lines(right, ""))
+    let room = (width - x - n - 2).max(0)
+    if row.get("segments") is :some parts workspace-segments(f, x, y, room, parts, fg, bg, selected)
+    else { let _ = f.label(x, y, room, row-label(row), fg, bg, selected) }
+    if n > 0 and n + 1 < width { workspace-segments(f, width - n - 1, y, n, right, fg, bg, selected) }
   }
   if layout.detail is :some pane and pane.width >= 4 and pane.height > 0 {
     if pane.x != 0 {
@@ -98,7 +111,9 @@ fn draw-workspace(f: *frame, layer: *view) {
       let _ = f.label(pane.x + 3, pane.y, pane.width - 3, "$title · $wrap", :surface-text, :paper, false)
       let detail = value/elements(value/field(content, "detail"))
       for line in detail.take((pane.height - 2).max(0)) {
-        let _ = f.label(pane.x + 1, pane.y + 2 + it-index, pane.width - 2, row-label(line), :text, :paper, false)
+        let y = pane.y + 2 + it-index
+        if line is :array _ { workspace-segments(f, pane.x + 1, y, pane.width - 2, line, :text, :paper, false) }
+        else { let _ = f.label(pane.x + 1, y, pane.width - 2, row-label(line), :text, :paper, false) }
       }
     }
   }
@@ -109,8 +124,7 @@ fn draw-workspace(f: *frame, layer: *view) {
     return
   }
   let bar = workspace-bar(layer, f.cols - 2)
-  f.fill(0, status, f.cols, :panel)
-  let _ = f.label(1, status, f.cols - 2, bar.text, :text, :panel, false)
+  draw-surface-bar(f, 1, status, f.cols - 2, bar)
 }
 
 // Include the shortcuts offered in the action menu when calculating
@@ -123,7 +137,7 @@ fn workspace-bar(layer: *view, width: size): bar-layout {
   for item in available-hints(layer) {
     items.append(bar-action("${item.key} ${item.label}", item.priority))
   }
-  pack-bar(width, mode, items.as-span())
+  status-bar(width, mode, mode, items.as-span(), value/prop(layer.content.data, "status"))
 }
 
 fn numbered(line: json, side: string, width: size): string {
@@ -167,35 +181,88 @@ fn draw-workspace-diff(f: *frame, layer: *view, box: rect) {
   }
   let wrap = if state.wrap "wrap" else "nowrap"
   let mode = if state.words "smart words" else "lines"
+  f.fill-styled(box.x, box.y + 1, box.width, :surface-muted, :paper)
   let _ = f.label(box.x, box.y + 1, box.width, " $heading · $wrap · $mode", :surface-muted, :paper, false)
   let y = box.y + 2
   let end = box.y + box.height
   let gutter = digits * 2 + 4
-  for line in rows.drop(state.top.min(rows.len())) {
+  for index in state.detail-order.drop(state.top.min(state.detail-order.len())) {
     if y >= end break
-    let index = state.top + it-index
+    let line = rows.[index]
     let kind = value/prop(line, "kind")
     let sign = if kind is { "hunk" -> "@", "added" -> "+", "removed" -> "−", _ -> " " }
-    let bg: role = if kind is { "hunk" -> :active, "added" -> :follow-added, "removed" -> :follow-removed, _ -> :paper }
-    let fg: role = if kind is { "hunk" -> :surface-secondary, "added" -> :green, "removed" -> :accent, _ -> :text }
-    if state.anchor is :some anchor and index >= anchor.min(state.line) and index <= anchor.max(state.line) {
-      bg = :action-bg
-    }
+    let selected = if state.anchor is :some anchor {
+      index >= anchor.min(state.line) and index <= anchor.max(state.line)
+    } else false
+    let ink = f.patch-ink-for(kind, selected, state.detail and index == state.line)
+    let colors = if index < state.highlights.len() state.highlights.[index] else plugins/line-highlights.0
     let old = numbered(line, "old_line", digits)
     let new = numbered(line, "new_line", digits)
     let left = "$old $new $sign "
     let room = (box.width - gutter - 1).max(1)
     let text = value/prop(line, "text")
-    let parts: span[string] = if state.wrap cell-rows(text, room) else [text.drop(unicode/at-column(text, state.left, 1))]
+    let offset = if state.wrap 0 else unicode/at-column(text, state.left, 1)
+    let parts: span[string] = if state.wrap cell-rows(text, room) else [text.drop(offset)]
     for part in parts {
       if y >= end break
-      f.fill(box.x, y, box.width, bg)
-      if it-index == 0 { let _ = f.label(box.x, y, box.width, left, fg, bg, false) }
-      if box.width > gutter {
-        let ink: role = if (kind == "hunk") :surface-secondary else :text
-        let _ = f.label(box.x + gutter, y, room, part, ink, bg, false)
+      f.fill(box.x, y, box.width, :paper)
+      if it-index == 0 { let _ = f.label(box.x, y, box.width, left, :text, :paper, false) }
+      for i in 0.until(box.width) {
+        f.cells.[y * f.cols + box.x + i].ink = if i < gutter ink.gutter else ink.base
       }
+      if box.width > gutter { diff-code(f, box.x + gutter, y, room, part, offset, colors, ink) }
+      offset = offset + part.len()
       y = y + 1
     }
+  }
+}
+
+fn workspace-ink(f: *frame, fg: string, bg: role, selected: bool): string {
+  if not selected return fg
+  screen/channels(fg).contrast(screen/channels(f.rgb(bg)), 4.5).decimal()
+}
+
+fn workspace-segments(
+  f: *frame, x: size, y: size, width: size, parts: json, fg: role, bg: role, selected: bool
+) {
+  let left = x
+  for part in value/elements(parts) {
+    if left >= x + width break
+    let style = if part is :array pair value/arg(pair, 1) else value/field(part, "style")
+    let bold = selected or value/yes(value/field(style, "bold"), false)
+    let used = f.label(left, y, x + width - left, sdk/text-of(part), fg, bg, bold)
+    if sdk/channels-of(value/field(style, "fg")) is :some ink {
+      let rgb = screen/channel-color.{ r = ink.r, g = ink.g, b = ink.b }
+      f.tint(left, y, used, workspace-ink(f, rgb.decimal(), bg, selected))
+    }
+    if value/yes(value/field(style, "italic"), false) {
+      for i in left.until(left + used) { f.cells.[y * f.cols + i].italic = true }
+    }
+    left = left + used
+  }
+}
+
+fn diff-code(
+  f: *frame, x: size, y: size, width: size, text: string, start: size,
+  colors: plugins/line-highlights, ink: screen/patch-ink
+) {
+  let at: size = 0
+  let column: size = 0
+  let token = highlight/token.0
+  while at < text.len() and column < width {
+    if at >= token.end {
+      token = highlight/override(colors.spans, colors.base + start, at, .{ color = :text, end = text.len() })
+    }
+    let glyph = unicode/next(text, at, column, 1)
+    if column + glyph.cells > width break
+    let bytes = if glyph.printable text.slice(at, glyph.end) else " "
+    let face = f.syntax-face(token.color)
+    f.put(x + column, y, bytes, glyph.cells, token.color, :paper, face.bold)
+    let cell = f.cells.[y * f.cols + x + column].&
+    cell.ink = if (token.color is :text) ink.base else ink.code
+    cell.italic = face.italic
+    cell.underline = face.underline
+    column = column + glyph.cells
+    at = glyph.end
   }
 }

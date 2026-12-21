@@ -12,10 +12,22 @@ type workspace = {
   transaction-rows: bool,
   line: size, top: size, left: size, anchor: ?size, pending: workspace-prefix,
   filter-memory: lifetime/bytes, query: string,
-  table: lifetime/region, visible: span[size]
+  table: lifetime/region, visible: span[size],
+  detail-table: lifetime/region, detail-order: span[size], highlights: span[line-highlights]
 }
 
-type selection-key = { id: string, path: string, document: string, line: string }
+type selection-key = {
+  id: string, path: string, document: string,
+  kind: string, text: string, old: size, new: size, selected: string
+}
+
+ns for selection-key {
+  fn matches(self, line: json): bool {
+    self.kind == value/prop(line, "kind") and self.text == value/prop(line, "text") and
+      (self.old == value/number(value/field(line, "old_line"), -1) or
+       self.new == value/number(value/field(line, "new_line"), -1))
+  }
+}
 
 fn selectable(row: json): bool { value/yes(value/field(row, "selectable"), false) }
 
@@ -33,6 +45,7 @@ ns for workspace {
   fn clear(*self) {
     self.filter-memory.release()
     self.table.release()
+    self.detail-table.release()
     self.collapsed.release()
     self.* = .0
   }
@@ -59,6 +72,36 @@ ns for workspace {
       }
     }
     self.visible = index.as-span()
+  }
+
+  // The plugin indexes its original patch. Keep the cursor and both
+  // selection ends in that space, and scroll through visible rows only.
+  fn index-lines(*self, document: json) {
+    let lines = value/elements(value/field(document, "lines"))
+    self.detail-table.reset()
+    self.highlights = []
+    self.detail-order = []
+    if lines.is-empty() return
+    let alloc = self.detail-table.space()
+    self.highlights = diff-highlights(alloc, value/prop(document, "path"), lines)
+    let order = alloc.alloc-list[size](lines.len())
+    let hunks = lines.find-index(fn line. value/prop(line, "kind") == "hunk").is-some()
+    for line in lines {
+      if hunks and (not self.metadata) and value/prop(line, "kind") == "meta" and
+         value/prop(line, "text") != "\\ No newline at end of file" continue
+      order.append-in(alloc, it-index)
+    }
+    self.detail-order = order.as-span()
+    self.top = self.top.min((order.len - 1).max(0))
+  }
+
+  fn line-position(*self): size {
+    self.detail-order.find-index(fn[self] n. n == self.line) ? 0
+  }
+
+  fn select-position(*self, position: size) {
+    if self.detail-order.is-empty() return
+    self.line = self.detail-order.[position.max(0).min(self.detail-order.len() - 1)]
   }
 
   fn position(self, index: size): ?size {
@@ -91,7 +134,11 @@ ns for view {
     let line = value/arg(self.detail-lines(), self.workspace.line)
     .{
       id = value/prop(row, "id").copied(), path = value/prop(row, "path").copied(),
-      document = value/prop(self.detail-document(), "path").copied(), line = value/prop(line, "id").copied()
+      document = value/prop(self.detail-document(), "path").copied(),
+      kind = value/prop(line, "kind").copied(), text = value/prop(line, "text").copied(),
+      old = value/number(value/field(line, "old_line"), -1),
+      new = value/number(value/field(line, "new_line"), -1),
+      selected = if self.workspace.anchor.is-some() std/json/to-string(self.detail-document()) else ""
     }
   }
 
@@ -112,13 +159,22 @@ ns for view {
       state.hide-rows = false
     }
     let lines = self.detail-lines()
-    if prior.document == value/prop(self.detail-document(), "path") and prior.line.non-empty() {
-      if lines.find-index(fn[prior] line. value/prop(line, "id") == prior.line) is :some index {
+    if not state.transaction-rows state.index-lines(self.detail-document())
+    // A partial stage can reuse a row ID for a different piece of the
+    // patch. Keep the cursor only if its content and one side still match.
+    if state.anchor.is-some() and prior.selected != std/json/to-string(self.detail-document()) {
+      state.anchor = :none
+    }
+    if prior.document == value/prop(self.detail-document(), "path") and prior.kind.non-empty() {
+      if lines.find-index(fn[prior] line. prior.matches(line)) is :some index {
         state.line = index
         return
       }
     }
-    state.line = 0
+    state.line = lines.find-index(fn line. {
+      let kind = value/prop(line, "kind")
+      kind == "added" or kind == "removed"
+    }) ? 0
     state.top = 0
     state.left = 0
     state.anchor = :none
@@ -151,6 +207,7 @@ ns for view {
       }
     }
     self.top = self.top.min((visible.len() - 1).max(0))
+    if self.workspace.transaction-rows self.workspace.index-lines(self.detail-document())
   }
 
   fn workspace-move(*self, delta: size) {
@@ -171,6 +228,7 @@ ns for view {
   fn workspace-select(*self, index: size) {
     if self.index == index return
     self.index = index
+    if self.workspace.transaction-rows self.workspace.index-lines(self.detail-document())
     self.workspace.line = 0
     self.workspace.top = 0
     self.workspace.left = 0

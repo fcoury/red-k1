@@ -83,7 +83,11 @@ ns for app {
         layer.filter-rows()
         self.view-action(target, "filter_changed")
       },
-      :metadata -> { state.metadata = not state.metadata },
+      :metadata -> {
+        state.metadata = not state.metadata
+        state.index-lines(layer.detail-document())
+        state.select-position(state.line-position())
+      },
       :collapse -> { layer.collapse-section(); self.view-action(target, "filter_changed") },
       :rows or :detail or :toggle -> {
         state.zoom = false
@@ -134,11 +138,18 @@ ns for app {
           :half-up -> 0 - (height / 2).max(1), :half-down -> (height / 2).max(1),
           :up -> -1, _ -> 1
         }
-        if state.detail { state.line = (state.line + step).max(0).min((count - 1).max(0)) }
+        if state.detail { state.select-position(state.line-position() + step) }
         else {
           let old = layer.index
           layer.workspace-move(step)
-          if old != layer.index self.view-action(target, "selection")
+          if old != layer.index {
+            let name = if action is {
+              :page-up -> "page_up", :page-down -> "page_down",
+              :half-up -> "half_page_up", :half-down -> "half_page_down",
+              :first -> "first", :last -> "last", :up -> "up", _ -> "down"
+            }
+            self.view-action(target, name)
+          }
         }
       }
     }
@@ -151,7 +162,8 @@ ns for app {
     if not state.detail return
     require workspace-bounds(layer, self.cols, self.rows).detail is :some pane else { return }
     let height = (pane.height - 2).max(1)
-    state.top = state.top.min(state.line).max(state.line - height + 1)
+    let row = state.line-position()
+    state.top = state.top.min(row).max(row - height + 1)
   }
 }
 

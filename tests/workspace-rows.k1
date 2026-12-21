@@ -136,3 +136,67 @@
     assert-equals(layer.workspace.visible.len(), 2)
   }
 }
+
+#if k1/test ns workspace-row-tests {
+  use std/json/json
+
+  fn diff-document(after: bool): json {
+    let lines: span[json] = [
+      std/json/to-value(.{ id = "path", kind = "meta", text = "diff --git a/demo.rs b/demo.rs" }),
+      std/json/to-value(.{ id = "header", kind = "hunk", text = "@@ -1,1 +1,1 @@" }),
+      std/json/to-value(.{ id = "minus", kind = "removed", text = "old();", old_line = 1 }),
+      std/json/to-value(.{ id = "plus", kind = if after "context" else "added", text = "new();", new_line = 1 }),
+      std/json/to-value(.{ id = "marker", kind = "meta", text = "\\ No newline at end of file" })
+    ]
+    std/json/to-value(.{ detail_document = .{ path = "demo.rs", lines } })
+  }
+
+  fn(test-runtime) patch-rows-keep-original-offsets-through-metadata-and-index-updates() {
+    let before = lifetime/census/live
+    let view = plugins/view.0 | .{ kind = :workspace }
+    let state = view.workspace.&
+    let held: size = 0
+    for pass in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let _ = view.content.set(diff-document(false)).!
+      view.workspace-updated(.0)
+      assert-equals(state.detail-order.len(), 4)
+      assert-equals(state.detail-order.[0], 1)
+      assert-equals(state.detail-order.[3], 4)
+      assert-equals(state.line, 2)
+      state.detail = true
+      state.anchor = :some state.line
+      state.select-position(state.line-position() + 1)
+      let event = view.workspace-payload("s", :null)
+      assert-equals(value/number(value/field(event, "detail_index"), 0), 3)
+      assert-equals(value/str(value/nested(event, "detail_line", "kind"), ""), "added")
+      let prior = view.selected-key()
+      let _ = view.content.set(diff-document(true)).!
+      view.workspace-updated(prior)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(state.line, 2)
+      assert(state.anchor.is-none())
+      assert-equals(state.highlights.len(), 5)
+      assert(state.highlights.[2].spans.non-empty())
+      assert(state.highlights.[3].spans.non-empty())
+      if pass == 0 { held = lifetime/census/live }
+      assert-equals(lifetime/census/live, held)
+    }
+    view.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) truncated-patch-counts-all-hunks-but-excludes-file-headers() {
+    let prelude = "diff --git a/a b/a\r\n--- a/a\r\n+++ b/a\r\n@@ -1 +1 @@\r\n-a\r\n+b\r\n"
+    let patch = prelude.concat(editor/repeated(" context\n", 994)).concat("diff --git a/b b/b\n+++ b/b\n@@ -1 +1 @@\n+last")
+    let preview = sdk/diff-preview(patch)
+    assert-equals(value/number(value/field(preview, "added"), 0), 2)
+    assert-equals(value/number(value/field(preview, "removed"), 0), 1)
+    assert-equals(value/number(value/field(preview, "total_lines"), 0), 1004)
+    assert(value/yes(value/field(preview, "truncated"), false))
+    let shown = value/prop(preview, "text")
+    assert(not shown.contains('\r'))
+    assert-equals(shown.split("\n").to-list().len, 1000)
+    assert(not shown.contains-string("last"))
+  }
+}

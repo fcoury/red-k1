@@ -67,7 +67,7 @@ Use `red-k1 --help`, `red-k1 help plugin api` or `red-k1 husk help run` to disco
 | Jump back or forward | **Ctrl-O**, **Tab** |
 | Comment or change a function | **gcc**, **cif**, **daf** in supported syntax trees |
 | Run a shell command or filter | `:!command`, `:%!sort`, `:messages`, **Ctrl-C** to stop |
-| Inspect Git changes | **Space G**, **Ctrl-D** to view a diff, `:GitDiff` |
+| Inspect Git changes | **Space G** or `:GitDashboard`, **Tab** to focus the diff, **?** for actions |
 | Browse themes and set light and dark preferences | **Space t**, then **Ctrl-T** |
 | Save a one-time workspace snapshot | `:SessionSave work` |
 | Recover the latest interrupted session | `red-k1 --resume` |
@@ -145,6 +145,7 @@ Helix defaults to no wrapping and five rows of scrolloff. Vim mode leaves `"` un
 
 - **Language settings.** Use `:languages reload` after editing filetype, grammar, comment, indentation, server or formatter rules. Open buffers keep their unsaved text and undo history. To return a manual syntax choice to filetype detection, run `:syntax auto`.
 - **Language servers.** Installed servers can start when you open a supported document. Configure a trusted command under `[lsp.servers.rust]`, `[lsp.servers.k1]`, or another language. Configured servers can run project code. In Vim mode, try **gd** for definitions, **K** for hover, **Space f** to format and **Space r** to rename. In Helix, use **Space k** for hover and **Space =** to format. Both modes use **Ctrl-Space** for completion in Insert mode.
+- **Git dashboard.** Use **j** and **k** to move between files, **/** to filter and **Tab** to inspect a patch. **s** stages a file from the list or a line from the diff. **u** unstages the corresponding item. These commands change the Git index. Set `k1_git_commands = true` to use K1’s original **Space G** picker, **Ctrl-D** preview, `:GitStage`, `:GitUnstage`, `:GitStatus`, `:Git` and current-file `:GitDiff` commands.
 - **Extra language commands.** Set `k1_lsp_commands = true` at the top of the config to enable `:format`, `:rename`, `:CodeAction`, `:diagnostics`, `:references`, `:symbols`, `:LspStart`, `:LspStop`, `:LspRestart` and `:LspInfo`.
 - **Inline assistance.** Press **Space i** to ask about the selected text, enclosing function or current line. **Enter sends the instruction and target to your configured provider.** Press **Esc** with an unsent prompt to delete, edit or save it. Saved drafts stay in the running editor. Reopen one from **Space H** or click its marker. **Ctrl-P** and **Ctrl-N** recall earlier prompts from this workspace.
 - **Review and control.** Set `inline_context_preview = true` to inspect the source before sending with **Ctrl-S**. Use `:Ask question` for a separate read-only request. **Esc** hides its result and `:AgentResult` reopens it. When reviewing a proposal, **a** applies it without saving, **s** applies and saves, and **d** declines.

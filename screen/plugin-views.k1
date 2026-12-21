@@ -98,7 +98,12 @@ fn draw-decorations(a: *app, f: *frame, b: *item, w: *window, layout, layer: *vi
         if x >= left and x + g.cells <= right and y >= 0 and y < f.rows and g.printable {
           let cell = f.cells.[y * f.cols + x]
           if (not whitespace) or (cell.text == " " and not cell.tail) {
-            f.put(x, y, text.slice(at, g.end), g.cells, :edge, cell.bg, false)
+            let style = value/field(entry, "style")
+            f.put(x, y, text.slice(at, g.end), g.cells, :edge, cell.bg, value/yes(value/field(style, "bold"), false))
+            if sdk/channels-of(value/field(style, "fg")) is :some color {
+              let rgb = screen/channel-color.{ r = color.r, g = color.g, b = color.b }
+              f.tint(x, y, g.cells, rgb.decimal())
+            }
           }
         }
         at = g.end
@@ -117,7 +122,7 @@ fn draw-plugin-views(a: *app, f: *frame) {
       if layer.kind is :panel { draw-panel(a, f, layer) }
     }
   }
-  if a.visible-workspace() is :some workspace draw-workspace(f, workspace.layer)
+  if a.visible-workspace() is :some workspace draw-workspace(a, f, workspace.layer)
 }
 
 fn draw-plugin-dialog(f: *frame, w: *plugins/worker) {

@@ -322,6 +322,7 @@ fn pure-helper(method: string, args: span[json]): ?json {
   let third = value/arg(args, 2)
   let text = value/str(first, "")
   if method is {
+    "diff_preview" -> :some diff-preview(text),
     "document_symbol_chain" -> :some symbol-chain(first, second, third),
     "trim" -> :some :str text.trim-ascii-space(),
     "lower" -> :some :str editor/transformed(text, "gu"),
@@ -334,6 +335,33 @@ fn pure-helper(method: string, args: span[json]): ?json {
     "blend_color" -> :some blend(first, second, third),
     _ -> :none
   }
+}
+
+// Bound the preview, but count additions and removals over every hunk.
+// A path marker or file header outside a hunk is not an edit.
+fn diff-preview(patch: string): json {
+  let out = string-builder/new()
+  let added: size = 0
+  let removed: size = 0
+  let total: size = 0
+  let in-hunk = false
+  let rest = patch
+  while rest.non-empty() {
+    let part = rest.split-once("\n")
+    let line = part.before
+    if part.after.is-some() and line.ends-with("\r") { line = line.drop-right(1) }
+    if total < 1000 {
+      if total > 0 out.write("\n")
+      out.write(line)
+    }
+    total = total + 1
+    if line.starts-with("diff --git ") { in-hunk = false }
+    else if line.starts-with("@@ ") { in-hunk = true }
+    else if in-hunk and line.starts-with("+") { added = added + 1 }
+    else if in-hunk and line.starts-with("-") { removed = removed + 1 }
+    rest = part.after ? ""
+  }
+  std/json/to-value(.{ text = out.build(), added, removed, total_lines = total, truncated = total > 1000 })
 }
 
 fn finish-input(w: *worker, cancel: bool, text: string): string {
