@@ -117,6 +117,7 @@ fn draw-picker(a: *app, f: *screen/frame) {
   }
   if p.kind is :packs { draw-packs(a, f); return }
   if p.commands.non-empty() { draw-commands(a, f); return }
+  if p.compact() { draw-compact(a, f); return }
   if p.kind is :themes { draw-themes(a, f); return }
   let w = (f.cols - (f.cols / 8).min(16)).min(140)
   let h = (f.rows * 3 / 4).min(36).max(6)
@@ -195,5 +196,39 @@ fn draw-picker(a: *app, f: *screen/frame) {
       .{ x = border + 1, y = y + 3, width = w - listing - 4, height = rows },
       p.current().!
     )
+  }
+}
+
+fn compact-icon(kind: string, style: string): string {
+  if style == "none" return ""
+  let icons: array[string, 3] = if kind is {
+    "Action" or "CodeAction" -> ["", "◇", "*"],
+    "Command" -> ["", "⌘", ">"],
+    "File" or "FilePath" -> ["", "▤", "F"],
+    "Permission" or "Warning" -> ["", "⚠", "!"],
+    "Cancel" or "Close" -> ["󰅖", "×", "x"],
+    _ -> return ""
+  }
+  icons.[if style == "ascii" 2 else if style == "unicode" 1 else 0]
+}
+
+fn draw-compact(a: *app, f: *screen/frame) {
+  let p = a.chooser.&
+  let hint = value/prop(p.options.data, "placeholder")
+  let area = draw-filter(a, f, p.title, hint, p.status, true)
+  let style = picker-style(a)
+  for i in p.first.until((p.first + area.height).min(p.hits.len)) {
+    let y = area.y + i - p.first
+    let choice = p.entries.[p.hits.[i].index]
+    let selected = p.index == i
+    let bg: screen/role = if selected :selection else :active
+    f.fill(area.x, y, area.width, bg)
+    if selected f.put(area.x, y, "›", 1, :accent, bg, true)
+    if style != "none" and std/json/parse[std/json/json](choice.payload) is :ok entry {
+      let icon = compact-icon(value/prop(entry, "kind"), style)
+      let _ = f.label(area.x + 2, y, 2, icon, :cyan, bg, false)
+    }
+    let prefix = if style == "none" 2 else 4
+    let _ = f.label(area.x + prefix, y, area.width - prefix, choice.title, if selected :bright else :text, bg, selected)
   }
 }

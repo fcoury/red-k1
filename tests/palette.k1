@@ -127,3 +127,35 @@ fn(test-runtime) default-shortcut-catalog() {
   editor/destroy(a)
   assert-equals(lifetime/census/live, before)
 }
+
+#if k1/test fn(test-runtime) compact-plugin-picker-uses-the-right-edge-and-clips-the-query() {
+  let a = editor/new()
+  defer editor/destroy(a)
+  a.config = config/BUILTIN
+  a.cols = 96
+  a.rows = 26
+  let _ = a.install("", "source", :none)
+  let w = plugins/new-worker("fixture:compact", "compact")
+  defer w.destroy()
+  let mark = mem/current-arena().mark()
+  let item = std/json/to-value(.{ id = "first", kind = "Action", label = "Retry" })
+  a.plugin-picker(w, std/json/to-value(.{
+    title = "Retry", id = "picker-1", items = [item]: span[json],
+    options = .{ presentation = "compact", placeholder = "Find", status = "Enter selects" }
+  }))
+  mem/current-arena().pop-to-mark(mark)
+  let f = editor/paint(a)
+  assert-equals(a.chooser.row-start, 7)
+  assert-equals(f.cursor-x, 54)
+  assert-equals(f.cursor-y, 15)
+  assert-equals(f.cells.[6 * f.cols + 51].text, "┌")
+  assert-equals(f.cells.[6 * f.cols + 95].text, "┐")
+  a.paste(editor/repeated("東", 35))
+  for width in [120, 75, 48, 27, 18]: span[size] {
+    a.cols = width
+    let small = editor/paint(a)
+    assert(small.cursor-x >= 1 and small.cursor-x < width - 1)
+    assert-equals(small.cells.[small.cursor-y * width + width - 1].text, "│")
+  }
+  assert(a.text().matches("source"))
+}
