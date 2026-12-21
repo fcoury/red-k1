@@ -93,6 +93,7 @@ python3 tests/parity/conversation.py .cache/reference/target/release/red
 python3 tests/parity/agent_policy.py .cache/reference/target/release/red
 python3 tests/parity/agent_native.py .cache/reference/target/release/red
 python3 tests/parity/agent_activity.py .cache/reference/target/release/red
+python3 tests/parity/agent_tool_activity.py .cache/reference/target/release/red
 python3 tests/parity/agent_models.py .cache/reference/target/release/red
 python3 tests/parity/agent_lifecycle.py .cache/reference/target/release/red
 python3 tests/parity/agent_sessions.py .cache/reference/target/release/red
@@ -101,7 +102,7 @@ python3 tests/parity/agent_tools.py .cache/reference/target/release/red
 python3 tests/parity/annotations.py .cache/reference/target/release/red
 python3 tests/parity/agent_writes.py .cache/reference/target/release/red
 python3 tests/parity/agent_language.py .cache/reference/target/release/red
-env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test agent_activity_test agent_native_test agent_tools_test agent_writes_test agent_plugins_test agent_language_test
+env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test agent_activity_test agent_tool_activity_test agent_native_test agent_tools_test agent_writes_test agent_plugins_test agent_language_test
 ```
 
 [Draft comparisons](agent_prompt.py) check modal editing, soft wraps, Unicode, help and the cursor. [Conversation comparisons](conversation.py) check the visible grid, caret and both `turn/start` payloads, including the context received by the fixture. They normalize the project path and spinner time. The decline case checks that no turn started. [Model selection](agent_models.py) uses a two-page catalog with hidden and duplicate entries. It compares the settings requests before and during a conversation and verifies that changing models never interrupts the running response. [Additional process tests](../conversation_test.py) exercise stale events, queued input, retry, cancellation, plugin ownership and files excluded after submission. These checks cover neither a live account nor the full tool protocol.
@@ -111,6 +112,8 @@ env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test age
 [Native approvals](agent_native.py) compare request IDs, decisions, full text grids, cursors and the colors of the approval dialog, including after scrolling and changing the selection. Only spinner frames and elapsed time are normalized. The fixture impersonates the provider without executing the command or applying the patch. [Process tests](../agent_native_test.py) also cover pasted keys, queued decisions and trust revoked before acceptance. [Lifetime tests](../agent-native.k1) release packet scratch before checking the question and command output.
 
 [Activity comparisons](agent_activity.py) expand and collapse a turn by keyboard, click and command. They check the visible grid and cursor, compare prompt colors and highlighting in both themes, and follow command output into the inspector across selection and layout changes. The style check covers the conversation pane and skips its running time. [K1 lifetime tests](../agent-activity.k1) replace models, remove action targets and release the inspector without losing the draft.
+
+[Tool activity](agent_tool_activity.py) compares the 20 advertised tools in both modes at two terminal sizes. It inspects compact paths and full titles, successful reads, refusals, failures, durations, rename outcomes, undo boundaries and saved or unsaved labels. The fixture emits notifications without making editor calls. It checks the files stayed unchanged and excludes successful read contents from the transcript.
 
 [Pane lifecycle tests](agent_lifecycle.py) compare Clear, Close, New, queued messages and mouse edits. [Session browser tests](agent_sessions.py) compare query and preview requests, scope changes, keyboard and mouse selection, resizing and text carried over to a fresh thread. [K1 lifetime tests](../tests/agent-sessions.k1) cover scratch resets, separate draft ownership and omission of tool calls from history transfers.
 

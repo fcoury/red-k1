@@ -76,8 +76,8 @@ fn panel-lines(blocks: span[json], width: size, stream: bool): span[transcript-l
     let style: line-style = if prompt :prompt
       else if kind == "activity" :activity else if kind == "error" :error else :normal
     let room = width - (if prompt 6 else 2)
-    for row in composer/rows(text, room.max(1)) {
-      output.append(.0 | .{ style, turn, content = row.text.trim-ascii-space() })
+    for line in plain-lines(text, room.max(1)) {
+      output.append(.0 | .{ style, turn, content = line })
     }
     if prompt output.append(.0 | .{ style = :bottom, turn })
   }
@@ -96,4 +96,30 @@ fn selected-turn(layer: *plugins/view, lines: span[transcript-line]): size {
     if lines.[count].turn != 0 return lines.[count].turn
   }
   0
+}
+
+// A submitted paragraph collapses spaces before wrapping. Each hard
+// newline still starts a row, even at the end. Only an editable draft
+// needs an extra caret row when its text exactly fills the last column.
+fn plain-lines(text: string, width: size): span[string] {
+  let lines: list[string] = []
+  let rest = text
+  loop {
+    let line = rest.split-once("\n")
+    let words = string-builder/new()
+    let space = false
+    for cp in std/utf8/code-points(line.before) {
+      if unicode/whitespace(cp.i()) {
+        space = words.peek().non-empty()
+      } else {
+        if space words.write(" ")
+        std/utf8/write-codepoint(words.&, cp)
+        space = false
+      }
+    }
+    for part in prompt-rows(words.build(), width) { lines.append(part.text.trim-ascii-space()) }
+    require line.after is :some tail else { break }
+    rest = tail
+  }
+  lines.as-span()
 }

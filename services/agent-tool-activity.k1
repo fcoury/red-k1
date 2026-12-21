@@ -1,0 +1,168 @@
+// A provider notification reports an observation. Only item/tool/call
+// can request an editor operation, and only a transaction changes a file.
+ns conversation
+use std/json/json
+use agent-tools/display-label
+
+type activity = {
+  id: string, kind: string, title: string, full-title: string, status: string, detail: string
+}
+
+ns for activity {
+  fn publish(self, a: *editor/app) {
+    let started = self.status == "in_progress"
+    let update = .{
+      activity = "tool",
+      phase = if started "started" else "finished",
+      session_update = if started "tool_call" else "tool_call_update",
+      tool_call_id = self.id,
+      kind = self.kind,
+      title = self.title,
+      full_title = self.full-title,
+      status = self.status,
+      detail = self.detail
+    }
+    emit(a, "agent:activity", std/json/to-value(.{
+      session_id = a.chat.thread, turn_id = a.chat.turn, update
+    }))
+  }
+
+  fn execution(id: string, kind: string, title: string, status: string, detail: string): activity {
+    .{ id, kind, title = display-label(title, 72), full-title = title, status, detail }
+  }
+}
+
+// Abbreviate a label without opening a path or consulting the filesystem.
+// The inspector retains the long version. Limits count Unicode scalars.
+fn compact-path(root: string, path: string): string {
+  let short = path
+  let name = path
+  let base = root
+  #if params.windows {
+    name = value/replace(name, "\\", "/")
+    base = value/replace(base, "\\", "/")
+  }
+  if name == base return ""
+  if provider-path/relative(base, name) is :some local {
+    short = path.take-right(local.len())
+  } else if name.starts-with("/") or (params.windows and name.len() >= 3 and name.slice(1, 3) == ":/") {
+    let leaf = disk/basename(name.drop-right-while(fn c. c == '/'))
+    if leaf.non-empty() { short = leaf }
+  }
+  let count: size = 0
+  for _ in std/utf8/code-points(short) { count = count + 1 }
+  if count <= 52 return short
+  let at: size = 0
+  for 0.until(count - 49) { at = unicode/decode(short, at).end }
+  "…${short.drop(at)}"
+}
+
+type description = { kind: string, text: string }
+
+fn describe-tool(tool: string, args: json, path: string): description {
+  if tool is {
+    "list_files" -> .{ kind = "list", text = "Listing workspace files" },
+    "search_files" -> {
+      let query = value/str(value/field(args, "query"), "text")
+      .{ kind = "search", text = "Searching for ${display-label(query, 80)}" }
+    },
+    "read_file" -> .{ kind = "read", text = "Reading $path" },
+    "write_file" or "apply_edits" -> .{ kind = "edit", text = "Editing $path" },
+    "create_directory" -> .{ kind = "create", text = "Creating ${path.drop-right-while(fn c. c == '/')}/" },
+    "get_editor_state" -> .{ kind = "inspect", text = "Inspecting editor state" },
+    "open_file" -> .{ kind = "inspect", text = "Opening $path" },
+    "select_text" -> .{ kind = "inspect", text = "Selecting text in $path" },
+    "run_editor_action" -> {
+      let name = display-label(value/prop(args, "action"), 80)
+      .{ kind = "inspect", text = "Running editor action $name" }
+    },
+    "lsp_status" -> .{ kind = "inspect", text = "Checking language-server status for $path" },
+    "lsp_diagnostics" -> {
+      let text = if value/prop(args, "scope") is {
+        "file" -> "Checking diagnostics for $path",
+        "open_buffers" -> "Checking diagnostics for open buffers",
+        _ -> "Checking workspace diagnostics"
+      }
+      .{ kind = "diagnostics", text }
+    },
+    "lsp_prepare_rename" -> .{ kind = "rename", text = "Checking rename support for $path" },
+    "lsp_preview_rename" -> .{ kind = "rename", text = "Previewing rename in $path" },
+    "lsp_apply_edit" -> .{ kind = "edit", text = "Applying language-server edits" },
+    _ -> .{ kind = "tool", text = "Running ${display-label(tool, 80)}" }
+  }
+}
+
+fn outcome-title(title: string, verb: string, suffix: string): string {
+  if title.starts-with("Editing ") return "$verb ${title.drop(8)}$suffix"
+  if title.starts-with("Creating ") return "$verb ${title.drop(9)}$suffix"
+  title
+}
+
+fn tool-result(item: json): ?string {
+  for entry in value/elements(value/field(item, "contentItems")) {
+    if value/field(entry, "text") is :str text return :some text
+  }
+  :none
+}
+
+ns for activity {
+  // Successful delivery can still mean Red declined or blocked an edit.
+  fn outcome(*self, data: json) {
+    let declined = value/yes(value/field(data, "declined"), false)
+    let applied = value/field(data, "applied")
+    let existed = value/field(data, "already_exists")
+    let changed = value/field(data, "changed")
+    if not value/yes(value/field(data, "ok"), true) {
+      self.status = if declined "cancelled" else "failed"
+      if value/field(data, "error") is :str reason { self.detail = agent-tools/label(reason) }
+    }
+    let verb = if declined "Declined"
+      else if applied is :bool false { "Blocked" }
+      else if existed is :bool true { "Already exists" }
+      else if changed is :bool false { "Unchanged" }
+      else if value/yes(value/field(data, "created"), false) or existed is :bool false { "Created" }
+      else if changed is :bool true { "Modified" }
+      else {
+        if applied is :bool true and value/field(data, "files") is :array files {
+          self.title = if files.is-empty() "No language-server changes" else "Applied language-server edits · Unsaved"
+          self.full-title = self.title
+        }
+        return
+      }
+    let suffix = ""
+    if applied is :bool true and value/field(data, "saved") is :bool saved {
+      suffix = if saved " · Saved" else " · Unsaved"
+    }
+    self.title = outcome-title(self.title, verb, suffix)
+    self.full-title = outcome-title(self.full-title, verb, suffix)
+  }
+
+  fn tool(root: string, item: json, complete: bool): ?activity {
+    let id = value/prop(item, "id")
+    if id.is-empty() or id.len() > 512 return :none
+    let tool = value/str(value/field(item, "tool"), "tool")
+    let args = value/field(item, "arguments")
+    let file = agent-tools/label(value/str(value/field(args, "path"), "file"))
+    let short = describe-tool(tool, args, compact-path(root, file))
+    let full = describe-tool(tool, args, file)
+    let row: activity = .{
+      id, kind = short.kind, title = display-label(short.text, 72), full-title = full.text,
+      status = "in_progress", detail = ""
+    }
+    if not complete return :some row
+    let result = tool-result(item)
+    let state = value/prop(item, "status")
+    if (not value/yes(value/field(item, "success"), true)) or state == "failed" {
+      row.status = "failed"
+      row.detail = agent-tools/label(result ? "Tool failed")
+    } else {
+      row.status = if state == "cancelled" or state == "declined" { "cancelled" } else "completed"
+      let ms = value/number(value/field(item, "durationMs"), -1)
+      if ms >= 0 { row.detail = "$ms ms" }
+    }
+    if row.kind == "edit" or row.kind == "create" {
+      if result is :some text and std/json/parse[json](text) is :ok data row.outcome(data)
+    }
+    :some row
+  }
+}

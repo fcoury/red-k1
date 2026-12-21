@@ -57,3 +57,60 @@
     assert-equals(editor/selected-turn(layer.&, rows), 1)
   }
 }
+
+#if k1/test ns activity-tests {
+  fn(test-runtime) activity-has-two-path-labels-and-no-file-contents() {
+    let long = editor/repeated("雪", 60)
+    let request = std/json/to-value(.{
+      id = "read", tool = "read_file", arguments = .{ path = "/workspace/src/$long", content = "private argument" },
+      durationMs = 27, contentItems = [.{ text = "private result" }]: span[{ text: string }]
+    })
+    let read = conversation/activity/tool("/workspace", request, true).!
+    assert-equals(read.title, "Reading …${editor/repeated("雪", 49)}")
+    assert-equals(read.full-title, "Reading /workspace/src/$long")
+    assert-equals(read.detail, "27 ms")
+    assert(not std/json/to-string(read).contains-string("private"))
+    assert-equals(conversation/compact-path("/workspace", "/workspace/src/code.k1"), "src/code.k1")
+    assert-equals(conversation/compact-path("/workspace", "/workspace-other/src/code.k1"), "code.k1")
+  }
+
+  fn(test-runtime) reported-edit-outcomes-distinguish-transport-and-application() {
+    let input = std/json/to-value(.{
+      id = "call", tool = "write_file",
+      arguments = .{ path = "file\nname", content = "private argument" }
+    })
+    let edit = conversation/activity/tool("/workspace", input, false).!
+    assert-equals(edit.title, "Editing file name")
+    assert-equals(edit.status, "in_progress")
+    edit.outcome(std/json/to-value(.{ ok = false, applied = false, error = "stale revision" }))
+    assert-equals(edit.title, "Blocked file name")
+    assert-equals(edit.status, "failed")
+    assert-equals(edit.detail, "stale revision")
+
+    let error = std/json/to-string(.{ ok = false, status = "not_ready", message = "language server is not ready" })
+    let failed = std/json/to-value(.{
+      id = "call", tool = "lsp_apply_edit", success = false,
+      contentItems = [.{ text = error }]: span[{ text: string }]
+    })
+    let result = conversation/activity/tool("/workspace", failed, true).!
+    assert-equals(result.status, "failed")
+    assert(result.detail.contains-string("language server is not ready"))
+  }
+}
+
+#if k1/test ns activity-tests {
+  fn(test-runtime) plain-rows-preserve-breaks-without-a-phantom-caret() {
+    let rows = editor/plain-lines("  alpha  beta gamma\n\nlast\tline\n", 10)
+    assert-equals(rows.len(), 5)
+    assert-equals(string/join(rows, "|"), "alpha beta|gamma||last line|")
+    let family = "👨‍👩‍👧‍👦"
+    let parts = editor/plain-lines("A${family}B é cafe abcdefghijklmnop", 6)
+    for part in parts { assert(editor/display-cells(part) <= 6) }
+    let joined = string/join(parts, "")
+    assert(joined.contains-string(family))
+    assert(joined.contains-string("é"))
+    assert(joined.contains-string("abcdefghijklmnop"))
+    let result = editor/plain-lines("  ✗ Blocked blocked — file changed; reread", 41)
+    assert-equals(result.len(), 1)
+  }
+}

@@ -3,6 +3,7 @@
 ns agent-native
 use std/json/json
 use agent-tools/display-label
+use conversation/activity
 
 let OUTPUT_LIMIT: size = 2048
 type row = { memory: lifetime/region, id: string, text: string, output: lifetime/bytes, detail: string }
@@ -47,30 +48,6 @@ ns for items {
   }
 }
 
-type activity = {
-  id: string, title: string, kind: string, status: string, detail: string
-}
-
-ns for activity {
-  fn publish(self, a: *editor/app) {
-    let started = self.status == "in_progress"
-    let update = .{
-      activity = "tool",
-      phase = if started "started" else "finished",
-      session_update = if started "tool_call" else "tool_call_update",
-      tool_call_id = self.id,
-      kind = self.kind,
-      title = display-label(self.title, 72),
-      full_title = self.title,
-      status = self.status,
-      detail = self.detail
-    }
-    conversation/emit(a, "agent:activity", std/json/to-value(.{
-      session_id = a.chat.thread, turn_id = a.chat.turn, update
-    }))
-  }
-}
-
 fn command-status(item: json): string {
   let status = value/prop(item, "status")
   if status == "declined" or status == "cancelled" return "cancelled"
@@ -85,27 +62,25 @@ ns for turn {
     if entry.detail.len() >= OUTPUT_LIMIT return
     let text = entry.detail.concat(display-label(delta, OUTPUT_LIMIT - entry.detail.len()))
     entry.detail = entry.output.store(text)
-    let update: activity = .{
-      id = entry.id, title = entry.text, kind = "tool", status = "in_progress", detail = entry.detail
-    }
-    update.publish(a)
+    activity/execution(entry.id, "tool", entry.text, "in_progress", entry.detail).publish(a)
   }
 
   fn command(*self, a: *editor/app, id: string, item: json, complete: bool) {
     require value/field(item, "command") is :str command else { return }
     let title = "\$ ${display-label(command, 1024)}"
-    let update: activity = .{ id, title, kind = "tool", status = "in_progress", detail = "" }
+    let state = "in_progress"
+    let detail = ""
     if complete {
       let code = value/field(item, "exitCode")
       let status = if code is :int _ or code is :uint _ "Exit ${value/number(code, 0)}" else "Exit unknown"
       let prior = if self.commands.find(id) is :some entry { entry.detail } else ""
       let output = value/str(value/field(item, "aggregatedOutput"), prior)
-      update.title = "$status · $title"
-      update.detail = "$status · ${display-label(output, OUTPUT_LIMIT)}"
-      update.status = command-status(item)
+      title = "$status · $title"
+      detail = "$status · ${display-label(output, OUTPUT_LIMIT)}"
+      state = command-status(item)
       self.commands.forget(id)
     } else self.commands.put(self.memory.&, id, title)
-    update.publish(a)
+    activity/execution(id, "tool", title, state, detail).publish(a)
   }
 
   fn notify(*self, a: *editor/app, method: string, params: json): result[empty, string] {
@@ -127,8 +102,7 @@ ns for turn {
         let path = value/str(value/field(value/arg(entries, 0), "path"), "files")
         let title = "Disk patch · ${display-label(path, 512)} (${entries.len()} files)"
         let status = if complete command-status(item) else "in_progress"
-        let update: activity = .{ id, title, kind = "edit", status, detail = "" }
-        update.publish(a)
+        activity/execution(id, "edit", title, status, "").publish(a)
       },
       _ -> {}
     }

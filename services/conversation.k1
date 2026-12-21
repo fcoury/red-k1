@@ -415,8 +415,20 @@ ns for session {
         if model.non-empty() emit(a, "agent:model_rerouted", std/json/to-value(.{ session_id = self.thread, model }))
         return :ok
       }
-      if self.native { let _ = self.execution.notify(a, method, params).try }
       let item = value/field(params, "item")
+      if method == "item/started" or method == "item/completed" {
+        if value/prop(item, "type") == "dynamicToolCall" {
+          if activity/tool(self.root, item, method == "item/completed") is :some update update.publish(a)
+          return :ok
+        }
+        if method == "item/started" and value/prop(item, "type") == "reasoning" {
+          // Only the progress marker is public.
+          let update = .{ activity = "thought", session_update = "agent_thought_chunk" }
+          emit(a, "agent:activity", std/json/to-value(.{ session_id = self.thread, turn_id = self.turn, update }))
+          return :ok
+        }
+      }
+      if self.native { let _ = self.execution.notify(a, method, params).try }
       let delta = method == "item/agentMessage/delta"
       let complete = method == "item/completed" and value/prop(item, "type") == "agentMessage"
       if delta or complete {
