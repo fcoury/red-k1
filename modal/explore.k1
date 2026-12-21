@@ -42,9 +42,11 @@ ns for app {
       self.say("Keyboard shortcuts.")
       return
     }
+    if arg == "index" or arg == "scan" { self.explore-index(false, ""); return }
+    if arg == "pr" or arg.starts-with("pr ") { self.explore-index(true, arg.drop(2).trim-ascii-space()); return }
     if arg == "refresh" {
       view.active.clear()
-      if view.enabled view.active.sync(self.active())
+      if view.enabled view.sync(self.active())
       self.say("Re-read this file.")
       return
     }
@@ -56,7 +58,7 @@ ns for app {
        arg == "next" or arg == "prev" or arg == "previous" {
       view.enabled = true
       let b = self.active()
-      view.active.sync(b)
+      view.sync(b)
       if arg == "follow" { self.say(view.follow-at(self.view().cursor)); return }
       if self.explore-target(arg) is {
         :ok target -> self.explore-go(target, true),
@@ -83,10 +85,31 @@ ns for app {
     let data = self.explore.active.&
     let scope = data.inside(word.at)
     let result: list[explore/visit] = []
-    for i in data.matching(word.name) {
+    // The sidebar puts the current function first. Other functions and
+    // files contribute references but not declarations.
+    let indexes = data.matching(word.name)
+    for i in indexes {
       let item = data.names.[i]
-      if item.role is :definition and scope is :some f and not f.contains(item.at) continue
+      if scope is :some f and not f.contains(item.at) continue
       result.append(explore/local(b, item))
+      if scope.is-none() and result.len >= 80 break
+    }
+    if result.len >= explore/MAX-REFS return result.as-span()
+    if scope is :some f {
+      for i in indexes {
+        let item = data.names.[i]
+        if item.role is :definition or f.contains(item.at) continue
+        result.append(explore/local(b, item))
+        if result.len >= explore/MAX-REFS return result.as-span()
+      }
+    }
+    for file in self.explore.project.files {
+      if file.path == b.file.path continue
+      require file.symbols.get(word.name) is :some entry else { continue }
+      for ref in entry.references {
+        result.append(.{ buffer = file.buffer, path = file.path, name = word.name, at = ref.at, row = ref.row })
+        if result.len >= explore/MAX-REFS return result.as-span()
+      }
     }
     result.as-span()
   }
@@ -98,7 +121,11 @@ ns for app {
     let name = data.under(at)
     if command == "next" or command == "previous" or command == "prev" {
       require name is :some word else { return :err "no references for this name" }
-      let refs = self.explore-references(word)
+      let ordered = list/from-span(self.explore-references(word))
+      ordered.as-buffer().sort-with(fn (x, y) {
+        if x.path == y.path x.at.compare(y.at) else x.path.compare(y.path)
+      })
+      let refs = ordered.as-span()
       if refs.is-empty() return :err "no references for this name"
       let forward = command == "next"
       let current: size = if forward -1 else 0
@@ -110,15 +137,23 @@ ns for app {
       return :ok refs.[(current + offset) % refs.len()]
     }
     if command == "type" {
-      require name is :some word and data.type-at(word) is :some label else {
+      let annotation: ?string = :none
+      if name is :some word {
+        annotation = data.type-at(word)
+        if annotation.is-none() and self.explore.resolve(b, word) is :some def and def.annotation.non-empty() {
+          annotation = :some def.annotation
+        }
+      }
+      require annotation is :some label else {
         return :err "no explicit type here. Annotations and signatures are visible; inferred types are not."
       }
-      require data.definition(label) is :some item else { return :err "$label has no definition in the index" }
-      return :ok explore/local(b, item)
+      if data.definition(label) is :some item return :ok explore/local(b, item)
+      if self.explore.project.best(label, b.file.path) is :some remote return :ok remote.target
+      return :err "$label has no definition in the index"
     }
     require name is :some word else { return :err "point at a name to jump to its definition" }
-    require data.resolve(word) is :some item else { return :err "${word.name} is not in the local index" }
-    :ok explore/local(b, item)
+    require self.explore.resolve(b, word) is :some def else { return :err "${word.name} is not in the local index" }
+    :ok def.target
   }
 
   fn explore-go(*self, target: explore/visit, record: bool) {
@@ -126,7 +161,7 @@ ns for app {
     let b = self.active()
     let at = self.view().cursor
     let name = if state.active.under(at) is :some symbol symbol.name else disk/basename(b.file.path)
-    let from: explore/visit = .{ buffer = b.data.id, at, path = b.file.path, name }
+    let from: explore/visit = .{ buffer = b.data.id, at, row = b.data.text.row(at), path = b.file.path, name }
     let original = self.location-here()
     let label = target.name.copied()
     if self.lookup(target.buffer) is :some to self.switch-to(to)

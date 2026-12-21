@@ -314,12 +314,14 @@ ns for outline {
   }
 }
 
-type visit = { buffer: size, at: size, path: string, name: string }
+type visit = { buffer: size, at: size, row: size, path: string, name: string }
 type follow = { buffer: size, name: string, scope: string, row: size }
 type state = {
   enabled: bool,
   dim: bool,
   active: outline,
+  project: project,
+  scan: scan,
   lock: lifetime/region,
   following: follow,
   history: lifetime/region,
@@ -334,7 +336,7 @@ type state = {
 }
 
 fn local(b: *editor/item, item: occurrence): visit {
-  .{ buffer = b.data.id, at = item.at, path = b.file.path, name = item.name }
+  .{ buffer = b.data.id, at = item.at, row = item.row, path = b.file.path, name = item.name }
 }
 
 fn same(a: visit, b: visit): bool {
@@ -347,6 +349,8 @@ ns for state {
 
   fn clear(*self) {
     self.active.clear()
+    self.project.clear()
+    self.scan.stop()
     self.forget()
     self.history.release()
     self.* = .0

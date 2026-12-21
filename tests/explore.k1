@@ -61,3 +61,40 @@
     assert(a.explore.active.definition("x").is-none())
   }
 }
+
+#if k1/test ns tests-explore {
+  fn(test-runtime) explore-index-keeps-its-own-copy-and-discards-unfinished-scans() {
+    let before = lifetime/census/live
+    let state = explore/state.0
+    let mark = mem/current-arena().mark()
+    let declaration = explore/declaration.0 | .{
+      at = 7, kind = "fn", annotation = "Answer", signature = "pub fn ask() -> Answer"
+    }
+    let words: span[explore/entry] = [
+      .{ name = "ask", at = 7, row = 0, definition = :some declaration },
+      .{ name = "ask", at = 40, row = 1, definition = :none }
+    ]
+    let first = explore/batch.0 | .{ path = "/work/lib.rs", words, done = 1, total = 1 }
+    let end = explore/batch.0 | .{ scanned = 1, done = 1, total = 1, complete = true }
+    for 0.until(12) {
+      assert(state.scan.receive(std/json/to-string(first)))
+      assert(state.scan.receive(std/json/to-string(end)))
+      assert(not state.scan.receive(std/json/to-string(first)))
+      state.project.clear()
+      state.project = state.scan.pending
+      state.scan.pending = .0
+      state.scan.stop()
+    }
+    mem/current-arena().pop-to-mark(mark)
+    let def = state.project.best("ask", "/work/main.rs").!
+    assert-equals(def.target.path, "/work/lib.rs")
+    assert-equals(def.annotation, "Answer")
+    assert-equals(state.project.references("ask", "/work/main.rs"), 1)
+    assert-equals(state.project.references("ask", "/work/lib.rs"), 0)
+    assert(not state.scan.receive("broken"))
+    state.scan.stop()
+    assert(state.project.bright("ask"))
+    state.clear()
+    assert-equals(lifetime/census/live, before)
+  }
+}

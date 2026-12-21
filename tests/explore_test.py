@@ -1,10 +1,12 @@
 """Exercise the shared Explore UI in a real terminal, with no LSP."""
 
+import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
-from terminal_test import Editor
+from terminal_test import BINARY, Editor
 
 
 def click(x, y):
@@ -85,3 +87,73 @@ class ExploreTest(unittest.TestCase):
         ed.sees("Code explore off.")
         ed.quit()
         self.assertEqual((self.root / "demo.txt").read_text(), "just words\n")
+
+    def test_workspace_prefers_live_buffers_and_preserves_index_on_error(self):
+        workspace = self.root / "work"
+        workspace.mkdir()
+        code = "fn main() { ask(); }\n"
+        source = "fn ask() { }\n"
+        lib = workspace / "lib.rs"
+        lib.write_text(source)
+        (workspace / "index.scip").write_bytes(b"\0not-a-parser-input")
+        ed = self.start("work/main.rs", code)
+        ed.send(" ee12l eR")
+        ed.wait(lambda: "Indexed 2 project files" in ed.screen, timeout=10)
+        ed.sees("lib.rs:1")
+        ed.send(" ed")
+        ed.sees("→ ask")
+        ed.send("O// heading")
+        ed.send("\x1b")
+        ed.sees("NORMAL")
+        ed.send(" eb")
+        ed.sees("lib.rs:2")
+        ed.send(":explore scan\r")
+        ed.wait(lambda: "Indexed 2 project files" in ed.screen, timeout=10)
+        ed.sees("lib.rs:2")
+        ed.send(":explore pr\r")
+        ed.wait(lambda: "not a git repository" in ed.screen, timeout=8)
+        ed.sees("lib.rs:2")
+        ed.send(" ed")
+        ed.sees("2:4")
+        ed.quit()
+        self.assertEqual(lib.read_text(), source)
+        self.assertEqual((workspace / "main.rs").read_text(), code)
+
+    def test_cancel_during_index_leaves_the_buffer_editable(self):
+        workspace = self.root / "work"
+        workspace.mkdir()
+        for number in range(100):
+            (workspace / f"{number}.rs").write_text("fn test() {}\n" * 100)
+        code = "fn main() { }\n"
+        ed = self.start("work/main.rs", code)
+        ed.send(" ee eR\x03")
+        ed.sees("Indexing cancelled.")
+        ed.send("I// local ")
+        ed.sees("// local fn main")
+        ed.send("\x1b")
+        ed.quit()
+        self.assertEqual((workspace / "main.rs").read_text(), code)
+
+    def test_worker_filters_paths_and_limits_individual_files(self):
+        folder = self.root / "sources"
+        folder.mkdir()
+        (folder / "script").write_text("#!/usr/bin/env python3\ndef visible():\n    pass\n")
+        (folder / "big.rs").write_bytes(b" " * (512 * 1024 + 1))
+        (folder / "broken.rs").write_bytes(b"\xff")
+        (folder / "secret.rs").symlink_to(self.root / "outside.rs")
+        (self.root / "outside.rs").write_text("fn outside() {}\n")
+        (folder / "index.scip").write_bytes(b"not read")
+        for name in ["target", "vendor", "node_modules", ".hidden"]:
+            (folder / name).mkdir()
+            (folder / name / "other.rs").write_text("fn excluded() {}\n")
+        result = subprocess.run(
+            [BINARY, "--explore-worker", "project", ""], cwd=folder,
+            capture_output=True, text=True, check=True, timeout=15,
+            env={"HOME": str(self.root), "PATH": "/usr/bin:/bin"},
+        )
+        batches = [json.loads(line) for line in result.stdout.splitlines()]
+        end = batches[-1]
+        self.assertTrue(end["complete"] and end["scip"])
+        self.assertEqual((end["scanned"], end["skipped"]), (1, 2))
+        self.assertEqual([w["name"] for b in batches for w in b["words"]], ["visible"])
+        self.assertNotIn("outside", result.stdout)

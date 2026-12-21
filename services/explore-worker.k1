@@ -1,0 +1,190 @@
+// This private editor subprocess owns directory walks, Git queries and
+// Tree-sitter parsing. The main loop only receives bounded batches of names.
+ns explore
+use std/map
+
+type entry = { name: string, at: size, row: size, definition: ?declaration }
+type batch = {
+  path: string, words: span[entry], done: size, total: size,
+  scanned: size, skipped: size, changed: size,
+  summary: string, scip: bool, capped: bool, complete: bool
+}
+
+fn send(part: batch): bool {
+  let text = std/json/to-string(part).concat("\n")
+  std/fd/write-all(.{ raw = 1 }, text.span-bytes()).is-ok()
+}
+
+fn git(args: span[string]): ?string {
+  let command: list[string] = ["git", "--no-optional-locks", "--no-pager", "-c", "core.fsmonitor=false"]
+  command.append-span(args)
+  require child/start(command.as-span()) is :ok started else { return :none }
+  let proc = started
+  defer proc.destroy()
+  proc.close-after-write = true
+  let start = std/time/read-cpu-counter()
+  while not proc.done() {
+    proc.pump()
+    if proc.failed or std/time/elapsed-ms(start) > 15000 return :none
+    if not proc.done() std/thread/sleep-ms(1)
+  }
+  if proc.status != 0 return :none
+  :some proc.incoming.view().copied()
+}
+
+fn review-base(requested: string): string {
+  if requested.non-empty() return requested
+  for name in ["origin/main", "origin/master", "main", "master"]: span[string] {
+    if git(["rev-parse", "--verify", "--quiet", name]).is-some() return name
+  }
+  "HEAD"
+}
+
+fn diff-summary(range: string): string {
+  let stats = git(["diff", "--no-ext-diff", "--no-textconv", "--numstat", range, "--"]) ? ""
+  let added: size = 0
+  let removed: size = 0
+  for line in stats.split("\n") {
+    let parts = line.split("\t").to-list()
+    if parts.len < 3 continue
+    added = added + terminal/number(parts.[0], 0)
+    removed = removed + terminal/number(parts.[1], 0)
+  }
+  if added == 0 and removed == 0 "" else "+$added −$removed"
+}
+
+fn excluded(name: string): bool {
+  name.is-empty() or name.starts-with(".") or name == "target" or name == "node_modules" or
+    name == "vendor" or name == "dist"
+}
+
+fn candidate(path: string): bool {
+  if path.is-empty() or not std/utf8/is-valid(path.span-bytes()) return false
+  for part in path.split("/") {
+    if it-index >= 16 or excluded(part) return false
+  }
+  let name = disk/basename(path)
+  if not name.contains('.') return true
+  let lang = language/syntax-for(path, "", config/BUILTIN)
+  syntax/grammar(lang) != ptr/null
+}
+
+type paths = { seen: map[string, bool], items: list[string] }
+
+ns for paths {
+  fn add(*self, path: string) {
+    if self.seen.contains(path) or not candidate(path) return
+    self.seen.insert(path, true)
+    self.items.append(path)
+  }
+
+  fn ingest(*self, output: string) {
+    for path in output.split("\0") { self.add(path) }
+  }
+
+  fn walk(*self, dir: string, depth: size) {
+    if depth >= 16 or self.items.len > MAX-FILES return
+    require std/files/list-dir(if dir.is-empty() "." else dir) is :ok entries else { return }
+    let names = list/from-span(entries.as-span())
+    names.sort()
+    for name in names {
+      if self.items.len > MAX-FILES break
+      if excluded(name) or not std/utf8/is-valid(name.span-bytes()) continue
+      let path = if dir.is-empty() name else "$dir/$name"
+      let kind = disk/os/kind(path.to-c())
+      if kind == 1 self.walk(path, depth + 1)
+      else if kind == 0 self.add(path)
+    }
+  }
+
+  fn review(*self, range: string) {
+    let opts: list[string] = ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--diff-filter=ACMR"]
+    for option in [range, "", "--cached"]: span[string] {
+      let args = list/from-span(opts.as-span())
+      if option.non-empty() args.append(option)
+      args.append("--")
+      if git(args.as-span()) is :some output self.ingest(output)
+    }
+  }
+}
+
+fn scip-present(): bool {
+  if std/files/list-dir(".") is :ok entries {
+    for path in entries { if path.ends-with(".scip") and disk/os/kind(path.to-c()) == 0 return true }
+  }
+  false
+}
+
+fn scan-source(root: string, path: string, progress: batch): bool {
+  // Reject symlinks, including directory components of tracked Git paths.
+  if disk/os/kind(path.to-c()) != 0 return false
+  require disk/resolve(path) is :ok full and std/files/dir-of(full).non-empty() else { return false }
+  if root != "/" and not full.starts-with("$root/") return false
+  require disk/read(full, MAX-BYTES) is :ok image else { return false }
+  let text = image.content
+  if text.contains-string("\0") or not std/utf8/is-valid(text.span-bytes()) return false
+  let lang = language/syntax-for(full, text, config/BUILTIN)
+  let parser = syntax/state/create(lang)
+  defer parser.destroy()
+  if parser.parser == ptr/null return false
+  syntax/ts/timeout(parser.parser, 1000000)
+  let doc = doc/document/new(1, text)
+  defer doc.destroy()
+  parser.sync(doc.&)
+  if parser.tree == ptr/null return false
+  let data = outline.0
+  defer data.clear()
+  data.index-tree(doc.text.&, parser.tree)
+  let words: list[entry] = []
+  for item in data.names {
+    let definition: ?declaration = :none
+    if item.role is :definition {
+      definition = :some .{
+        at = item.at, row = item.row, kind = item.declaration,
+        annotation = item.annotation, signature = signature(doc.text.&, item)
+      }
+    }
+    words.append(.{ name = item.name, at = item.at, row = item.row, definition })
+    if words.len == 128 {
+      let mark = mem/current-arena().mark()
+      if not send(progress | .{ path = full, words = words.as-span() }) return false
+      mem/current-arena().pop-to-mark(mark)
+      words.clear()
+    }
+  }
+  send(progress | .{ path = full, words = words.as-span() })
+}
+
+fn worker(review: bool, base: string): i32 {
+  require disk/resolve(".") is :ok root else { eprintln("No directory to index."); return 1 }
+  let files = paths.0
+  let progress = batch.0
+  progress.scip = scip-present()
+  if review {
+    if base.starts-with("-") { eprintln("Invalid review base"); return 1 }
+    if git(["rev-parse", "--is-inside-work-tree"]).is-none() { eprintln("not a git repository"); return 1 }
+    let range = "${review-base(base)}...HEAD"
+    files.review(range)
+    progress.summary = diff-summary(range)
+    progress.changed = files.items.len
+  } else if git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."]) is :some output {
+    files.ingest(output)
+  } else files.walk("", 0)
+  files.items.sort()
+  progress.total = files.items.len.min(MAX-FILES)
+  progress.capped = files.items.len > MAX-FILES
+  if not send(progress) return 1
+  let scratch = arena/init(256 * arena/kb)
+  defer scratch.release()
+  mem/push-arena(scratch)
+  defer { let _ = mem/pop-arena() }
+  for i in 0.until(progress.total) {
+    let path = files.items.[i]
+    scratch.reset()
+    progress.done = i + 1
+    if scan-source(root, path, progress) { progress.scanned = progress.scanned + 1 }
+    else { progress.skipped = progress.skipped + 1 }
+  }
+  progress.complete = true
+  if send(progress) 0 else 1
+}

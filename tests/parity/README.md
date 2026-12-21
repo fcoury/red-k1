@@ -42,6 +42,8 @@ Use `python3 tests/parity/blocks.py .cache/reference/target/release/red` to comp
 
 Use `python3 tests/parity/explore.py .cache/reference/target/release/red` to compare 26 complete grids and cursor positions in isolated sessions. It covers file-local references, explicit types, the review trail, shortcut help, double-click follow, sidebar jumps and Markdown headings.
 
+Use `python3 tests/parity/explore_project.py .cache/reference/target/release/red` for project and review indexing. Each session gets a fresh repository, two commits, an untracked source, ignored files and a directory with another call site. The test follows references in file order and checks the review summary against the parent commit.
+
 ## Compare command-line startup
 
 ```fish

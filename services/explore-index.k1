@@ -1,0 +1,221 @@
+// The project index keeps locations and signatures only. Each file owns
+// its revision so edits can replace a single file without growing the rest.
+ns explore
+use std/map
+
+let MAX-FILES: size = 400
+let MAX-BYTES: size = 512 * 1024
+let MAX-REFS: size = 40
+
+type location = { at: size, row: size }
+type declaration = { at: size, row: size, kind: string, annotation: string, signature: string }
+type group = { definition: ?declaration, references: list[location], count: size }
+type indexed-file = {
+  memory: lifetime/region,
+  path: string,
+  buffer: size,
+  revision: size,
+  generation: size,
+  changed: bool,
+  symbols: map[string, group]
+}
+
+type project = {
+  memory: lifetime/region,
+  files: list[*indexed-file],
+  review: bool,
+  summary: string,
+  changed: size,
+  scanned: size,
+  skipped: size,
+  capped: bool,
+  scip: bool,
+  complete: bool
+}
+
+type resolved = { target: visit, row: size, kind: string, signature: string, annotation: string }
+
+fn signature(t: *doc/text, word: occurrence): string {
+  let text = t.line(word.row).trim-ascii-space()
+  text.take(unicode/floor(text, text.len().min(480)))
+}
+
+ns for indexed-file {
+  fn reset(*self) {
+    self.memory.release()
+    self.symbols = .0
+  }
+
+  fn symbol(*self, name: string): *group {
+    if self.symbols.get-ref(name) is :some hit return hit
+    let a = self.memory.space()
+    self.symbols.get-or-insert-in(a, name.copied-in(a), fn. group.0)
+  }
+
+  fn define(*self, name: string, item: declaration) {
+    let data = self.symbol(name)
+    if data.definition.is-some() return
+    let a = self.memory.space()
+    data.definition = :some(item | .{
+      kind       = item.kind.copied-in(a),
+      annotation = item.annotation.copied-in(a),
+      signature  = item.signature.copied-in(a)
+    })
+  }
+
+  fn mention(*self, name: string, spot: location) {
+    let data = self.symbol(name)
+    data.count = data.count + 1
+    if data.references.len < MAX-REFS data.references.append-in(self.memory.space(), spot)
+  }
+}
+
+ns for project {
+  fn clear(*self) {
+    for file in self.files { file.reset() }
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn file(*self, path: string): *indexed-file {
+    for old in self.files { if old.path == path return old }
+    let a = self.memory.space()
+    let next = a.new(indexed-file.0 | .{ path = path.copied-in(a) })
+    self.files.append-in(a, next)
+    next
+  }
+
+  fn update(*self, b: *editor/item, data: *outline) {
+    if b.file.path.is-empty() return
+    let file = self.file(b.file.path)
+    if b.data.id == file.buffer and data.revision == file.revision and data.generation == file.generation return
+    file.reset()
+    file.buffer = b.data.id
+    file.revision = data.revision
+    file.generation = data.generation
+    for word in data.names {
+      if word.role is :definition {
+        file.define(word.name, .{
+          at = word.at, row = word.row, kind = word.declaration, annotation = word.annotation,
+          signature = signature(b.data.text.&, word)
+        })
+      } else file.mention(word.name, .{ at = word.at, row = word.row })
+    }
+  }
+
+  fn best(*self, name: string, current: string): ?resolved {
+    let selected: ?resolved = :none
+    let in-review = false
+    for file in self.files {
+      if file.path == current continue
+      if self.review and in-review and not file.changed continue
+      let tied = (not self.review) or in-review == file.changed
+      if selected is :some previous and tied and
+         previous.target.path.len() <= file.path.len() continue
+      require file.symbols.get(name) is :some entry and entry.definition is :some item else { continue }
+      let target: visit = .{ buffer = file.buffer, path = file.path, name, at = item.at, row = item.row }
+      selected = :some .{ target, row = item.row, kind = item.kind, signature = item.signature, annotation = item.annotation }
+      in-review = file.changed
+    }
+    selected
+  }
+
+  fn references(*self, name: string, current: string): size {
+    let count: size = 0
+    for file in self.files {
+      if file.path != current and file.symbols.get(name) is :some item { count = count + item.count }
+    }
+    count
+  }
+
+  fn bright(*self, name: string): bool {
+    for file in self.files {
+      if self.review and not file.changed continue
+      if file.symbols.get(name) is :some entry and entry.definition.is-some() return true
+    }
+    false
+  }
+
+  fn summary-text(*self): string {
+    let count = self.files.len.max(1)
+    let files = if count == 1 "1 file" else "$count files"
+    let scope = if self.review "Review · ${self.changed} changed · " else ""
+    let cap = if self.capped " · capped" else ""
+    "$scope$files$cap"
+  }
+
+  fn message(*self): string {
+    if self.complete and self.scanned == 0 "no source files indexed"
+    else if self.skipped > 0 "${self.skipped} paths skipped"
+    else ""
+  }
+}
+
+ns for state {
+  fn sync(*self, b: *editor/item) {
+    self.active.sync(b)
+    self.project.update(b, self.active.&)
+  }
+
+  fn count(*self, name: string, path: string): size {
+    self.active.reference-count(name) + self.project.references(name, path)
+  }
+
+  fn resolve(*self, b: *editor/item, word: occurrence): ?resolved {
+    if self.active.resolve(word) is :some item {
+      let detail = if item.declaration != "let" signature(b.data.text.&, item)
+                   else if item.annotation.non-empty() "type ${item.annotation}" else "local name"
+      return :some .{
+        target = local(b, item), row = item.row, kind = item.declaration,
+        signature = detail, annotation = item.annotation
+      }
+    }
+    self.project.best(word.name, b.file.path)
+  }
+}
+
+// Keep the old index usable until a complete replacement arrives. Failed
+// queries, malformed output or cancellation discard only the pending copy.
+type scan = {
+  proc: child/process,
+  pending: project,
+  started: u64,
+  done: size,
+  total: size,
+  live: size
+}
+
+ns for scan {
+  fn stop(*self) {
+    self.proc.destroy()
+    self.pending.clear()
+    self.* = .0
+  }
+
+  fn receive(*self, line: string): bool {
+    require std/json/parse[batch](line) is :ok part else { return false }
+    let data = self.pending.&
+    if data.complete or part.total > MAX-FILES or part.done > part.total or part.words.len() > 128 return false
+    self.done = part.done
+    self.total = part.total
+    if part.complete {
+      if part.scanned + part.skipped != part.total return false
+      data.complete = true
+      data.scanned = part.scanned
+      data.skipped = part.skipped
+      data.capped = part.capped
+      data.scip = part.scip
+      data.changed = part.changed
+      data.summary = part.summary.copied-in(data.memory.space())
+      return true
+    }
+    if part.path.is-empty() return part.words.is-empty()
+    let file = data.file(part.path)
+    file.changed = data.review
+    for word in part.words {
+      if word.definition is :some def file.define(word.name, def)
+      else file.mention(word.name, .{ at = word.at, row = word.row })
+    }
+    true
+  }
+}

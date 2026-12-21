@@ -13,6 +13,19 @@ ns for sidebar {
     self.row = self.row + 1
   }
 
+  fn note(*self, text: string) {
+    let row = ""
+    for word in text.split-by-ascii-space() {
+      let joined = if row.is-empty() word else "$row $word"
+      if row.non-empty() and unicode/column(joined, joined.len(), 1) > self.width {
+        self.line(row, :dim, false)
+        row = word
+      } else { row = joined }
+      if self.row >= self.end return
+    }
+    if row.non-empty() self.line(row, :dim, false)
+  }
+
   fn heading(*self, text: string) {
     self.row = self.row + 1
     self.line(text, :cyan, true)
@@ -60,7 +73,7 @@ fn paint-explore-source(a: *app, f: *frame, b: *item, w: *window, l: layout) {
       if not def.show-count() continue
       let col = unicode/column(text, text.len(), tabs) + 1 - left
       if col >= 0 and col < l.width {
-        let _ = f.label(x + col, y, l.width - col, "${data.reference-count(def.name)}", :dim, :paper, false)
+        let _ = f.label(x + col, y, l.width - col, "${a.explore.count(def.name, b.file.path)}", :dim, :paper, false)
       }
       break
     }
@@ -69,7 +82,8 @@ fn paint-explore-source(a: *app, f: *frame, b: *item, w: *window, l: layout) {
       if word.at >= part.end break
       let tracked = a.explore.tracked(word)
       let bright = a.explore.dim and word.role is :call and
-                   (word.touches-system() or data.definition(word.name).is-some())
+                   (word.touches-system() or a.explore.project.bright(word.name) or
+                    (b.file.path.is-empty() and data.definition(word.name).is-some()))
       if (not tracked) and not bright continue
       let start = unicode/column(text, word.at - t.start(part.row), tabs) - left
       let stop = unicode/column(text, word.end - t.start(part.row), tabs) - left
@@ -87,7 +101,7 @@ fn paint-explore-source(a: *app, f: *frame, b: *item, w: *window, l: layout) {
 fn draw-explore(a: *app, f: *frame, w: *window, b: *item, l: layout) {
   let state = a.explore.&
   if not state.enabled return
-  state.active.sync(b)
+  state.sync(b)
   let area = w.area
   let width = explore/sidebar-width(area.width)
   let data = state.active.&
@@ -106,7 +120,11 @@ fn draw-explore(a: *app, f: *frame, w: *window, b: *item, l: layout) {
     if kind.non-empty() and kind != context-name path.append(kind)
     if name.non-empty() and (path.len == 0 or path.[path.len - 1] != name) path.append(name)
     let trail = if state.trail.is-empty() "" else "${state.index + 1}/${state.trail.len()}"
-    let status = if state.dim "DIM  $trail" else trail
+    let summary = state.project.summary
+    let diff = if summary.non-empty() "$summary  " else ""
+    let dim = if state.dim "DIM  " else ""
+    let review = if state.project.review "REVIEW  " else ""
+    let status = "$diff$dim$review$trail"
     let room = (area.width - status.len() - 3).max(0)
     let crumbs = string/join(path.as-span(), if ascii " > " else " › ")
     f.fill(area.x, bottom, area.width, :panel)
@@ -174,34 +192,38 @@ fn draw-explore(a: *app, f: *frame, w: *window, b: *item, l: layout) {
     side.line("Following ${state.following.name} ($count)", :amber, true)
   }
   side.heading("Definition")
-  if current is :some word and data.resolve(word) is :some def {
+  if current is :some word and state.resolve(b, word) is :some def {
     state.definition-row = side.row
-    side.line(def.name, :bright, true)
-    side.line("$title:${def.row + 1}  ${def.declaration}  ${data.reference-count(def.name)}", :cyan, false)
-    let detail = if def.declaration != "let" b.data.text.line(def.row).trim-ascii-space()
-                 else if def.annotation.non-empty() "type ${def.annotation}" else "local name"
-    side.line(detail, :dim, false)
+    let file = if def.target.buffer == b.data.id title else disk/basename(def.target.path)
+    side.line(def.target.name, :bright, true)
+    side.line("$file:${def.row + 1}  ${def.kind}  ${state.count(name, b.file.path)}", :cyan, false)
+    side.line(def.signature, :dim, false)
   } else { side.line("No definition in this index", :dim, false) }
   let refs: span[explore/visit] = if current is :some word a.explore-references(word) else []
   side.count("Matches", refs.len().min(40))
   state.first-row = side.row
   for item in refs.take(refs.len().min(8)) {
     if side.row >= side.end break
-    let row = b.data.text.row(item.at)
+    let row = item.row
     let number = "${row + 1}"
-    let selected = current is :some word and item.at == word.at
+    let selected = current is :some word and item.buffer == b.data.id and item.at == word.at
     let bullet = if selected "▸" else " "
     let pad = spaces((4 - number.len()).max(1))
-    let text = b.data.text.line(row).trim-ascii-space()
+    let text = if item.buffer == b.data.id b.data.text.line(row).trim-ascii-space() else disk/basename(item.path)
     side.line("$bullet$pad$number $text", if selected :bright else :text, selected)
   }
   state.last-row = side.row
   if refs.len() > 8 side.line("+${refs.len() - 8} more", :dim, false)
   if refs.is-empty() side.line("No matches for this name", :dim, false)
   side.row = side.row + 1
-  side.line("1 file", :dim, false)
-  side.line("Same spelling. gd asks the", :dim, false)
-  side.line("language server.", :dim, false)
+  let project = state.project.&
+  side.note(project.summary-text())
+  if project.review and project.summary.non-empty() side.note(project.summary)
+  let note = "Same spelling. gd asks the language server."
+  if project.scip { note = "A SCIP file is here and not loaded. $note" }
+  let message = project.message()
+  if message.non-empty() { note = "$message $note" }
+  side.note(note)
 }
 
 ns for app {
@@ -231,7 +253,8 @@ ns for app {
       if i < headings.len() {
         let heading = headings.[i]
         self.explore-go(.{
-          buffer = b.data.id, at = b.data.text.start(heading.row), path = b.file.path, name = heading.title
+          buffer = b.data.id, at = b.data.text.start(heading.row), row = heading.row,
+          path = b.file.path, name = heading.title
         }, true)
       }
     } else if data.under(self.view().cursor) is :some word {
@@ -250,7 +273,7 @@ ns for app {
     if state.click-time != 0 and previous.window == window and previous.buffer == b.data.id and
        previous.x == m.x and previous.y == m.y and std/time/elapsed-ms(state.click-time) < 500 {
       state.click-time = 0
-      state.active.sync(b)
+      state.sync(b)
       let at = self.view().cursor
       if state.active.under(at).is-some() self.say(state.follow-at(at))
       return true

@@ -1,0 +1,90 @@
+ns editor
+use std/time
+
+ns for app {
+  fn explore-index(*self, review: bool, base: string) {
+    let state = self.explore.&
+    let job = state.scan.&
+    if job.proc.pid > 0 { self.say("An index is already running."); return }
+    if review and state.project.review and base.is-empty() {
+      state.project.review = false
+      state.project.summary = ""
+      self.say("Review scope off. Dim uses every indexed definition.")
+      return
+    }
+    if review { state.enabled = true }
+    let path = self.active().file.path
+    let folder = if path.is-empty() self.root else std/files/dir-of(path)
+    let root = git-root(folder) ? (if path.is-empty() "" else folder)
+    if root.is-empty() { self.say("No directory to index."); return }
+    let scope = if review "review" else "project"
+    let args: span[string] = [std/sys/exe-path(), "--explore-worker", scope, base]
+    if child/spawn(args, root, :none) is {
+      :ok proc -> {
+        job.proc = proc
+        job.proc.close-after-write = true
+        job.started = time/read-cpu-counter()
+        job.pending.review = review
+        self.say("Indexing $scope.")
+      },
+      :err reason -> self.warn(reason)
+    }
+  }
+
+  fn poll-explore(*self): bool {
+    let state = self.explore.&
+    let job = state.scan.&
+    if job.proc.pid == 0 return false
+    let started = time/read-cpu-counter()
+    job.proc.pump()
+    if job.proc.failed or time/elapsed-ms(job.started) > 120000 {
+      job.stop()
+      self.warn("Could not finish the Explore index")
+      return true
+    }
+    let scope = if job.pending.review "review" else "project"
+    let prior = job.done
+    // Limit parsing per tick so the next input frame can interrupt a scan.
+    while job.proc.incoming.take-line("\n") is :some line {
+      let mark = mem/current-arena().mark()
+      let valid = job.receive(line)
+      mem/current-arena().pop-to-mark(mark)
+      if not valid { job.stop(); self.warn("Invalid Explore index response"); return true }
+      if time/elapsed-ms(started) >= 3 break
+    }
+    if (not job.proc.done()) or job.proc.incoming.view().contains('\n') {
+      if prior == job.done return false
+      self.say("Indexing $scope · ${job.done}/${job.total}")
+      return true
+    }
+    if job.proc.status != 0 or not job.pending.complete {
+      let problem = job.proc.stderr()
+      self.warn(if problem.non-empty() problem else "Could not finish the Explore index")
+      job.stop()
+      return true
+    }
+    // An unsaved edit wins over the worker's filesystem snapshot. Update
+    // each open source before swapping the pending and displayed indexes.
+    while job.live < self.buffers.len {
+      let b = self.buffers.[job.live]
+      job.live = job.live + 1
+      if b.file.path.is-empty() or b.syntax.parser == ptr/null or b.data.text.len() > explore/LIMIT continue
+      let mark = mem/current-arena().mark()
+      let parsed = explore/outline.0
+      parsed.sync(b)
+      job.pending.update(b, parsed.&)
+      parsed.clear()
+      mem/current-arena().pop-to-mark(mark)
+      if time/elapsed-ms(started) >= 3 return false
+    }
+    state.project.clear()
+    state.project = job.pending
+    job.pending = .0
+    job.stop()
+    let n = state.project.scanned
+    let noun = if n == 1 "file" else "files"
+    let extra = if state.project.capped " (capped)" else ""
+    self.say("Indexed $n $scope $noun$extra. ${state.project.message()}")
+    true
+  }
+}
