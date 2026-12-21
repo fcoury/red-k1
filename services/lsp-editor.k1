@@ -111,7 +111,12 @@ ns for app {
       if menu.items.is-empty() menu.close()
       return
     }
-    if b.data.id != request.doc-id or request.generation != b.generation or self.focus != request.window or
+    if request.selection is :some owner {
+      if not owner.current(self) return
+      self.hx-language-result(request, msg)
+      return
+    }
+    if b.data.id != request.doc-id or request.generation != b.generation or self.view().identity != request.window or
        b.data.revision != request.revision or
        (not (self.mode is :normal or self.mode is :insert)) or self.view().cursor != request.cursor {
       if saving self.warn("Save cancelled. Document or cursor changed while formatting")
@@ -225,6 +230,8 @@ ns for app {
   fn ask-server(*self, action: lsp/action, arg: string) {
     let b = self.active()
     let a = b.language.&
+    let provider = if self.hx.enabled hx-provider(action) else ""
+    if provider.non-empty() and not self.hx-service-ready(b, action, provider) return
     require a.server is :some s else {
       self.warn("No language server. Use :LspStart")
       return
@@ -241,12 +248,18 @@ ns for app {
     }
     let doc = std/json/to-string(base.textDocument)
     let pos = std/json/to-string(base.position)
-    let method = if action is {
-      :definition -> "definition", :hover -> "hover", :references -> "references",
-      :completion -> "completion", :format -> "formatting", :rename -> "rename",
-      :symbols -> "documentSymbol", :code-actions -> "codeAction", :none -> { return }
-    }
+    let method = lsp/method(action)
+    if method.is-empty() return
     let params = if action is {
+      :range-format -> std/json/to-string(.{
+        textDocument = base.textDocument,
+        range = self.hx-selection-range(),
+        options = .{
+          tabSize = self.indent-options().tabstop,
+          insertSpaces = self.indent-options().expandtab,
+          trimTrailingWhitespace = true, insertFinalNewline = false, trimFinalNewlines = false
+        }
+      }),
       :format -> std/json/to-string(.{
         textDocument = base.textDocument,
         options      = .{
@@ -288,11 +301,12 @@ ns for app {
       doc-id     = b.data.id,
       revision   = b.data.revision,
       generation = b.generation,
-      window     = self.focus,
+      window     = self.window-identity(),
       cursor     = self.view().cursor,
+      selection  = if provider.non-empty() :some self.hx-owner() else :none,
       started    = std/time/read-cpu-counter()
     }
-    if (not action is :completion) self.say("Requesting $method…")
+    if provider.is-empty() and (not action is :completion) self.say("Requesting $method…")
   }
 
   fn show-diagnostics(*self, local: bool) {

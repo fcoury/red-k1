@@ -121,12 +121,20 @@ ns for frame {
   // and surface, shared by the terminal, session and desktop encoders.
   fn foreground(*self, c: cell): string {
     let active = c.bg is :hx-active-selection
-    if not (active or c.bg is :hx-selection) return self.rgb(c.fg)
-    if c.fg is :text or (self.palette is :some p and p.selection-foreground) {
-      return self.rgb(if active :hx-active-ink else :hx-selection-ink)
+    let plane = if c.bg is {
+      :hx-selection -> 0,
+      :hx-active-selection -> 1,
+      :preview-focus -> 2,
+      :result-selection -> 3,
+      _ -> return self.rgb(c.fg)
     }
-    if self.selection-colors.len == 0 { self.selection-colors = buffer/filled(ROLE_COUNT * 2, "") }
-    let index = c.fg.enum-value().as-size() + (if active ROLE_COUNT else 0)
+    if plane <= 1 {
+      if c.fg is :text or (self.palette is :some p and p.selection-foreground) {
+        return self.rgb(if active :hx-active-ink else :hx-selection-ink)
+      }
+    }
+    if self.selection-colors.len == 0 { self.selection-colors = buffer/filled(ROLE_COUNT * 4, "") }
+    let index = c.fg.enum-value().as-size() + plane * ROLE_COUNT
     let cached = self.selection-colors.[index].&
     if cached.is-empty() {
       cached.* = channels(self.rgb(c.fg)).contrast(channels(self.rgb(c.bg)), 4.5).decimal()

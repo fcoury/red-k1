@@ -4,14 +4,31 @@ use std/json/json
 type action = either(u8) {
   none,
   definition,
+  declaration,
+  implementation,
+  type-definition,
   references,
   hover,
   completion,
   format,
+  range-format,
+  highlights,
   rename,
   symbols,
   code-actions
 }
+
+fn method(action): string {
+  if action is {
+    :definition -> "definition", :declaration -> "declaration",
+    :implementation -> "implementation", :type-definition -> "typeDefinition",
+    :hover -> "hover", :references -> "references",
+    :highlights -> "documentHighlight", :range-format -> "rangeFormatting",
+    :completion -> "completion", :format -> "formatting", :rename -> "rename",
+    :symbols -> "documentSymbol", :code-actions -> "codeAction", :none -> ""
+  }
+}
+
 type request = {
   id: size,
   doc-id: size,
@@ -19,6 +36,7 @@ type request = {
   window: size,
   revision: size,
   cursor: size,
+  selection: ?editor/hx-owner,
   action,
   started: u64
 }
@@ -31,7 +49,7 @@ type server = {
   root: string,
   settings: string,
   launch: string,
-  capabilities: string,
+  capabilities: json,
   language-id: string,
   command: string,
   child: child/process,
@@ -80,6 +98,11 @@ let CAPABILITIES: json = std/json/to-value(
     }
   }
 )
+
+fn capability(data: json, name: string): bool {
+  let entry = value/field(data, name)
+  entry is :object _ or value/yes(entry, false)
+}
 
 fn defaults(lang: string): span[string] {
   if lang is {
@@ -160,22 +183,22 @@ ns for server {
   fn initialized(*self, msg: json): bool {
     let capabilities = value/nested(msg, "result", "capabilities")
     if not capabilities is :object _ return false
-    self.capabilities = std/json/to-string(capabilities).copied-in(self.memory.space())
+    // One initialize reply belongs to this server. The editor and Agent
+    // query the same snapshot after the input buffer is reused.
+    self.capabilities = value/retained(capabilities, self.memory.space())
     let encoding = value/str(value/field(capabilities, "positionEncoding"), "utf-16")
     if encoding != "utf-16" return false
     let sync = value/field(capabilities, "textDocumentSync")
     self.sync = value/number(sync, value/number(value/field(sync, "change"), 0))
     self.save-text = value/yes(value/nested(sync, "save", "includeText"), false)
-    let provider = value/field(capabilities, "completionProvider")
-    self.completion = provider is :object _ or provider is :bool true
+    let provider = value/field(self.capabilities, "completionProvider")
+    self.completion = capability(capabilities, "completionProvider")
     for item in value/elements(value/field(provider, "triggerCharacters")) {
       if item is :str c and std/utf8/count-code-points(c) == 1 {
-        let a = self.memory.space()
-        self.triggers.append-in(a, c.copied-in(a))
+        self.triggers.append-in(self.memory.space(), c)
       }
     }
-    let fmt = value/field(capabilities, "documentFormattingProvider")
-    self.formatting = fmt is :object _ or fmt is :bool true
+    self.formatting = capability(capabilities, "documentFormattingProvider")
     self.ready = true
     self.notify("initialized", "{}")
     true

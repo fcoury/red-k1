@@ -1,0 +1,122 @@
+// Helix operations are owned by a selection in one window. The caller
+// validates the owner before interpreting either a reply or an error.
+ns editor
+use std/json/json
+
+fn hx-provider(action: lsp/action): string {
+  if action is {
+    :highlights -> "documentHighlightProvider",
+    :range-format -> "documentRangeFormattingProvider",
+    :definition -> "definitionProvider",
+    :declaration -> "declarationProvider",
+    :implementation -> "implementationProvider",
+    :type-definition -> "typeDefinitionProvider",
+    :references -> "referencesProvider",
+    _ -> ""
+  }
+}
+
+ns for app {
+  fn hx-service-ready(*self, b: *item, action: lsp/action, field: string): bool {
+    let ranges = b.hx-ranges(self.view().identity)
+    if action is :range-format and ranges.len() > 1 {
+      self.say("format_selections only supports a single selection for now")
+      return false
+    }
+    if action is :highlights and b.file.path.is-empty() {
+      self.say("Document highlights require a file-backed buffer")
+      return false
+    }
+    if b.language.server is :some s and s.ready and (not s.failed) and lsp/capability(s.capabilities, field) {
+      return true
+    }
+    if action is {
+      :range-format -> self.say("No configured language server supports range formatting"),
+      :highlights -> self.say("No language server provides document highlights for this file"),
+      :references -> self.say("References unavailable: no language server is available for this file"),
+      _ -> {}
+    }
+    false
+  }
+
+  fn hx-selection-range(*self): lsp/extent {
+    let t = self.text()
+    let w = self.view()
+    let r = if self.active().hx-selection(w.identity) is :some s s.active() else point(t, w.cursor)
+    .{ start = lsp/locate(t, r.lo()), end = lsp/locate(t, r.hi()) }
+  }
+
+  fn hx-language-result(*self, request: lsp/request, msg: json) {
+    if msg.get("error") is :some error {
+      self.hx-language-error(request.action, error)
+      return
+    }
+    let data = value/field(msg, "result")
+    if request.action is {
+      :highlights -> self.hx-highlights(data, request.cursor),
+      :range-format -> {
+        if value/elements(data).is-empty() return
+        let patches: list[lsp/patch] = []
+        if lsp/edits(self.text(), data, patches.&) is :err reason { self.warn(reason); return }
+        if self.apply-patches(patches.&, :lsp) is :err reason self.warn(reason)
+      },
+      :definition or :declaration or :implementation or :type-definition or :references -> {
+        self.begin-picker(:destinations, "")
+        self.location(data, "", 0)
+        let p = self.chooser.&
+        p.rank("", true)
+        if p.total == 0 {
+          self.cancel-picker()
+          self.say(if (request.action is :references) "! No references found" else "! No LSP destination found")
+        } else if p.total == 1 or request.action is :references { self.choose("") }
+      },
+      _ -> {}
+    }
+  }
+
+  fn hx-language-error(*self, action: lsp/action, error: json) {
+    let code = value/number(value/field(error, "code"), 0)
+    if code == -32800 or code == -32802 return
+    let reason = value/prop(error, "message")
+    let cause = reason.split-once("\n").before
+    if action is :references { self.say("References unavailable: $cause"); return }
+    let operation = if action is {
+      :definition -> "Go to definition",
+      :implementation -> "Go to implementation",
+      :declaration -> "textDocument/declaration",
+      :type-definition -> "Go to type definition",
+      _ -> { return }
+    }
+    let b = self.active()
+    require b.language.server is :some server else { return }
+    let name = server.lang
+    if code == -32801 and reason.contains-string("still being resolved") {
+      self.say("$name is loading the workspace. Retry shortly.")
+      return
+    }
+    let method = lsp/method(action)
+    let details = "Server: $name\nRequest: textDocument/$method\nCode: $code\nDocument: ${b.file.path}\n\n$reason"
+    let summary = "$name: $operation failed: $cause"
+    self.messages.notice(:error, summary, details)
+    self.say("× $summary")
+    self.error = true
+  }
+
+  fn hx-highlights(*self, data: json, at: size) {
+    let t = self.text()
+    let ranges: list[doc/directed] = []
+    let primary: size = 0
+    for hit in value/elements(data) {
+      let range = value/field(hit, "range")
+      // Positions in a surrogate pair or outside the document cannot
+      // identify text. Other hits in the same response remain usable.
+      require lsp/offset(t, value/field(range, "start")) is :some first and
+        lsp/offset(t, value/field(range, "end")) is :some end and first < end else { continue }
+      if first <= at and at < end { primary = ranges.len }
+      ranges.append(hx-aligned(t, .{ anchor = first, head = end }))
+    }
+    if ranges.is-empty() return
+    self.hx-set().set(ranges.as-span(), primary)
+    self.hx-cursor()
+  }
+}

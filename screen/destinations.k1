@@ -1,0 +1,97 @@
+ns editor
+use screen/frame
+use screen/role
+
+// Keep the input next to the results. Each side needs forty columns
+// before the preview and results fit beside each other.
+fn location-layout(a: *app, f: *frame, area: rect): { list: rect, preview: rect } {
+  let list = area
+  let preview = area
+  if area.width >= 80 {
+    list.width = area.width / 2 - 1
+    preview.x = area.x + area.width / 2
+    preview.width = area.width - area.width / 2
+    for y in area.y.until(area.y + area.height) {
+      f.put(preview.x - 1, y, "│", 1, :popup-edge, :popup, false)
+    }
+  } else {
+    list.height = area.height / 2
+    preview.height = (area.height - list.height - 1).max(0)
+    let top = value/str(value/nested(a.config, "picker", "input_position"), "bottom") == "top"
+    let divider = area.y + (if top list.height else preview.height)
+    if top { preview.y = divider + 1 } else { list.y = divider + 1 }
+    filter-divider(f, area.x - 1, divider, area.width, :popup-edge, :popup)
+  }
+  .{ list, preview }
+}
+
+fn draw-locations-file(f: *frame, box: rect, file: *picker/location-preview, row: size) {
+  if box.height == 0 return
+  let t = file.data.text.&
+  let first = (row - 1 - box.height / 2).min(t.rows() - box.height).max(0)
+  let stop = (first + box.height).min(t.rows())
+  let start = t.start(first)
+  let end = t.end(stop - 1)
+  let tree = highlight/visible(file.syntax.&, file.data.&, start, end)
+  defer tree.release()
+  let runs = highlight/runs(file.syntax.&, tree, t, start, end)
+  for line in first.until(stop) {
+    let text = t.line(line)
+    let y = box.y + line - first
+    let focus = line + 1 == row
+    let bg: role = if focus :preview-focus else :popup
+    let fg: role = if focus :chosen-text else :choice
+    if focus f.fill-styled(box.x, y, box.width, fg, bg)
+    let at: size = 0
+    let col: size = 0
+    let token = highlight/token.0
+    while at < text.len() and col < box.width {
+      if at >= token.end {
+        token = highlight/override(runs, t.start(line), at, .{ color = fg, end = text.len() })
+      }
+      let glyph = unicode/next(text, at, col, 1)
+      if glyph.cells + col > box.width break
+      let bytes = if glyph.printable text.slice(at, glyph.end) else " "
+      let face = f.syntax-face(token.color)
+      f.put(box.x + col, y, bytes, glyph.cells, token.color, bg, face.bold)
+      let cell = f.cells.[f.cols * y + box.x + col].&
+      cell.italic = face.italic
+      cell.underline = face.underline
+      col = col + glyph.cells
+      at = glyph.end
+    }
+  }
+}
+
+fn draw-destinations(a: *app, f: *frame) {
+  let p = a.chooser.&
+  let area = draw-filter(a, f, picker/title(p.kind), "", "${p.total}/${p.entries.len}", false)
+  let layout = location-layout(a, f, area)
+  let list = layout.list
+  p.row-start = list.y
+  p.display-rows = list.height
+  p.first = p.first.min(p.index).max(p.index + 1 - list.height).max(0)
+  if p.location is :some file and p.current() is :some entry {
+    draw-locations-file(f, layout.preview, file, entry.row)
+  }
+  let style = picker-style(a)
+  let icons = value/yes(value/field(value/nested(a.config, "picker", "icons"), "color"), true)
+  for i in p.first.until((p.first + list.height).min(p.hits.len)) {
+    let item = p.entries.[p.hits.[i].index]
+    let y = list.y + i - p.first
+    let selected = p.index == i
+    let bg: role = if selected :result-selection else :popup
+    let fg: role = if selected :chosen-text else :choice
+    if selected {
+      f.fill-styled(list.x, y, list.width, fg, bg)
+      f.put(list.x, y, "›", 1, :text, bg, false)
+    }
+    let prefix: size = 2
+    if style != "none" {
+      let icon = screen/file-icon(item.title, style)
+      let _ = f.label(list.x + 2, y, 2, "$icon ", if icons :surface-accent else fg, bg, false)
+      prefix = 4
+    }
+    let _ = f.label(list.x + prefix, y, list.width - prefix, item.title, fg, bg, false)
+  }
+}

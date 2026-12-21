@@ -1,0 +1,51 @@
+#if k1/test ns test-helix-language {
+  fn(test-runtime) destinations-own-at-most-one-parsed-preview-across-filters() {
+    let baseline = lifetime/census/live
+    let p = picker/state.0
+    p.begin(:destinations)
+    for path in ["tools/oracle.rs", "tools/wire-check.rs"]: span[string] {
+      p.add(.0 | .{ title = path, path })
+    }
+    let retained: size = 0
+    for round in 0.until(16) {
+      let mark = mem/current-arena().mark()
+      p.rank("", true)
+      assert(p.location.!.data.text.len() > 0)
+      let same = p.location.!.syntax.parser
+      assert(same != ptr/null)
+      p.rank("oracle", true)
+      assert(same == p.location.!.syntax.parser)
+      p.rank("absent", true)
+      assert(p.current().is-none())
+      p.rank("", true)
+      p.move(1)
+      assert-equals(p.preview-key, "tools/wire-check.rs")
+      let file = p.location.!
+      assert-equals(file.syntax.lang, "rust")
+      let f = screen/frame/new(60, 16, false)
+      editor/draw-locations-file(f.&, .{ x = 1, y = 1, width = 56, height = 12 }, file, 2)
+      assert(file.syntax.highlights != ptr/null)
+      mem/current-arena().pop-to-mark(mark)
+      if round == 0 { retained = lifetime/census/live }
+      assert-equals(lifetime/census/live, retained)
+    }
+    p.close()
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) helix-language-owner-rejects-a-returned-caret() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    a.hx.enabled = true
+    let _ = a.install("sample.rs", "👋ab foo = foo\n", :none)
+    a.layout()
+    a.key("l")
+    let start = a.view().cursor
+    let owner = a.hx-owner()
+    assert(owner.current(a))
+    test-editor/keys(a, ["l", "h"])
+    assert-equals(a.view().cursor, start)
+    assert(not owner.current(a))
+  }
+}

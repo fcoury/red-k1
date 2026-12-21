@@ -1,0 +1,35 @@
+ns picker
+
+// Keep one read-only file and its parser while the user moves through
+// locations. The text index owns its bytes independently of the disk read.
+type location-preview = { data: doc/document, syntax: syntax/state }
+
+ns for location-preview {
+  fn destroy(*self) {
+    self.syntax.destroy()
+    self.data.destroy()
+  }
+}
+
+ns for state {
+  fn preview-location(*self) {
+    if (not self.kind is :destinations) or self.entries.len < 2 return
+    require self.current() is :some item else { return }
+    if self.preview-key == item.path return
+    if self.location is :some old old.destroy()
+    self.location = :none
+    self.preview-memory.reset()
+    self.preview-key = item.path
+    require disk/read(item.path, 2 * 1024 * 1024) is :ok image else { return }
+    let contents = image.content
+    if (not std/utf8/is-valid(contents.span-bytes())) or contents.contains-string("\0") return
+    let found = language/resolve(item.path, contents, :null, false)
+    let lang = if found.syntax.non-empty() found.syntax else found.name
+    let preview = self.preview-memory.space().new(location-preview.{
+      data   = doc/document.0 | .{ text = doc/text/new(contents) },
+      syntax = syntax/state/create(language/highlighter(lang))
+    })
+    preview.syntax.sync-view(preview.data.&, false)
+    self.location = :some preview
+  }
+}

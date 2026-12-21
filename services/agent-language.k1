@@ -19,16 +19,6 @@ fn language-status(status: string, message: string): json {
   std/json/to-value(.{ ok = false, status, message })
 }
 
-fn capability(data: json, name: string): bool {
-  let entry = value/field(data, name)
-  entry is :object _ or value/yes(entry, false)
-}
-
-fn capabilities(s: *lsp/server): json {
-  if s.capabilities.non-empty() and std/json/parse[json](s.capabilities) is :ok caps return caps
-  :null
-}
-
 fn status(a: *app, file: file-target): json {
   let lang = if a.existing(file.absolute) is :some b { b.syntax.lang }
              else language/syntax-for(file.absolute, "", a.config)
@@ -43,7 +33,7 @@ fn status(a: *app, file: file-target): json {
       if s.failed { state = "failed"; continue }
       if not s.ready { state = "starting"; continue }
       state = "ready"
-      caps = capabilities(s)
+      caps = s.capabilities
       break
     }
   }
@@ -57,13 +47,13 @@ fn status-payload(file: file-target, route: lsp/route, caps: json, state: string
     server = if known json:str route.server else json:null,
     workspace_root = if known json:str route.root else json:null,
     capabilities = .{
-      rename = capability(caps, "renameProvider"),
+      rename = lsp/capability(caps, "renameProvider"),
       prepare_rename = value/yes(value/nested(caps, "renameProvider", "prepareProvider"), false),
-      pull_diagnostics = capability(caps, "diagnosticProvider"),
-      hover = capability(caps, "hoverProvider"), definition = capability(caps, "definitionProvider"),
-      references = capability(caps, "referencesProvider"), document_symbols = capability(caps, "documentSymbolProvider"),
-      workspace_symbols = capability(caps, "workspaceSymbolProvider"), code_actions = capability(caps, "codeActionProvider"),
-      formatting = capability(caps, "documentFormattingProvider")
+      pull_diagnostics = lsp/capability(caps, "diagnosticProvider"),
+      hover = lsp/capability(caps, "hoverProvider"), definition = lsp/capability(caps, "definitionProvider"),
+      references = lsp/capability(caps, "referencesProvider"), document_symbols = lsp/capability(caps, "documentSymbolProvider"),
+      workspace_symbols = lsp/capability(caps, "workspaceSymbolProvider"), code_actions = lsp/capability(caps, "codeActionProvider"),
+      formatting = lsp/capability(caps, "documentFormattingProvider")
     }
   })
 }
@@ -124,7 +114,7 @@ fn refresh(a: *app, session: *session, id: json, params: json, args: json): resu
   require ready(b) is :some s else {
     return :ok :some language-status(value/prop(status(a, file), "status"), NO_SERVER)
   }
-  let provider = value/field(capabilities(s), "diagnosticProvider")
+  let provider = value/field(s.capabilities, "diagnosticProvider")
   let uri = b.language.uri
   if not provider is :object _ {
     if query.wait-ms == 0 return :ok :some diagnostic-page(a, query, "push_only").try

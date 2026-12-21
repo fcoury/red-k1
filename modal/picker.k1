@@ -100,6 +100,7 @@ ns for app {
       :commands -> self.command(title),
       :recovery -> { if self.recover(path) is :err err self.warn(err) },
       _ -> {
+        let from = self.view().buffer-id
         if split.non-empty() and not self.split(split == "v") return
         if entry.id != 0 and self.lookup(entry.id) is :some b self.switch-to(b)
         else if self.open(path) is :err err { self.warn(err); return }
@@ -107,7 +108,12 @@ ns for app {
           let t = self.text()
           let row = (entry.row - 1).min(t.rows() - 1)
           let byte = if entry.utf16 unicode/from-utf16(t.line(row), entry.column) ? 0 else entry.column
-          self.moved(t.start(row) + byte.max(0).min(t.end(row) - t.start(row)))
+          let at = t.start(row) + byte.max(0).min(t.end(row) - t.start(row))
+          // Switching files already records the departing selection.
+          if kind is :destinations and self.hx.enabled and from == self.view().buffer-id and at != self.view().cursor {
+            self.hx-save-jump(self.hx-set())
+          }
+          self.moved(at)
         }
       }
     }

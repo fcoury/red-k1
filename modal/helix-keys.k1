@@ -77,6 +77,11 @@ ns for app {
         return true
       }
       if commands/key-prefix(self).non-empty() return self.hx-host-key(key)
+      if self.pending.is-empty() and key == "=" {
+        self.reset-keys()
+        self.request-language(:range-format, "")
+        return true
+      }
     }
     self.hx.input-version = self.hx.input-version + 1
     // A file watcher can restore the viewport after rebasing. Always
@@ -129,8 +134,16 @@ ns for app {
           s.set([point(t, d.nodes.[d.current].after)], 0)
           self.hx-cursor()
         }
-      } else if key == "d" self.request-language(:definition, "")
-      else self.hx-move("g$key", count)
+      } else {
+        if key is {
+          "d" -> self.request-language(:definition, ""),
+          "D" -> self.request-language(:declaration, ""),
+          "i" -> self.request-language(:implementation, ""),
+          "y" -> self.request-language(:type-definition, ""),
+          "r" -> self.request-language(:references, ""),
+          _ -> self.hx-move("g$key", count)
+        }
+      }
       return true
     }
     if self.pending == "hx-object" {
