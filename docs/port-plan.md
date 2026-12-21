@@ -17,6 +17,17 @@ At each milestone, update the [K1 field log](../meta/k1_fieldlog) with wins, set
 
 [Two commits separate the Rust revisions](https://github.com/codersauce/red/compare/9887f406e619eaad4c4599b5841a01e524690364...705bf1bd203f49d99aeedd9468bad19a1ffa54bd). Include restored NeoTree folders and both Revide Mac DMGs. Record new upstream commits at each milestone boundary. Before final acceptance, pin the latest upstream commit again, list all changes since the target, and verify the affected features and full regression suite. State the exact accepted revision.
 
+## K1 review at each milestone
+
+Review the changed K1 code against the pinned compiler and its examples.
+
+- **Compile-time values.** Can `#static` compute fixed data once? [Palette conversion](../screen/palette.k1) tabulates every 8-bit sRGB channel and checks the result against the runtime formula.
+- **Generated code or types.** If two declarations must change together, could one schema generate both? Prefer a direct layout check for a small external structure, as in [syntax nodes](../services/syntax.k1).
+- **Expression macros.** Does an expression need the caller's scope or conditional evaluation? Keep ordinary functions when passing values works.
+- **Abilities.** Can different types supply the same operation to one algorithm? [Tab policies](../document/tabs.k1) let fixed and variable stops share cursor motion.
+
+Keep changes that remove repeated work or prevent drift. Compare behavior with the previous build and record significant results in the field log.
+
 ## Milestone 1 · Style and comments
 
 **Success means every first-party file has been reviewed and the preview still behaves the same.** Keep the same compiler, dependencies, test expectations and nine documented differences throughout.
