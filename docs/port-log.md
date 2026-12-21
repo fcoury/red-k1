@@ -8,19 +8,25 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. Their earlier changes remain in the project history without a claim of full parity.
 
+### Matching Rust Red’s default keys
+
+The port now targets Rust Red’s defaults, with K1 additions available by opt-in. Starting at `12f3bd3`, Vim Normal mode leaves `"` unbound. Typing `"ap` appends a literal `p` in both editors. Set `vim_register_prefix = true` to paste from register `a` with `"ap` or yank to the clipboard with `"+y`.
+
+The previous defaults produced 34 mismatches across [12 quote-key sequences](../tests/parity/register-compat.json). The [per-key comparison](../tests/parity/editor.py) now runs every sequence with the same defaults. All 1,263 states matched. The [opt-in shortcuts](../tests/workspace_test.py) have separate tests. The focused run passed 59 process tests and two sanitizer checks.
+
 ### Managing language packs from the editor
 
 At `beb3b8f`, open `:plugins` to search the catalog or choose **Add custom source** for a local pack. With the catalog unavailable, [both editors](../tests/parity/language_packs.py) installed, disabled, re-enabled and removed the same local pack. The source manifest stayed unchanged.
 
 Native grammar approval covers the exact bytes shown for review. All 24 package and catalog tests passed. The [manager tests](../tests/package_test.py) include rejecting a changed release or grammar and preserving a command typed during a slow download.
 
-On Apple Silicon, each runtime configuration passed 164 tests. All 270 process tests, 63 terminal replays and 22 keyboard cases passed. The Windows x64 GNU build passed its smoke test under Wine.
+At `beb3b8f`, Apple Silicon and Debian x86-64 under QEMU each passed 164 tests per runtime configuration, 270 process tests and 63 terminal replays. Linux verified the package checksum and repeated all 63 replays against the installed terminal. Apple Silicon also passed 22 keyboard cases. The Windows x64 GNU build passed its smoke test under Wine.
 
 ### Ex commands and saved files
 
 At `61ddb9c`, all 87 [Ex command screens](../tests/parity/ex_commands.py) matched Rust Red, including messages and cursor positions for buffer changes, splits, ranges and joins. Both editors passed 12 new [terminal replays](../tests/ex-pty.json) checking saved bytes. For example, a ranged join followed by undo restored the original caret and a file without a final newline kept that property.
 
-The comparison also matched 29 window screens and 1,263 per-key states, including 63 with register compatibility enabled. On Apple Silicon, each runtime build passed 163 tests, alongside 263 process tests and 63 terminal replays.
+The same revision matched 29 window screens and 1,263 per-key states, including 63 with `vim_register_prefix = false`. On Apple Silicon, each runtime build passed 163 tests, alongside 263 process tests and 63 terminal replays.
 
 ### Reloading language rules with unsaved edits
 
@@ -132,12 +138,12 @@ At [`8998cbe`](https://github.com/fcoury/red-k1/commit/8998cbeade2df6cef171ddf49
 | [#3 · Field log](https://github.com/fcoury/red-k1/issues/3) and [#6 · Language focus](https://github.com/fcoury/red-k1/issues/6) | Record K1 language wins and losses, line counts and timings in the [field log](../meta/k1_fieldlog). Keep editor comparisons here. | Explore's record update preserves two fields, but the old owner still needs to clear the copied arena handle. |
 | [#4 · Native code](https://github.com/fcoury/red-k1/issues/4) | [Call C directly from K1](architecture.md#where-k1-calls-native-code) when the types and lifetimes are clear. | K1 passes Lua strings with explicit lengths and closes the VM. C still handles callbacks, allocation and protected calls. |
 
-### What matched Rust and where K1 differs
+### What matched Rust and where K1 differed on 20 December
 
 - **Editing.** At [`5637fac`](https://github.com/fcoury/red-k1/commit/5637facd5cebd49a8c0ae33ff353543358cfc217), 1,200 default per-key states matched Rust. Another 63 matched with `vim_register_prefix = false`. All 29 split-window grids matched, including cursor positions. A separate [panel comparison](../tests/parity/panels.py) matched all 16 NeoTree positions and preference snapshots.
 - **Helix and plugins.** All 240 Helix scenarios matched across 5,556 key events. The [plugin comparison](testing.md#compare-plugin-runs) ran 39 bundled tests and compared scripted sessions for all 13 packages. The full plugin API remains open.
-- **Vim registers.** K1 keeps register prefixes on by default. Typing `"ap` pastes from register `a`. The pinned Rust version appends a literal `p`. Set `vim_register_prefix = false` for [Rust behavior](https://github.com/codersauce/red/issues/533).
-- **Guided tour.** [18 of 20 checkpoints matched](../tests/parity/README.md#compare-a-fresh-installation). K1 advances after Undo and after closing the theme picker. Rust stays on each step.
+- **Vim registers at `5637fac`.** K1 enabled register prefixes by default. Typing `"ap` pasted from register `a`. With `vim_register_prefix = false`, K1 instead appended a literal `p`, matching [Rust Red at `705bf1bd`](https://github.com/codersauce/red/issues/533).
+- **Guided tour.** [18 of 20 checkpoints matched](../tests/parity/README.md#compare-a-fresh-installation). K1 advanced after Undo and after closing the theme picker. Rust stayed on each step.
 
 ### Platforms and services
 
