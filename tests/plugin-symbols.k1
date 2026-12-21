@@ -196,3 +196,82 @@
     assert-equals(editor/display-cells(result.[1]), 128)
   }
 }
+
+#if k1/test ns test-plugin-symbols {
+  use std/json/json
+
+  fn(test-runtime) cancelling-document-picker-leaves-background-symbols-and-newer-input-alone() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("test.rs", "mod sample {}\n", :none)
+    let server = lsp/server.0
+    server.started = std/time/read-cpu-counter()
+    b.language.attach(server.&, "rust")
+    let w = plugins/new-worker("builtin:lsp_symbols", "lsp_symbols")
+    a.workers.append-in(a.registry.space(), w)
+    w.set-text(w.launch.&, "LspDocumentSymbols")
+    w.expect-picker(a, "LspDocumentSymbols")
+    a.key("d")
+    a.key("d")
+    a.key("<Esc>")
+    assert(w.launch.is-empty() and w.opening is :idle)
+    assert(w.symbols.is-empty() and w.early-input.strokes.is-empty())
+    assert(b.data.text.matches("mod sample {}\n"))
+    w.ready = true
+    w.pending = 1
+    w.child = child/start(["cat"]).!
+    w.from-id = b.data.id
+    w.from-revision = b.data.revision
+    let baseline: size = 0
+    for i in 0.until(40) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      // No initialize response yet. Cancelling cannot send an invalid
+      // wire ID or discard a callback that shares the same document.
+      w.scope = :event
+      assert(plugin-symbols/start(a, w, 4, :null, "DocumentSymbols") is :null)
+      w.expect-picker(a, "LspDocumentSymbols")
+      let initial = w.symbol-sequence
+      w.scope = :symbol-picker initial
+      assert(plugin-symbols/start(a, w, 5, :null, "DocumentSymbols") is :null)
+      a.key("d")
+      a.key("d")
+      assert-equals(w.early-input.strokes.len, 2)
+      a.key("<Esc>")
+      assert(w.opening is :idle)
+      assert-equals(w.early-input.strokes.len, 0)
+      assert-equals(w.symbols.len, 1)
+      assert-equals(w.symbols.[0].callback, 4)
+      assert-equals(w.inbox.len, 1)
+      let packet = std/json/parse[json](w.inbox.[0].data).!
+      assert(value/yes(value/field(packet, "cancelled"), false))
+      assert-equals(value/number(value/field(packet, "request_id"), -1), 5)
+      w.inbox.[0].storage.release()
+      w.inbox.len = 0
+      w.symbols.[0].memory.release()
+      w.symbols.len = 0
+
+      // Simulate a reply already executing in Lua when Escape arrived.
+      // A replacement command has since claimed another input queue.
+      w.expect-picker(a, "LspDocumentSymbols")
+      assert(w.symbol-sequence != initial)
+      a.key("z")
+      let stale = std/json/to-value(.{ method = "OpenPicker", args = ["old"]: span[string] })
+      a.runtime-step(w, stale)
+      assert(not w.failed)
+      assert(w.child.outgoing.take-line("\n").!.contains-string("\"abandon\":true"))
+      assert(a.mode is :normal)
+      assert(w.opening is :document-symbols)
+      assert-equals(w.early-input.strokes.len, 1)
+      assert-equals(w.early-input.strokes.[0].value, "z")
+      b.generation = b.generation + 1
+      a.finish-picker-opening(w)
+      assert(w.opening is :idle)
+      assert(b.data.text.matches("mod sample {}\n"))
+      if i == 0 { baseline = lifetime/census/live }
+      assert-equals(lifetime/census/live, baseline)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

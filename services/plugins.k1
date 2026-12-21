@@ -23,7 +23,7 @@ let METHODS: span[string] = [
 ]
 
 type timer = { id: size, start: u64, delay: size }
-type scope = either(u8) { event, document, conversation, panel }
+type scope = either(u8) { event, document, conversation, panel, symbol-picker(size) }
 type packet = {
   scope,
   snapshot: ?sdk/view-state,
@@ -39,7 +39,7 @@ type packet = {
 
 // Keystrokes following a lazy plugin command belong to its opening
 // surface. A worker owns exactly one such queue.
-type opening = either(u8) { idle, composer, tree, picker }
+type opening = either(u8) { idle, composer, tree, picker, document-symbols }
 
 type worker = {
   owner: lifetime/region,
@@ -101,6 +101,8 @@ type worker = {
   dialog-title: string,
   composer: composer/state,
   opening,
+  symbol-sequence: size,
+  symbol-origin: sdk/view-state,
   submitted: ?*conversation/prompt,
   early-input: editor/tape,
   confirm: bool,
@@ -384,7 +386,17 @@ fn start(name: string, rpc: bool, launch: string, unchecked: bool): result[*work
 }
 
 ns for worker {
-  fn expect-picker(*self, command: string) {
+  fn expect-picker(*self, a: *editor/app, command: string) {
+    // Document Symbols asks the server before presenting a picker.
+    // Capture input from invocation through the corresponding callback.
+    if self.path == "builtin:lsp_symbols" and command == "LspDocumentSymbols" {
+      if not self.opening is :document-symbols {
+        self.symbol-sequence = self.symbol-sequence + 1
+        self.symbol-origin = sdk/view-state/capture(a, true)
+        self.opening = :document-symbols
+      }
+      return
+    }
     let project = self.path == "builtin:project_search" and command == "ProjectSearch"
     let symbols = self.path == "builtin:lsp_symbols" and
                   (command == "LspWorkspaceSymbols" or command == "LspReferences")

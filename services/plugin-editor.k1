@@ -18,7 +18,7 @@ ns for app {
         if launch.non-empty() {
           w.launch-ticket = self.plugin-ticket()
           if w.path == workspace/TREE and launch.starts-with("NeoTree") { w.opening = :tree }
-          w.expect-picker(launch.split-once(" ").before)
+          w.expect-picker(self, launch.split-once(" ").before)
         }
         self.workers.append-in(self.registry.space(), w)
         w.announce = announce and not w.automatic
@@ -135,13 +135,19 @@ ns for app {
 
   fn plugin-command(*self, w: *worker, cmd: string, arg: string, ticket: size) {
     if not self.playback-current(ticket) return
-    w.expect-picker(cmd)
+    w.expect-picker(self, cmd)
     if w.path == workspace/TREE and cmd.starts-with("NeoTree") {
       self.session.sidebar.scoped = cmd != "NeoTree"
       self.session.sidebar.restoring = false
       if w.lookup(:panel, "neotree", 0).is-none() { w.opening = :tree }
     }
     let params = app/plugin-input(w, cmd, arg)
+    if w.opening is :document-symbols and cmd == "LspDocumentSymbols" {
+      if not self.enqueue-step(w, params, :symbol-picker w.symbol-sequence, ticket, :none) {
+        self.cancel-symbol-picker(w)
+      }
+      return
+    }
     if not w.rpc { self.issue-step(w, params, true, ticket); return }
     // A complete reply can already be waiting in the pipe when the next
     // input batch starts. Read it without blocking before reporting busy.
@@ -201,7 +207,7 @@ ns for app {
       if w.launch.is-empty() {
         w.set-text(w.launch.&, launch)
         w.launch-ticket = self.plugin-ticket()
-        w.expect-picker(command)
+        w.expect-picker(self, command)
       } else self.warn("Plugin still starting")
       return
     }
@@ -481,7 +487,25 @@ ns for app {
     }
   }
 
+  fn cancel-symbol-picker(*self, w: *worker) {
+    w.opening = :idle
+    w.early-input.release()
+    if w.launch == "LspDocumentSymbols" {
+      self.cancel-playback(w.launch-ticket)
+      w.launch-ticket = 0
+      w.announce = false
+      w.set-text(w.launch.&, "")
+    }
+    plugin-symbols/cancel-picker(self, w)
+    if self.mode is :picker and self.chooser.owner == w.instance self.cancel-picker()
+    if self.msg == "Loading ${w.name}…" self.say("")
+  }
+
   fn finish-picker-opening(*self, w: *worker) {
+    if w.opening is :document-symbols {
+      if not w.symbol-origin.current(self) { self.cancel-symbol-picker(w); return }
+      for call in w.symbols { if call.picker == w.symbol-sequence return }
+    }
     if (not w.ready) or w.pending != 0 or w.inbox.non-empty() or w.launch.non-empty() return
     w.opening = :idle
     let input = w.early-input
@@ -548,7 +572,12 @@ ns for app {
       if not w.failed {
         if w.opening is {
           :composer -> self.finish-opening(w),
-          :picker -> self.finish-picker-opening(w),
+          :picker or :document-symbols -> {
+            self.finish-picker-opening(w)
+            // A local filter may consume the queued query without issuing
+            // any plugin calls that would otherwise repaint the dialog.
+            if w.opening is :idle { changed = true }
+          },
           _ -> {}
         }
       }

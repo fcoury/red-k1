@@ -133,7 +133,7 @@ local function input(frame)
         end
         assert(index >= 1 and index <= #list, "No pending request: " .. name)
         local task = table.remove(list, index)
-        finish(task, frame.value, frame.error)
+        if not frame.cancelled then finish(task, frame.value, frame.error) end
     elseif frame.dialog then
         local previous = dialogs[frame.id]
         if not previous then return end

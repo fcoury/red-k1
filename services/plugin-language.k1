@@ -41,6 +41,7 @@ type call = {
   started: u64,
   wire: size,
   callback: size,
+  picker: size,
   document: size,
   generation: size,
   revision: size,
@@ -117,6 +118,7 @@ fn start(a: *app, w: *worker, id: size, arg: json, method: string): json {
     started    = std/time/read-cpu-counter(),
     wire       = 0,
     callback   = id,
+    picker     = if w.scope is :symbol-picker sequence sequence else 0,
     document   = b.data.id,
     generation = b.generation,
     revision   = b.data.revision,
@@ -148,7 +150,27 @@ fn finish(a: *app, w: *worker, index: size, result: json) {
   if message.len() >= plugins/FRAME_LIMIT - 256 {
     message = std/json/to-string(frame | .{ value = failure("symbol response exceeds plugin limits") })
   }
-  a.send-step(w, message, false)
+  let scope: plugins/scope = if pending.picker == 0 :event else :symbol-picker pending.picker
+  let _ = a.enqueue-step(w, message, scope, 0, :none)
+}
+
+// Retire only the user-initiated symbol request. The breadcrumbs and
+// other plugins may have pending work on the very same language server.
+fn cancel-picker(a: *app, w: *worker) {
+  for i in 0.until(w.symbols.len) {
+    let call = w.symbols.[i]
+    if call.picker == 0 or call.picker != w.symbol-sequence continue
+    w.symbols.remove(i)
+    defer call.memory.release()
+    if call.wire != 0 and a.lookup(call.document) is :some b and
+       b.language.server is :some s and s.started == call.server and not s.failed {
+      s.notify("\$/cancelRequest", std/json/to-string(.{ id = call.wire }))
+    }
+    a.send-step(w, std/json/to-string(.{
+      reply = "DocumentSymbols", request_id = call.callback, cancelled = true
+    }), false)
+    return
+  }
 }
 
 fn reply(a: *app, server: *lsp/server, id: size, msg: json): bool {

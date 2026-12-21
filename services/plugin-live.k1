@@ -320,6 +320,14 @@ ns for app {
     let method = value/prop(result, "method")
     let unchanged = self.view().buffer-id == w.from-id and self.active().data.revision == w.from-revision
     if w.snapshot is :some state and not state.initial { unchanged = unchanged and state.current(self) }
+    // Escape may overtake a queued command or a reply already running
+    // inside Lua. Neither can open a picker for a newer invocation.
+    let expired = false
+    if w.scope is :symbol-picker sequence {
+      expired = (not w.opening is :document-symbols) or sequence != w.symbol-sequence or
+                not w.symbol-origin.current(self)
+      if expired { unchanged = false }
+    }
     if method.is-empty() {
       w.snapshot = :none
       w.retire-prompt()
@@ -344,7 +352,7 @@ ns for app {
       if w.from-search == self.search.generation self.clear-search()
       :ok :null
     } else if unchanged and agent-query self.chat.query-agent(self, w, method, args, id)
-    else if unchanged or background-start(w, method) or self.conversation-update(w, method, args) {
+    else if (not expired) and (unchanged or background-start(w, method) or self.conversation-update(w, method, args)) {
       self.live-action(w, method, args, id)
     }
     else if w.ready {

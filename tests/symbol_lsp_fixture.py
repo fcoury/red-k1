@@ -117,6 +117,20 @@ def serve(case):
             result = {"capabilities": caps}
         elif method == "textDocument/documentSymbol":
             result = outline(params["textDocument"]["uri"], case)
+            if case.startswith("input-") and not (root / "blocked").exists():
+                # The first response can arrive after cancellation or
+                # after a second request. Keep reading the wire meanwhile.
+                def delayed(request=msg["id"], symbols=result):
+                    wait_for(root / "release")
+                    if case == "input-fail":
+                        send(dict(id=request, error=dict(code=-32603, message="fixture failure")))
+                    else:
+                        send(dict(id=request, result=[] if case == "input-empty" else symbols))
+                    (root / "replied").touch()
+
+                (root / "blocked").touch()
+                threading.Thread(target=delayed, daemon=True).start()
+                continue
             if case == "hold" and changed and not (root / "blocked").exists():
                 result[0]["name"] = "old"
                 (root / "blocked").touch()
