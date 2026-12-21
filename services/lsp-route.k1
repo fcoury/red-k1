@@ -3,6 +3,26 @@ use std/json/json
 
 type route = { server: string, language: string, spec: json, root: string, configured: bool }
 
+fn documents(server: json): span[json] {
+  let items = value/elements(value/field(server, "documents"))
+  if items.non-empty() return items
+  if value/prop(server, "language_id").is-empty() return []
+  if value/elements(value/field(server, "file_extensions")).is-empty() and
+     value/elements(value/field(server, "filenames")).is-empty() return []
+  [server]
+}
+
+fn other-python(servers: json): bool {
+  require servers is :object entries else { return false }
+  for entry in entries {
+    if entry.key == "python" continue
+    for doc in documents(entry.value) {
+      if value/prop(doc, "language_id") == "python" return true
+    }
+  }
+  false
+}
+
 fn selector(item: json, file: string, extension: string): size {
   for name in value/elements(value/field(item, "filenames")) {
     if value/str(name, "") == file return 2
@@ -37,9 +57,7 @@ fn route-for(config: json, explicit: json, workspace: string, path: string, id: 
   } else if servers is :object entries {
     let best: size = 0
     for entry in entries {
-      let documents = value/elements(value/field(entry.value, "documents"))
-      if documents.is-empty() { documents = [entry.value] }
-      for doc in documents {
+      for doc in documents(entry.value) {
         let score = selector(doc, file, ext)
         if score == 0 continue
         if entry.key == id { score = score + 2 }

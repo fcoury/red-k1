@@ -56,6 +56,27 @@ ns for loaded {
       "the server cannot start until the executable is available")
   }
 
+  // Only the bundled Python server is optional. Keep explicit commands
+  // so that users can diagnose their own PATH and avoid pairing Pyright
+  // with a second server that already claims Python documents.
+  fn resolve-pyright(*self) {
+    let servers = value/nested(self.effective, "lsp", "servers")
+    require servers.get("python") is :some pyright else { return }
+    if value/nested(self.explicit, "lsp", "servers").get("python").is-some() return
+    if value/field(self.effective, "languages") is :object languages {
+      for entry in languages {
+        let local = value/field(entry.value, "lsp")
+        let name = value/str(value/field(local, "server"), entry.key)
+        if name == "python" and local.get("command").is-some() return
+      }
+    }
+    let spec: ?json = :none
+    if (not lsp/other-python(servers)) and diagnostics/executable(value/prop(pyright, "command")) is :some path {
+      spec = :some value/with-field(pyright, "command", :str path)
+    }
+    self.effective = replace(self.effective, ["lsp", "servers", "python"], spec)
+  }
+
   fn finalize-languages(*self, check: bool) {
     let cfg = self.effective
     let servers = value/nested(cfg, "lsp", "servers")
@@ -84,6 +105,7 @@ ns for loaded {
         self.server-command(name, ["languages", row.key, "lsp", "command"], local)
       }
     }
+    self.resolve-pyright()
   }
 
   fn finalize(*self, check: bool, custom: bool) {

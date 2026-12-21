@@ -52,3 +52,46 @@
     assert(not wrapped.marked("  <!-- no end"))
   }
 }
+
+#if k1/test ns test-languages {
+  fn(test-runtime) bundled-pyright-requires-an-executable-and-no-other-python-route() {
+    // Use this binary only for executable lookup. No process is launched.
+    let command: span[string] = ["lsp", "servers", "python", "command"]
+    let missing = "${std/sys/exe-path()}/missing"
+    let executable = std/sys/exe-path()
+    for path in [missing, executable]: span[string] {
+      let cfg = config/replace(config/BUILTIN, command, :some :str path)
+      let data = config/loaded.0 | .{ effective = cfg }
+      data.finalize-languages(false)
+      for file in ["main.py", "gui.pyw", "types.pyi"]: span[string] {
+        let route = lsp/route-for(data.effective, data.explicit, ".", file, "python")
+        if path == missing assert(route.spec is :null)
+        else assert-equals(value/prop(route.spec, "command"), executable)
+      }
+    }
+    let cfg = config/replace(config/BUILTIN, command, :some :str executable)
+    for source in [
+      "[lsp.servers.alt]\ncommand='custom'\nlanguage_id='python'\nfile_extensions=['pyi']",
+      "[lsp.servers.alt]\ncommand='custom'\ndocuments=[{language_id='python',file_extensions=['pyi']}]"
+    ]: span[string] {
+      let explicit = config/parse(source).!
+      let data = config/loaded.0 | .{ effective = cfg.merge(explicit), explicit }
+      data.finalize-languages(false)
+      assert(value/nested(data.effective, "lsp", "servers").get("python").is-none())
+      let route = lsp/route-for(data.effective, explicit, ".", "types.pyi", "python")
+      assert-equals(route.server, "alt")
+      assert-equals(value/prop(route.spec, "command"), "custom")
+    }
+  }
+
+  fn(test-runtime) keep-an-explicit-python-command-even-when-it-is-missing() {
+    for source in ["[lsp.servers.python]\ncommand='missing'", "[languages.python.lsp]\ncommand='missing'"]: span[string] {
+      let explicit = config/parse(source).!
+      let data = config/loaded.0 | .{ effective = config/BUILTIN.merge(explicit), explicit }
+      data.finalize-languages(false)
+      let route = lsp/route-for(data.effective, explicit, ".", "types.pyi", "python")
+      assert(route.configured)
+      assert-equals(value/prop(route.spec, "command"), "missing")
+    }
+  }
+}
