@@ -26,7 +26,7 @@ OFFLINE = [
 @contextmanager
 def first_launch(
     exe, reference, scratch=None, *, options=(), name="demo.txt",
-    content="untouched\n", prepare=None, extra_env=None, enable_git=False,
+    content="untouched\n", prepare=None, extra_env=None, enable_plugins=(), expect_welcome=True,
 ):
     with tempfile.TemporaryDirectory(prefix="rk-ui-", dir="/tmp") as tmp:
         root = Path(tmp).resolve()
@@ -46,15 +46,16 @@ def first_launch(
         directory = root / ("config/red" if reference else "config/red-k1")
         endpoint = directory / "run" if reference else root / "state/red-k1/run"
         source = root / name
+        source.parent.mkdir(parents=True, exist_ok=True)
         source.write_text(content)
         if prepare is not None:
             prepare(root, env)
         args = [exe, "--core-session", "tour"]
         for option in (*OFFLINE, *options):
-            if enable_git and option.startswith("disabled_plugins="):
-                # Repeating the array override leaves Git disabled in Red.
+            if enable_plugins and option.startswith("disabled_plugins="):
+                # Repeating an array override leaves disabled entries in Red.
                 disabled = json.loads(option.split("=", 1)[1])
-                option = "disabled_plugins=" + json.dumps([p for p in disabled if p != "git"])
+                option = "disabled_plugins=" + json.dumps([p for p in disabled if p not in enable_plugins])
             args.extend(["-c", option])
         proc = subprocess.Popen(
             [*args, source], env=env, cwd=root,
@@ -78,8 +79,9 @@ def first_launch(
             else:
                 assert not prefs.exists()
             editor = Editor(root, ["--attach", "tour"], env, fresh=True)
-            editor.sees("WELCOME TO RED")
-            editor.sees("Take the guided tour")
+            if expect_welcome:
+                editor.sees("WELCOME TO RED")
+                editor.sees("Take the guided tour")
             yield editor, directory
             assert source.read_bytes() == content.encode()
         finally:

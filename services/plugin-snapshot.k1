@@ -31,16 +31,11 @@ fn theme(a: *app): json {
     if code.is-empty() { code = screen/color(item.role, visible.light) }
     colors.append(.{ key = item.name, value = rgb(code) })
   }
-  let selected = visible.file
-  if assets/bundled("themes/$selected") is :some text and screen/decode-theme(selected, text, []) is :ok source {
-    if value/field(source, "colors") is :object entries {
-      for entry in entries {
-        if screen/rgb-code(value/str(entry.value, "")) is :some code {
-          if colors.find-index(fn[entry] old. old.key == entry.key).is-none() {
-            colors.append(.{ key = entry.key, value = rgb(code) })
-          }
-        }
-      }
+  let named = visible.colors.named
+  if named.is-empty() { named = screen/builtin-colors(visible.light) }
+  for entry in named {
+    if colors.find-index(fn[entry] old. old.key == entry.name).is-none() {
+      colors.append(.{ key = entry.name, value = rgb(entry.rgb) })
     }
   }
   let values: json = :object colors.as-span()
@@ -58,6 +53,7 @@ fn theme(a: *app): json {
 }
 
 fn editor-info(a: *app, request: size): json {
+  a.layout()
   let v = a.view()
   let t = a.text()
   let pos = t.position(v.cursor)
@@ -143,13 +139,62 @@ fn windows(a: *app): json {
   value/record(.{ windows = result.as-span() })
 }
 
-fn viewport(a: *app, request: size): json {
-  let v = a.view()
+// Keep only scalar geometry across callbacks. Borrow the document for
+// the snapshot if it still belongs to this window at the same revision.
+type initial-viewport = {
+  window: size, document: size, revision: size, area: editor/rect,
+  cursor: size, top: size, left: size, skip: size
+}
+
+ns for initial-viewport {
+  fn capture(a: *app): initial-viewport {
+    let v = a.view()
+    .{
+      window = v.identity, document = v.buffer-id, revision = a.active().data.revision,
+      area = v.area, cursor = v.cursor, top = v.top, left = v.left, skip = v.skip
+    }
+  }
+}
+
+// Red sends the logical line on the first segment only. Cap exceptionally
+// long lines in Unicode scalars without flattening the entire gap buffer.
+fn viewport-line(t: *doc/text, row: size): string {
+  let start = t.start(row)
+  if t.after(row) - start <= 512 * 1024 return t.line(row)
+  let limit: size = 64 * 1024
+  let text = t.slice(start, (start + 4 * limit).min(t.end(row)))
+  let at: size = 0
+  for 0.until(limit) {
+    if at >= text.len() break
+    at = unicode/decode(text, at).end
+  }
+  text.take(at)
+}
+
+fn blank-row(text: string): bool {
+  for cp in std/utf8/code-points(text) { if not unicode/whitespace(cp.i()) return false }
+  true
+}
+
+fn viewport(a: *app, request: size): json { viewport-for(a, request, :none) }
+
+fn viewport-for(a: *app, request: size, launch: ?initial-viewport): json {
+  a.layout()
+  let v = a.view().*
   let t = a.text()
   let b = a.active()
+  let bars = true
+  if launch is :some initial and initial.window == v.identity and initial.document == v.buffer-id and
+     initial.revision == b.data.revision and initial.cursor == v.cursor {
+    v.area = initial.area
+    v.top = initial.top
+    v.left = initial.left
+    v.skip = initial.skip
+    bars = false
+  }
   let pos = t.position(v.cursor)
   let lsp-pos = lsp/locate(t, v.cursor)
-  let layout = editor/measure(a, a.focus)
+  let layout = editor/measure-window(a, a.focus, v.&, bars)
   let rows: list[json] = []
   let key = string-builder/new()
   let tabs = b.indentation.tabs()
@@ -166,10 +211,13 @@ fn viewport(a: *app, request: size): json {
   for segment in layout.lines {
     let line = segment.row
     let first = t.start(line)
-    let text = t.slice(segment.start, segment.end)
-    let leading = t.line(line).take-while(fn c. c == ' ' or c == '\t')
+    let source = viewport-line(t, line)
+    let text = if segment.start == first source else ""
+    let leading = text.take-while(fn c. c == ' ' or c == '\t')
     let indent = unicode/column(leading, leading.len(), tabs)
-    key.write("$line:$indent:${if leading.len() == t.line(line).len() 1 else 0};")
+    if segment.start == first { key.write("$line:$indent:${if blank-row(text) 1 else 0};") }
+    let start = segment.start - first
+    let end = segment.end - first
     rows.append(value/record(.{
       line,
       text,
@@ -178,9 +226,9 @@ fn viewport(a: *app, request: size): json {
       indent_width   = indent,
       visual_offset  = segment.inset,
       start_col      = segment.column,
-      end_col        = segment.column + unicode/column(text, text.len(), tabs),
-      start_grapheme = t.position(segment.start).scalar,
-      end_grapheme   = t.position(segment.end).scalar
+      end_col        = unicode/column(source, end, tabs),
+      start_grapheme = unicode/grapheme-index(source, start),
+      end_grapheme   = unicode/grapheme-index(source, end)
     }))
   }
   value/record(.{

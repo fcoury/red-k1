@@ -9,6 +9,7 @@ let ROLE_COUNT: size = types/enum@(role)/members().len()
 type palette = {
   memory: lifetime/region,
   name: string,
+  named: span[swatch-entry],
   rgb: array[string, ROLE_COUNT],
   faces: array[face, ROLE_COUNT],
   patch: patch-theme,
@@ -82,6 +83,7 @@ ns for palette {
     let next = palette.0
     let a = next.memory.space()
     next.name = name.copied-in(a)
+    next.named = mem/with-arena(a, named-colors(theme))
     for key in STYLE_KEYS {
       if rgb-code(value/prop(colors, key.name)) is :some color {
         next.rgb.[key.role.enum-value().as-size()] = color.copied-in(a)
@@ -517,5 +519,33 @@ ns for palette {
         warning = amber.contrast(bg, 3.0).decimal().copied-in(alloc)
       }
     }
+  }
+}
+
+// Resolve arbitrary plugin color keys from the same theme that supplies
+// the editor roles. Built-in tables are computed by the K1 compiler.
+type swatch-entry = { name: string, rgb: string }
+
+fn named-colors(theme: json): span[swatch-entry] {
+  require value/field(theme, "colors") is :object colors else { return [] }
+  let result: list[swatch-entry] = []
+  for field in colors {
+    if rgb-code(value/str(field.value, "")) is :some rgb {
+      result.append(.{ name = field.key.copied(), rgb })
+    }
+  }
+  result.as-span()
+}
+
+let DARK_COLORS: span[swatch-entry] = named-colors(std/json/parse[json](catalog/read("themes/red.json")).!)
+let LIGHT_COLORS: span[swatch-entry] = named-colors(std/json/parse[json](catalog/read("themes/red-light.json")).!)
+
+fn builtin-colors(light: bool): span[swatch-entry] { if light LIGHT_COLORS else DARK_COLORS }
+
+ns for frame {
+  fn named(*self, key: string): ?string {
+    let colors = if self.palette is :some p p.named else builtin-colors(self.light)
+    for entry in colors { if entry.name == key return :some entry.rgb }
+    :none
   }
 }

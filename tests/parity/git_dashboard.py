@@ -141,7 +141,7 @@ def run(exe, reference, case):
 
     frames, indexes = [], []
     with first_launch(
-        exe, reference, options=options, content=SOURCE, name="sample.rs", prepare=setup, enable_git=case != "disabled"
+        exe, reference, options=options, content=SOURCE, name="sample.rs", prepare=setup, enable_plugins=() if case == "disabled" else ("git",)
     ) as (ed, cfg):
         root = cfg.parents[1]
         files = working_files(root)

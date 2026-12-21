@@ -37,6 +37,11 @@ ns for app {
     // Macros and mappings publish their inner actions. Skip the outer key.
     if before.serial != self.input-events return
     let after = self.input-state()
+    // Felix owns its local selection movements. Rust publishes host
+    // viewport and edit changes separately from that selection stream.
+    if self.hx.enabled and before.id == after.id and
+       (before.mode is :normal or before.mode is :visual or before.mode is :insert) and
+       (after.mode is :normal or after.mode is :visual or after.mode is :insert) return
     let from = event-mode(before.mode)
     let to = event-mode(after.mode)
     let changed = before.point.x != after.point.x or before.point.y != after.point.y or
@@ -60,6 +65,106 @@ ns for app {
         buffer_index  = sdk/index-of(self, after.id),
         window_id     = self.view().public-id(),
         lsp_character = lsp/locate(self.text(), self.view().cursor).character
+      }))
+    }
+  }
+}
+
+// A split can replace two pane slots with different windows in one input
+// batch. Report the final identities at the tick boundary, including edits
+// that completed without a key (reloads, formatters and plugin replies).
+type window-sample = { id: size, area: rect }
+type observed-views = {
+  count: size, windows: array[window-sample, 32],
+  columns: size, rows: size,
+  focus: size, document: size, revision: size,
+  top: size, left: size, skip: size, wrap: bool
+}
+
+fn same-bounds(a: rect, b: rect): bool {
+  a.x == b.x and a.y == b.y and a.width == b.width and a.height == b.height
+}
+
+ns for app {
+  fn notify-views(*self) {
+    if self.workers.is-empty() or self.buffers.is-empty() return
+    let previous = self.observed.&
+    let v = self.view()
+    let b = self.active()
+    let id = v.public-id()
+    let wrap = v.wrap ? self.options.wrap
+    let first = previous.count == 0
+    let focused = id != previous.focus
+    let switched = b.data.id != previous.document
+    let changed = previous.revision != b.data.revision
+    let ids = self.windows()
+    let client-resize = self.cols != previous.columns or self.rows != previous.rows
+    let resized = ids.len != previous.count or client-resize
+    if not resized {
+      for slot in ids {
+        let sample = previous.windows.[it-index]
+        let view = self.panes.[slot].view.&
+        if sample.id != view.public-id() or not same-bounds(sample.area, view.area) {
+          resized = true
+          break
+        }
+      }
+    }
+    let viewport = focused or switched or resized or v.top != previous.top or
+                   v.left != previous.left or v.skip != previous.skip or wrap != previous.wrap
+    if not (first or viewport or changed) return
+    let cause = if resized "Layout" else if focused "Focus" else if switched "Buffer" else "Update"
+    if resized {
+      for i in 0.until(previous.count) {
+        let number = previous.windows.[i].id
+        if ids.as-span().find-index(fn[self, number] slot. self.panes.[slot].view.public-id() == number).is-some() continue
+        for worker in self.workers { worker.close-window(number) }
+        self.plugin-event("window:closed", std/json/to-string(.{ window_id = number, cause }))
+      }
+      previous.count = ids.len
+      for slot in ids {
+        let view = self.panes.[slot].view.&
+        previous.windows.[it-index] = .{ id = view.public-id(), area = view.area }
+      }
+    }
+    previous.columns = self.cols
+    previous.rows = self.rows
+    previous.focus = id
+    previous.document = b.data.id
+    previous.revision = b.data.revision
+    previous.top = v.top
+    previous.left = v.left
+    previous.skip = v.skip
+    previous.wrap = wrap
+    if first return
+    // A terminal resize has its own event. It can expose rows before the
+    // next editor action publishes a new viewport to plugin subscribers.
+    if client-resize {
+      self.plugin-event("editor:resize", std/json/to-string([self.cols, self.rows]: span[size]))
+      if not (focused or switched or changed) return
+    }
+
+    let index = sdk/index-of(self, b.data.id)
+    if focused or switched {
+      let event = if focused "window:focused" else "window:buffer_changed"
+      self.plugin-event(event, std/json/to-string(.{ window_id = id, buffer_index = index, cause }))
+    }
+    if resized {
+      self.plugin-event("window:layout_changed", std/json/to-string(value/with-field(sdk/windows(self), "cause", :str cause)))
+    }
+    if changed and not switched {
+      let pos = b.data.text.position(v.cursor)
+      let file: std/json/json = if b.file.path.is-empty() :null else :str b.file.path
+      self.plugin-event("buffer:changed", std/json/to-string(.{
+        buffer_id = index, buffer_name = sdk/name(self, b), file_path = file,
+        revision = b.data.revision, line_count = b.data.text.rows(),
+        cursor = .{ line = pos.row, column = pos.scalar }
+      }))
+    }
+    if viewport {
+      self.plugin-event("viewport:changed", std/json/to-string(.{
+        window_id = id, buffer_index = index, cause, wrap,
+        vtop = b.data.text.row(v.top), vleft = v.left, skipcol = v.skip, width = v.area.width, height = v.area.height
       }))
     }
   }

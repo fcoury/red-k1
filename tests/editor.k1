@@ -566,3 +566,87 @@
     assert(b.data.text.matches("一 two three\r\n"))
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) helix-plugin-snapshot-before-first-paint() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("file.rs", "fn main() {}\n", :none)
+    a.hx.enabled = true
+    a.view().area = .0
+    let collapsed = editor/measure(a, a.focus)
+    assert-equals(collapsed.lines.len(), 0)
+    let snapshot = sdk/viewport(a, 1)
+    assert(value/elements(value/field(snapshot, "rows")).non-empty())
+  }
+}
+
+#if k1/test ns test-editor {
+  fn(test-runtime) plugin-viewport-retains-launch-geometry-until-the-document-changes() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let text = string-builder/new()
+    for 0.until(50) { text.write("fn name() {}\n") }
+    let _ = a.install("example.rs", text.build(), :none)
+    a.layout()
+    let start = sdk/initial-viewport/capture(a)
+    a.rows = 34
+    let before = sdk/viewport-for(a, 4, :some start)
+    assert-equals(value/elements(value/field(before, "rows")).len(), 22)
+    let live = sdk/viewport(a, 5)
+    assert-equals(value/elements(value/field(live, "rows")).len(), 31)
+    assert-equals(a.view().area.height, 33)
+    a.begin(:user)
+    assert(a.edit(0, 2, "FN"))
+    assert(a.commit())
+    let changed = sdk/viewport-for(a, 6, :some start)
+    let rows = value/elements(value/field(changed, "rows"))
+    assert-equals(rows.len(), 31)
+    assert-equals(value/prop(rows.[0], "text"), "FN name() {}")
+  }
+
+  fn(test-runtime) plugin-viewport-sends-a-logical-line-only-once() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let line = "    x́ 👋 abcdefghijklmnopqrstuvwxyz"
+    let _ = a.install("short.txt", line, :none)
+    a.cols = 18
+    a.options.wrap = true
+    let snapshot = sdk/viewport(a, 1)
+    let rows = value/elements(value/field(snapshot, "rows"))
+    assert(rows.len() > 1)
+    assert-equals(value/prop(snapshot, "indentation_key"), "0:4:0;")
+    assert-equals(value/prop(rows.[0], "text"), line)
+    for i in 1.until(rows.len()) {
+      assert-equals(value/prop(rows.[i], "text"), "")
+      assert-equals(value/number(value/field(rows.[i], "indent_width"), -1), 0)
+      assert-equals(value/number(value/field(rows.[i], "start_grapheme"), -1),
+                    value/number(value/field(rows.[i - 1], "end_grapheme"), -2))
+    }
+    let last = rows.[rows.len() - 1]
+    assert-equals(value/number(value/field(last, "end_grapheme"), -1), unicode/grapheme-index(line, line.len()))
+  }
+
+  fn(test-runtime) plugin-viewport-limits-oversized-rows-at-scalar-boundaries() {
+    let text = string-builder/new()
+    for 0.until(140000) { text.write("👋") }
+    let t = doc/text/new(text.build())
+    defer t.destroy()
+    let result = sdk/viewport-line(t.&, 0)
+    assert-equals(result.len(), 4 * 64 * 1024)
+    assert(result.ends-with("👋"))
+  }
+
+  fn(test-runtime) insert-batch-filters-the-prefix-even-when-the-final-word-is-exact() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("one.txt", "alpha\n", :none)
+    let _ = a.install("two.txt", "", :none)
+    for key in ["i", "a", "l", "p", "h", "a"]: span[string] { a.event(:key key) }
+    assert(a.completion.visible(a))
+    assert-equals(a.completion.selected().!.label, "alpha")
+    a.event(:key "<Esc>")
+    a.event(:key "u")
+    assert(a.text().matches(""))
+  }
+}

@@ -3,18 +3,6 @@ use plugins/view
 use screen/frame
 use std/json/json
 
-ns for app {
-  fn plugin-bar(*self, id: size): ?*view {
-    let public = self.panes.[id].view.public-id()
-    for worker in self.workers {
-      for layer in worker.views {
-        if layer.kind is :bar and layer.visible and layer.window == public return :some layer
-      }
-    }
-    :none
-  }
-}
-
 fn row-label(row: json): string {
   if row is :str text return text
   if row is :array _ return sdk/lines(row, "")
@@ -83,6 +71,15 @@ fn draw-decorations(a: *app, f: *frame, b: *item, w: *window, layout, layer: *vi
     if col < 0 or col > disk/LIMIT or text.is-empty() continue
     let whitespace = value/yes(value/field(entry, "only_whitespace"), false)
     let repeat = value/yes(value/field(entry, "repeat_linebreak"), false)
+    let leading: size = 0
+    let blank = false
+    if whitespace {
+      if line < 0 or line >= b.data.text.rows() continue
+      let content = b.data.text.line(line)
+      let indent = content.take-while(fn c. c == ' ' or c == '\t')
+      leading = unicode/column(indent, indent.len(), b.indentation.tabs())
+      blank = indent.len() == content.len()
+    }
     for part in layout.lines {
       if part.card.is-some() continue
       if part.row != line or (part.column > 0 and not repeat) continue
@@ -97,11 +94,20 @@ fn draw-decorations(a: *app, f: *frame, b: *item, w: *window, layout, layer: *vi
         let g = unicode/next(text, at, x.max(0), 1)
         if x >= left and x + g.cells <= right and y >= 0 and y < f.rows and g.printable {
           let cell = f.cells.[y * f.cols + x]
-          if (not whitespace) or (cell.text == " " and not cell.tail) {
+          // A higher-priority guide can replace a lower-priority one.
+          // Check the source indentation, not the glyph just painted.
+          let screen-col = x - left
+          let before-code = screen-col < part.inset or part.left(w.left) + screen-col - part.inset < leading
+          if (not whitespace) or blank or before-code {
             let style = value/field(entry, "style")
-            f.put(x, y, text.slice(at, g.end), g.cells, :edge, cell.bg, value/yes(value/field(style, "bold"), false))
-            if sdk/channels-of(value/field(style, "fg")) is :some color {
+            let point = cell.bg is :hx-point or cell.bg is :hx-active-point or cell.bg is :hx-empty
+            let bold = (not point) and value/yes(value/field(style, "bold"), false)
+            f.put(x, y, text.slice(at, g.end), g.cells, if point cell.fg else :edge, cell.bg, bold)
+            if (not point) and sdk/channels-of(value/field(style, "fg")) is :some color {
               let rgb = screen/channel-color.{ r = color.r, g = color.g, b = color.b }
+              if cell.bg is :hx-selection or cell.bg is :hx-active-selection {
+                rgb = rgb.contrast(screen/channels(f.rgb(cell.bg)), 4.5)
+              }
               f.tint(x, y, g.cells, rgb.decimal())
             }
           }

@@ -270,7 +270,13 @@ class DetachTest(unittest.TestCase):
         e.sees("Restored 2 buffers and 2 windows")
         e.sees("K1 abc")
         e.sees("another")
-        e.sees("[+]")
+        # Only the active buffer has a status line. Switch to the draft
+        # and verify its dirty flag before writing either buffer.
+        e.wait(lambda: "other" in e.lines.get(e.rows - 1, ""))
+        self.assertNotIn("[+]", e.lines[e.rows - 1])
+        self.assertEqual(self.file.read_bytes(), b"abc\n")
+        e.send("\x17w")
+        e.wait(lambda: "main.txt" in e.lines.get(e.rows - 1, "") and "[+]" in e.lines[e.rows - 1])
         e.quit(":wqa\r")
         self.assertEqual(self.file.read_bytes(), b"K1 abc\n")
 

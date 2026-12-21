@@ -26,6 +26,21 @@ def styled_cells(ed):
     return cells
 
 
+def saved_grid(ed, source):
+    root = source.parent
+    # Normalize only the generated session directory in the save message.
+    rows, cursor, native = grid(ed)
+    cells = styled_cells(ed)
+    if root.name in rows[-1]:
+        assert rows[-1].startswith(f'✓ "{source}"'), rows[-1]
+        rows[-1] = rows[-1].replace(root.name, "#" * len(root.name))
+        cells = [
+            (y, x, rows[-1][x], *style) if y == ed.rows and x < len(rows[-1]) else (y, x, ch, *style)
+            for y, x, ch, *style in cells
+        ]
+    return rows, cursor, native, cells
+
+
 def menu_grid(ed, pattern=MENU_ROW):
     colors = []
     for row, text in enumerate(ed.screen.split("\n"), 1):
@@ -70,7 +85,7 @@ def difference(old, new):
         return f"cursors differ, Red {old[1:3]}, K1 {new[1:3]}"
     for a, b in zip(old[3], new[3]):
         if a != b:
-            return f"menu styles differ, Red {a!r}, K1 {b!r}"
+            return f"styles differ, Red {a!r}, K1 {b!r}"
     return f"styled cell counts differ, Red {len(old[3])}, K1 {len(new[3])}"
 
 

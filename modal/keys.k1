@@ -5,6 +5,10 @@ ns for app {
     let w = self.view()
     let t = self.text()
     let row = t.row(w.cursor)
+    if key != "<C-d>" and key != "<C-u>" and key != "<C-w>" and self.pending != "window" and
+       not (key.len() == 1 and key.[0] >= '0' and key.[0] <= '9') {
+      w.page-locked = false
+    }
     // In 2d3w the count on the operator multiplies the count on the motion.
     let count = (self.count.max(1) * self.op-count.max(1)).min(100000)
     let pending = self.pending
@@ -213,8 +217,7 @@ ns for app {
       "<C-o>" or "<Tab>" or "<C-i>" -> self.traverse(key != "<C-o>", count),
       "<PageDown>" or "<C-f>" -> self.vertical((w.area.height - 2).max(1) * count),
       "<PageUp>" or "<C-b>" -> self.vertical(0 - (w.area.height - 2).max(1) * count),
-      "<C-d>" -> self.vertical((w.area.height / 2).max(1) * count),
-      "<C-u>" -> self.vertical(0 - (w.area.height / 2).max(1) * count),
+      "<C-d>" or "<C-u>" -> self.half-page(key == "<C-d>", self.count),
       "u" or "U" or "<C-r>" -> { for 0.until(count.min(10000)) { self.undo(key != "u") } },
       "<C-e>" -> self.toggle-tree(),
       "<C-p>" -> self.begin-picker(:files, ""),
@@ -382,6 +385,9 @@ ns for app {
       :focus focused -> { self.unfocused = not focused; self.refresh = true },
       _ -> {}
     }
+    // An input batch can contain both a prefix and its remaining letters.
+    // Start due completions before the next physical key filters the menu.
+    if self.completion.scheduled.is-some() { let _ = self.poll-completion() }
   }
 }
 

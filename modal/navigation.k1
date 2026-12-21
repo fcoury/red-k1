@@ -194,6 +194,45 @@ ns for app {
     self.view().skip = 0
   }
 
+  // A count sets the window's next half-page distance. Use screen rows
+  // for both offsets so a wrapped line cannot displace the cursor.
+  fn half-page(*self, down: bool, count: size) {
+    self.layout()
+    let w = self.view()
+    let layout = measure(self, self.focus)
+    let height = layout.height
+    if height < 1 return
+    if w.scroll-height != height {
+      w.scroll-lines = :none
+      w.scroll-height = height
+    }
+    if count > 0 { w.scroll-lines = :some count.min(height) }
+    let distance = w.scroll-lines ? (height / 2).max(1)
+    let delta = if down distance else 0 - distance
+    let b = self.active()
+    let t = b.data.text.&
+    let first = (t.row(w.top) - height - 1).max(0)
+    let last = (t.row(w.cursor) + 2 * height + 2).min(t.rows())
+    let rows = content-lines(self, w, b, layout.width, true, first, last)
+    if rows.is-empty() return
+    let top: size = 0
+    let cursor: size = 0
+    for part in rows {
+      if part.start <= w.cursor { cursor = it-index }
+      if part.start <= w.top + w.skip { top = it-index }
+    }
+    let target = rows.[(cursor + delta).max(0).min(rows.len - 1)]
+    // A numbered jump may center the target with blank rows below EOF.
+    // A further page down must not scroll that origin backward.
+    let origin = rows.[(top + delta).min((rows.len - height).max(top)).max(0)]
+    let col = target.source-column(layout.cursor-column, w.left)
+    let byte = screen-byte(t, target, col, b.indentation.tabs(), false)
+    self.moved(byte.min(target.end))
+    w.top = t.start(origin.row)
+    w.skip = origin.start - w.top
+    w.page-locked = true
+  }
+
   fn scroll-view(*self, action: string) {
     self.layout()
     let w = self.view()

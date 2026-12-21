@@ -9,41 +9,6 @@ fn mode-name(m: mode): string {
   }
 }
 
-fn draw-header(a: *app, f: *frame, w: *window, b: *item, active: bool, id: size) {
-  let area = w.area
-  f.fill(area.x, area.y, area.width, :active)
-  if a.plugin-bar(id) is :some layer {
-    let segments = sdk/lines(layer.content.data, "")
-    let _ = f.label(area.x, area.y, area.width, segments, :bright, :active, true)
-    return
-  }
-  let tone: role = if b.data.dirty :amber else if active :accent else :edge
-  let _ = f.label(area.x, area.y, area.width, " ● ", tone, :active, true)
-  let path = display-name(a.root, b.file.path)
-  let file = disk/basename(path)
-  let dir = path.drop-right(file.len())
-  // The shared status line describes only the focused pane.
-  let base = if b.data.dirty and not active "$file [+]" else file
-  let room = (area.width - 4).max(0)
-  let x = f.label(area.x + 3, area.y, (room - base.len()).max(0), dir, :dim, :active, false)
-  let name-width = f.label(area.x + 3 + x, area.y, room - x, base, :bright, :active, active)
-  let rest = room - x - name-width
-  if rest > 6 and syntax/enclosing(b.syntax.&, w.cursor, "f") is :some node {
-    let symbol = syntax/name-of(b.data.text.&, node)
-    if symbol.non-empty() {
-      let _ = f.label(
-        area.x + 3 + x + name-width,
-        area.y,
-        rest,
-        "  ›  $symbol",
-        :blue,
-        :active,
-        false
-      )
-    }
-  }
-}
-
 // Keep the document offsets from navigation. A match can cross a wrap or
 // a newline, and a Markdown glyph can conceal part of the matched source.
 type search-highlights = { ranges: span[pattern/hit], index: size, current: size }
@@ -90,7 +55,7 @@ fn draw-source(
   let area = w.area
   let cursor-row = t.row(w.cursor)
   let ranges: span[doc/directed] = if focus and a.hx.enabled b.hx-ranges(w.identity) else []
-  let active = focus and part.row == cursor-row and (not a.completion.filtering(a)) and
+  let active = focus and part.row == cursor-row and (a.hx.enabled or not a.visual()) and (not a.completion.filtering(a)) and
     (not a.hover.open()) and (not a.rename.open) and (not a.status.open) and not (a.mode is :picker and a.chooser.language())
   let paper: role = if active :active else :paper
   f.fill(area.x, y, area.width, paper)
@@ -164,7 +129,9 @@ fn draw-content(
         if field is :some s and first >= s.from and first < s.to {
           colors.bg = if (selection is :point) :hx-field-point else :hx-field
         }
-      } else if focus and selected(a, t, first, part.row, col) { colors.bg = :selection }
+      } else if focus and selected(a, t, first, part.row, col) {
+        colors.bg = if a.visual() :hx-selection else :selection
+      }
       let bg = colors.bg
       let x = area.x + l.gutter + (col - left).max(0)
       let cells = end.min(left + l.width) - col.max(left)
@@ -195,9 +162,8 @@ fn draw-content(
     }
   }
   if focus and a.hx.labels.len > 0 draw-labels(a, f, part, area.x + l.gutter, y, left, l.width)
-  if focus and (a.mode is :lines) and selected(a, t, part.end, part.row, col) {
-    let start = (col - left).max(0).min(l.width)
-    f.fill(area.x + l.gutter + start, y, l.width - start, :selection)
+  if focus and (a.mode is :lines or a.mode is :block) and part.start == part.end and selected(a, t, part.end, part.row, col) {
+    f.put(area.x + l.gutter, y, " ", 1, :text, :hx-selection, false)
   }
   (col - left).max(0)
 }
@@ -223,7 +189,7 @@ fn draw-pane(a: *app, f: *frame, id: size, site: *popup-site) {
   if focus and (not a.hover.open()) and (not a.rename.open) and not (a.hx.enabled and a.completion.filtering(a)) {
     l.brackets = brackets/visible(a, b)
   }
-  if l.header draw-header(a, f, w, b, focus, id)
+  if l.header draw-header(a, f, w, id)
   let highlights = if focus visible-hits(a, b, w.cursor) else search-highlights.0
   let notes = visible-diagnostics(a, b)
   for i in l.lines.len().until(l.height) {

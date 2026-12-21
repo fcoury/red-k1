@@ -100,12 +100,14 @@ red.command {
         e.sees("PICKER")
         e.sees("Buffers")
         e.send("two\x16")
-        # The preview can contain the same text before the split opens.
+        # The split can paint before the Lua worker publishes both bars.
         e.wait(
             lambda: "NORMAL" in e.screen and "another" in e.screen and "│" in e.screen
+            and "one.txt" in e.lines.get(1, "") and "two.txt" in e.lines.get(1, "")
         )
-        self.assertIn("one.txt", e.screen)
-        self.assertIn("two.txt", e.screen)
+        left, right = e.lines[1].split("│")
+        self.assertIn("one.txt", left)
+        self.assertIn("two.txt", right)
         e.send(":ThemeBrowser\r")
         e.sees("134 themes")
         # The Lua preview and picker dismissal can paint separate frames.

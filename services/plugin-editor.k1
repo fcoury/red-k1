@@ -60,10 +60,11 @@ ns for app {
 
   fn start-plugins(*self) {
     self.plan-lua-order()
-    // Git watches the index and maintains signs even when its dashboard
-    // has not been opened. User-supplied replacements load below.
-    if self.plugin-path("git") is :some path and path == "builtin:git" and not self.extra-git-commands() {
-      self.load-plugin(path, false, "")
+    // These plugins supply persistent window content before any command
+    // runs. Explicit user replacements are loaded below.
+    for name in ["barbecue", "git", "indent_guides"]: span[string] {
+      if name == "git" and self.extra-git-commands() continue
+      if self.plugin-path(name) is :some path and path == "builtin:$name" self.load-plugin(path, false, "")
     }
     // This bundled plugin has no command to launch it. Defer its worker
     // until a successful search, respecting overrides and disabled plugins.
@@ -83,6 +84,13 @@ ns for app {
       if not (pkg.rpc or pkg.lua or pkg.husk) continue
       let events = value/elements(value/nested(pkg.manifest, "activation", "events"))
       if pkg.commands().is-empty() or events.non-empty() self.load-plugin(pkg.root, pkg.rpc, "")
+    }
+    // The client can attach while workers are still starting. They all
+    // receive the same initial layout, before any window bars exist.
+    if self.workers.non-empty() {
+      self.layout()
+      let initial = sdk/initial-viewport/capture(self)
+      for w in self.workers { w.initial-viewport = :some initial }
     }
   }
 

@@ -144,7 +144,10 @@ fn content-lines(
 }
 
 fn measure(a: *app, id: size): layout {
-  let w = a.panes.[id].view.&
+  measure-window(a, id, a.panes.[id].view.&, true)
+}
+
+fn measure-window(a: *app, id: size, w: *window, bars: bool): layout {
   let b = a.lookup(w.buffer-id).!
   let t = b.data.text.&
   let row = t.row(w.cursor)
@@ -169,7 +172,7 @@ fn measure(a: *app, id: size): layout {
     if value/str(name, "") == "barbecue" { configured = false }
   }
   let requested = a.plugin-bar(id).is-some()
-  let header = area.height >= 5 and (requested or (configured and (not a.splash) and not a.hx.enabled))
+  let header = bars and area.height >= 3 and (requested or (configured and not a.splash))
   let status = area.height >= 2
   let explore = a.explore.enabled and id == a.focus
   let bar: size = if explore and area.height >= 9 1 else 0
@@ -200,12 +203,18 @@ fn measure(a: *app, id: size): layout {
   }
   // Cards add display rows without moving the source cursor. Preserve the
   // viewport while the source fits, even if it is now at the bottom edge.
-  let margin = if cards.non-empty() 0 else a.options.scrolloff.min(((height - 1) / 2).max(0))
+  if w.scroll-height != height { w.page-locked = false }
+  let margin = if id != a.focus or cards.non-empty() or w.page-locked or ((not a.hx.enabled) and rows <= height) {
+    0
+  } else a.options.scrolloff.min(((height - 1) / 2).max(0))
   // A jump can deliberately center a line near EOF. Keep that origin
   // while bounding ordinary downward scrolling by the last full page.
   let requested = top
   top = top.min(cursor - margin).max(cursor + 1 - height + margin).max(0)
   if not a.hx.enabled { top = top.min((lines.len - height).max(requested)) }
+  // A collapsed pane can still supply an SDK snapshot. With no rows
+  // to show, retain the caret's line as the visible origin.
+  if height <= 0 { top = cursor }
   let first = lines.[top]
   w.top = t.start(first.row)
   w.skip = first.start - w.top

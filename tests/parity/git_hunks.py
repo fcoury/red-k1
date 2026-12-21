@@ -6,7 +6,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_dashboard import BASE, ESC, SOURCE, git, prepare, settle
-from terminal_views import difference, grid, styled_cells
+from terminal_views import difference, saved_grid
 from welcome import BINARY, first_launch
 
 MULTI = "fn main() {\n    fresh();\n" + "    bar();\n" * 9 + "    fresh();\n}\n"
@@ -23,20 +23,6 @@ CASES = {
     "empty": ["j", "]h", "[h", ESC],
     "idle": ["poll"],
 }
-
-
-def snapshot(ed, root):
-    # Normalize only the generated eight-character directory suffix.
-    rows, cursor, native = grid(ed)
-    cells = styled_cells(ed)
-    if root.name in rows[-1]:
-        assert rows[-1].startswith(f'✓ "{root}/sample.rs"'), rows[-1]
-        rows[-1] = rows[-1].replace(root.name, "#" * len(root.name))
-        cells = [
-            (y, x, rows[-1][x], *style) if y == ed.rows and x < len(rows[-1]) else (y, x, ch, *style)
-            for y, x, ch, *style in cells
-        ]
-    return rows, cursor, native, cells
 
 
 def run(exe, reference, case):
@@ -59,13 +45,14 @@ def run(exe, reference, case):
         content=text,
         name="sample.rs",
         prepare=setup,
-        enable_git=case != "disabled",
+        enable_plugins=() if case == "disabled" else ("git",),
     ) as (ed, cfg):
         root = cfg.parents[1]
         path = root / "sample.rs"
         ed.send("q")
         ed.wait(lambda: "Take the guided tour" not in ed.screen)
-        for step in ["", *CASES[case]]:
+        expected_rows = [1, 2, 12, 12, 2, 2, 12, 2] if case == "multiple" else []
+        for i, step in enumerate(["", *CASES[case]]):
             if step == "poll":
                 ed.wait(lambda: ed.lines.get(2, "").startswith("~"), timeout=10)
             elif step:
@@ -79,6 +66,10 @@ def run(exe, reference, case):
                 ed.wait(lambda: ed.lines.get(2, "").startswith(marker))
             elif step == " hs" and case == "dirty":
                 ed.sees("Git rejected the selected patch")
+            if expected_rows:
+                ed.wait(lambda: ed.cursor and ed.cursor[1] == expected_rows[i])
+                if i in (3, 5):
+                    ed.sees("No more Git hunks to move to")
             settle(ed, 0.4 if not step or str(step).startswith(":") else 0.24)
             index.append(git(root, ed.env, "ls-files", "--stage", "-z"))
             if case in ("keys", "stage"):
@@ -87,9 +78,9 @@ def run(exe, reference, case):
             else:
                 assert index[-1] == index[0], (case, step)
             assert path.read_bytes() == (saved[-1] if saved else text.encode())
-            frames.append(snapshot(ed, root))
+            frames.append(saved_grid(ed, path))
         if case == "multiple":
-            assert [f[1][1] for f in frames] == [1, 2, 12, 12, 2, 2, 12, 2]
+            assert [f[1][1] for f in frames] == expected_rows
         if case == "delete":
             assert saved == [SOURCE.replace("    fresh", "   fresh").encode(), SOURCE.encode()]
         if case == "dirty":

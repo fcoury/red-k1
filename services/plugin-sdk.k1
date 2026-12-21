@@ -100,7 +100,7 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
     "ClearSearchHighlight" -> { a.clear-search() },
     "GetEditorInfo" or "editor_info" -> { return :ok editor-info(a, id) },
     "GetWindows" or "windows" -> { return :ok windows(a) },
-    "GetViewportLayout" or "viewport_layout" -> { return :ok viewport(a, id) },
+    "GetViewportLayout" or "viewport_layout" -> { return :ok viewport-for(a, id, w.initial-viewport) },
     "GetCursorPosition" -> {
       let pos = t.position(v.cursor)
       return :ok value/record(.{ x = pos.scalar, y = pos.row })
@@ -225,7 +225,9 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       let kind: plugins/surface = if method is {
         "OpenWorkspace" -> :workspace, "CreateOverlay" -> :overlay, "CreateWindowBar" -> :bar, _ -> :panel
       }
-      let layer = w.surface-for(kind, text, 0).try
+      // Window zero is a real window. Keep the registration separate
+      // from each window's replaceable content.
+      let layer = w.surface-for(kind, text, if (kind is :bar) -1 else 0).try
       let _ = w.publish(layer.options.&, second).try
       layer.visible = true
       if method == "CreateTextPanel" and value/field(second, "composer") is :object _ and layer.composer.area.is-none() {
