@@ -92,9 +92,12 @@ ns for app {
     if not plugins/permitted(key) return :err "Invalid storage key"
     let _ = recovery/prepare(self.state-dir).try
     let file = "${self.state-dir}/plugin-${w.name}.$key.json"
+    // RPC bounds the serialized value. Lua can save a complete plugin
+    // result, leaving space for the envelope when reading it back.
+    let limit = if w.rpc 1024 * 1024 else plugins/FRAME_LIMIT - 1024
     if method == "red/StorageGet" {
       if disk/os/kind(file.to-c()) == -2 return :ok "null"
-      let contents = disk/read(file, 65536).try.content
+      let contents = disk/read(file, limit).try.content
       require std/json/parse[json](contents) is :ok v else { return :err "Invalid storage entry" }
       return :ok std/json/to-string(v)
     }
@@ -103,7 +106,7 @@ ns for app {
       return :ok "null"
     }
     let data = std/json/to-string(value/field(params, "value"))
-    if data.len() > 65536 return :err "Storage limit exceeded"
+    if data.len() > limit return :err "Storage limit exceeded"
     if disk/os/checkpoint(file.to-c(), data.data-ptr(), data.len()) < 0 return :err "Could not write plugin storage"
     :ok "null"
   }

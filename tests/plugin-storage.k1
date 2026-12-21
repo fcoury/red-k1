@@ -1,0 +1,25 @@
+#if k1/test ns test-plugin-storage {
+  fn(test-runtime) lua-can-round-trip-a-large-value-while-rpc-stays-bounded() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let dir = disk/temporary-directory("red-store").!
+    defer { let _ = std/files/remove-dir(dir) }
+    defer { let _ = std/files/remove("$dir/plugin-sample.results.json") }
+    a.state-dir = dir
+    let w = plugins/new-worker("sample", "sample")
+    defer w.destroy()
+    let limit = 1024 * 1024
+    // The two quotes are part of the serialized value.
+    let at = std/json/to-value(.{ key = "results", value = editor/spaces(limit - 2) })
+    let above = std/json/to-value(.{ key = "results", value = editor/spaces(limit - 1) })
+    w.rpc = true
+    let _ = a.plugin-storage(w, "red/StorageSet", at).!
+    assert(a.plugin-storage(w, "red/StorageSet", above) is :err _)
+    assert-equals(a.plugin-storage(w, "red/StorageGet", at).!.len(), limit)
+    w.rpc = false
+    let _ = a.plugin-storage(w, "red/StorageSet", above).!
+    assert-equals(a.plugin-storage(w, "red/StorageGet", above).!.len(), limit + 1)
+    w.rpc = true
+    assert(a.plugin-storage(w, "red/StorageGet", above) is :err _)
+  }
+}
