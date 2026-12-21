@@ -99,6 +99,8 @@ type settings = {
   light: bool
 }
 
+type message-style = either(u8) { ordinary, notice, success }
+
 type app = {
   owner: lifetime/region,
   registry: lifetime/region,
@@ -181,7 +183,7 @@ type app = {
   prompt-storage: lifetime/bytes,
   pattern-storage: lifetime/bytes,
   msg: string,
-  keep-notice: bool,
+  message-style,
   error: bool,
   prompts,
   prompt: string,
@@ -319,13 +321,18 @@ ns for app {
 
   fn say(*self, message: string) {
     self.msg = self.message-storage.store(message)
-    self.keep-notice = false
+    self.message-style = :ordinary
     self.error = false
   }
 
   fn notice(*self, text: string) {
     self.say(text)
-    self.keep-notice = true
+    self.message-style = :notice
+  }
+
+  fn success(*self, text: string) {
+    self.say("✓ $text")
+    self.message-style = :success
   }
 
   fn routine-warning(*self, text: string) { self.notice("! $text") }

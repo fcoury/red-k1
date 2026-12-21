@@ -62,6 +62,8 @@ Use `python3 tests/parity/explore.py .cache/reference/target/release/red` to com
 
 Use `python3 tests/parity/explore_project.py .cache/reference/target/release/red` for project and review indexing. Each session gets a fresh repository, two commits, an untracked source, ignored files and a directory with another call site. The test follows references in file order and checks the review summary against the parent commit.
 
+Run `python3 tests/parity/git_hunks.py .cache/reference/target/release/red` to check editor hunk jumps, jump history, background sign refresh, exact saves after a delete and undo, and the index after staging or rejecting a change. Only the generated directory name in write confirmations is normalized.
+
 Run `python3 tests/parity/git_dashboard.py .cache/reference/target/release/red` to compare Git dashboard frames, cursors, exact index entries and working files in temporary repositories. The setup creates only local commits. No remotes are configured. The trials cover navigation, filtering, metadata, line and hunk staging, unstaging and deleted paths. Add case names to run a subset.
 
 Run `python3 tests/parity/rpc_status.py .cache/reference/target/release/red` to install two RPC fixtures in temporary homes and compare exact replies and styled status lines. The driver checks ordering, placement, narrow terminals, rejected updates, repeated clears and disconnects. It also checks that invalid request framing removes only the offending plugin's text.

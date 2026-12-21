@@ -60,6 +60,11 @@ ns for app {
 
   fn start-plugins(*self) {
     self.plan-lua-order()
+    // Git watches the index and maintains signs even when its dashboard
+    // has not been opened. User-supplied replacements load below.
+    if self.plugin-path("git") is :some path and path == "builtin:git" and not self.extra-git-commands() {
+      self.load-plugin(path, false, "")
+    }
     // This bundled plugin has no command to launch it. Defer its worker
     // until a successful search, respecting overrides and disabled plugins.
     if self.plugin-path("cool_search") is :some path {
@@ -147,23 +152,28 @@ ns for app {
     :some "${asset.root}/${asset.name}"
   }
 
+  // A command typed during activation belongs to the starting worker.
+  // Launching another copy can retire the one processing its initial events.
+  fn start-command(*self, path: string, rpc: bool, command: string, arg: string) {
+    let launch = if arg.is-empty() command else "$command $arg"
+    for w in self.workers {
+      if w.path != path or w.ready or w.failed continue
+      if w.launch.is-empty() {
+        w.set-text(w.launch.&, launch)
+        w.launch-ticket = self.plugin-ticket()
+      } else self.warn("Plugin still starting")
+      return
+    }
+    self.load-plugin(path, rpc, launch)
+  }
+
   fn invoke-plugin(*self, command: string, arg: string): bool {
     if self.run-plugin(command, arg) return true
     for pkg in self.packages {
       if not (pkg.lua or pkg.rpc or pkg.husk) continue
       for cmd in pkg.commands() {
         if value/str(cmd, "") != command continue
-        let launch = if arg.is-empty() command else "$command $arg"
-        for w in self.workers {
-          if w.path == pkg.root and not (w.ready or w.failed) {
-            if w.launch.is-empty() {
-              w.set-text(w.launch.&, launch)
-              w.launch-ticket = self.plugin-ticket()
-            } else self.warn("Plugin still starting")
-            return true
-          }
-        }
-        self.load-plugin(pkg.root, pkg.rpc, launch)
+        self.start-command(pkg.root, pkg.rpc, command, arg)
         return true
       }
     }
@@ -172,8 +182,7 @@ ns for app {
       for spec in value/elements(value/field(plugin.value, "commands")) {
         if value/prop(spec, "name") != command continue
         require self.plugin-path(plugin.key) is :some path else { return false }
-        let launch = if arg.is-empty() command else "$command $arg"
-        self.load-plugin(path, false, launch)
+        self.start-command(path, false, command, arg)
         return true
       }
     }
