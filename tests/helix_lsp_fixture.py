@@ -18,6 +18,8 @@ def capabilities(case):
         "definitionProvider": True,
         "hoverProvider": True,
         "renameProvider": {"prepareProvider": True},
+        "codeActionProvider": True,
+        "executeCommandProvider": {"commands": ["local.fixture"]},
         "documentFormattingProvider": True,
         "implementationProvider": True,
         "declarationProvider": True,
@@ -40,6 +42,31 @@ def reply(method, params, case):
     uri = params["textDocument"]["uri"]
     if case == "empty":
         return []
+    if method == "codeAction":
+        at = span(0, 5, 8)
+
+        def replace(name):
+            return {"changes": {uri: [dict(range=at, newText=name)]}}
+
+        command = dict(title="Fixture command", command="local.fixture", arguments=[{"value": "hello"}])
+        if case == "preferred":
+            return [
+                dict(title="Rename value", isPreferred=True, kind="refactor.rename", edit=replace("other")),
+                dict(title="Hide", disabled={"reason": "read only"}, edit=replace("bad")),
+                dict(title="Ignore"),
+                dict(title="Replace letter", edit=replace("BOX")),
+            ]
+        if case == "unavailable":
+            return [dict(title="Hidden", disabled={"reason": "unavailable"}, command="local.nothing"),
+                    dict(title="Ignore")]
+        if case == "command":
+            return [command]
+        if case == "edit-command":
+            return [dict(title="Edit first", kind="source.fixAll", command=command, edit=replace("BOX"))]
+        choices = [("Change foo to BOX", "BOX"), ("Use an alternate name", "other")]
+        if case == "single":
+            choices = choices[:1]
+        return [dict(title=title, kind="quickfix", edit=replace(name)) for title, name in choices]
     if method == "formatting":
         return [dict(range=span(0, 5, 8), newText="much_larger" if case == "growth" else "BOX")]
     if method == "rename":
@@ -133,6 +160,14 @@ def main(case):
         if method == "exit":
             break
         if method == "textDocument/didOpen":
+            if case == "diagnostics":
+                send(dict(jsonrpc="2.0", method="textDocument/publishDiagnostics",
+                          params=dict(uri=params["textDocument"]["uri"], diagnostics=[
+                              dict(message="unused name", severity=2, code="unused", source="local",
+                                   range=span(0, 5, 8)),
+                              dict(message="missing handler", severity=1, source="rust", range=span(1, 2, 5)),
+                              dict(message="interesting note", severity=3, range=span(2, 0, 5)),
+                          ])))
             ready.touch()
         if "id" not in msg or not method:
             continue

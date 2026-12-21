@@ -136,6 +136,10 @@ ns for app {
     s.saving = false
     s.pending = .0
     let b = self.active()
+    if request.action is :code-actions {
+      self.code-action-response(s, request, msg)
+      return
+    }
     if request.action is :completion {
       let menu = self.completion.&
       if menu.request != id or menu.server != s.started or not menu.current(self) return
@@ -160,7 +164,7 @@ ns for app {
       return
     }
     if msg.get("error") is :some err {
-      if document-edit or request.action is :code-actions { self.language-error(request.action, err) }
+      if document-edit { self.language-error(request.action, err) }
       else self.warn(value/prop(err, "message"))
       return
     }
@@ -214,11 +218,16 @@ ns for app {
         s.failed = true
       }
       if s.pending.id > 0 and std/time/elapsed-ms(s.pending.started) > 20000 {
+        if s.pending.action is :code-actions and self.chooser.kind is :actions { self.close-actions() }
         s.cancel()
         self.say("Language server request timed out")
         update = true
       }
       if s.failed or s.child.failed or s.child.ended {
+        if self.chooser.kind is :actions and self.chooser.actions.server == s.started {
+          self.chooser.busy = false
+          self.close-actions()
+        }
         let message = s.child.stderr().split-once("\n").before
         if not s.failed self.warn("${s.command} stopped. $message")
         s.failed = true
@@ -332,7 +341,7 @@ ns for app {
         "{\"textDocument\":$doc,\"position\":$pos,\"context\":$trigger}"
       },
       :references -> "{\"textDocument\":$doc,\"position\":$pos,\"context\":{\"includeDeclaration\":true}}",
-      :code-actions -> "{\"textDocument\":$doc,\"range\":{\"start\":$pos,\"end\":$pos},\"context\":{\"diagnostics\":[]}}",
+      :code-actions -> self.code-action-params(b, s, base.position),
       _ -> std/json/to-string(base)
     }
     s.versions.clear()
@@ -356,7 +365,9 @@ ns for app {
       selection  = if provider.non-empty() :some self.hx-owner() else :none,
       started    = std/time/read-cpu-counter()
     }
-    if provider.is-empty() and (not action is :completion) and self.extra-language-commands() {
+    if action is :code-actions {
+      self.begin-actions(s)
+    } else if provider.is-empty() and (not action is :completion) and self.extra-language-commands() {
       self.say("Requesting $method…")
     }
   }

@@ -14,6 +14,22 @@ from welcome import BINARY, first_launch
 SERVER = Path(__file__).resolve().parents[1] / "helix_lsp_fixture.py"
 SOURCE = "👋ab foo = foo\n  bar();\nfinal\n"
 CASES = {
+    "action-visual": ("ready", ["4l", "vll", " a", "\r", ESC, "write", "u", "write"]),
+    "action-preferred": ("preferred", ["4l", " a", "\x1b[B", "\r", "write", "u", "write"]),
+    "action-hidden": ("unavailable", ["4l", " a", ESC, "u"]),
+    "action-empty": ("empty", ["4l", " a", ESC]),
+    "action-no-server": ("unsupported", ["4l", " a", ESC]),
+    "action-filter": ("ready", ["4l", " a", "alt", "\r", "write", "u", "write"]),
+    "action-restore": ("ready", ["4l", " a", "zz", "\x7f", "\x7f", "\x1b[B", "\r", ESC, "u"]),
+    "action-command": ("command", ["4l", " a", "\r", ESC, "u"]),
+    "action-both": ("edit-command", ["4l", " a", "\r", "write", "u", "write"]),
+    "action-cancel-command": ("edit-command", ["4l", " a", ESC, "u"]),
+    "action-late": ("hold", ["4l", " a", ESC, "reply", "u"]),
+    "action-held": ("hold", ["4l", " a", "reply", "\x1b[B", "\r", "write", "u", "write"]),
+    "action-error": ("reject", ["4l", " a", ESC]),
+    "action-narrow": ("ready", ["4l", " a", "\x1b[B", "\r", ESC, "u"]),
+    "action-light": ("ready", ["4l", " a", "\r", ESC, "u"]),
+    "action-top": ("ready", ["4l", " a", ESC]),
     "rename-nav": ("ready", ["4l", " r", "\x1b[D", "x", "\x7f", "\x01", "α", "\x05", "1", "\x17", ESC]),
     "rename-abort": ("ready", ["4l", " r", "\x7f", "\r", ESC]),
     "rename-help": ("ready", ["4l", " r", "\x1bOP", ESC, ESC]),
@@ -85,6 +101,10 @@ CASES = {
     "choices": ("many", ["4l", "gd", "\x1b[B", "\r", "\x0f", "\t"]),
 }
 for suffix, fmt, redo in (("", " =", "U"), ("-vim", " f", "\x12")):
+    action = " ." if suffix else " a"
+    CASES["action" + suffix] = "ready", ["4l", action, "\x1b[B", "\r", "write", "u", "write"]
+    CASES["action-one" + suffix] = "single", ["4l", action, "\r", "write", "u", "write"]
+    CASES["action-notes" + suffix] = "diagnostics", ["4l", action, "\x1b[B", "\r", "write", "u", "write"]
     CASES["rename" + suffix] = "ready", ["4l", " r", "t", "wo", "\r", "write", "u", "write", redo]
     CASES["rename-grow" + suffix] = "ready", ["4l", " r", "longer", "\r", "write", "u", "write", redo]
     CASES["rename-paste" + suffix] = "ready", ["4l", " r", "\x1b[200~new👋名\nnext\x1b[201~", "\r", "write", "u", "write"]
@@ -162,7 +182,7 @@ def trial(exe, reference, case):
         options.append("signature_help.show_documentation=false")
     if case.endswith("-light"):
         options.append("theme=red-light.json")
-    if case == "choices-top":
+    if case in ("choices-top", "action-top"):
         options.append("picker.input_position=top")
     if behavior != "disabled":
         options.extend([
@@ -173,7 +193,7 @@ def trial(exe, reference, case):
     with first_launch(exe, reference, content=content, options=options, name="sample.rs") as (ed, folder):
         root = folder.parents[1]
         source = root / "sample.rs"
-        if case in ("hover-narrow", "rename-narrow"):
+        if case in ("hover-narrow", "rename-narrow", "action-narrow"):
             ed.resize(31, 10)
         if case == "choices-wide":
             ed.resize(130, 32)
@@ -199,8 +219,13 @@ def trial(exe, reference, case):
                 if case.startswith("hover-") and step in (" k", "K") and behavior in ("hold", "hold-types"):
                     if behavior == "hold" or step == "K":
                         ed.wait((root / "blocked").exists)
-                request = step in (" =", " f", "\r", " k", "K", "\t", " h", "=", "gd", "gi", "gy", "gr", "gD") or signature and step not in (ESC, "i")
-                settle(ed, 0.4 if request else 0.15)
+                request = step in (" a", " .", " =", " f", "\r", " k", "K", "\t", " h", "=", "gd", "gi", "gy", "gr", "gD") or signature and step not in (ESC, "i")
+                if behavior == "hold" and step == " a":
+                    # Capture the same spinner phase while the response is gated.
+                    ed.wait((root / "blocked").exists)
+                    ed.wait(lambda: "⠹ Loading actions..." in ed.screen)
+                else:
+                    settle(ed, 0.4 if request else 0.15)
             lines, cursor, native, styles = painted(ed)
             lines[-1] = lines[-1].replace(str(source), "<file>")
             if case.startswith("hover"):
@@ -213,6 +238,16 @@ def trial(exe, reference, case):
         silent = case in {"multiple", "lsp-commands", "rename-nav", "rename-abort", "rename-help",
                           "rename-narrow", "rename-light", "rename-long", "rename-before-space"}
         assert bool(actual) == (behavior not in ("disabled", "unsupported") and not silent), case
+        if case.startswith("action"):
+            commands = [("workspace/executeCommand", msg["params"]) for msg in records(root)
+                        if msg.get("method") == "workspace/executeCommand"]
+            if case in ("action-command", "action-both"):
+                assert commands == [("workspace/executeCommand", {
+                    "arguments": [{"value": "hello"}], "command": "local.fixture",
+                })], commands
+            else:
+                assert not commands, (case, commands)
+            actual.extend(commands)
         if signature:
             assert all(method == "textDocument/signatureHelp" for method, _ in actual), (case, actual)
         if saved:

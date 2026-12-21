@@ -8,6 +8,7 @@ use std/json/json
 // The palette takes keyboard focus while the mode segment still describes
 // the editor behind it.
 fn status-mode(a: *app): mode {
+  if a.mode is :picker and a.chooser.kind is :actions { return a.chooser.actions.origin.mode }
   if a.mode is :picker and (a.chooser.kind is :commands or a.chooser.kind is :annotations or
      a.chooser.kind is :destinations or a.chooser.compact()) return :normal
   a.mode
@@ -23,9 +24,10 @@ fn section(
   let value = if name is {
     "mode" -> {
       if a.resize.active return " RESIZE "
-      if a.hx.enabled and (status-mode(a) is :normal or a.visual() or a.mode is :insert or a.mode is :select-query) {
-        let selecting = a.visual() or (a.mode is :select-query and a.hx.query-select)
-        let mode = if (a.mode is :insert) "INS" else if selecting "SEL" else "NOR"
+      let original = status-mode(a)
+      if a.hx.enabled and (original is :normal or original is :visual or a.visual() or original is :insert or original is :select-query) {
+        let selecting = (original is :visual) or a.visual() or (original is :select-query and a.hx.query-select)
+        let mode = if (original is :insert) "INS" else if selecting "SEL" else "NOR"
         let count: size = 1
         let primary: size = 1
         if b.hx-selection(w.identity) is :some s {

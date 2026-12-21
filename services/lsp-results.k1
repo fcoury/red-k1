@@ -79,28 +79,6 @@ ns for app {
           self.say("No locations")
         }
       },
-      :code-actions -> {
-        let items = value/elements(result.get("items") ? result)
-        if items.len() == 0 { self.say("No suggestions"); return }
-        let insert = self.mode is :insert
-        self.begin-picker(:actions, "")
-        let p = self.chooser.&
-        p.doc-id = b.data.id
-        p.revision = b.data.revision
-        p.caret = request.origin.caret
-        p.insert = insert
-        for item in items.take(1000) {
-          let title = value/prop(item, "title")
-          if title.non-empty() {
-            p.add(.0 | .{
-              title,
-              detail  = value/prop(item, "detail"),
-              payload = std/json/to-string(item)
-            })
-          }
-        }
-        p.rank("", true)
-      },
       _ -> {}
     }
   }
@@ -151,21 +129,5 @@ ns for app {
       self.start-snippet(expansion, dest - primary.text.len())
     }
     :ok
-  }
-
-  fn choose-code-action(*self, item: picker/choice) {
-    let p = self.chooser.&
-    let b = self.active()
-    let valid = p.doc-id == b.data.id and p.revision == b.data.revision and self.view().cursor == p.caret
-    let data = item.payload.copied()
-    self.cancel-picker()
-    if not valid { self.warn("Suggestion is stale"); return }
-    require std/json/parse[json](data) is :ok entry else {
-      self.warn("Invalid suggestion")
-      return
-    }
-    if entry.get("edit") is :some edit and entry.get("command") is :none {
-      if self.apply-response(b, edit, true) is :err err self.warn(err)
-    } else self.warn("Only edit actions for open documents are supported")
   }
 }

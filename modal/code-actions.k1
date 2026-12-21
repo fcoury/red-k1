@@ -1,0 +1,108 @@
+ns editor
+use std/json/json
+
+ns for app {
+  fn code-action-params(*self, b: *item, s: *lsp/server, pos: lsp/position): string {
+    let range = if self.hx.enabled self.hx-selection-range() else lsp/extent.{ start = pos, end = pos }
+    let diagnostics = self.reports.for-action(b, s, range)
+    let params = std/json/to-value(.{ textDocument = .{ uri = b.language.uri }, range })
+    let why = std/json/to-value(.{ diagnostics, triggerKind = 1 })
+    std/json/to-string(value/with-field(params, "context", why))
+  }
+
+  fn begin-actions(*self, s: *lsp/server) {
+    self.begin-picker(:actions, "")
+    let p = self.chooser.&
+    p.busy = true
+    p.touched = std/time/read-cpu-counter()
+    let versions: list[lsp/version] = []
+    versions.append-span-in(p.results.space(), s.versions.as-span())
+    p.actions = .0 | .{
+      origin = s.pending.origin, server = s.started, request = s.pending.id, versions = versions.as-span()
+    }
+  }
+
+  fn close-actions(*self) {
+    let p = self.chooser.&
+    let saved = p.actions
+    if p.busy and self.active().language.server is :some s and s.started == saved.server and
+       s.pending.id == saved.request { s.cancel() }
+    p.close()
+    self.reset-keys()
+    self.mode = if self.view().identity == saved.origin.window saved.origin.mode else :normal
+  }
+
+  fn code-action-response(*self, s: *lsp/server, request: lsp/request, msg: json) {
+    let p = self.chooser.&
+    if (not self.mode is :picker) or (not p.kind is :actions) or (not p.busy) or
+       p.actions.server != s.started or p.actions.request != request.id return
+    p.busy = false
+    if not request.origin.unchanged(self) {
+      self.close-actions()
+      self.say("code-action response is stale; buffer changed")
+      return
+    }
+    if msg.get("error") is :some error {
+      self.close-actions()
+      self.language-error(:code-actions, error)
+      return
+    }
+    let data = value/field(msg, "result")
+    if not (data is :array _ or data is :null) {
+      self.close-actions()
+      self.say("invalid LSP code-action response")
+      return
+    }
+    let alloc = p.results.space()
+    for entry in value/elements(data).take(1000) {
+      let title = value/prop(entry, "title")
+      if title.is-empty() or entry.get("disabled").is-some() continue
+      let edit = value/field(entry, "edit")
+      if not edit is :null {
+        require lsp/text-operations(edit) is :ok changes and changes.non-empty() else { continue }
+      }
+      let command = lsp/code-command(entry)
+      if edit is :null and command is :null continue
+      let kind = value/prop(entry, "kind")
+      let label = if kind.is-empty() s.lang else "${s.lang} · $kind"
+      let preferred = value/yes(value/field(entry, "isPreferred"), false)
+      p.actions.operations.append-in(alloc, .{
+        edit = value/retained(edit, alloc), command = value/retained(command, alloc)
+      })
+      p.add(.0 | .{
+        id = p.actions.operations.len, title, annotation = label,
+        category = if preferred "Preferred" else "CodeAction",
+        detail = if preferred "preferred" else ""
+      })
+    }
+    if p.entries.is-empty() {
+      self.close-actions()
+      self.say("no applicable LSP code actions")
+      return
+    }
+    self.start-prompt(:picker, "")
+    p.rank("", true)
+  }
+
+  fn choose-code-action(*self, entry: picker/choice) {
+    let p = self.chooser.&
+    let ticket = p.actions
+    if p.busy or entry.id < 1 or entry.id > ticket.operations.len return
+    let operation = ticket.operations.[entry.id - 1]
+    // Restore the invoking mode before mapping its selections. Keep
+    // the arena alive until both the transaction and serialization finish.
+    self.mode = ticket.origin.mode
+    defer p.close()
+    require ticket.origin.current(self) and self.active().language.server is :some s and
+      s.started == ticket.server and not s.failed else {
+      self.warn("Suggestion is stale")
+      return
+    }
+    if not operation.edit is :null {
+      if self.apply-versioned(ticket.server, ticket.versions, operation.edit) is :err err { self.warn(err); return }
+    }
+    if not operation.command is :null {
+      let _ = s.request("workspace/executeCommand", std/json/to-string(operation.command))
+    }
+  }
+}

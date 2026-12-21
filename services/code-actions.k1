@@ -1,0 +1,51 @@
+ns lsp
+use std/json/json
+
+// Picker entries name an operation by index. The picker owns the edit
+// tree and the revisions from the request, even if another request is sent.
+type operation = { edit: json, command: json }
+type code-menu = {
+  origin: anchor,
+  server: u64,
+  request: size,
+  versions: span[version],
+  operations: list[operation],
+  frame: size
+}
+
+fn code-command(item: json): json {
+  let nested = value/field(item, "command")
+  if nested is :null return :null
+  let data = if (nested is :object _) nested else item
+  let name = value/prop(data, "command")
+  if name.is-empty() return :null
+  let arguments = value/field(data, "arguments")
+  if not (arguments is :array _ or arguments is :null) return :null
+  std/json/to-value(.{ command = name, arguments = value/elements(arguments) })
+}
+
+fn code-diagnostic(value: json): json {
+  std/json/to-value(.{
+    range = value/field(value, "range"), severity = value/field(value, "severity"),
+    code = value/field(value, "code"), source = value/field(value, "source"),
+    message = value/prop(value, "message"), relatedInformation = value/field(value, "relatedInformation"),
+    tags = value/field(value, "tags"), data = value/field(value, "data")
+  })
+}
+
+ns for reports {
+  fn for-action(*self, b: *editor/item, s: *server, range: extent): span[json] {
+    require self.find(b.language.uri) is :some report and report.producer == s.started else { return [] }
+    let items: list[json] = []
+    for note in report.items {
+      if note.removed continue
+      let data = note.data(:some b)
+      let from = value/nested(data, "range", "start")
+      let to = value/nested(data, "range", "end")
+      require position/read(from) is :some start and position/read(to) is :some end else { continue }
+      if range.end.before(start) or end.before(range.start) continue
+      items.append(code-diagnostic(data))
+    }
+    items.as-span()
+  }
+}

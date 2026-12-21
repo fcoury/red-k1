@@ -8,7 +8,8 @@ type patch-plan = { buffer-id: size, changes: list[lsp/patch] }
 ns for app {
   fn plan-document(
     *self,
-    s: *lsp/server,
+    producer: u64,
+    versions: span[lsp/version],
     plans: *list[patch-plan],
     uri: string,
     version: json,
@@ -16,9 +17,12 @@ ns for app {
   ): result[empty, string] {
     if uri.is-empty() return :err "Missing document URI"
     require edits is :array _ else { return :err "Malformed workspace edit" }
-    for v in s.versions {
+    for v in versions {
       require self.lookup(v.id) is :some b else { continue }
       if b.language.uri != uri continue
+      require b.language.server is :some server and server.started == producer and not server.failed else {
+        return :err "Stale workspace edit"
+      }
       if b.data.revision != v.revision or b.generation != v.generation or
          (not version is :null) and value/number(version, -1) != b.language.version {
         return :err "Stale workspace edit"
@@ -38,13 +42,17 @@ ns for app {
 
   fn apply-workspace(*self, from: *item, result: json): result[empty, string] {
     require from.language.server is :some srv else { return :err "Server disconnected" }
+    self.apply-versioned(srv.started, srv.versions.as-span(), result)
+  }
+
+  fn apply-versioned(*self, producer: u64, versions: span[lsp/version], result: json): result[empty, string] {
     let plans: list[patch-plan] = []
     let operations = if lsp/text-operations(result) is {
       :ok entries -> entries,
       :err why -> return :err why.message()
     }
     for edit in operations {
-      let _ = self.plan-document(srv, plans.&, edit.uri, edit.version, edit.edits).try
+      let _ = self.plan-document(producer, versions, plans.&, edit.uri, edit.version, edit.edits).try
     }
     let total: size = 0
     for plan in plans { total = total + plan.changes.len }

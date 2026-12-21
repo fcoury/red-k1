@@ -1,0 +1,89 @@
+#if k1/test ns test-code-actions {
+  use std/json/json
+
+  fn document(b: *editor/item, replacement: string): json {
+    let span: lsp/extent = .{ start = .{ line = 0, character = 0 }, end = .{ line = 0, character = 3 } }
+    let edits = [.{ range = span, newText = replacement }]
+    std/json/to-value(.{
+      textDocument = .{ uri = b.language.uri, version = b.language.version }, edits = edits.as-span()
+    })
+  }
+
+  fn(test-runtime) a-replaced-secondary-server-cancels-the-entire-action() {
+    let baseline = lifetime/census/live
+    let root = disk/temporary-directory("red-actions").!
+    defer { let _ = std/files/remove-dir(root) }
+    let a = editor/new()
+    a.root = a.project-root.store(root)
+    a.config = config/BUILTIN
+    let other = a.install("$root/other.txt", "two\n", :none)
+    let b = a.install("$root/main.txt", "one\n", :none)
+    let server = lsp/server.0 | .{ started = 42, lang = "fixture" }
+    let replacement = lsp/server.0 | .{ started = 43, lang = "fixture" }
+    let windows: span[*editor/item] = [b, other]
+    for item in windows {
+      item.language.server = :some server.&
+      item.language.uri = lsp/uri(item.file.path)
+      item.language.version = 1
+    }
+    let original = lsp/anchor/capture(a)
+    let change: span[json] = [document(b, "new"), document(other, "second")]
+    let edit = std/json/to-value(.{ documentChanges = change })
+    for i in 0.until(20) {
+      let mark = mem/current-arena().mark()
+      let request = lsp/request.0 | .{ id = i + 1, origin = original, action = :code-actions }
+      server.pending = request
+      server.versions.clear()
+      for item in windows {
+        server.versions.append-in(server.memory.space(), .{
+          id = item.data.id, generation = item.generation, revision = item.data.revision
+        })
+      }
+      a.begin-actions(server.&)
+      let choices = [.{ title = "Replace two words $i", edit }]
+      a.code-action-response(server.&, request, std/json/to-value(.{ result = choices.as-span() }))
+      // A subsequent request must not replace this picker's revision set.
+      server.versions.clear()
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(a.chooser.current().!.title, "Replace two words $i")
+      if i == 19 {
+        a.choose("")
+        assert(b.data.text.matches("new\n") and other.data.text.matches("second\n"))
+      } else {
+        other.language.server = :some replacement.&
+        a.choose("")
+        assert-equals(a.msg, "Stale workspace edit")
+        assert(b.data.text.matches("one\n") and other.data.text.matches("two\n"))
+        assert-equals(b.data.nodes.len, 1)
+        assert-equals(other.data.nodes.len, 1)
+        other.language.server = :some server.&
+      }
+      assert(a.chooser.results.memory.is-none())
+      mem/current-arena().pop-to-mark(mark)
+    }
+    a.undo(false)
+    assert(b.data.text.matches("one\n") and other.data.text.matches("second\n"))
+    a.switch-to(other)
+    a.undo(false)
+    assert(other.data.text.matches("two\n"))
+    for item in windows { item.language.server = :none }
+    server.memory.release()
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) cancelled-picker-ignores-a-response-without-reopening() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("example.txt", "test\n", :none)
+    let request = lsp/request.0 | .{ id = 7, origin = lsp/anchor/capture(a), action = :code-actions }
+    let server = lsp/server.0 | .{ started = 42, lang = "fixture", pending = request }
+    a.begin-actions(server.&)
+    a.key("<Esc>")
+    let candidates = [.{ title = "Late", command = "unavailable" }]
+    a.code-action-response(server.&, request, std/json/to-value(.{ result = candidates.as-span() }))
+    assert(a.mode is :normal)
+    assert(a.chooser.entries.is-empty())
+    assert(b.data.text.matches("test\n"))
+  }
+}

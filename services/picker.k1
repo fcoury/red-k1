@@ -45,7 +45,7 @@ type state = {
   options: plugins/model,
   doc-id: size,
   revision: size,
-  caret: size,
+  actions: lsp/code-menu,
   insert: bool,
   kind,
   results: lifetime/region,
@@ -110,6 +110,8 @@ fn score(text: string, query: string): ?size {
 }
 
 ns for state {
+  fn language(*self): bool { self.kind is :destinations or self.kind is :actions }
+
   fn compact(*self): bool {
     self.kind is :plugin and value/prop(self.options.data, "presentation") == "compact"
   }
@@ -314,6 +316,12 @@ ns for state {
   }
 
   fn poll(*self, query: string): bool {
+    if self.kind is :actions and self.busy {
+      let next = std/time/elapsed-ms(self.touched).i() / 120 % screen/SPINNER.len()
+      if next == self.actions.frame return false
+      self.actions.frame = next
+      return true
+    }
     if self.pending and std/time/elapsed-ms(self.touched) >= 150 {
       self.pending = false
       if query.is-empty() return true
