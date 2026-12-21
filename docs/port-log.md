@@ -8,17 +8,37 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Agent conversations and workspace trust
+
+At `624b99c`, press `Space A` to draft a Codex question. **Enter submits the prompt and eligible editor context, which can include unsaved text.** Native Codex asks for trust in the current workspace first. It can change files outside Red’s undo history. Set `native_codex = false` under `[agent]` for read-only conversations.
+
+At `232de54`, trust applies to the canonical workspace path. Declining keeps the draft and sends no turn. `Ctrl-C` stops the current turn and holds queued follow-ups. Use `:AgentSendQueued` to resume them or `:AgentDiscardQueued` to drop them.
+
+On Apple Silicon, the draft tests ran offline and the conversation tests used a local app-server fixture.
+
+- **On screen**, all 77 [draft frames](../tests/parity/agent_prompt.py) and 55 [conversation frames](../tests/parity/conversation.py) matched Rust Red, including cursor positions, trust prompts, refusal and returning to the editor.
+- **At the server**, eight `turn/start` requests matched after normalizing the temporary project path. The selection case sent only the selected text as source context. The unsaved case included the edited text.
+- **Coverage limits.** Live accounts and the full tool protocol remain unverified.
+
+The run also passed 49 Rust reference tests. On Apple Silicon, each K1 runtime configuration passed 195 tests, alongside 317 process tests, 63 terminal replays and 22 keyboard cases. A hidden AppKit window exercised a Japanese draft, menu undo and redo, and a simulated late paste.
+
+### Plugin pickers and clipboard warnings
+
+At `ef0d9df`, compact plugin pickers share layout with the command palette and scroll without splitting graphemes. At `8d9f65b`, ordinary local yanks stopped warning when the clipboard was off. [Explicit clipboard writes](../tests/workspace_test.py) still warn.
+
 ### Desktop text input and accessibility
 
 At `22999f8`, when an input method commits text, the desktop editor inserts it literally in one undo step. The [desktop tests](testing.md#check-the-desktop-app) inserted and undid an ASCII `i`, Japanese text and a combined emoji. They passed on AppKit, Windows under Wine and both the built and unpacked GTK app.
 
 At `8015e39`, AppKit exposes the visible text, selection and focus through its [accessibility interface](../desktop/accessibility.k1). The checks covered a selection with a combining mark and a wide glyph, its screen bounds and the position returned by a click. The screenshots matched and all 20 Revide tests passed. Live VoiceOver navigation and switching input methods remain untested.
 
+Apple Silicon and Debian x86-64 under QEMU each passed 187 tests per runtime configuration, 304 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package repeated all 63 replays successfully. The Apple Silicon ZIP and DMG passed smoke tests. Intel Mac coverage stopped at cross-building and package inspection. Windows coverage used a cross-build and Wine.
+
 ### Stopping a macro when a plugin cannot proceed
 
 At `87a9cc4`, Vim macros and mapped actions wait for the plugin to reply. Both editors stopped recorded keys after a plugin edit and allowed a mapped save. **K1 stops playback on a denied or busy command.** In the pinned Rust version, later keys could still delete text and write the file. K1 kept the original bytes in the [denial comparison](../tests/parity/macro_plugins.py).
 
-[Local tests](../tests/macro_plugin_test.py) also covered nested playback, interruption, resize and reconnect. Apple Silicon passed all 1,263 per-key comparisons, 184 runtime tests per build mode, 304 process tests, 22 keyboard cases and 63 terminal replays.
+[Local tests](../tests/macro_plugin_test.py) also covered nested playback, interruption, resize and reconnect. Apple Silicon matched all 1,263 per-key states. Both Apple Silicon and Debian x86-64 under QEMU passed 184 runtime tests per build mode, 304 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package passed all 63 replays again.
 
 ### Saving an inline draft without sending it
 
@@ -139,6 +159,8 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `f6923b1` | 6,172 | 1,111 | 5,057 | 4 |
+| `7898ca6` | 6,172 | 1,061 | 5,107 | 4 |
 | `9483b28` | 6,172 | 1,054 | 5,114 | 4 |
 | `a78fb14` | 6,172 | 1,024 | 5,144 | 4 |
 | `97b5bac` | 6,172 | 998 | 5,170 | 4 |
@@ -188,10 +210,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `85edf1c` took **0.15 seconds to check and 0.47 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `8015e39` took **0.13 seconds to check and 0.40 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `8015e39` | 0.13 s | 0.40 s | 1.98 s |
 | K1 `85edf1c` | 0.15 s | 0.47 s | 2.10 s |
 | K1 `e680bcf` | 0.14 s | 0.40 s | 1.82 s |
 | K1 `c85c9c5` | 0.14 s | 0.38 s | 1.99 s |
@@ -204,6 +227,7 @@ These are medians of three runs on the same Apple M5 Max with normal caching. Th
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `8015e39` | 51,495 | 3,888 | 160 ms | 166 ms |
 | `85edf1c` | 48,505 | 3,640 | 163 ms | 162 ms |
 | `e680bcf` | 45,337 | 3,640 | 161 ms | 162 ms |
 | `c85c9c5` | 43,522 | 3,629 | 159 ms | 161 ms |
