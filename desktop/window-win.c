@@ -19,7 +19,7 @@ enum { NEW = 101, CHOOSE, FIND, SAVE, SAVE_AS, SAVE_ALL, QUIT, UNDO, REDO, CUT, 
 
 static struct {
     HWND hwnd;
-    HFONT regular, bold;
+    HFONT fonts[RK_FACE_COUNT];
     HDC surface;
     HBITMAP image;
     HGDIOBJ previous;
@@ -81,10 +81,17 @@ static void release_surface(void) {
     gui.previous = gui.pixels = NULL;
 }
 
-static void resize_font(int size, int dpi) {
+static void release_fonts(void) {
+    // DirectWrite fallbacks borrow the window's current primary faces.
     rk_release_fonts();
-    if (gui.regular) DeleteObject(gui.regular);
-    if (gui.bold) DeleteObject(gui.bold);
+    for (int face = 0; face < RK_FACE_COUNT; ++face) {
+        if (gui.fonts[face]) DeleteObject(gui.fonts[face]);
+        gui.fonts[face] = NULL;
+    }
+}
+
+static void resize_font(int size, int dpi) {
+    release_fonts();
     gui.size = size < 9 ? 9 : size > 44 ? 44 : size;
     gui.dpi = dpi;
     LOGFONTW spec = {0};
@@ -93,11 +100,13 @@ static void resize_font(int size, int dpi) {
     spec.lfQuality = CLEARTYPE_QUALITY;
     spec.lfPitchAndFamily = FIXED_PITCH | FF_MODERN;
     wcscpy(spec.lfFaceName, L"Consolas");
-    gui.regular = CreateFontIndirectW(&spec);
-    spec.lfWeight = FW_BOLD;
-    gui.bold = CreateFontIndirectW(&spec);
+    for (int face = 0; face < RK_FACE_COUNT; ++face) {
+        spec.lfWeight = (face & RK_BOLD) ? FW_BOLD : FW_DONTCARE;
+        spec.lfItalic = (face & RK_ITALIC) != 0;
+        gui.fonts[face] = CreateFontIndirectW(&spec);
+    }
     HDC dc = GetDC(gui.hwnd);
-    HGDIOBJ old = SelectObject(dc, gui.regular);
+    HGDIOBJ old = SelectObject(dc, gui.fonts[0]);
     SIZE bounds = {0};
     GetTextExtentPoint32W(dc, L"M", 1, &bounds);
     SelectObject(dc, old);
@@ -110,7 +119,7 @@ static void resize_font(int size, int dpi) {
 
 int rk_gui_icons(void) {
     HDC dc = GetDC(gui.hwnd);
-    HGDIOBJ old = SelectObject(dc, gui.regular);
+    HGDIOBJ old = SelectObject(dc, gui.fonts[0]);
     WORD glyph;
     int ok = GetGlyphIndicesW(dc, L"\uf15b", 1, &glyph, GGI_MARK_NONEXISTING_GLYPHS) != GDI_ERROR &&
              glyph != 0xffff;
@@ -161,8 +170,8 @@ void rk_gui_frame(int64_t rows, uint32_t paper, uint32_t accent, int light, cons
 }
 
 void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
-                int bold, const void *data, size_t n) {
-    if (!gui.image || n > INT_MAX) return;
+                int face, const void *data, size_t n) {
+    if (!gui.image || n > INT_MAX || (unsigned)face >= RK_FACE_COUNT) return;
     int left = INSET + (int)x * gui.pitch, top = INSET + (int)y * gui.line;
     RECT area = {left, top, left + (int)width * gui.pitch, top + gui.line};
     HDC dc = gui.surface;
@@ -186,10 +195,10 @@ void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
     if (n > sizeof buf / sizeof *buf) text = malloc(n * sizeof *text);
     if (!text) return;
     int length = MultiByteToWideChar(CP_UTF8, 0, data, (int)n, text, (int)n);
-    HGDIOBJ old = SelectObject(dc, bold ? gui.bold : gui.regular);
+    HGDIOBJ old = SelectObject(dc, gui.fonts[face]);
     SetTextColor(dc, color(fg));
     SetBkMode(dc, TRANSPARENT);
-    if (!rk_draw_scalar(dc, &area, text, length, bold))
+    if (!rk_draw_scalar(dc, &area, text, length, face))
         ExtTextOutW(dc, left, top + 1, ETO_CLIPPED, &area, text, length, NULL);
     SelectObject(dc, old);
     if (text != buf) free(text);
@@ -551,9 +560,7 @@ done:
 void rk_gui_end(void) {
     DestroyWindow(gui.hwnd);
     release_surface();
-    rk_release_fonts();
-    DeleteObject(gui.regular);
-    DeleteObject(gui.bold);
+    release_fonts();
     free((void *)gui.last.text);
     while (gui.count) {
         gui.count--;

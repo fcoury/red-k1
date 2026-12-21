@@ -22,6 +22,8 @@ static inline int rk_powerline(const void *data, size_t length) {
     return 0;
 }
 
+enum { RK_BOLD = 1, RK_ITALIC = 2, RK_FACE_COUNT = 4 };
+
 int rk_gui_start(int hidden, int font);
 int rk_gui_icons(void);
 void rk_gui_end(void);
@@ -29,7 +31,7 @@ int rk_gui_event(RKInput *input, int timeout);
 void rk_gui_size(int64_t *cols, int64_t *rows);
 void rk_gui_frame(int64_t rows, uint32_t background, uint32_t accent, int light, const char *title);
 void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
-                int bold, const void *data, size_t n);
+                int face, const void *data, size_t n);
 void rk_gui_cursor(int64_t x, int64_t y, int bar, int visible);
 void rk_gui_copy(const void *data, size_t n);
 void rk_gui_paste(int64_t request);

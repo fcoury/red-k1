@@ -57,6 +57,7 @@ static void resize_font(int point) {
     view.point = CLAMP(point, 9, 44);
     pango_font_description_set_absolute_size(view.font, view.point * PANGO_SCALE);
     pango_font_description_set_weight(view.font, PANGO_WEIGHT_NORMAL);
+    pango_font_description_set_style(view.font, PANGO_STYLE_NORMAL);
     pango_layout_set_font_description(view.layout, view.font);
     pango_layout_set_text(view.layout, "M", 1);
     pango_layout_get_pixel_size(view.layout, &view.pitch, &view.line);
@@ -150,7 +151,7 @@ void rk_gui_frame(int64_t rows, uint32_t paper, uint32_t accent, int light, cons
 }
 
 void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
-                int bold, const void *data, size_t n) {
+                int face, const void *data, size_t n) {
     if (!view.cr || n > G_MAXINT) return;
     double left = INSET + x * view.pitch, top = INSET + y * view.line;
     cairo_save(view.cr);
@@ -173,7 +174,8 @@ void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
             cairo_stroke(view.cr);
         }
     } else if (n > 0) {
-        pango_font_description_set_weight(view.font, bold ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+        pango_font_description_set_weight(view.font, (face & RK_BOLD) ? PANGO_WEIGHT_BOLD : PANGO_WEIGHT_NORMAL);
+        pango_font_description_set_style(view.font, (face & RK_ITALIC) ? PANGO_STYLE_ITALIC : PANGO_STYLE_NORMAL);
         pango_layout_set_font_description(view.layout, view.font);
         pango_layout_set_text(view.layout, data, (int)n);
         color(view.cr, fg, 1);

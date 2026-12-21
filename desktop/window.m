@@ -327,7 +327,7 @@ void rk_gui_frame(int64_t rows, uint32_t background, uint32_t accent, int light,
 }
 
 void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
-                int bold, const void *data, size_t n) {
+                int face, const void *data, size_t n) {
     @autoreleasepool {
         if (x == 0) [canvas.rows[y] removeAllObjects];
         RKRun *run = [RKRun new];
@@ -337,7 +337,9 @@ void rk_gui_run(int64_t x, int64_t y, int64_t width, uint32_t fg, uint32_t bg,
         run.separator = rk_powerline(data, n);
         if (!run.separator) run.string = [[NSAttributedString alloc] initWithString:string(data, n)
           attributes:@{ NSForegroundColorAttributeName:color(fg),
-             NSFontAttributeName:bold ? canvas.bold : canvas.regular, NSLigatureAttributeName:@0 }];
+             NSFontAttributeName:(face & RK_BOLD) ? canvas.bold : canvas.regular,
+             NSObliquenessAttributeName:(face & RK_ITALIC) ? @0.18 : @0,
+             NSLigatureAttributeName:@0 }];
         [canvas.rows[y] addObject:run];
         [canvas setNeedsDisplayInRect:[canvas cell:x row:y count:width]];
     }

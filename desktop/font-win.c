@@ -4,6 +4,7 @@
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include "font-win.h"
+#include "window.h"
 #include <initguid.h>
 #include <dwrite.h>
 
@@ -19,11 +20,11 @@ typedef struct {
     int tried;
 } Face;
 
-// Both weights borrow the current primary font from the window at index 0.
+// Each weight and slant borrows its current primary font at index 0.
 // All fallback handles and DirectWrite interfaces expire on a DPI or size change.
 static struct {
     IDWriteGdiInterop *interop;
-    Face fonts[2][ARRAYSIZE(families)];
+    Face fonts[RK_FACE_COUNT][ARRAYSIZE(families)];
 } cache;
 
 void rk_release_fonts(void) {
@@ -73,8 +74,8 @@ static void load_face(Face *item, HDC dc, const WCHAR *name) {
     if (name) SelectObject(dc, primary);
 }
 
-int rk_draw_scalar(HDC dc, const RECT *area, const WCHAR *text, int length, int bold) {
-    if (length < 1 || text[0] < 128) return 0;
+int rk_draw_scalar(HDC dc, const RECT *area, const WCHAR *text, int length, int face) {
+    if ((unsigned)face >= RK_FACE_COUNT || length < 1 || text[0] < 128) return 0;
     UINT32 scalar = text[0];
     int units = 1;
     if (length >= 2 && IS_SURROGATE_PAIR(text[0], text[1])) {
@@ -90,7 +91,7 @@ int rk_draw_scalar(HDC dc, const RECT *area, const WCHAR *text, int length, int 
     }
     if (!init_interop()) return 0;
     for (size_t i = 0; i < ARRAYSIZE(families); ++i) {
-        Face *item = &cache.fonts[bold != 0][i];
+        Face *item = &cache.fonts[face][i];
         if (!item->tried) load_face(item, dc, families[i]);
         UINT16 glyph = 0;
         if (!item->face || FAILED(IDWriteFontFace_GetGlyphIndices(item->face, &scalar,
