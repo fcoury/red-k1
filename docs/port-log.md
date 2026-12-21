@@ -8,11 +8,21 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Confirming file operations in NeoTree
+
+At `69d8195`, plugin confirmations default to **Cancel**. Pressing Enter without changing the selection left the file intact. So did pasting `y` into the confirmation and pressing Enter. The [dialog comparison](../tests/parity/plugin_dialogs.py) matched 163 styled screens and 40 complete replies across 40 cases. Replies stay tied to the plugin instance that opened the dialog.
+
+The [NeoTree file comparison](../tests/parity/neotree_files.py) matched 159 screens and disk snapshots across 33 temporary workspaces. It exercised creation, renaming, copying, moving, cancellation and deliberate deletion. The only system trash case cancelled the request. The run also checked 100 tree events, 24 focused sanitizer cases, 13 plugin scenarios with 39 bundled tests, and 44 process tests.
+
+The first full Mac run passed 351 of 352 tests. The symbol picker lost its branch guides after callback ownership changed. At `50cfe32`, the [picker](../services/picker-symbols.k1) tracks the list type separately from the callback owner. The integrated retest was still pending.
+
 ### Creating, inspecting and moving files from Lua
 
 At `b421345` and `9c51c6b`, the Lua file operation API supports nested creation patterns, file metadata and moves. The [comparison](../tests/parity/file_operations.py) matched 60 replies and 27 styled screens across 23 temporary workspaces. It checked file bytes, permissions, timestamps and symlink targets. Two cases moved an edited document, saved at its new path and checked undo. The directory outside the workspace stayed unchanged.
 
 Eight pinned Rust filesystem tests and five focused sanitizer checks passed. Copying and deleting files were outside this run.
+
+**Debian at `9c51c6b`.** Under x86-64 QEMU, each runtime configuration passed 348 tests. The run also passed 22 keyboard cases, 63 terminal replays and all 400 process tests in 276.430 seconds. Package checksum verification, the installed self-check and all 63 installed replays passed.
 
 **Windows test correction.** The x64 binaries passed executable checks. The first Wine run timed out after 60 seconds in `io.exe`, whose test declaration lacked the new metadata argument. At `32245da`, the [test](../tests/windows_io.c) uses the shared header and checks creation time and write permissions. Only `io.exe` was rebuilt against the same `9c51c6b` sources. The terminal, desktop and console helper stayed unchanged. The standard Wine run then passed. It did not exercise the Lua file operations.
 
@@ -78,6 +88,8 @@ At `00f2044`, Vim’s `Ctrl-E` and `:NeoTree` open the bundled Lua tree. Press `
 **Input during startup.** In Vim, `x` deletes a character. In NeoTree, it marks a path. The [startup test](../tests/workspace_test.py) sent `Ctrl-E` and `x` together, returned to the editor and saved. All eight repeats preserved the original file bytes.
 
 **Debian at `00f2044`.** The first process run passed 398 of 399 tests. The startup test saw a root warning where it expected the save notice. Ten isolated repeats on the same binary (SHA-256 prefix `260d5ef0`) all changed the modification time and preserved the exact file bytes. Seven displayed the save notice before the warning. Three displayed only the warning.
+
+At `9c51c6b`, ten isolated repeats on the Debian binary (SHA-256 prefix `484ead05c2e0`) showed the warning when the tree revealed the file, then the save notice after `:w`. Each save changed the modification time and preserved the exact bytes.
 
 All 39 comparison groups passed. The 76 [NeoTree cases](../tests/parity/neotree.py) matched 498 styled screens and checked the Git index and both source files. Seven [custom Lua tree cases](../tests/parity/tree_panel.py) matched 36 screens and 29 complete events. The run also covered 16 panel checks, 75 JSON cases, 25 directory cases with 26 replies, 115 syntax screens and 18 pinned Rust tree tests.
 
@@ -755,6 +767,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `9e7f385` | 6,172 | 1,814 | 4,354 | 4 |
 | `cd936f6` | 6,172 | 1,742 | 4,426 | 4 |
 | `5bbf7fc` | 6,172 | 1,706 | 4,462 | 4 |
 | `a90ce0f` | 6,172 | 1,626 | 4,542 | 4 |
@@ -785,7 +798,9 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
 
-At `5bbf7fc`, 80 new partial evidence records left all 1,176 previous records unchanged. One record can cover multiple catalog entries. The earlier inventory at `809b87c` counted all 6,654 entries before the scope change. It recorded 800 partial, 5,850 unverified and four blocked.
+At `9e7f385`, the upstream Rust Red branch still pointed to `705bf1bd`. The update added 72 partial records and preserved the previous 1,292. At `5bbf7fc`, 80 new partial records left all 1,176 earlier records unchanged. One record can cover multiple catalog entries.
+
+The earlier inventory at `809b87c` counted all 6,654 entries before the scope change. It recorded 800 partial, 5,850 unverified and four blocked.
 
 ### Reopening an inline conversation
 
