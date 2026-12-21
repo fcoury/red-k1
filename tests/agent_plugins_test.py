@@ -1,6 +1,47 @@
 """Agent-facing Lua tools in a private Red process."""
 
+from pathlib import Path
+
 from agent_tools_test import AgentFixture, request
+
+
+TEMPLATES = Path(__file__).resolve().parents[1] / "runtime/lua/templates"
+
+
+def install_drafts(root):
+    (root / "loose.lua").write_bytes((TEMPLATES / "command.lua").read_bytes())
+    (root / "bad.lua").write_text('print("x"\n')
+    (root / "outside.lua").symlink_to("loose.lua")
+    (root / "bundle/tests").mkdir(parents=True)
+    (root / "bundle/init.lua").write_bytes((TEMPLATES / "command.lua").read_bytes())
+    (root / "bundle/tests/test.lua").write_bytes((TEMPLATES / "command.test.lua").read_bytes())
+    (root / "bundle/red-plugin.toml").write_text("""schema_version=1
+[plugin]
+id="demo"
+name="Plugin demo"
+entry="init.lua"
+version="0.1.0"
+red_api="^0.23.0"
+""")
+    (root / "broken.lua").write_text('require("red").ui.what()\n')
+    (root / "isolated.lua").write_text(
+        'assert(not os and not io and not debug and not source_trace and not source_location)\n'
+    )
+    (root / "secret.lua").write_text('error("should not run")\n')
+
+
+def drafts():
+    checks = [
+        ("loose.lua", False), ("loose.lua", True), ("bad.lua", False),
+        ("bundle", False), ("bundle/init.lua", True), ("bundle/red-plugin.toml", False),
+        ("secret.lua", False), ("outside.lua", False), ("isolated.lua", False),
+        ("broken.lua", False), ("demo.txt", False), ("missing.lua", False),
+    ]
+    return [request("plugin_check", path=p, tests=t) for p, t in checks]
+
+
+def overlay():
+    return [request("plugin_check", path="loose.lua"), request("get_editor_state")]
 
 
 def help_requests():
@@ -31,3 +72,39 @@ class AgentPluginTest(AgentFixture):
         self.assertEqual(rows[12]["error"]["message"], "query too long")
         self.assertEqual(rows[-1]["error"]["code"], "invalid_argument")
         self.assertEqual(self.file.read_bytes(), self.original)
+
+    def test_checks_only_use_eligible_sources_in_an_isolated_worker(self):
+        install_drafts(self.root)
+        rows = self.ask(drafts())
+        self.assertEqual(rows[0]["report"]["commands"][0]["name"], "SayHello")
+        self.assertIn("no red.test declarations", rows[1]["diagnostic"])
+        self.assertIn("bad.lua: syntax error", rows[2]["diagnostic"])
+        self.assertEqual(rows[3]["revisions"], rows[4]["revisions"])
+        self.assertEqual(rows[3]["revisions"], rows[5]["revisions"])
+        self.assertEqual(set(rows[4]["revisions"]), {
+            "bundle/init.lua", "bundle/tests/test.lua", "bundle/red-plugin.toml",
+        })
+        self.assertEqual(rows[4]["report"], {"passed": 1, "id": "demo", "tests": ["greets by name"]})
+        self.assertEqual(rows[6]["error"]["code"], "sensitive_path")
+        self.assertIn("symlink", rows[7]["error"]["message"])
+        self.assertTrue(rows[8]["ok"])
+        self.assertIn("stack traceback:", rows[9]["diagnostic"])
+        self.assertNotIn("xpcall", rows[9]["diagnostic"])
+        self.assertNotIn("should not run", str(rows))
+        self.assertEqual(self.file.read_bytes(), self.original)
+
+    def test_plugin_checks_use_unsaved_contents_without_overwriting_the_source(self):
+        install_drafts(self.root)
+        before = (self.root / "loose.lua").read_bytes()
+        self.editor.send(":edit loose.lua\r")
+        self.editor.sees("SayHello")
+        self.editor.send("i-- hi")
+        self.editor.send("\x1b")
+        self.editor.sees("-- hi")
+        failed, state = self.ask(overlay())
+        self.assertFalse(failed["ok"])
+        self.assertIn("loose.lua:3:", failed["diagnostic"])
+        self.assertIn("runtime error:", failed["diagnostic"])
+        self.assertEqual(failed["revisions"]["loose.lua"], state["revision"])
+        self.assertTrue(state["dirty"])
+        self.assertEqual((self.root / "loose.lua").read_bytes(), before)

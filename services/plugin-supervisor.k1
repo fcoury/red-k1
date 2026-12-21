@@ -4,17 +4,23 @@ ns author
 use std/json/json
 
 let LIMIT: size = 4 * 1024 * 1024
+// A source byte can expand to a six-byte JSON escape in transit.
+let INPUT_LIMIT: size = LIMIT * 6 + 256 * 1024
+
+fn launch(op: string, path: string, dir: string): result[child/process, string] {
+  let env: span[string] = [
+    "HOME=$dir", "XDG_CONFIG_HOME=$dir", "XDG_STATE_HOME=$dir", "XDG_CACHE_HOME=$dir",
+    "XDG_DATA_HOME=$dir", "TMPDIR=$dir", "RED_PLUGIN_WORKER=1"
+  ]
+  child/spawn([std/sys/exe-path(), "--plugin-author", op, path], dir, :some env)
+}
 
 fn isolated(op: string, input: string, job: string): result[json, string] {
   if job.len() > LIMIT return :err "draft job exceeds 4 MiB"
   let path = if input.starts-with("@") input else disk/canonical(input).try
   let dir = disk/temporary-directory("red-plugin").try
   defer { let _ = std/files/remove-dir(dir) }
-  let env: span[string] = [
-    "HOME=$dir", "XDG_CONFIG_HOME=$dir", "XDG_STATE_HOME=$dir", "XDG_CACHE_HOME=$dir",
-    "XDG_DATA_HOME=$dir", "TMPDIR=$dir", "RED_PLUGIN_WORKER=1"
-  ]
-  let worker = child/spawn([std/sys/exe-path(), "--plugin-author", op, path], dir, :some env).try
+  let worker = launch(op, path, dir).try
   defer worker.destroy()
   worker.close-after-write = true
   if not worker.send(job) return :err "Cannot write plugin job"
@@ -32,24 +38,26 @@ fn isolated(op: string, input: string, job: string): result[json, string] {
   :ok report
 }
 
-fn read-job(): result[json, string] {
+fn read-job(limit: size): result[string, string] {
   let buf: array[u8, 8192] = .0
   let input: list[u8] = []
   loop {
     let n = std/fd/read(.{ raw = 0 }, buf.data-ptr(), 8192).raw
     if n == 0 break
-    if n < 0 or input.len + n > LIMIT return :err "Invalid worker input"
+    if n < 0 or input.len + n > limit return :err "Invalid worker input"
     input.append-span(string/wrap-raw(buf.data-ptr(), n).span-bytes())
   }
-  require std/json/parse[json](string/wrap-bytes(input.as-span())) is :ok data else {
-    return :err "Invalid worker job"
-  }
-  :ok data
+  :ok string/wrap-bytes(input.as-span())
 }
 
 fn execute(op: string, path: string): result[json, string] {
-  let job = read-job().try
+  if op == "plugin_check" return agent-tools/check-draft(read-job(INPUT_LIMIT).try)
+  require std/json/parse[json](read-job(LIMIT).try) is :ok job else { return :err "Invalid worker job" }
   let pkg = lua/package-at(path).try
+  evaluate(op, pkg.&, job)
+}
+
+fn evaluate(op: string, pkg: *lua/package, job: json): result[json, string] {
   let p = lua/vm/create()
   if p == ptr/null return :err "Cannot create Lua VM"
   defer lua/vm/close(p)

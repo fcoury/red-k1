@@ -3,20 +3,22 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
 import time
 from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from conversation import BINARY, messages, setup, terminal, wait
-from agent_plugins_test import help_requests
+from agent_plugins_test import drafts, help_requests, install_drafts, overlay
 from agent_tools_test import (
     boundaries, directories, filtered, guards, navigation, notes, overlapping, pages, reads, replies, request, workspace,
 )
 
 
 SEQUENCES = dict(navigation=navigation, boundaries=boundaries, notes=notes,
-                 overlapping=overlapping, guards=guards, plugin_help=help_requests)
+                 overlapping=overlapping, guards=guards, plugin_help=help_requests,
+                 plugin_check=drafts, plugin_overlay=overlay)
 
 
 def with_local_ids(data):
@@ -50,6 +52,21 @@ def with_local_ids(data):
     return text
 
 
+def normalize_drafts(data):
+    # Each check has a fresh working directory. Keep all source names,
+    # line numbers and traceback frames, including Lua's shortened paths.
+    temp = re.compile(r"(?:\.\.\.[^:\n]*?/\.tmp[\w-]+|/(?:var|tmp|private)/[^:\n]*?/(?:\.tmp|red-plugin-)[\w-]+)(?=/)")
+    for packet in data:
+        result = packet["result"]["contentItems"][0]["text"]
+        if "diagnostic" in result:
+            result["diagnostic"] = temp.sub(".", result["diagnostic"])
+        report = result.get("report", {})
+        if "entry" in report:
+            report["entry"] = temp.sub(".", report["entry"])
+        for item in report.get("commands", []) + report.get("test_files", []):
+            item["source"] = temp.sub(".", item["source"])
+
+
 def prepare(root, helper, cfg):
     setup(False)(root, helper, cfg)
     workspace(root)
@@ -58,6 +75,16 @@ def prepare(root, helper, cfg):
 def trial(exe, reference, case):
     with terminal(exe, reference, setup=prepare) as (root, view, send, _):
         calls = reads()
+        if case in ("plugin_check", "plugin_overlay"):
+            install_drafts(root)
+            before = (root / "loose.lua").read_bytes()
+            if case == "plugin_overlay":
+                send(":edit loose.lua")
+                send("Enter")
+                wait(view, "SayHello")
+                send("i-- hi")
+                send("Escape")
+                wait(view, "NORMAL", "-- hi")
         if case == "unsaved":
             send("i雪")
             send("Escape")
@@ -107,6 +134,9 @@ def trial(exe, reference, case):
         assert (root / "dir/notes.txt").read_bytes() == "hello\r\nsecond 東京\r\ntail".encode()
         if case != "unsaved":
             assert (root / "demo.txt").read_bytes() == b"first\nsecond\nthird\n"
+        if case in ("plugin_check", "plugin_overlay"):
+            assert (root / "loose.lua").read_bytes() == before
+            normalize_drafts(data)
         if case == "plugin_help" and not reference:
             for packet in data:
                 payload = packet["result"]["contentItems"][0]["text"]

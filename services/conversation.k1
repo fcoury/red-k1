@@ -29,7 +29,7 @@ type session = {
   restoring: restoration,
   settings-memory: lifetime/bytes,
   requests: queries,
-  scans: list[agent-tools/scan],
+  tool-jobs: list[agent-tools/job],
   question: ?*agent-tools/question,
   answers: list[agent-tools/decision],
   settings: string,
@@ -433,7 +433,7 @@ ns for session {
       changed = true
     }
     if self.requests.expire(a) { changed = true }
-    if self.poll-scans() is :err why { self.fail(a, why); return true }
+    if self.poll-jobs() is :err why { self.fail(a, why); return true }
     if not (self.stage is :ready or self.stage is :trust or self.stage is :idle) {
       if self.question.is-some() or std/time/elapsed-ms(self.started) <= 180000 return changed
       self.fail(a, "Agent request timed out")
@@ -497,32 +497,32 @@ ns for session {
       let _ = pending.reject(self, .{ code = "cancelled", message = "inactive Codex turn" })
       pending.destroy()
     }
-    self.cancel-scans()
+    self.cancel-jobs()
   }
 
   fn asking(*self): bool {
     self.stage is :trust or (self.question is :some pending and pending.shown != 0)
   }
 
-  fn cancel-scans(*self) {
-    for i in 0.until(self.scans.len) { self.scans.[i].&.close() }
-    self.scans.clear()
+  fn cancel-jobs(*self) {
+    for i in 0.until(self.tool-jobs.len) { self.tool-jobs.[i].&.close() }
+    self.tool-jobs.clear()
   }
 
-  fn poll-scans(*self): result[empty, string] {
-    let index = self.scans.len
+  fn poll-jobs(*self): result[empty, string] {
+    let index = self.tool-jobs.len
     while index > 0 {
       index = index - 1
-      let job = self.scans.[index].&
+      let job = self.tool-jobs.[index].&
       let valid = self.stage is :working and self.thread == job.thread and self.turn == job.turn
       if valid {
         job.child.pump()
         let timeout = std/time/elapsed-ms(job.started) > 30000
         if not (job.child.failed or job.child.done() or timeout) continue
-        let _ = agent-tools/respond(self, job.id, job.name, :null, job.output(timeout)).try
+        let _ = agent-tools/respond(self, job.id, job.name, job.arguments(), job.output(timeout)).try
       }
       job.close()
-      self.scans.remove(index)
+      self.tool-jobs.remove(index)
     }
     :ok
   }

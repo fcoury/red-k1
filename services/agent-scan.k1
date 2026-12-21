@@ -8,11 +8,6 @@ let MAX_FILES: size = 4096
 let MAX_MATCHES: size = 200
 let MAX_BYTES: size = 32 * 1024 * 1024
 
-type scan = {
-  memory: lifetime/region, child: child/process, started: u64,
-  thread: string, turn: string, id: json, name: string
-}
-
 type scan-options = {
   root: string, sensitive: bool, term: string, offset: size, limit: size
 }
@@ -20,7 +15,6 @@ type scan-options = {
 fn start-scan(
   connection: *session, id: json, name: string, op: operation, args: json, sensitive: bool
 ): result[empty, failure] {
-  if connection.scans.len >= 4 return :err limit("Too many concurrent workspace scans")
   let options = scan-options.0 | .{ root = connection.root, sensitive, limit = MAX_FILES }
   if op is :search {
     require value/field(args, "query") is :str term else { return :err failed("missing string argument query") }
@@ -42,33 +36,8 @@ fn start-scan(
     child.destroy()
     return :err failed("Cannot start a workspace scan")
   }
-  let memory = lifetime/region.0
-  let alloc = memory.space()
-  connection.scans.append-in(connection.memory.space(), .{
-    memory, child, started = std/time/read-cpu-counter(),
-    thread = connection.thread.copied-in(alloc), turn = connection.turn.copied-in(alloc),
-    id = value/retained(id, alloc), name = name.copied-in(alloc)
-  })
+  track(connection, id, name, child, .0)
   :ok
-}
-
-ns for scan {
-  fn close(*self) {
-    self.child.destroy()
-    self.memory.release()
-    self.* = .0
-  }
-
-  fn output(*self, timed-out: bool): result[json, failure] {
-    if timed-out return :err .{ code = "timeout", message = "Workspace scan timed out" }
-    if self.child.failed or self.child.status != 0 {
-      let issue = self.child.stderr().trim-ascii-space()
-      return :err failed(if issue.is-empty() "Workspace scan failed" else issue)
-    }
-    let text = self.child.incoming.view()
-    if text.len() > LIMIT return :err limit("Workspace scan result exceeds the size limit")
-    if std/json/parse[json](text) is :ok result :ok result else :err failed("Invalid workspace scan result")
-  }
 }
 
 type walk = {

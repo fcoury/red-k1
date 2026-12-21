@@ -1,0 +1,80 @@
+// A worker may outlive the event that launched it. Retain the reply
+// address and relevant identity only. Its input queue owns the source.
+ns agent-tools
+use std/json/json
+use conversation/session
+
+type origin = { directory: string, path: string, instance: string }
+type job = {
+  memory: lifetime/region, child: child/process, started: u64,
+  thread: string, turn: string, id: json, name: string, origin
+}
+
+fn track(connection: *session, id: json, name: string, child: child/process, origin) {
+  let memory = lifetime/region.0
+  let alloc = memory.space()
+  connection.tool-jobs.append-in(connection.memory.space(), .{
+    memory, child, started = std/time/read-cpu-counter(),
+    thread = connection.thread.copied-in(alloc), turn = connection.turn.copied-in(alloc),
+    id = value/retained(id, alloc), name = name.copied-in(alloc),
+    origin = .{
+      directory = origin.directory.copied-in(alloc), path = origin.path.copied-in(alloc),
+      instance = origin.instance.copied-in(alloc)
+    }
+  })
+}
+
+ns for job {
+  fn close(*self) {
+    self.child.destroy()
+    if self.origin.directory.non-empty() { let _ = std/files/remove-dir(self.origin.directory) }
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn arguments(*self): json {
+    if self.origin.path.is-empty() :null else std/json/to-value(.{ path = self.origin.path })
+  }
+
+  fn output(*self, timed-out: bool): result[json, failure] {
+    let plugin = self.origin.directory.non-empty()
+    if timed-out return :err .{
+      code = "timeout", message = if plugin "plugin worker timed out" else "Workspace scan timed out"
+    }
+    if self.child.failed or self.child.status != 0 {
+      let issue = self.child.stderr().trim-ascii-space()
+      if issue.non-empty() return :err failed(issue)
+      return :err failed(if plugin "Plugin worker failed" else "Workspace scan failed")
+    }
+    let text = self.child.incoming.view()
+    if text.len() > LIMIT return :err limit("Tool result exceeds the size limit")
+    require std/json/parse[json](text) is :ok result else { return :err failed("Invalid tool result") }
+    if plugin and result.get("error") is :some why and why is :str message {
+      if message.contains-string("requires ") return :err invalid(message)
+      if message.contains-string("exceeds ") return :err limit(message)
+      return :err failed(message)
+    }
+    :ok result
+  }
+}
+
+// Author workers run in a private, empty working directory. Only the
+// serialized job and a filtered workspace snapshot reach the guest VM.
+fn start-author(
+  connection: *session, id: json, name: string, path: string, instance: string, data: string
+): result[empty, failure] {
+  if data.len() > author/INPUT_LIMIT return :err limit("draft job exceeds input limit")
+  require disk/temporary-directory("red-plugin") is :ok dir else { return :err failed("Cannot create a temporary workspace") }
+  let running = false
+  defer { if not running { let _ = std/files/remove-dir(dir) } }
+  require author/launch(name, ".", dir) is :ok proc else { return :err failed("Cannot start plugin worker") }
+  let worker = proc
+  worker.close-after-write = true
+  if not worker.send(data) {
+    worker.destroy()
+    return :err failed("Cannot write plugin job")
+  }
+  track(connection, id, name, worker, .{ directory = dir, path, instance })
+  running = true
+  :ok
+}

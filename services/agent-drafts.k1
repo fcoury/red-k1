@@ -1,0 +1,207 @@
+// A draft is the workspace-relative source tree seen by one plugin check.
+// Overlay open documents before doing any disk reads. The active runtime
+// and its registered commands are never replaced by a draft.
+ns agent-tools
+use std/json/json
+use editor/app
+
+let MANIFEST: string = "red-plugin.toml"
+type overlay = { name: string, text: string, revision: size }
+type draft = {
+  root: string, identity: disk/identity, source: string, directory: bool,
+  sensitive: bool, tests: bool, open: span[overlay]
+}
+
+fn source-file(name: string): bool { name.ends-with(".lua") or disk/basename(name) == MANIFEST }
+
+fn joined(base: string, name: string): string {
+  if base.is-empty() name else if name.is-empty() base else "$base/$name"
+}
+
+fn below(parent: string, name: string): bool {
+  parent.is-empty() or name == parent or name.starts-with("$parent/")
+}
+
+fn parent(name: string): string { name.take((name.len() - disk/basename(name).len() - 1).max(0)) }
+
+ns for draft {
+  fn contains(self, name: string): bool {
+    if not source-file(name) return false
+    if self.directory return below(self.source, name)
+    self.source == name or (self.source.ends-with(".lua") and below(self.source.drop-right(4), name))
+  }
+}
+
+fn capture-draft(a: *app, connection: *conversation/session, path: string, tests: bool): result[draft, failure] {
+  let sensitive = allow-sensitive(a)
+  let full = normalize(a.root, path).try
+  let folder = disk/os/kind(full.to-c()) == 1
+  let file = check-path(a.root, path, sensitive, folder).try
+  if not (folder or source-file(file.relative)) return :err failed("expected a Lua file or package directory")
+  let spec: draft = .{
+    root = a.root, identity = connection.root-id, source = file.relative, directory = folder, sensitive, tests, open = []
+  }
+  let dir = if folder file.relative else parent(file.relative)
+  loop {
+    if disk/os/kind(joined(joined(a.root, dir), MANIFEST).to-c()) == 0 {
+      spec.source = dir
+      spec.directory = true
+      break
+    }
+    if dir.is-empty() break
+    dir = parent(dir)
+  }
+  let open: list[overlay] = []
+  let remaining = author/LIMIT
+  for b in a.buffers {
+    require provider-path/relative(a.root, b.file.path) is :some name and spec.contains(name) else { continue }
+    if b.excluded-alias or check-file(a.root, name, sensitive) is :err _ continue
+    remaining = remaining - b.data.text.len()
+    if remaining < 0 return :err limit("draft exceeds 4 MiB")
+    if open.len >= 256 return :err failed("too many plugin sources")
+    open.append(.{ name, text = b.data.text.contents(), revision = b.data.revision })
+  }
+  spec.open = open.as-span()
+  :ok spec
+}
+
+fn start-check(a: *app, connection: *conversation/session, id: json, args: json): result[empty, failure] {
+  let _ = keys("plugin_check", args, ["path", "tests"]).try
+  require args.get("path") is :some data else { return :err missing("plugin_check", "path") }
+  require data is :str path else { return :err invalid("invalid plugin_check arguments: expected a string") }
+  let tests = args.get("tests") ? json:bool false
+  require tests is :bool enabled else { return :err invalid("invalid plugin_check arguments: expected a boolean") }
+  let draft = capture-draft(a, connection, path, enabled).try
+  start-author(connection, id, "plugin_check", path, "", std/json/to-string(draft))
+}
+
+type sources = {
+  spec: draft, visited: size, names: list[string], files: list[overlay]
+}
+
+ns for sources {
+  fn add(*self, name: string): result[empty, string] {
+    if self.names.as-span().contains(name) return :ok
+    if self.names.len >= 256 return :err "too many plugin sources"
+    self.names.append(name)
+    :ok
+  }
+
+  fn scan(*self, relative: string, depth: size): result[empty, string] {
+    if depth > 64 return :err "too many plugin files: select a smaller source directory"
+    let root = self.spec.root
+    let handle = disk/directory-beneath(root, relative).try
+    defer std/files/dir-close(handle)
+    while std/files/dir-next(handle) is :some entry {
+      if entry == "." or entry == ".." continue
+      self.visited = self.visited + 1
+      if self.visited > 2048 return :err "too many plugin files: select a smaller source directory"
+      if entry.starts-with(".") or not std/utf8/is-valid(entry.span-bytes()) continue
+      let name = joined(relative, entry).copied()
+      let kind = disk/os/kind("$root/$name".to-c())
+      if kind != 1 and (kind != 0 or not source-file(name)) continue
+      let mark = mem/current-arena().mark()
+      let allowed = check-path(root, name, self.spec.sensitive, kind == 1).is-ok()
+      mem/current-arena().pop-to-mark(mark)
+      if not allowed continue
+      if kind == 1 { let _ = self.scan(name, depth + 1).try }
+      else { let _ = self.add(name).try }
+    }
+    :ok
+  }
+
+  fn collect(*self): result[empty, string] {
+    let spec = self.spec
+    if not spec.identity.current(spec.root) return :err "Workspace changed"
+    for file in spec.open { let _ = self.add(file.name).try }
+    if spec.directory {
+      let _ = self.scan(spec.source, 0).try
+    } else {
+      let _ = self.add(spec.source).try
+      if spec.source.ends-with(".lua") {
+        let modules = spec.source.drop-right(4)
+        if disk/os/kind(joined(spec.root, modules).to-c()) == 1 and
+           check-path(spec.root, modules, spec.sensitive, true).is-ok() {
+          let _ = self.scan(modules, 0).try
+        }
+      }
+    }
+    self.names.sort()
+    let remaining = author/LIMIT
+    for name in self.names {
+      if not spec.contains(name) return :err "Invalid plugin source"
+      if check-file(spec.root, name, spec.sensitive) is :err why return :err why.message
+      let index = spec.open.find-index(fn[name] item. item.name == name)
+      if index is :some i self.files.append(spec.open.[i])
+      else {
+        if disk/os/kind("${spec.root}/$name".to-c()) == -2 return :err disk/os-error(-2)
+        let file = disk/read-beneath(spec.root, name, remaining).try
+        if not std/utf8/is-valid(file.content.span-bytes()) return :err "invalid source path"
+        self.files.append(.{ name, text = file.content, revision = disk-revision(file.content) })
+      }
+      remaining = remaining - self.files.[self.files.len - 1].text.len()
+      if remaining < 0 return :err "plugin draft exceeds 4 MiB"
+    }
+    :ok
+  }
+
+  fn text(*self, name: string): ?string {
+    for file in self.files { if file.name == name return :some file.text }
+    :none
+  }
+
+  // The labels match the worker's private tree. No files are needed for
+  // require(), which can only see the frozen module table.
+  fn package(*self, dir: string): result[lua/package, string] {
+    let spec = self.spec
+    let name = spec.source
+    let base = if spec.directory name else name.drop-right(4)
+    let declared: span[json] = []
+    let id = disk/basename(base)
+    if spec.directory {
+      if self.text(joined(base, MANIFEST)) is :some source {
+        let plan = lua/manifest-plan(config/parse(source).try).try
+        declared = plan.commands
+        name = joined(base, plan.entry)
+        id = plan.id
+      } else { name = joined(base, "init.lua") }
+    } else if disk/basename(name) == "init.lua" {
+      base = parent(name)
+      id = disk/basename(base)
+    }
+    if not plugins/permitted(id) return :err "Invalid plugin name"
+    require self.text(name) is :some entry else { return :err "Cannot find plugin entry $name" }
+    let label = joined(dir, name)
+    let pkg = lua/package.0 | .{ id, draft = true, entry = lua/source-file(label, label, entry).try, declared, bytes = entry.len() }
+    for file in self.files {
+      if file.name == name or (not file.name.ends-with(".lua")) or not below(base, file.name) continue
+      let relative = if base.is-empty() file.name else file.name.drop(base.len() + 1)
+      let path = joined(dir, file.name)
+      let _ = pkg.add(relative, lua/source-file(path, path, file.text).try).try
+    }
+    :ok pkg
+  }
+
+  fn evaluate(*self, dir: string): result[json, string] {
+    let pkg = self.package(dir).try
+    author/evaluate(if self.spec.tests "test" else "check", pkg.&, :object [])
+  }
+}
+
+fn check-draft(data: string): result[json, string] {
+  require std/json/parse[draft](data) is :ok spec else { return :err "Invalid plugin draft" }
+  require disk/resolve(".") is :ok dir else { return :err "Cannot resolve plugin workspace" }
+  let sources = sources.0 | .{ spec }
+  let _ = sources.collect().try
+  let revisions: list[{ key: string, value: json }] = []
+  for file in sources.files { revisions.append(.{ key = file.name, value = :int file.revision }) }
+  let versions = json:object revisions.as-span()
+  let reply = if sources.evaluate(dir) is {
+    :ok report -> std/json/to-value(.{ ok = true, report, revisions = versions }),
+    :err error -> std/json/to-value(.{
+      ok = false, diagnostic = value/replace(error, dir, "."), revisions = versions
+    })
+  }
+  if std/json/to-string(reply).len() > 65536 return :err "check report exceeds 64 KiB"
+  :ok reply
+}

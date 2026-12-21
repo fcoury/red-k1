@@ -29,6 +29,10 @@ static void stop_loop(lua_State *s, lua_Debug *ar) {
 }
 /* Only the trusted loader needs source locations. Expose neither the debug
  * library nor access to a function's environment to the plugin. */
+static int source_trace(lua_State *s) {
+    luaL_traceback(s, s, lua_tostring(s, 1), 0);
+    return 1;
+}
 static int source_location(lua_State *s) {
     luaL_checktype(s, 1, LUA_TFUNCTION);
     lua_Debug info;
@@ -76,6 +80,8 @@ lua_State *rk_lua_worker(void) {
     luaL_requiref(s, LUA_STRLIBNAME, luaopen_string, 1);
     luaL_requiref(s, LUA_UTF8LIBNAME, luaopen_utf8, 1);
     lua_settop(s, 0);
+    lua_pushcfunction(s, source_trace);
+    lua_setglobal(s, "source_trace");
     lua_pushcfunction(s, source_location);
     lua_setglobal(s, "source_location");
     lua_pushcfunction(s, scalar_case);

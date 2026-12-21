@@ -6,6 +6,7 @@ use std/json/json
 type file = { path: string, label: string, source: string }
 type package = {
   id: string,
+  draft: bool,
   entry: file,
   modules: list[{ key: string, value: json }],
   tests: list[file],
@@ -68,6 +69,7 @@ ns for package {
     let modules: json = :object self.modules.as-span()
     std/json/to-string(.{
       id      = self.id,
+      draft   = self.draft,
       entry   = self.entry,
       modules,
       tests   = self.tests.as-span()
@@ -118,6 +120,28 @@ fn accepts-api(requirement: string, minor: size): bool {
   true
 }
 
+type plan = { id: string, entry: string, commands: span[json] }
+
+fn manifest-plan(data: json): result[plan, string] {
+  let info = value/field(data, "plugin")
+  let id = value/prop(info, "id")
+  if value/number(value/field(data, "schema_version"), 1) != 1 return :err "Unsupported plugin manifest schema"
+  if value/prop(info, "name").trim-ascii-space().is-empty() return :err "Plugin name is empty"
+  if value/prop(info, "version").is-empty() return :err "Expected a plugin version"
+  let api = value/prop(info, "red_api").trim-ascii-space()
+  if (not accepts-api(api, 23)) or accepts-api(api, 22) {
+    return :err "Lua packages require red_api = \"^0.23.0\" or later"
+  }
+  if info.get("husk_manifest").is-some() return :err "Choose one script entrypoint"
+  let declared = value/elements(value/nested(data, "activation", "commands"))
+  let entry = value/prop(info, "entry")
+  if not entry.ends-with(".lua") return :err "Expected a local Lua entry"
+  for part in entry.split("/") {
+    if not assets/valid(part) return :err "Expected a local Lua entry"
+  }
+  :ok .{ id, entry, commands = declared }
+}
+
 fn package-at(input: string): result[package, string] {
   if input.starts-with("@") return bundled(input.drop(1))
   let path = disk/canonical(input).try
@@ -134,22 +158,12 @@ fn package-at(input: string): result[package, string] {
   if disk/os/kind(manifest.to-c()) == 0 {
     dir = root
     let data = config/parse(disk/read(manifest, 1048576).try.content).try
-    let info = value/field(data, "plugin")
-    id = value/prop(info, "id")
-    if value/number(value/field(data, "schema_version"), 1) != 1 return :err "Unsupported plugin manifest schema"
-    if value/prop(info, "name").trim-ascii-space().is-empty() return :err "Plugin name is empty"
-    if value/prop(info, "version").is-empty() return :err "Expected a plugin version"
-    let api = value/prop(info, "red_api").trim-ascii-space()
-    if (not accepts-api(api, 23)) or accepts-api(api, 22) {
-      return :err "Lua packages require red_api = \"^0.23.0\" or later"
-    }
-    if info.get("husk_manifest").is-some() return :err "Choose one script entrypoint"
-    declared = value/elements(value/nested(data, "activation", "commands"))
-    let entry = value/prop(info, "entry")
-    if not entry.ends-with(".lua") return :err "Expected a local Lua entry"
+    let plan = manifest-plan(data).try
+    id = plan.id
+    declared = plan.commands
+    let entry = plan.entry
     let parent = dir
     for part in entry.split("/") {
-      if not assets/valid(part) return :err "Expected a local Lua entry"
       parent = "$parent/$part"
       if disk/os/kind(parent.to-c()) == 2 return :err "Invalid Lua source path"
     }

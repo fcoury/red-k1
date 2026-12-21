@@ -97,7 +97,7 @@ python3 tools/agent_tools.py .cache/reference --check
 python3 tests/parity/agent_tools.py .cache/reference/target/release/red
 python3 tests/parity/annotations.py .cache/reference/target/release/red
 python3 tests/parity/agent_writes.py .cache/reference/target/release/red
-env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test agent_tools_test agent_writes_test
+env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test agent_tools_test agent_writes_test agent_plugins_test
 ```
 
 [Draft comparisons](agent_prompt.py) check modal editing, soft wraps, Unicode, help and the cursor. [Conversation comparisons](conversation.py) check the visible grid, caret and both `turn/start` payloads, including the context received by the fixture. They normalize the project path and spinner time. The decline case checks that no turn started. [Model selection](agent_models.py) uses a two-page catalog with hidden and duplicate entries. It compares the settings requests before and during a conversation and verifies that changing models never interrupts the running response. [Additional process tests](../conversation_test.py) exercise stale events, queued input, retry, cancellation, plugin ownership and files excluded after submission. These checks cover neither a live account nor the full tool protocol.
@@ -107,6 +107,8 @@ env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test age
 [Editor tool comparisons](agent_tools.py) verify the advertised schemas, reply envelopes, source bytes, selection ranges, window identities and final screens. They check each generated annotation link and reference before substituting comparable names for fresh UUIDs. [Comment workflows](annotations.py) replay keys through the same terminal and fixture, compare the screen and cursor after each step and verify that the file on disk stayed unchanged. The filtered workspace case distinguishes recursive discovery from explicitly named reads. A child whitelist can allow a direct read even when the search walk prunes its directory. The [lifetime checks](../annotations.k1) exercise repeated dismissal, overlap order, private context, undo and redo.
 
 [Write comparisons](agent_writes.py) use the local fixture to change temporary files. They compare saved bytes and permissions, rejection reasons, edit receipts, the approval dialog and the buffers after undo and redo. The comparison normalizes the temporary root, spinner and elapsed time. It waits for the file watcher in the external-change case. [Process tests](../agent_writes_test.py) also change the file immediately before accepting, to exercise the save-time check. [K1 tests](../agent-writes.k1) inspect the transaction’s origin, hidden buffers, scalar boundaries and the lifetime of answers.
+
+[Lua tool fixtures](../agent_plugins_test.py) check API lookups, examples and an isolated package with real tests. The comparison preserves source names, revisions, line numbers and Lua traceback frames. It accounts for each worker’s temporary directory and the executable name in bundled guides (`red` or `red-k1`). The unsaved overlay check compares disk bytes before and after the request.
 
 Use the [schema extractor](../../tools/agent_tools.py) with `--check` to verify the bundled catalog against the pinned checkout. It runs a local fixture with a disposable home. Only tools with a registered K1 handler appear in a conversation.
 

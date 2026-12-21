@@ -75,8 +75,21 @@ local function instance(package, entry)
     local function execute(src)
         sources[src.path] = true
         local chunk, err = load(src.source, "@" .. src.path, "t", env)
-        if not chunk then error(err, 0) end
-        return chunk()
+        if not package.draft then
+            if not chunk then error(err, 0) end
+            return chunk()
+        end
+        if not chunk then error(src.path .. ": syntax error: " .. err, 0) end
+        -- The error handler runs before Lua unwinds the plugin stack.
+        -- Omit the loader's own frames from the draft diagnostic.
+        local ok, result = xpcall(chunk, source_trace)
+        if not ok then
+            local limit = result:find("\n\t[C]: in global 'xpcall'", 1, true)
+                or result:find("\n\t[C]: in function 'xpcall'", 1, true)
+            if limit then result = result:sub(1, limit - 1) end
+            error(src.path .. ": runtime error: " .. result, 0)
+        end
+        return result
     end
     function env.require(name)
         assert(type(name) == "string" and #name > 0 and #name <= 128 and name:match("^[%w_.]+$")
@@ -171,7 +184,9 @@ function start_tests()
         end
         run(active.decl.tests)
         for _, file in ipairs(package.tests) do run(instance(package, file).decl.tests) end
-        assert(#names > 0, "no red.test declarations found. Add a test under tests/ or next to the command")
+        if #names == 0 then
+            error("no red.test declarations found. Add a test under tests/ or next to the command", 0)
+        end
         return { result = { id = package.id, passed = #names, tests = names } }
     end)
     return next_test("")
