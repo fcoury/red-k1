@@ -107,6 +107,23 @@ results in the [port log](../docs/port-log.md).
   The tests in the same file exercise both limits. A separate path count
   limits how much work a valid range can request.
 
+## 2026-12-21 · Search and keyboard help at 44ec59e
+
+- **UTF-8 iteration preserves byte positions.** K1's
+  `std/utf8/code-points` iterator exposes the byte offset after each
+  scalar. [Search highlights](../files/content-search.k1) advance one
+  iterator across the ordered ranges. Three bytes of an incomplete
+  four-byte sequence become one replacement character. In the
+  [regression test](../tests/content-search.k1) the next match starts
+  at byte 3 in the file and character 1 on screen.
+- **A span borrows its elements.** A shallow copy of a key binding
+  would leave its alternatives pointing into the old picker after an
+  update. [Picker bindings](../services/picker-bindings.k1) take an
+  explicit destination arena. [Keyboard help](../modal/shortcuts.k1)
+  copies the keys it can invoke into its own arena and checks the
+  worker and picker IDs before dispatch. The replacement test switches
+  between the two shortcut lists without growing that arena.
+
 ## Source size and compile time
 
 | Revision | K1 lines | Native C/ObjC lines |
@@ -120,6 +137,7 @@ results in the [port log](../docs/port-log.md).
 | 09e19d2 | 70,510 | 4,051 |
 | 03dc752 | 74,580 | 4,051 |
 | f0bd7d1 | 77,943 | 4,260 |
+| 44ec59e | 80,483 | 4,260 |
 
 Count physical lines, including comments, blanks and tests. Use
 `git grep -c '^' REV -- '*.k1'` and sum the counts. For native code use
@@ -147,6 +165,8 @@ Count physical lines, including comments, blanks and tests. Use
 | 03dc752 | Desktop | 202 ms | 203 ms |
 | f0bd7d1 | Terminal | 230 ms | 239 ms |
 | f0bd7d1 | Desktop | 237 ms | 208 ms |
+| 44ec59e | Terminal | 220 ms | 274 ms |
+| 44ec59e | Desktop | 255 ms | 251 ms |
 
 Run [`python3 tools/check_time.py`](../tools/check_time.py) and repeat with
 `--desktop`. Each number is the median wall time of five `--no-cache` runs
@@ -189,12 +209,24 @@ a [broken asset manifest](k1_wishlist.md#language-gaps).
 | f0bd7d1 | `./tools/k1 check .` | 6.63 s | 0.16 s | 0.17 s |
 | f0bd7d1 | `./tools/k1 build .` | 6.66 s | 0.52 s | 0.57 s |
 | f0bd7d1 | `./tools/k1 build . --optimize` | 11.33 s | 1.79 s | 3.18 s |
+| 44ec59e | `./tools/k1 check .` | 9.53 s | 0.24 s | 0.25 s |
+| 44ec59e | `./tools/k1 build .` | 9.65 s | 0.72 s | 0.69 s |
+| 44ec59e | `./tools/k1 build . --optimize` | 19.29 s | 3.18 s | 6.65 s |
 
+At `44ec59e`, the three optimized edits took 6.68, 5.60 and 6.65 s.
 At `f0bd7d1`, the three optimized edits took 4.69, 3.12 and 3.18 s.
 At `03dc752`, the three optimized edits took 7.66, 4.13 and 3.54 s.
 At `09e19d2`, the three optimized edits took 4.42, 2.69 and 2.77 s.
 At `2d0ff5c`, the three optimized edits took 4.14, 2.65 and 2.61 s.
 The spread matters when comparing the median with earlier revisions.
+
+In a separate comparison, I warmed one export each of `f0bd7d1` and
+`44ec59e`, then ran seven pairs of optimized version edits, switching
+which revision ran first after each pair. I checked the new version
+string after every build. Medians were 4.98 s and 5.88 s. The median
+of the seven differences within pairs was +0.23 s. The newer build was
+slower in four pairs. The samples do not isolate the cost of the added
+code from changes in machine load.
 
 Apple M5 Max, macOS 27.3, K1 v2026.12.02. Measure wall time with
 `/usr/bin/time -p` in a fresh export per command, copying only the
