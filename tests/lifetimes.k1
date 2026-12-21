@@ -350,6 +350,44 @@
 }
 
 #if k1/test ns test-lifetimes {
+  fn(test-runtime) completion-releases-one-snapshot-after-refiltering() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "glove globe gl", :none)
+    a.start-insert(a.text().len())
+    let menu = a.completion.&
+    let idle = lifetime/census/live
+    for pass in 0.until(16) {
+      let scratch = mem/current-arena()
+      let mark = scratch.mark()
+      a.request-completion()
+      let reply = std/json/to-value([.{
+        label        = "Globe",
+        labelDetails = .{ description = "from server $pass" },
+        preselect    = true,
+        insertText   = "globe_$pass"
+      }]: span[{ label: string, labelDetails: { description: string }, preselect: bool, insertText: string }])
+      menu.merge(reply, "gl")
+      scratch.pop-to-mark(mark)
+      assert-equals(menu.items.len, 2)
+      assert-equals(menu.selected().!.description, "from server $pass")
+      let held = menu.memory.reserved()
+      for 0.until(32) {
+        let temp = scratch.mark()
+        menu.rank("glx", :none)
+        assert(menu.selected().is-none())
+        menu.rank("gl", :none)
+        scratch.pop-to-mark(temp)
+      }
+      assert-equals(menu.memory.reserved(), held)
+      assert-equals(value/prop(menu.selected().!.payload, "insertText"), "globe_$pass")
+      menu.close()
+      assert-equals(lifetime/census/live, idle)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
   fn(test-runtime) search-ranges-survive-scratch-and-reuse-the-document-cache() {
     let before = lifetime/census/live
     let a = editor/new()

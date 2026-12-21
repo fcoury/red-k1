@@ -42,6 +42,8 @@ type server = {
   sync: size,
   save-text: bool,
   formatting: bool,
+  completion: bool,
+  triggers: list[string],
   saving: bool,
   save-close: bool,
   save-force: bool,
@@ -159,6 +161,14 @@ ns for server {
     let sync = value/field(capabilities, "textDocumentSync")
     self.sync = value/number(sync, value/number(value/field(sync, "change"), 0))
     self.save-text = value/yes(value/nested(sync, "save", "includeText"), false)
+    let provider = value/field(capabilities, "completionProvider")
+    self.completion = provider is :object _ or provider is :bool true
+    for item in value/elements(value/field(provider, "triggerCharacters")) {
+      if item is :str c and std/utf8/count-code-points(c) == 1 {
+        let a = self.memory.space()
+        self.triggers.append-in(a, c.copied-in(a))
+      }
+    }
     let fmt = value/field(capabilities, "documentFormattingProvider")
     self.formatting = fmt is :object _ or fmt is :bool true
     self.ready = true

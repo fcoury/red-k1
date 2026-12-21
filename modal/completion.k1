@@ -1,0 +1,134 @@
+// Inserting characters keeps the menu open. A dismissal, buffer switch or
+// unrelated edit makes both the visible candidates and any timer obsolete.
+ns editor
+use std/time
+
+ns for app {
+  fn request-completion(*self) { self.request-candidates("") }
+
+  fn request-candidates(*self, trigger: string) {
+    if not self.mode is :insert return
+    if not value/yes(value/nested(self.config, "completion", "enabled"), true) return
+    let t = self.text()
+    let menu = self.completion.&
+    let caret = self.view().cursor
+    let start = prefix-start(t, caret)
+    menu.begin(self, start)
+    let prefix = t.slice(start, caret)
+    self.collect-words(prefix)
+    menu.rank(prefix, :none)
+    if self.active().language.server is :some server and server.ready and server.completion and not server.failed {
+      if server.pending.id == 0 or server.pending.action is :completion {
+        menu.original = .{ start = lsp/locate(t, start), end = lsp/locate(t, caret) }
+        menu.server = server.started
+        self.ask-server(:completion, trigger)
+        menu.request = server.pending.id
+        return
+      }
+    }
+    if menu.items.is-empty() menu.close()
+  }
+
+  fn poll-completion(*self): bool {
+    let menu = self.completion.&
+    if menu.document == 0 return false
+    if not menu.current(self) { menu.close(); return true }
+    require menu.scheduled is :some started else { return false }
+    let delay = value/number(value/nested(self.config, "completion", "debounce_ms"), 0)
+    if time/elapsed-ms(started).i() < delay return false
+    self.request-completion()
+    true
+  }
+
+  fn update-completion(*self, key: string) {
+    let menu = self.completion.&
+    let t = self.text()
+    let at = self.view().cursor
+    if self.active().language.server is :some server {
+      for trigger in server.triggers {
+        if key == trigger { self.request-candidates(key); return }
+      }
+    }
+    if menu.items.non-empty() {
+      if at < menu.start { menu.close(); return }
+      menu.caret = at
+      menu.revision = self.active().data.revision
+      menu.rank(t.slice(menu.start, at), :none)
+      // A zero-match filter is still the same completion session. Backspace
+      // can restore the previous choices without scanning the buffers again.
+      return
+    }
+    menu.close()
+    if (not literal(key)) or not keyword-char(unicode/decode(key, 0).value) return
+    let config = value/field(self.config, "completion")
+    if not value/yes(value/field(config, "enabled"), true) return
+    if not value/yes(value/field(config, "auto_trigger"), true) return
+    let start = prefix-start(t, at)
+    let min = value/number(value/field(config, "min_prefix_length"), 1)
+    if at == start or std/utf8/count-code-points(t.slice(start, at)) < min return
+    menu.begin(self, start)
+    menu.scheduled = :some time/read-cpu-counter()
+  }
+
+  fn accept-completion(*self, commit: string) {
+    let menu = self.completion.&
+    defer menu.close()
+    if not menu.current(self) return
+    require menu.selected() is :some item else { return }
+    if self.complete-item(item, commit) is :err reason self.warn(reason)
+  }
+
+  fn completion-key(*self, key: string): bool {
+    let menu = self.completion.&
+    if menu.document == 0 return false
+    if not menu.current(self) { menu.close(); return false }
+    if menu.items.non-empty() {
+      if key is {
+        "<Up>" or "<C-p>" -> { menu.move(-1); return true },
+        "<Down>" or "<C-n>" -> { menu.move(1); return true },
+        "<PageUp>" -> { menu.move(0 - completion/PAGE); return true },
+        "<PageDown>" -> { menu.move(completion/PAGE); return true },
+        "<Tab>" or "<Enter>" -> {
+          if menu.selected().is-some() { self.accept-completion(""); return true }
+        },
+        "<C-e>" -> { menu.close(); return true },
+        _ -> {}
+      }
+    }
+    if literal(key) and menu.selected() is :some selected {
+      for token in value/elements(value/field(selected.payload, "commitCharacters")) {
+        if value/str(token, "") == key {
+          self.accept-completion(key)
+          self.update-completion(key)
+          return true
+        }
+      }
+    }
+    if key != "<BS>" and not literal(key) menu.close()
+    false
+  }
+}
+
+fn(test-runtime) completion-refuses-a-switch-or-revised-document() {
+  let a = new()
+  defer destroy(a)
+  let second = a.install("", "another document", :none)
+  let b = a.install("", "alpha al", :none)
+  a.start-insert(a.text().len())
+  a.request-completion()
+  assert(a.completion.visible(a))
+  a.switch-to(second)
+  a.accept-completion("")
+  assert(second.data.text.matches("another document"))
+  assert(b.data.text.matches("alpha al"))
+  a.switch-to(b)
+  a.start-insert(a.text().len())
+  a.request-completion()
+  assert(a.completion.visible(a))
+  let at = a.view().cursor
+  let _ = a.edit(0, 1, "A")
+  a.moved(at)
+  a.accept-completion("")
+  assert(a.text().matches("Alpha al"))
+  assert(a.completion.memory.memory.is-none())
+}

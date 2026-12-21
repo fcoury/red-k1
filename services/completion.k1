@@ -1,0 +1,174 @@
+// A popup borrows one snapshot of the candidates while typing narrows it.
+// Only the ranked indices and the current prefix change between keypresses.
+ns completion
+use std/json/json
+
+let PAGE: size = 10
+
+type item = {
+  label: string,
+  detail: string,
+  description: string,
+  filter: string,
+  sort: string,
+  kind: size,
+  preferred: bool,
+  payload: json
+}
+
+type hit = { index: size, rank: size, score: size }
+type state = {
+  memory: lifetime/region,
+  document: size,
+  generation: size,
+  window: size,
+  revision: size,
+  start: size,
+  caret: size,
+  scheduled: ?u64,
+  server: u64,
+  request: size,
+  original: lsp/extent,
+  items: list[item],
+  hits: list[hit],
+  index: size,
+  first: size,
+  manual: bool
+}
+
+ns for state {
+  fn close(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn current(*self, a: *editor/app): bool {
+    if self.document == 0 or (not a.mode is :insert) or a.focus != self.window return false
+    let b = a.active()
+    if self.server != 0 {
+      require b.language.server is :some running else { return false }
+      if running.failed or running.started != self.server return false
+    }
+    b.data.id == self.document and b.generation == self.generation and
+      b.data.revision == self.revision and a.view().cursor == self.caret
+  }
+
+  fn visible(*self, a: *editor/app): bool { self.hits.non-empty() and self.current(a) }
+
+  fn begin(*self, a: *editor/app, start: size) {
+    self.close()
+    let b = a.active()
+    self.document = b.data.id
+    self.generation = b.generation
+    self.window = a.focus
+    self.revision = b.data.revision
+    self.start = start
+    self.caret = a.view().cursor
+  }
+
+  fn add-word(*self, word: string) {
+    let arena = self.memory.space()
+    let label = word.copied-in(arena)
+    self.items.append-in(arena, .{
+      label,
+      filter      = label,
+      sort        = "~buffer:$label".copied-in(arena),
+      description = "buffer",
+      detail      = "",
+      kind        = 1,
+      preferred   = false,
+      payload     = :null
+    })
+  }
+
+  fn merge(*self, response: json, prefix: string) {
+    let keep: ?string = if self.manual and self.selected() is :some choice { :some choice.label } else :none
+    let entries = value/elements(response.get("items") ? response)
+    if entries.is-empty() return
+    // All fields in the server's message expire at the end of this poll.
+    // Copy one bounded reply, then borrow its strings for the menu lifetime.
+    let a = self.memory.space()
+    let encoded = std/json/to-string(json:array entries.take(1000))
+    require mem/with-arena(a, std/json/parse[json](encoded.copied())) is :ok :array data else { return }
+    let labels = std/set/new[string]()
+    let words = self.items.len
+    for entry in data {
+      let name = value/prop(entry, "label")
+      if name.is-empty() continue
+      let label = name.drop-while(fn c. c.is-ascii-space())
+      while label.starts-with("•") { label = label.drop("•".len()).drop-while(fn c. c.is-ascii-space()) }
+      let _ = labels.add(editor/transformed(name, "gu"))
+      let details = value/field(entry, "labelDetails")
+      self.items.append-in(a, .{
+        label,
+        detail      = value/prop(details, "detail"),
+        description = value/prop(details, "description"),
+        filter      = value/str(value/field(entry, "filterText"), label),
+        sort        = value/str(value/field(entry, "sortText"), name),
+        kind        = value/number(value/field(entry, "kind"), 0),
+        preferred   = value/yes(value/field(entry, "preselect"), false),
+        payload     = entry
+      })
+    }
+    // Keep overloaded server items. Only remove shadowed buffer words.
+    let live: size = 0
+    for candidate in self.items {
+      if it-index < words and labels.contains(editor/transformed(candidate.label, "gu")) continue
+      self.items.[live] = candidate
+      live = live + 1
+    }
+    self.items.len = live
+    self.rank(prefix, keep)
+  }
+
+  fn selected(*self): ?item {
+    if self.index < 0 or self.index >= self.hits.len return :none
+    :some self.items.[self.hits.[self.index].index]
+  }
+
+  fn move(*self, delta: size) {
+    if self.hits.is-empty() return
+    self.index = (self.index + delta).max(0).min(self.hits.len - 1)
+    self.manual = true
+    self.first = self.first.min(self.index).max(self.index + 1 - PAGE).max(0)
+  }
+
+  fn rank(*self, query: string, keep: ?string) {
+    self.hits.clear()
+    self.first = 0
+    self.index = 0
+    self.manual = false
+    let lower = editor/transformed(query, "gu")
+    for candidate in self.items {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let text = candidate.filter
+      require skim/match-score(text, query, false) is :some score else { continue }
+      let normalized = editor/transformed(text, "gu")
+      let rank = if query.is-empty() 0 else if normalized == lower 3
+                 else if normalized.starts-with(lower) 2 else 1
+      self.hits.append-in(self.memory.space(), .{ index = it-index, rank, score })
+    }
+    let items = self.items.as-span()
+    self.hits.as-buffer().sort-with(fn[items] (a, b) {
+      let x = items.[a.index]
+      let y = items.[b.index]
+      if a.rank != b.rank b.rank.compare(a.rank)
+      else if a.score != b.score b.score.compare(a.score)
+      else if x.preferred != y.preferred { if x.preferred :less else :greater }
+      else if x.sort != y.sort x.sort.compare(y.sort)
+      else if x.label != y.label x.label.compare(y.label)
+      else a.index.compare(b.index)
+    })
+    let preferred = false
+    for hit in self.hits {
+      let candidate = items.[hit.index]
+      if keep is :some label and candidate.label == label {
+        self.index = it-index
+        self.manual = true
+        return
+      }
+      if candidate.preferred and not preferred { self.index = it-index; preferred = true }
+    }
+  }
+}

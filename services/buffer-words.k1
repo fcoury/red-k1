@@ -1,7 +1,6 @@
 // Red examines the active document first, then other open buffers. The
 // scan limit counts Unicode scalar values across the whole request.
 ns editor
-use std/json/json
 
 let COMPLETION_SCAN: size = 1000000
 
@@ -32,7 +31,7 @@ type word-query = {
   limit: size,
   remaining: size,
   words: list[string],
-  seen: list[string]
+  seen: std/set[string]
 }
 
 ns for word-query {
@@ -65,8 +64,8 @@ ns for word-query {
           let scratch = mem/current-arena()
           let mark = scratch.mark()
           let key = transformed(word, "gu")
-          if self.seen.find-index(fn[key] other. key == other).is-none() {
-            self.seen.append(key)
+          if not self.seen.contains(key) {
+            let _ = self.seen.add(key)
             self.words.append(word)
           } else scratch.pop-to-mark(mark)
         }
@@ -77,43 +76,31 @@ ns for word-query {
       i = next
     }
   }
+
+  fn scan-buffer(*self, t: *doc/text) {
+    // Four bytes cover every scalar in the remaining budget. Avoid
+    // flattening a much larger gap buffer just to scan its first part.
+    self.scan(t.slice(0, t.len().min(self.remaining * 4)))
+  }
 }
 
 ns for app {
-  fn word-completion(*self) {
+  fn collect-words(*self, prefix: string) {
     let settings = value/field(self.config, "completion")
     let limit = value/number(value/field(settings, "max_buffer_words"), 100).min(picker/MAX_ENTRIES)
-    if limit <= 0 or not value/yes(value/field(settings, "buffer_words"), true) return
-    let b = self.active()
-    let t = self.text()
-    let at = self.view().cursor
-    let start = prefix-start(t, at)
-    if start == at { self.say("No suggestions"); return }
-    let prefix = transformed(t.slice(start, at), "gu")
+    if prefix.is-empty() or limit <= 0 or not value/yes(value/field(settings, "buffer_words"), true) return
     let query = word-query.0 | .{
-      prefix, limit,
-      length = std/utf8/count-code-points(prefix),
-      remaining = COMPLETION_SCAN
+      prefix    = transformed(prefix, "gu"),
+      length    = std/utf8/count-code-points(prefix),
+      remaining = COMPLETION_SCAN,
+      limit
     }
-    query.scan(t.contents())
-    for other in self.buffers {
+    query.scan-buffer(self.text())
+    for b in self.buffers {
       if query.words.len >= limit or query.remaining == 0 break
-      if b.data.id != other.data.id query.scan(other.data.text.contents())
+      if b.data.id != self.completion.document query.scan-buffer(b.data.text.&)
     }
-    if query.words.len == 0 { self.say("No suggestions"); return }
-    let insert = self.mode is :insert
-    let range = .{ start = lsp/locate(t, start), end = lsp/locate(t, at) }
-    self.begin-picker(:completion, "")
-    let chooser = self.chooser.&
-    chooser.doc-id = b.data.id
-    chooser.revision = b.data.revision
-    chooser.caret = at
-    chooser.insert = insert
-    for word in query.words {
-      let item = .{ label = word, textEdit = .{ range, newText = word } }
-      chooser.add(.0 | .{ title = word, detail = "Buffer word", payload = std/json/to-string(item) })
-    }
-    chooser.rank("", true)
+    for word in query.words { self.completion.add-word(word) }
   }
 }
 
@@ -123,11 +110,14 @@ fn(test-runtime) word-completion-prioritizes-the-active-buffer() {
   let _ = a.install("", "algebra alert ALPHA\n", :none)
   let _ = a.install("", "alpha ALPHA al", :none)
   a.start-insert(a.text().len())
-  a.word-completion()
-  assert(a.mode is :picker)
-  assert-equals(a.chooser.entries.len, 3)
-  assert-equals(a.chooser.entries.[0].title, "alpha")
-  a.picker-key("<Enter>")
+  a.request-completion()
+  assert(a.mode is :insert)
+  assert-equals(a.completion.items.len, 3)
+  assert-equals(a.completion.items.[0].label, "alpha")
+  assert-equals(a.completion.selected().!.label, "alert")
+  a.key("<Down>")
+  a.key("<Down>")
+  a.key("<Enter>")
   assert(a.mode is :insert)
   assert(a.text().matches("alpha ALPHA alpha"))
 }
@@ -137,8 +127,9 @@ fn(test-runtime) unicode-word-completion-preserves-the-prefix-boundary() {
   defer destroy(a)
   let _ = a.install("", "Éclair écureuil É💡é", :none)
   a.start-insert(a.text().len())
-  a.word-completion()
-  assert-equals(a.chooser.entries.len, 2)
-  a.picker-key("<Enter>")
-  assert(a.text().matches("Éclair écureuil É💡Éclair"))
+  a.request-completion()
+  assert-equals(a.completion.items.len, 2)
+  a.key("<Enter>")
+  // The buffer scan case-folds both words. Red’s fuzzy filter folds ASCII only.
+  assert-equals(a.text().contents(), "Éclair écureuil É💡écureuil")
 }

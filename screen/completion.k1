@@ -1,0 +1,93 @@
+ns editor
+use screen/frame
+use screen/role
+
+// LSP CompletionItemKind values start at one. Every icon fits a single cell.
+let COMPLETION_ICONS: span[string] = [
+  " ", "≡", "ƒ", "λ", "◇", "◆", "𝑥", "○", "◌", "□", "◇", "∅", "=",
+  "ℰ", "κ", "✂", "◉", "▤", "→", "▸", "ℯ", "π", "▦", "↯", "±", "𝑇"
+]
+
+fn elide-right(text: string, width: size): string {
+  if width <= 0 return ""
+  if display-cells(text) <= width return text
+  text.take(unicode/at-column(text, width - 1, 1)).concat("…")
+}
+
+fn completion-label(
+  f: *frame, x: size, y: size, title: string, label: string, query: string, fg: role, bg: role
+) {
+  let at: size = 0
+  let col: size = 0
+  let scalar: size = 0
+  let mask: u64 = 0
+  while at < title.len() {
+    let glyph = unicode/next(title, at, col, 1)
+    let text = title.slice(at, glyph.end)
+    let bold = false
+    for _ in std/utf8/code-points(text) {
+      if scalar % 64 == 0 { mask = skim/marks(label, query, scalar) }
+      if mask & 1u64.shift-left(scalar % 64) != 0 { bold = true }
+      scalar = scalar + 1
+    }
+    f.put(x + col, y, if glyph.printable text else "·", glyph.cells, fg, bg, bold)
+    col = col + glyph.cells
+    at = glyph.end
+  }
+}
+
+fn draw-completion(a: *app, f: *frame) {
+  let menu = a.completion.&
+  let query = a.text().slice(menu.start, menu.caret)
+  let inner: size = 15
+  for hit in menu.hits {
+    let item = menu.items.[hit.index]
+    let extra = if item.description.is-empty() 0 else display-cells(item.description) + 1
+    inner = inner.max(4 + display-cells(item.label) + display-cells(item.detail) + extra)
+    if inner >= 78 break
+  }
+  inner = inner.min(78).min(f.cols - 2)
+  if inner < 1 return
+  // Keep the labels aligned with the typed prefix as the filter changes.
+  let x = (f.cursor-x - display-cells(query) - 4).max(0).min(f.cols - inner - 2)
+  let below = f.rows - f.cursor-y - 1
+  let needed = menu.hits.len.min(completion/PAGE) + 2
+  let above = below < needed and f.cursor-y > below
+  let height = needed.min(if above f.cursor-y else below)
+  if height < 3 return
+  let y = if above f.cursor-y - height else f.cursor-y + 1
+  let count = height - 2
+  let first = menu.first.min(menu.index).max(menu.index + 1 - count).min(menu.hits.len - count).max(0)
+  // A full redraw after navigation gives the command line the last row.
+  let bottom = if menu.manual f.rows - 1 else f.rows
+  for row in y.until((y + height).min(bottom)) {
+    let top = row == y
+    if top or row == y + height - 1 {
+      f.put(x, row, if top "╭" else "╰", 1, :popup-edge, :popup, false)
+      for i in 1.until(inner + 1) { f.put(x + i, row, "─", 1, :popup-edge, :popup, false) }
+      f.put(x + inner + 1, row, if top "╮" else "╯", 1, :popup-edge, :popup, false)
+      if top and first > 0 f.put(x + 1, row, "↑", 1, :hint, :popup, false)
+      if (not top) and first + count < menu.hits.len {
+        f.put(x + 1, row, "↓", 1, :hint, :popup, false)
+      }
+      continue
+    }
+    f.put(x, row, "│", 1, :popup-edge, :popup, false)
+    f.put(x + inner + 1, row, "│", 1, :popup-edge, :popup, false)
+    let index = first + row - y - 1
+    let item = menu.items.[menu.hits.[index].index]
+    let selected = index == menu.index
+    let bg: role = if selected :chosen else :popup
+    let fg: role = if selected :chosen-text else :choice
+    for i in 1.until(inner + 1) { f.put(x + i, row, " ", 1, fg, bg, false) }
+    if inner > 1 and item.kind > 0 and item.kind < COMPLETION_ICONS.len() {
+      f.put(x + 2, row, COMPLETION_ICONS.[item.kind], 1, fg, bg, false)
+    }
+    let hint = elide-right(item.description, inner - 6)
+    let side = if hint.is-empty() 0 else display-cells(hint) + 1
+    let room = (inner - 4 - side).max(0)
+    let title = elide-right(item.label.concat(item.detail), room)
+    completion-label(f, x + 4, row, title, item.label, query, fg, bg)
+    if side > 0 { let _ = f.label(x + 1 + inner - side, row, side, " $hint", :hint, bg, false) }
+  }
+}

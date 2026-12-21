@@ -306,6 +306,65 @@ class LanguageTest(unittest.TestCase):
     def test_full(self):
         self.exercise("full")
 
+    def test_completion_rebases_the_prefix_and_following_edit_after_typing(self):
+        release = self.root / "release"
+        e = self.start("Glass Glasses\n👋  tail\n", "incremental", "--completion", "--release", str(release))
+        e.send("jlaG")
+        e.sees("buffer│")
+        e.wait(lambda: json.loads(self.state.read_text())["completion_requests"] == 1)
+        e.send("l")
+        e.sees("👋 Gl tail")
+        release.touch()
+        e.sees("Globe()")
+        e.send("\t")
+        e.sees("👋 Globe next")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        e.send("u")
+        e.sees("👋 Gl tail")
+        e.send("\x12")
+        e.sees("👋 Globe next")
+        state = self.synced(e, "Glass Glasses\n👋 Globe next\n")
+        self.assertEqual(state["completion_requests"], 1)
+        self.assertEqual(state["position"], {"line": 1, "character": 4})
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_text(), "Glass Glasses\n👋 Globe next\n")
+
+    def test_dismissal_rejects_the_pending_update_even_at_the_same_cursor(self):
+        release = self.root / "release"
+        e = self.start("Fellow\n", "incremental", "--completion", "--release", str(release))
+        e.send("oF")
+        e.sees("buffer│")
+        e.wait(lambda: json.loads(self.state.read_text())["completion_requests"] == 1)
+        e.send("\x05")
+        e.wait(lambda: "buffer│" not in e.screen)
+        release.touch()
+        e.wait(lambda: json.loads(self.state.read_text()).get("answered") == 1)
+        e.send("!")
+        e.sees("F!")
+        self.assertNotIn("FelixCandidate", e.screen)
+        e.send("\x1b")
+        e.sees("NORMAL")
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_text(), "Fellow\nF!\n")
+
+    def test_completion_trigger_and_commit_characters(self):
+        e = self.start("obj", "incremental", "--completion")
+        e.send("A.")
+        e.sees("FelixCandidate")
+        self.assertEqual(json.loads(self.state.read_text())["context"],
+                         {"triggerKind": 2, "triggerCharacter": "."})
+        e.send("\x05")
+        e.wait(lambda: "FelixCandidate" not in e.screen)
+        e.send("Z")
+        e.sees("Zebra")
+        e.send(";")
+        e.sees("obj.Zebra;")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        e.quit(":wq\r")
+        self.assertEqual(self.file.read_text(), "obj.Zebra;")
+
     def test_mirrored_snippet_fields(self):
         e = self.start("", "incremental", "--completion")
         e.send("iM\x00")

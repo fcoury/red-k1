@@ -90,19 +90,18 @@ ns for app {
           self.say("No locations")
         }
       },
-      :completion or :code-actions -> {
+      :code-actions -> {
         let items = value/elements(result.get("items") ? result)
         if items.len() == 0 { self.say("No suggestions"); return }
         let insert = self.mode is :insert
-        let completion = request.action is :completion
-        self.begin-picker(if completion :completion else :actions, "")
+        self.begin-picker(:actions, "")
         let p = self.chooser.&
         p.doc-id = b.data.id
         p.revision = b.data.revision
         p.caret = request.cursor
         p.insert = insert
         for item in items.take(1000) {
-          let title = value/prop(item, if completion "label" else "title")
+          let title = value/prop(item, "title")
           if title.non-empty() {
             p.add(.0 | .{
               title,
@@ -117,19 +116,25 @@ ns for app {
     }
   }
 
-  fn complete-item(*self, item: json): result[empty, string] {
+  fn complete-item(*self, candidate: completion/item, commit: string): result[empty, string] {
+    let item = candidate.payload
     let snip = value/number(value/field(item, "insertTextFormat"), 1) == 2
     let patches: list[lsp/patch] = []
     let at = self.view().cursor
     let t = self.text()
-    let primary: lsp/patch = if item.get("textEdit") is :some edit lsp/parse-edit(t, edit).try
-                             else {
-      let start = at
-      while start > 0 and class(t, prev-byte(t, start), false) == 1 { start = prev-byte(t, start) }
-      .{ start, stop = at, text = value/str(
-        value/field(item, "insertText"),
-        value/prop(item, "label")
-      ) }
+    let menu = self.completion.&
+    let change: ?lsp/prefix-change = if item is :null { :none } else {
+      :some .{
+        original = menu.original,
+        current  = .{ start = lsp/locate(t, menu.start), end = lsp/locate(t, at) }
+      }
+    }
+    let primary: lsp/patch = if item.get("textEdit") is :some edit {
+      lsp/read-edit(t, edit, change, true).try
+    } else .{
+      start = menu.start,
+      stop  = at,
+      text  = value/str(value/field(item, "insertText"), candidate.label)
     }
     let expansion = snippet/expansion.0
     if snip {
@@ -137,7 +142,8 @@ ns for app {
       primary.text = expansion.text
     }
     if primary.start > at or primary.stop < at return :err "Completion does not cover the cursor"
-    let _ = lsp/edits(t, value/field(item, "additionalTextEdits"), patches.&).try
+    let _ = lsp/read-edits(t, value/field(item, "additionalTextEdits"), patches.&, change).try
+    if commit.non-empty() { primary.text = primary.text.concat(commit) }
     let dest = primary.start + primary.text.len()
     for patch in patches {
       if patch.stop <= primary.start { dest = dest + patch.text.len() - (patch.stop - patch.start) }
@@ -149,11 +155,10 @@ ns for app {
     :ok
   }
 
-  fn choose-suggestion(*self, item: picker/choice) {
+  fn choose-code-action(*self, item: picker/choice) {
     let p = self.chooser.&
     let b = self.active()
     let valid = p.doc-id == b.data.id and p.revision == b.data.revision and self.view().cursor == p.caret
-    let completion = p.kind is :completion
     let data = item.payload.copied()
     self.cancel-picker()
     if not valid { self.warn("Suggestion is stale"); return }
@@ -161,9 +166,7 @@ ns for app {
       self.warn("Invalid suggestion")
       return
     }
-    if completion {
-      if self.complete-item(entry) is :err err self.warn(err)
-    } else if entry.get("edit") is :some edit and entry.get("command") is :none {
+    if entry.get("edit") is :some edit and entry.get("command") is :none {
       if self.apply-response(b, edit, true) is :err err self.warn(err)
     } else self.warn("Only edit actions for open documents are supported")
   }

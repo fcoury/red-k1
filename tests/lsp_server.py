@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import time
 
 
 def digest(text):
@@ -25,6 +26,7 @@ def main():
     parser.add_argument("--mode", choices=("full", "incremental"), required=True)
     parser.add_argument("--state", type=Path, required=True)
     parser.add_argument("--completion", action="store_true", help="serve deterministic completion items")
+    parser.add_argument("--release", type=Path, help="hold completion until this file exists")
     args = parser.parse_args()
     state = dict(opened=False, notifications=0, full=0, incremental=0, text_bytes=0)
     if args.completion:
@@ -60,11 +62,19 @@ def main():
             if method == "initialize":
                 capabilities = {"textDocumentSync": 1 if args.mode == "full" else 2}
                 if args.completion:
-                    capabilities["completionProvider"] = {"resolveProvider": True}
+                    capabilities["completionProvider"] = {"resolveProvider": True, "triggerCharacters": ["."]}
                 reply(message, {"capabilities": capabilities})
             elif method == "textDocument/completion" and args.completion:
                 state["completion_requests"] += 1
+                state["position"] = params["position"]
+                state["context"] = params.get("context")
                 save()
+                if args.release:
+                    deadline = time.monotonic() + 8
+                    while not args.release.exists():
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("completion barrier")
+                        time.sleep(0.01)
                 cursor = offset(document, params["position"])
                 item = {"label": "FelixCandidate", "kind": 6}
                 if document[:cursor].endswith("S"):
@@ -76,10 +86,31 @@ def main():
                 elif document[:cursor].endswith("N"):
                     item = {"label": "NestedCandidate", "kind": 15, "insertTextFormat": 2,
                             "insertText": "${1:outer ${2:inner}}:${3:end}$0"}
+                elif document[:cursor].endswith("G"):
+                    pos = params["position"]
+
+                    def edit(start, end, text):
+                        base = pos["character"]
+                        return {"range": {
+                            "start": {"line": pos["line"], "character": base + start},
+                            "end": {"line": pos["line"], "character": base + end},
+                        }, "newText": text}
+
+                    item = {
+                        "label": "• Globe", "kind": 3, "preselect": True,
+                        "labelDetails": {"detail": "()", "description": "test"},
+                        "textEdit": edit(-1, 0, "Globe"),
+                        "additionalTextEdits": [edit(1, 5, "next")],
+                        "commitCharacters": [";"],
+                    }
+                elif document[:cursor].endswith("Z"):
+                    item = {"label": "Zebra", "kind": 6, "commitCharacters": [";"]}
                 items = [item]
                 if document[:cursor].endswith("F"):
                     items.append({"label": "FelixOther", "kind": 6, "data": {"id": "other"}})
                 reply(message, items)
+                state["answered"] = state["completion_requests"]
+                save()
             elif method == "completionItem/resolve" and args.completion:
                 reply(message, params)
             elif method == "textDocument/didOpen":

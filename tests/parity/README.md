@@ -97,6 +97,15 @@ Run `python3 tests/parity/learn.py .cache/reference/target/release/red` to compa
 
 Run `python3 tests/parity/positions.py .cache/reference/target/release/red` to compare the status line, physical cursor and mouse targets with variable tabs, wide glyphs, combining marks and emoji sequences.
 
+## Compare Insert-mode completion
+
+```fish
+python3 tests/parity/completion.py .cache/reference/target/release/red
+python3 tests/parity/completion_server.py .cache/reference/target/release/red
+```
+
+The [word cases](completion.py) compare each terminal grid, menu colors, bold matches, selection, caret, undo and redo. The [local server](completion_server.py) waits for an explicit release before it answers. The test compares the visible choices before and after the reply, UTF-16 request positions, trigger characters, saved bytes and undo. Cases cover typing during a request, retaining a manually selected word and dismissing a pending update.
+
 ## Compare command discovery
 
 ```fish

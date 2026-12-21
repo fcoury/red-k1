@@ -113,6 +113,16 @@ ns for app {
     s.saving = false
     s.pending = .0
     let b = self.active()
+    if request.action is :completion {
+      let menu = self.completion.&
+      if menu.request != id or menu.server != s.started or not menu.current(self) return
+      menu.request = 0
+      if msg.get("error").is-none() {
+        menu.merge(value/field(msg, "result"), self.text().slice(menu.start, menu.caret))
+      }
+      if menu.items.is-empty() menu.close()
+      return
+    }
     if b.data.id != request.doc-id or request.generation != b.generation or self.focus != request.window or
        b.data.revision != request.revision or
        (not (self.mode is :normal or self.mode is :insert)) or self.view().cursor != request.cursor {
@@ -220,10 +230,7 @@ ns for app {
   fn request-language(*self, action: lsp/action, arg: string) {
     let b = self.active()
     if action is :format and self.external-format(b.file.path, false, false) return
-    if action is :completion {
-      if not value/yes(value/nested(self.config, "completion", "enabled"), true) return
-      if b.language.server is :none { self.word-completion(); return }
-    }
+    if action is :completion { self.request-completion(); return }
     self.ask-server(action, arg)
   }
 
@@ -264,6 +271,11 @@ ns for app {
         position     = base.position,
         newName      = arg
       }),
+      :completion -> {
+        let trigger = if arg.is-empty() std/json/to-string(.{ triggerKind = 1 })
+                      else std/json/to-string(.{ triggerKind = 2, triggerCharacter = arg })
+        "{\"textDocument\":$doc,\"position\":$pos,\"context\":$trigger}"
+      },
       :references -> "{\"textDocument\":$doc,\"position\":$pos,\"context\":{\"includeDeclaration\":true}}",
       :code-actions -> "{\"textDocument\":$doc,\"range\":{\"start\":$pos,\"end\":$pos},\"context\":{\"diagnostics\":[]}}",
       _ -> std/json/to-string(base)
@@ -292,7 +304,7 @@ ns for app {
       cursor     = self.view().cursor,
       started    = std/time/read-cpu-counter()
     }
-    self.say("Requesting $method…")
+    if (not action is :completion) self.say("Requesting $method…")
   }
 
   fn show-diagnostics(*self, local: bool) {

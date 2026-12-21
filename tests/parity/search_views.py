@@ -4,9 +4,9 @@ import argparse
 from pathlib import Path
 import re
 import sys
-import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from terminal_views import capture
 from welcome import BINARY, first_launch
 
 # Both renderers write true-color SGR sequences when COLORTERM=truecolor.
@@ -64,16 +64,7 @@ def run(exe, reference, theme, name, content, steps):
     if name == "wrapping.txt":
         options.append("wrap=true")
     with first_launch(exe, reference, name=name, content=content, options=options) as (ed, _):
-        ed.send("q")
-        ed.wait(lambda: "Take the guided tour" not in ed.screen)
-        rows = []
-        for key in steps:
-            ed.send(key, frame=False)
-            until = time.monotonic() + 0.15
-            while time.monotonic() < until:
-                ed.pump()
-            rows.append(colors(ed))
-        return rows
+        return capture(ed, steps, colors)
 
 
 if __name__ == "__main__":
