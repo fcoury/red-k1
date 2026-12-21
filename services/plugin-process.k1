@@ -18,6 +18,7 @@ type job = {
   child: child/process,
   raw: bool,
   killed: bool,
+  last-io: u64,
   output: stream,
   error: stream,
   stderr: child/queue
@@ -217,7 +218,12 @@ ns for job {
   fn poll(*self, a: *app, w: *worker): bool {
     if w.inbox.len >= MAX_EVENTS return false
     let p = self.child.&
+    let written = p.outgoing.view().len()
+    let read = p.incoming.view().len() + self.stderr.view().len()
     p.pump-split(:some self.stderr.&)
+    if written != p.outgoing.view().len() or read != p.incoming.view().len() + self.stderr.view().len() {
+      self.last-io = std/time/read-cpu-counter()
+    }
     if not self.output.drain(a, w, self.id, "stdout", p.incoming.&, self.raw, p.fds.[1] < 0) return false
     if not self.error.drain(a, w, self.id, "stderr", self.stderr.&, self.raw, p.fds.[2] < 0) return false
     if (not p.done()) or w.inbox.len >= MAX_EVENTS return false
