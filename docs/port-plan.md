@@ -6,7 +6,7 @@
 
 When a port needs a workaround for a missing language feature, standard library API or package, record a concrete request in the [K1 wishlist](../meta/k1_wishlist.md).
 
-At each milestone, update the [K1 field log](../meta/k1_fieldlog) with wins, setbacks, differences from Rust Red, source size and compile times.
+At each milestone, record what changed for users, what passed and what remains open in the [port log](port-log.md). Keep K1-specific wins, setbacks, differences from Rust Red, source size and compile times in the [K1 field log](../meta/k1_fieldlog).
 
 | Purpose | Revision | How to use it |
 |---|---|---|

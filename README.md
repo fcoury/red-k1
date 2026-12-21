@@ -4,7 +4,7 @@ A standalone rewrite of [Red](https://github.com/codersauce/red) in [K1](https:/
 
 **0.1 is a preview.** You can edit projects, use Vim or selection-first Helix controls, and try language servers and approved inline edits. Keep Rust Red available for workflows that need its full plugin host, agent pane, or desktop features. See the [compatibility guide](docs/compatibility.md) for tested behavior and limitations.
 
-The [port plan](docs/port-plan.md) tracks progress toward Rust Red and Revide parity. See the [style review](docs/style-review.md), [ownership map](docs/architecture.md#memory-ownership) and [arena measurements](docs/arena-review.md) for the K1 implementation.
+The [port log](docs/port-log.md) records milestones, test results and differences from Rust Red. The [port plan](docs/port-plan.md) describes the remaining work for Red and Revide parity. See the [style review](docs/style-review.md), [ownership map](docs/architecture.md#memory-ownership) and [arena measurements](docs/arena-review.md) for the K1 implementation.
 
 ## Open a project
 
