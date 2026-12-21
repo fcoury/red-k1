@@ -8,6 +8,16 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Saving an inline draft without sending it
+
+At `bafdb34`, open an inline prompt with `Space i`. **Enter sends the nonempty instruction and target text to the configured provider.** To preview the full context first, set `inline_context_preview = true` and send with `Ctrl-S`. Applying a proposed edit still requires a separate decision.
+
+Press `Esc` to edit, discard or save a draft in memory. Reopen it with `Space H` or click its marker. A draft follows its source when earlier lines move. Changing the target itself blocks submission. [Process tests](../tests/assist_test.py) checked the displayed prompt, exactly one submitted instruction and selection, and that unsent drafts stayed out of exports and recovery snapshots.
+
+At `3c342b8`, dialogs began sharing layout rules and selection colors derived from the active theme. On Apple Silicon at `bafdb34`, the [prompt comparison](../tests/parity/inline_prompt.py) matched all 132 screens and caret positions plus 12 style checks across light and dark themes. Opening, saving and discarding drafts never invoked the test provider. A [lifetime check](../tests/inline-history.k1) repeated the draft cycle 48 times. Live provider behavior remains unverified.
+
+The same revision matched 25 history screens, 19 restored history screens, 26 release controls and 117 completion screens. Each runtime build passed 182 tests, alongside 292 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed.
+
 ### Keeping inline proposals in the right split
 
 At `62667d5`, only the split that started an inline request can apply its proposal, even when another split shows the same buffer. The [regression tests](../tests/assist_test.py) check that switching back allows approval and undo, and that late or reordered replies cannot replace the acknowledged provider turn. All 29 [window screens](../tests/parity/windows.py) and the [link navigation checks](../tests/parity/links.py) passed.
@@ -133,7 +143,7 @@ Use `:InlineHistoryExport trail.json` to save a private copy. The export refuses
 
 On Apple Silicon, both editors produced the same 25 [offline history screens](../tests/parity/inline.py) across three terminal sizes. They exported empty histories as identical JSON files with mode `0600` and refused to overwrite them. All 19 [restored history screens](../tests/parity/inline_recovery.py) matched in isolated tmux sessions, including search and cancelling deletion. The exports preserved the resolved state. These tests made no live provider requests.
 
-**Continuing a conversation.** At `ede46ab`, press `r` in history to continue or `R` to recheck. Review the target and up to four earlier turns before pressing `Ctrl-S` to send. [Terminal tests](../tests/assist_test.py) checked both the preview and the submitted text. Disabling persistence kept live history available and left it out of new snapshots. Existing exports and snapshots stay on disk.
+**Continuing a conversation.** At `ede46ab`, `r` continued a conversation and `R` prepared a recheck. The preview showed the target and up to four earlier turns before `Ctrl-S` sent the request. The [send default changed at `bafdb34`](#saving-an-inline-draft-without-sending-it). [Terminal tests](../tests/assist_test.py) checked both the preview and the submitted text. Disabling persistence kept live history available and left it out of new snapshots. Existing exports and snapshots stay on disk.
 
 **Undo across editors.** A local provider proposed an edit that K1 recorded after approval. Rust Red and K1 each reopened the saved transaction and undid it without contacting the provider again. The exported history retained the transaction ID and marked the edit as undone.
 
