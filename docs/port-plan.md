@@ -6,7 +6,7 @@
 
 When a port needs a workaround for a missing language feature, standard library API or package, record a concrete request in the [K1 wishlist](../meta/k1_wishlist.md).
 
-At each milestone, record what changed for users, what passed and what remains open in the [port log](port-log.md). Keep K1-specific wins, setbacks, differences from Rust Red, source size and compile times in the [K1 field log](../meta/k1_fieldlog).
+At each milestone, record user-visible changes, differences from Rust Red, test results and remaining gaps in the [port log](port-log.md). Use the [K1 field log](../meta/k1_fieldlog) for language and compiler wins and losses, source size and compile times. Link the code and explain which K1 feature helped or got in the way.
 
 | Purpose | Revision | How to use it |
 |---|---|---|
@@ -26,7 +26,7 @@ Review the changed K1 code against the pinned compiler and its examples.
 - **Expression macros.** Does an expression need the caller's scope or conditional evaluation? Keep ordinary functions when passing values works.
 - **Abilities.** Can different types supply the same operation to one algorithm? [Tab policies](../document/tabs.k1) let fixed and variable stops share cursor motion.
 
-Keep changes that remove repeated work or prevent drift. Compare behavior with the previous build and record significant results in the field log.
+Keep changes that remove repeated work or prevent drift. Compare behavior with the previous build and record the results in the port log.
 
 ## Milestone 1 · Style and comments
 

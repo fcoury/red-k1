@@ -1,46 +1,43 @@
 # K1 field log
 
-Append a short entry at each port milestone. Record what changed, what hurt
-and where users will notice a difference from Rust Red. Add source counts
-and timings for the revision tested and note any change in the method.
+At each milestone, name the K1 feature, link the code and explain what it
+simplified or made harder. Compare the Rust implementation where useful.
+Keep source counts and timings here. Record editor behavior and parity
+results in the [port log](../docs/port-log.md).
 
-## 2026-12-20 · Rust Red 705bf1bd
+## 2026-12-20 · K1 v2026.12.02
 
-- Win · At 6df672c, the [arena migration](../docs/arena-review.md) removed
-  44 manual heap frees. Committing 256 typed bytes rewound pending undo
-  storage from 904 used bytes to zero.
-- Win · At 5637fac, [editor comparisons](../tests/parity/README.md) matched
-  1,200 per-key states with default settings, 63 with register compatibility
-  enabled and 29 window grids with cursor positions.
-- Cost · Cross-building for [Intel Macs and Windows](../docs/testing.md#cross-build-for-intel-macs-and-windows)
-  still requires two local compiler patches. Recheck both on K1 upgrades.
-- Difference · K1 treats `"ap` as paste from register a by default.
-  Rust appends a literal p. Set `vim_register_prefix=false` for [Rust behavior](../docs/compatibility.md#decisions-that-matter-when-switching).
-- Difference · [Guided tour](../tests/parity/welcome.py) matched 18 of 20
-  states. K1 advances after undo and closing themes. Rust stays on each step.
+- **Abilities.** The [tab-policy ability](../document/tabs.k1) lets a plain
+  width and a variable stop list share [one Unicode column walk](../document/unicode.k1).
+  Callers with a fixed width pass an integer. [Rust Red](https://github.com/codersauce/red/blob/705bf1bd/src/tab_stops.rs)
+  keeps optional shared boundaries in one `TabStops` type.
+- **Compile-time values.** At `166d2bd`, [`#static`](../screen/palette.k1)
+  turned the sRGB formula into a 256-entry table. Caret redraws avoid
+  repeated calls to `pow`. A runtime test compares every entry with the
+  formula and allows for rounding differences between math libraries.
+- **Arena accounting.** The [arena migration](../docs/arena-review.md)
+  removed 44 manual frees. `used-bytes()` covers only the active chunk.
+  [Our tests](../document/lifetime.k1) must walk the chain to measure
+  reserved memory after growth and reset.
+- **Compiler targets.** Cross-building needs local patches for
+  [Intel macOS](../packaging/k1-intel-macos.patch) and
+  [Windows](../packaging/k1-windows.patch). Recheck both on each K1 upgrade.
 
-## 2026-12-21 · Markdown at c85c9c5
+## 2026-12-21 · Markdown at c85c9c5 and Explore at e680bcf
 
-- Win · Both editors drew the same text in [17 block views](../tests/parity/blocks.py),
-  [13 table views and 22 inline markup views](../tests/parity/markup.py).
-- Cost · A file with 2,700 headings exposed slow outline updates on Linux.
-  The [regression test](../tests/markdown_test.py) checks the last heading
-  and an unsaved one after another edit.
-- Difference · Diagrams with cycles or links that skip a level keep their
-  source text. The reader can still follow or edit the original graph.
-
-## 2026-12-21 · Explore at e680bcf
-
-- Win · [Local navigation](../tests/parity/explore.py) matched 26 terminal
-  screens and cursor positions. The [project comparison](../tests/parity/explore_project.py)
-  also found the same cross-file definitions, types and review changes.
-- Cost · A 1.4 MB Rust document exceeded the syntax highlighter’s time
-  budget. Explore waited indefinitely for that tree. A separate resumable
-  parser now yields between input frames and discards superseded revisions.
-- Difference · Above 48 KiB Rust uses a background thread. For bundled
-  grammars K1 resumes parsing in small steps and can share the finished
-  tree with syntax highlighting. A file switch or edit cancels stale work.
-  Both editors use spelling to find references. Use `gd` for LSP resolution.
+- **Tagged unions.** A [Markdown block](../services/markdown-blocks.k1)
+  uses `either` to carry a header, formula rows or diagram source. Each
+  [rendering branch](../screen/markdown.k1) gets exactly its own payload.
+- **Optional returns.** In the [diagram parser](../services/mermaid.k1),
+  `.try` propagates `:none` to one fallback. That also loses the reason.
+  A [cycle](../tests/markdown.k1) and an unknown diagram type get the same
+  message. Use `result` when the caller needs to distinguish them.
+- **Record updates and ownership.** [Explore](../services/explore-index.k1)
+  replaces an index with `source.* | .{ path = self.path, changed = self.changed }`.
+  The expression preserves the destination path and review flag but copies
+  the arena and map handles. We must clear both on the source before
+  [teardown](../services/explore-buffer.k1). See the
+  [move-only type request](k1_wishlist.md#language-gaps).
 
 ## Source size and compile time
 

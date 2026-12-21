@@ -129,7 +129,7 @@ At [`8998cbe`](https://github.com/fcoury/red-k1/commit/8998cbeade2df6cef171ddf49
 | --- | --- | --- |
 | [#1 · Wishlist](https://github.com/fcoury/red-k1/issues/1) | Keep [concrete requests](../meta/k1_wishlist.md) for the language, standard library and third-party packages. | Track files read at compile time so editing a listed asset invalidates the cache. |
 | [#2 · K1 features](https://github.com/fcoury/red-k1/issues/2) | Review compile-time values, generated code, expression macros and abilities at each milestone. | The [palette](../screen/palette.k1) computes all 256 sRGB channel values at compile time. |
-| [#3 · Field log](https://github.com/fcoury/red-k1/issues/3) | Record wins, costs, differences from Rust, line counts and timings in the [field log](../meta/k1_fieldlog). | Separate the first build from unchanged runs and runs after an edit. |
+| [#3 · Field log](https://github.com/fcoury/red-k1/issues/3) and [#6 · Language focus](https://github.com/fcoury/red-k1/issues/6) | Record K1 language wins and losses, line counts and timings in the [field log](../meta/k1_fieldlog). Keep editor comparisons here. | Explore's record update preserves two fields, but the old owner still needs to clear the copied arena handle. |
 | [#4 · Native code](https://github.com/fcoury/red-k1/issues/4) | [Call C directly from K1](architecture.md#where-k1-calls-native-code) when the types and lifetimes are clear. | K1 passes Lua strings with explicit lengths and closes the VM. C still handles callbacks, allocation and protected calls. |
 
 ### What matched Rust and where K1 differs
