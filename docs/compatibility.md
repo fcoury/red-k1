@@ -33,6 +33,7 @@ This preview targets [Rust Red at 705bf1bd](https://github.com/codersauce/red/tr
 ## Decisions that matter when switching
 
 - **Wrapping and scrolling.** `breakindent` preserves leading whitespace on continuation rows while reserving at least twenty columns for text when possible. With `wrap=false`, `sidescroll` sets the scroll step and `sidescrolloff` sets the margin. Use `zs` or `ze` to move the cursor's column to either edge.
+- **Helix reloads.** Changes on disk move selections with the text. A manual reload follows the selection. An automatic reload preserves the viewport. When the comparison exceeds its time, memory or edit limits, K1 drops the old ranges so the next edit cannot replace a large block by mistake. Check the selection count before editing after a major rewrite.
 - **Line endings.** As in Rust Red, opening a line with `o` or pressing Enter inserts LF. Existing CRLF bytes remain in place. A document can therefore contain mixed line endings.
 - **Default keys.** Escape preserves an idle Normal-mode count. An unbound Ctrl-W in Insert mode types a literal `w`. Custom mappings take precedence.
 - **Named registers.** K1 matches [Rust Red’s unbound double quote](https://github.com/codersauce/red/issues/533) by default. In Normal mode, `"ap` appends a literal `p`. Set `vim_register_prefix = true` to enable `"ayy`, `"ap`, `"0p` and `"+y`.

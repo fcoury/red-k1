@@ -248,7 +248,7 @@ class LanguageTest(unittest.TestCase):
         e.send(":w\r")
         e.sees("changed on disk")
         e.send(":w!\r")
-        e.sees("written")
+        e.saved(self.file)
         e.quit()
         events = [json.loads(line) for line in log.read_text().splitlines()]
         saves = [ev for ev in events if ev.get("method") == "textDocument/didSave"]

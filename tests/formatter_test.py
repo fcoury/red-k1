@@ -60,7 +60,7 @@ else:
     def test_local_formatter_receives_trimmed_input_and_literal_arguments(self):
         e = self.start()
         e.send(":w\r")
-        e.sees("written")
+        e.saved(self.file)
         self.assertEqual(self.file.read_bytes(), "after 雪\r\n".encode())
         request = json.loads(self.log.read_text())
         self.assertEqual(request["input"], "before\r\n")
@@ -74,7 +74,7 @@ else:
         e.sees("before")
         e.send("u")
         e.send(":w!\r")
-        e.sees("written")
+        e.saved(self.file)
         self.assertEqual(self.file.read_bytes(), b"before   \r\n")
         e.quit()
 

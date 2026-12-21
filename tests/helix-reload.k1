@@ -1,0 +1,84 @@
+#if k1/test ns test-reload {
+  fn(test-runtime) changed-characters-keep-the-words-between-them-selected() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let b = a.install("one.txt", "A foo B foo C\r\n", :none)
+    test-editor/keys(a, ["%", "s", "f", "o", "o", "<Enter>", "<C-w>", "v", ","])
+    let contents = "🎈A foo ééB foo C\r\n"
+    let mark = mem/current-arena().mark()
+    a.reconcile(b, contents, :disk)
+    mem/current-arena().pop-to-mark(mark)
+    assert(b.data.text.matches(contents))
+    assert-equals(a.hx-set().ranges.len, 1)
+    assert-equals(a.view().cursor, 8)
+    a.window-command("w")
+    let s = a.hx-set()
+    assert-equals(s.ranges.len, 2)
+    for r in s.ranges { assert-equals(editor/hx-fragment(a.text(), r), "foo") }
+    test-editor/keys(a, ["c", "Z", "<Esc>"])
+    assert(b.data.text.matches("🎈A Z ééB Z C\r\n"))
+    a.key("u")
+    assert(b.data.text.matches(contents))
+    a.key("u")
+    assert(b.data.text.matches("A foo B foo C\r\n"))
+    a.key("U")
+    assert(b.data.text.matches(contents))
+  }
+
+  fn(test-runtime) reload-inserts-lines-above-between-and-after-selections() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let b = a.install("two.txt", "one\nfoo\nfoo\nlast\n", :none)
+    test-editor/keys(a, ["%", "s", "f", "o", "o", "<Enter>"])
+    let before = b.data.current
+    a.reconcile(b, "a\none\nfoo\nb\nfoo\nlast\nc\n", :disk)
+    assert-equals(b.data.nodes.[b.data.current].parent, before)
+    test-editor/keys(a, ["c", "b", "a", "r", "<Esc>"])
+    assert(b.data.text.matches("a\none\nbar\nb\nbar\nlast\nc\n"))
+  }
+}
+
+#if k1/test ns test-reload {
+  fn(test-runtime) over-budget-reload-releases-ambiguous-targets-before-editing() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let b = a.install("large.txt", "a foo abc foo q\n", :none)
+    test-editor/keys(a, ["%", "s", "f", "o", "o", "<Enter>"])
+    assert-equals(a.hx-set().ranges.len, 2)
+    let text = string-builder/new()
+    for 0.until(1100) { text.write("Z") }
+    let changed = text.build()
+    a.reconcile(b, changed, :disk)
+    assert(b.hx-views.is-empty())
+    assert(b.data.text.matches(changed))
+    a.key("d")
+    assert-equals(b.data.text.len(), changed.len() - 1)
+    a.key("u")
+    a.key("u")
+    assert(b.data.text.matches("a foo abc foo q\n"))
+  }
+
+  fn(test-runtime) changed-bytes-reconstruct-the-source-after-scratch-reuse() {
+    let seed: size = 111
+    for 0.until(500) {
+      let mark = mem/current-arena().mark()
+      let from = line-diff/sample(seed.&)
+      let to = line-diff/sample(seed.&)
+      let edits = line-diff/reload(from, to).!
+      let result = string-builder/new()
+      let at: size = 0
+      for edit in edits {
+        assert(at <= edit.left and edit.left <= edit.left-end)
+        result.write(from.slice(at, edit.left))
+        result.write(to.slice(edit.right, edit.right-end))
+        at = edit.left-end
+      }
+      result.write(from.drop(at))
+      assert-equals(result.build(), to)
+      mem/current-arena().pop-to-mark(mark)
+    }
+  }
+}

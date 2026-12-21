@@ -81,7 +81,7 @@ class LanguageReloadTest(unittest.TestCase):
         ed.sees("<!--    beta -->")
         ed.sees("<!---->")
         ed.send(":w!\r")
-        ed.sees("written")
+        ed.saved(path)
         self.assertEqual(
             path.read_bytes(),
             b"\t<!-- alpha -->\r\n\t<!-- \tbeta -->\r\n\t<!---->\r\n\t<!-- gamma -->",

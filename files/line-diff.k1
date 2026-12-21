@@ -69,23 +69,31 @@ fn trace(rows: span[buffer[size]], offset: size, n: size, m: size): span[change]
 }
 
 fn edits(a: view, b: view): span[change] {
+  if compare(a, b) is {
+    :ok changes -> changes,
+    :err replacement -> [replacement]
+  }
+}
+
+// A preview may show a whole replacement when the search budget is
+// exhausted. A caller that remaps selections must detect that fallback.
+fn compare(a: view, b: view): result[span[change], change] {
   let started = time/read-cpu-counter()
   let common: size = 0
   while common < a.len().min(b.len()) and a.line(common) == b.line(common) { common = common + 1 }
-  if common == a.len() and common == b.len() return []
+  if common == a.len() and common == b.len() return :ok []
   let n = a.len() - common
   let m = b.len() - common
   while n > 0 and m > 0 and a.line(common + n - 1) == b.line(common + m - 1) {
     n = n - 1
     m = m - 1
   }
-  let replacement: span[change] = [
-    .{ left = common, right = common, left-end = common + n, right-end = common + m }
-  ]
-  if n == 0 or m == 0 or (n - m).abs() > MAX_DISTANCE return replacement
+  let replacement: change = .{ left = common, right = common, left-end = common + n, right-end = common + m }
+  if n == 0 or m == 0 return :ok [replacement]
+  if (n - m).abs() > MAX_DISTANCE return :err replacement
   let rows: list[buffer[size]] = [buffer/filled(1, 0)]
   for d in 1.until((n + m).min(MAX_DISTANCE) + 1) {
-    if time/elapsed-ms(started) > 250 return replacement
+    if time/elapsed-ms(started) > 250 return :err replacement
     let prev = rows.[d - 1]
     let current = buffer/allocate[size](d + 1)
     for i in 0.until(d + 1) {
@@ -96,11 +104,11 @@ fn edits(a: view, b: view): span[change] {
         y = y + 1
       }
       current.[i] = x
-      if x == n and y == m return trace(rows.as-span(), common, n, m)
+      if x == n and y == m return :ok trace(rows.as-span(), common, n, m)
     }
     rows.append(current)
   }
-  replacement
+  :err replacement
 }
 
 fn range(start: size, end: size): string {

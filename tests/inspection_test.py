@@ -86,7 +86,7 @@ class InspectionTest(unittest.TestCase):
         e.send(":diffdisk\r")
         e.sees("Keep edits")
         e.send("\t\r")
-        e.sees("written")
+        e.saved(self.file)
         self.assertEqual(self.file.read_text(), "Local untouched\n")
         e.send(":diffdisk\r")
         e.sees("already matches the file on disk")
@@ -119,7 +119,7 @@ class InspectionTest(unittest.TestCase):
         e.send(":diffdisk\r")
         e.sees("file was deleted on disk")
         e.send("y")
-        e.sees("written")
+        e.saved(self.file)
         self.assertEqual(self.file.read_text(), "untouched\n")
         e.quit()
 

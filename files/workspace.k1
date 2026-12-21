@@ -5,6 +5,14 @@ fn display-name(root: string, path: string): string {
   if path.starts-with("$root/") path.drop(root.len() + 1) else path
 }
 
+ns for item {
+  fn file-message(*self, action: string): string {
+    let t = self.data.text.&
+    let count = if t.len() == 0 0 else t.rows()
+    "${value/quote(self.file.path)} ${count}L, ${t.len()}B $action"
+  }
+}
+
 ns for app {
   fn existing(*self, path: string): ?*item {
     let info = disk/stamp.0
@@ -85,7 +93,7 @@ ns for app {
       self.rebind(b, path)
     }
     self.saved-file(b, contents, stamp)
-    self.say("\"${display-name(self.root, b.file.path)}\"  ${b.data.text.rows()}L, ${contents.len()}B written")
+    self.say("✓ ${b.file-message("written")}")
     :ok
   }
 
@@ -153,7 +161,8 @@ ns for app {
     :ok
   }
 
-  // Use one narrow replacement to preserve views anchored in unchanged text.
+  // An external rewrite belongs to one undo step, including when the
+  // selected text lies between two changes in the same line.
   fn reconcile(*self, b: *item, text: string, source: doc/origin) {
     let t = b.data.text.&
     let old = t.contents()
@@ -169,15 +178,43 @@ ns for app {
     let focused = b.data.id == self.view().buffer-id
     let before = if focused self.view().cursor else b.cursor
     b.data.begin(before, source)
-    let _ = self.change(
-      b,
-      b.data.revision,
-      left,
-      old.len() - right,
-      text.slice(left, text.len() - right)
-    )
-    if focused self.clamp(false)
+    let previous = old.slice(left, old.len() - right)
+    let next = text.slice(left, text.len() - right)
+    let selection = self.hx.enabled and b.hx-views.non-empty()
+    if selection and previous.non-empty() and next.non-empty() {
+      if not self.reload-parts(b, left, previous, next) {
+        // A coarse replacement could turn a word selection into the whole
+        // changed block. Drop ambiguous targets before applying the file.
+        b.clear-hx-views()
+        let _ = self.change(b, b.data.revision, left, left + previous.len(), next)
+      }
+    } else {
+      let _ = self.change(b, b.data.revision, left, left + previous.len(), next)
+    }
+    if focused {
+      self.clamp(false)
+      self.restore-hx-cursor()
+    }
     let _ = b.data.commit(if focused self.view().cursor else b.cursor.min(t.len()))
+  }
+
+  fn reload-parts(*self, b: *item, base: size, old: string, next: string): bool {
+    require line-diff/reload(old, next) is :some parts else { return false }
+    // Check the peak size before the first edit. Applying bottom-up keeps
+    // all earlier byte offsets valid, even if the gap moves.
+    let len = b.data.text.len()
+    for i in 0.until(parts.len()) {
+      let part = parts.[parts.len() - i - 1]
+      len = len + part.right-end - part.right - (part.left-end - part.left)
+      if len > disk/LIMIT return false
+    }
+    for i in 0.until(parts.len()) {
+      let part = parts.[parts.len() - i - 1]
+      let _ = self.change(
+        b, b.data.revision, base + part.left, base + part.left-end, next.slice(part.right, part.right-end)
+      )
+    }
+    true
   }
 
   fn resolve-file-notice(*self, b: *item) {
@@ -224,12 +261,23 @@ ns for app {
       return true
     }
     self.resolve-file-notice(b)
+    let w = self.view()
+    let t = b.data.text.&
+    let watching = self.hx.enabled and w.buffer-id == b.data.id
+    let prior: doc/caret = if watching t.caret-at(w.cursor) | .{ vtop = t.row(w.top) } else .0
     self.reconcile(b, img.content, :disk)
+    // The explicit :edit command follows the selection. A watcher
+    // refresh keeps the active window at its old screen coordinates.
+    if watching {
+      let row = prior.y.min(t.starts.len - 1)
+      w.cursor = t.start(row) + unicode/grapheme-byte(t.line(row), prior.x)
+      w.top = t.start(prior.vtop.min(row))
+    }
     b.data.mark-saved(img.content)
     b.save-generation = b.save-generation + 1
     b.file.info = img.info
     b.file.present = true
-    if not b.conflict self.say("Reloaded ${disk/basename(b.file.path)} from disk. Use u to undo")
+    if (not self.hx.enabled) and not b.conflict self.say("Reloaded ${disk/basename(b.file.path)} from disk. Use u to undo")
     b.conflict = false
     true
   }

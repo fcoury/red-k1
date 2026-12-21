@@ -1,0 +1,68 @@
+// A file watcher can report several unrelated edits in one notification.
+// Reuse the line diff, then refine each small changed block by Unicode
+// scalar. Both indices in the returned changes are UTF-8 byte offsets.
+ns line-diff
+use std/time
+
+fn characters(text: string): view {
+  let offsets: list[size] = [0]
+  let i: size = 0
+  while i < text.len() {
+    i = unicode/decode(text, i).end
+    offsets.append(i)
+  }
+  .{ data = text, starts = offsets.as-span() }
+}
+
+fn bytes(a: view, b: view, c: change): change {
+  .{
+    left      = a.starts.[c.left],
+    left-end  = a.starts.[c.left-end],
+    right     = b.starts.[c.right],
+    right-end = b.starts.[c.right-end]
+  }
+}
+
+fn refine(a: view, b: view, c: change, output: *list[change]): bool {
+  let range = bytes(a, b, c)
+  if c.left == c.left-end or c.right == c.right-end {
+    output.append(range)
+    return true
+  }
+  if c.left-end - c.left + c.right-end - c.right > 200 return false
+  let old = a.data.slice(range.left, range.left-end)
+  let next = b.data.slice(range.right, range.right-end)
+  if old.len() + next.len() > 1048576 return false
+  // The caller reserves the entire output before this mark. Only the
+  // compact offsets survive each block, never its diff frontier.
+  let scratch = mem/current-arena()
+  let mark = scratch.mark()
+  defer { scratch.pop-to-mark(mark) }
+  let from = characters(old)
+  let to = characters(next)
+  require compare(from, to) is :ok pairs else { return false }
+  for pair in pairs {
+    if output.len >= MAX_DISTANCE return false
+    let part = bytes(from, to, pair)
+    output.append(.{
+      left      = range.left + part.left,
+      left-end  = range.left + part.left-end,
+      right     = range.right + part.right,
+      right-end = range.right + part.right-end
+    })
+  }
+  true
+}
+
+fn reload(old: string, next: string): ?span[change] {
+  let result: list[change] = []
+  result.reserve(MAX_DISTANCE)
+  let started = time/read-cpu-counter()
+  require view/new(old) is :some a and view/new(next) is :some b else { return :none }
+  require compare(a, b) is :ok lines else { return :none }
+  for part in lines {
+    if result.len >= MAX_DISTANCE or time/elapsed-ms(started) > 250 return :none
+    if not refine(a, b, part, result.&) return :none
+  }
+  :some result.as-span()
+}

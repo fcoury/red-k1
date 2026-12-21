@@ -199,7 +199,7 @@ red.command {
         e.sees("on雪ea👨‍👩‍👧‍👦b")
         e.send("u")
         e.send(":w\r")
-        e.sees("written")
+        e.saved(self.file)
         self.assertEqual(self.file.read_text(), "a👨‍👩‍👧‍👦b\n")
         e.quit()
 
@@ -233,7 +233,7 @@ red.command {
         e.sees("Stale change rejected")
         self.assertNotIn("wrong", e.screen)
         e.send(":w\r")
-        e.sees("written")
+        e.saved(self.root / "two.txt")
         self.assertEqual((self.root / "two.txt").read_text(), "another")
         e.quit()
 
@@ -398,7 +398,7 @@ red.command {
         e.send("\x1b")
         e.sees("NORMAL")
         e.send(":w\r")
-        e.sees("written")
+        e.saved(target)
         self.assertEqual(target.read_text(), "abc\n雪 !found_here\n")
         e.quit()
 
@@ -454,7 +454,7 @@ red.command {
             e.send(":RpcStorage\r")
             e.sees(f"Persistent RPC count: {count}")
         e.send(":w\r")
-        e.sees("written")
+        e.saved(self.file)
         e.send(":RpcLastEvent\r")
         e.sees("file:saved")
         e.quit()

@@ -230,7 +230,7 @@ fn new(): *app {
 
 fn destroy-item(b: *item) {
   b.selected.destroy()
-  for i in 0.until(b.hx-views.len) { b.hx-views.[i].selected.destroy() }
+  b.clear-hx-views()
   b.language.close()
   b.indentation.destroy()
   b.syntax.destroy()
@@ -338,7 +338,7 @@ ns for app {
     self.keep-visual()
     self.mode = :normal
     self.reset-keys()
-    self.clamp(false)
+    self.clamp(self.hx.enabled)
   }
 
   fn clamp(*self, allow-end: bool) {
@@ -354,8 +354,12 @@ ns for app {
 
   fn moved(*self, at: size) {
     self.view().cursor = at
-    self.clamp(self.mode is :insert)
+    self.clamp(self.mode is :insert or self.hx.enabled)
     self.view().preferred = -1
+    if self.hx.enabled {
+      self.hx.input-version = self.hx.input-version + 1
+      self.hx-set().set([point(self.text(), self.view().cursor)], 0)
+    }
   }
 
   fn begin(*self, origin: doc/origin) {
@@ -513,7 +517,8 @@ ns for app {
         self.reports.forget(b)
         let tx = b.data.nodes.[if redo b.data.current else previous]
         if tx.origin is :agent { self.inline-history.replayed(self, b, tx.id, redo, result.deltas) }
-        self.moved(result.cursor)
+        if self.hx.enabled and b.hx-selection(self.view().identity).is-some() self.restore-hx-cursor()
+        else self.moved(result.cursor)
         if b.conflict and not b.data.dirty { let _ = self.poll-file(b) }
       },
       :none -> self.warn(if redo "! already at newest change" else "! already at oldest change")

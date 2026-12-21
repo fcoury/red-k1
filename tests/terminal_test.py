@@ -1,6 +1,7 @@
 """Integration tests for the editor process. Uses only temporary files and PTYs."""
 
 import fcntl
+import json
 import os
 import pty
 import re
@@ -155,6 +156,19 @@ class Editor:
 
     def sees(self, s):
         self.wait(lambda: s in self.screen)
+
+    def saved(self, path):
+        """Check the whole file notice, including its clipped form on a narrow screen."""
+        self.wait(lambda: self.lines.get(self.rows, "").startswith('✓ "'))
+        data = path.read_bytes()
+        count = data.count(b"\n") + int(bool(data) and not data.endswith(b"\n"))
+        name = json.dumps(str(path.resolve()), ensure_ascii=False)
+        expected = f"✓ {name} {count}L, {len(data)}B written"
+        if visible_columns(expected) > self.cols:
+            while visible_columns(expected) >= self.cols:
+                expected = expected[:-1]
+            expected += "…"
+        assert self.lines[self.rows] == expected, (self.lines[self.rows], expected)
 
     def dismiss_panel(self, title):
         # Publishing rows and focusing the panel are separate Lua calls.

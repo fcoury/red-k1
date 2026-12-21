@@ -289,7 +289,7 @@ class AssistTest(unittest.TestCase):
         e.send(" ireplace\x13")
         e.sees("Claude fixture")
         e.send("s")
-        e.sees("written")
+        e.saved(self.file)
         self.assertEqual(self.file.read_text(), "Edited\nsecond\n")
         e.quit(":q\r")
 
