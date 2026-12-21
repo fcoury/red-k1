@@ -6,9 +6,23 @@
 
 ## 21 December 2026
 
+### Managing language packs from the editor
+
+At `beb3b8f`, open `:plugins` to search the catalog or choose **Add custom source** for a local pack. With the catalog unavailable, [both editors](../tests/parity/language_packs.py) installed, disabled, re-enabled and removed the same local pack. The source manifest stayed unchanged.
+
+Native grammar approval covers the exact bytes shown for review. All 24 package and catalog tests passed. The [manager tests](../tests/package_test.py) include rejecting a changed release or grammar and preserving a command typed during a slow download.
+
+### Ex commands and saved files
+
+At `61ddb9c`, all 87 [Ex command screens](../tests/parity/ex_commands.py) matched Rust Red, including messages and cursor positions for buffer changes, splits, ranges and joins. Both editors passed 12 new [terminal replays](../tests/ex-pty.json) checking saved bytes. For example, a ranged join followed by undo restored the original caret and a file without a final newline kept that property.
+
+The comparison also matched 29 window screens and 1,263 per-key states, including 63 with register compatibility enabled. On Apple Silicon, each runtime build passed 163 tests, alongside 263 process tests and 63 terminal replays.
+
 ### Reloading language rules with unsaved edits
 
-At `97d224a`, run `:languages reload` after changing file detection, indentation, comments, grammars or language servers. The [comparison](../tests/parity/languages.py) edited a Buildfile, loaded a rule, tried an invalid replacement and then loaded a valid one. Both editors kept the draft and its undo history. The old comment rule still worked after the failed reload. On Apple Silicon, 161 runtime tests passed in each build mode and 263 process tests passed.
+At `97d224a`, run `:languages reload` after changing file detection, indentation, comments, grammars or language servers. The [comparison](../tests/parity/languages.py) edited a Buildfile, loaded a rule, tried an invalid replacement and then loaded a valid one. Both editors kept the draft and its undo history. The old comment rule still worked after the failed reload.
+
+Apple Silicon and Debian x86-64 under QEMU each passed 161 runtime tests per build mode and 263 process tests. Linux also passed the archive checksum check and all 51 terminal replays before and after installation.
 
 ### What the comparison inventory counts
 
