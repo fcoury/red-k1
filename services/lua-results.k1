@@ -1,0 +1,92 @@
+// Keep the longest usable prefix of a large host reply. Lua needs space
+// to process the list after receipt, so Red budgets half its free heap.
+ns lua
+use std/json/json
+
+ns(lib("lua")) api {
+  fn(extern("lua_gc")) gc(p: ptr, operation: i32): i32
+}
+
+let HEAP_LIMIT: size = 64 * 1024 * 1024
+
+// Measured with Red 705bf1bd's heap_value_size and heap_cell_size on
+// the 64-bit targets. These charges are part of its Lua host contract.
+let VALUE_BYTES: size = 88
+let CELL_BYTES: size = 88
+
+fn heap-cost(data: json): size {
+  let bytes = VALUE_BYTES
+  if data is {
+    :str text -> { bytes = bytes + text.len() },
+    :array items -> for item in items { bytes = bytes + heap-cost(item) },
+    :object members -> for member in members { bytes = bytes + member.key.len() + heap-cost(member.value) },
+    _ -> {}
+  }
+  bytes
+}
+
+fn result-list(method: string, data: json): ?string {
+  if method is {
+    "SearchWorkspaceContent" -> :some "items",
+    "DocumentSymbols" or "WorkspaceSymbols" -> :some "symbols",
+    "References" -> :some "references",
+    "EditHistory" -> if value/prop(data, "scope") == "workspace" :some "entries" else :none,
+    _ -> :none
+  }
+}
+
+fn fit-list(data: json, field: string, free: size): json {
+  require value/field(data, field) is :array items else { return data }
+  // The callback has two parameters, the payload and the request ID.
+  // All non-list fields survive trimming, including the original total.
+  let envelope = value/with-field(data, field, :array [])
+  let used = CELL_BYTES * 2 + VALUE_BYTES + heap-cost(envelope)
+  let budget = free / 2
+  if used > budget {
+    if CELL_BYTES * 2 + VALUE_BYTES + heap-cost(data) <= free return data
+    return std/json/to-value(.{ ok = false, code = "result_too_large", message = "host result exceeds the plugin memory limit" })
+  }
+  for item in items {
+    used = used + heap-cost(item)
+    if used > budget return value/with-field(data, field, :array items.take(it-index))
+  }
+  data
+}
+
+fn free-heap(p: ptr): size {
+  // LUA_GCCOUNT reports KiB and LUA_GCCOUNTB the remainder.
+  let used = api/gc(p, 3).as-size() * 1024 + api/gc(p, 4).as-size()
+  (HEAP_LIMIT - used).max(0)
+}
+
+fn callback-frame(p: ptr, frame: json): json {
+  let data = value/field(frame, "value")
+  require result-list(value/prop(frame, "reply"), data) is :some field else { return frame }
+  let items = value/elements(value/field(data, field))
+  if items.is-empty() return frame
+  let fitted = fit-list(data, field, free-heap(p))
+  if value/elements(value/field(fitted, field)).len() == items.len() return frame
+  // The driver parses transient JSON between plugin calls. Reclaim
+  // that garbage before dropping any rows from a large result.
+  let _ = api/gc(p, 2) // LUA_GCCOLLECT
+  value/with-field(frame, "value", fit-list(data, field, free-heap(p)))
+}
+
+#if k1/test fn(test-runtime) large-reply-retains-a-prefix-and-original-total() {
+  let rows: span[json] = [:str "🌺", :str "abc", :str "third"]
+  let data = std/json/to-value(.{ total = 3, items = rows })
+  let empty = value/with-field(data, "items", :array [])
+  let overhead = CELL_BYTES * 2 + VALUE_BYTES + heap-cost(empty)
+  let free = 2 * (overhead + heap-cost(rows.[0]) + heap-cost(rows.[1]))
+  let kept = fit-list(data, "items", free)
+  assert-equals(value/elements(value/field(kept, "items")).len(), 2)
+  assert-equals(value/number(value/field(kept, "total"), -1), 3)
+  let smaller = fit-list(data, "items", free - 1)
+  assert-equals(value/elements(value/field(smaller, "items")).len(), 1)
+  let failed = fit-list(data, "items", 1)
+  assert-equals(value/prop(failed, "code"), "result_too_large")
+  assert-equals(value/elements(value/field(data, "items")).len(), 3)
+  assert(result-list("EditHistory", data).is-none())
+  assert-equals(result-list("References", data).!, "references")
+  assert-equals(result-list("WorkspaceSymbols", data).!, "symbols")
+}
