@@ -33,6 +33,13 @@ class ReleaseNotesTest(unittest.TestCase):
         path.write_text("#!/bin/sh\nset -eu\n" + script + "\n")
         path.chmod(0o700)
 
+    @staticmethod
+    def record(ed, path):
+        # The shell creates the file before printf or echo has written
+        # the URL or PID. Wait for the line terminator before reading it.
+        ed.wait(lambda: path.exists() and path.read_bytes().endswith(b"\n"))
+        return path.read_text()
+
     def start(self, fetch=True):
         args = ["-c", "updates.mode=off", "-c", "lsp.enabled=false", "-c", "disable_ai=true",
                 "-c", f"fetch_release_notes={str(fetch).lower()}", "work.txt"]
@@ -59,8 +66,7 @@ class ReleaseNotesTest(unittest.TestCase):
         self.assertEqual(args[-1], "https://api.github.com/repos/fcoury/red-k1/releases/tags/v0.1.0")
         self.assertNotIn(str(self.source), args)
         ed.send("o", frame=False)
-        ed.wait(self.visits.exists)
-        self.assertEqual(self.visits.read_text(), f"{PROJECT}/releases/tag/{TAG}\n")
+        self.assertEqual(self.record(ed, self.visits), f"{PROJECT}/releases/tag/{TAG}\n")
         ed.send("q")
         ed.sees("original")
         ed.quit()
@@ -71,8 +77,7 @@ class ReleaseNotesTest(unittest.TestCase):
         ed.sees("same editor")
         ed.send("]", frame=False)
         ed.send("\r", frame=False)
-        ed.wait(self.visits.exists)
-        self.assertEqual(self.visits.read_text().strip(), f"{PROJECT}/blob/main/README.md")
+        self.assertEqual(self.record(ed, self.visits).strip(), f"{PROJECT}/blob/main/README.md")
         ed.resize(68, 22)
         ed.wait(lambda: "NORMAL" in ed.lines.get(21, ""))
         y, line = next((i, text) for i, text in ed.lines.items() if i <= 22 and "Full changelog" in text)
@@ -90,8 +95,7 @@ class ReleaseNotesTest(unittest.TestCase):
     def test_dismissal_stops_a_pending_release_request(self):
         self.stub("curl", 'echo $$ > request\nexec /bin/sleep 30')
         ed = self.start()
-        ed.wait(self.request.exists)
-        pid = int(self.request.read_text())
+        pid = int(self.record(ed, self.request))
         ed.send("q")
         ed.sees("original")
         with self.assertRaises(ProcessLookupError):
@@ -101,8 +105,7 @@ class ReleaseNotesTest(unittest.TestCase):
     def test_timeout_leaves_the_bundled_notes_and_editor_responsive(self):
         self.stub("curl", 'echo $$ > request\nexec /bin/sleep 30')
         ed = self.start()
-        ed.wait(self.request.exists)
-        pid = int(self.request.read_text())
+        pid = int(self.record(ed, self.request))
         ed.send("\t")
         ed.sees("Tab Highlights")
 
