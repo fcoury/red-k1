@@ -200,6 +200,34 @@ red.command {
         self.assertEqual((self.root / "two.txt").read_text(), "another")
         e.quit()
 
+    def test_late_effect_cancels_just_the_stale_handler(self):
+        (self.root / "late.lua").write_text("""
+local red = require("red")
+local state = "initial"
+red.command {
+    name = "Late",
+    run = function(ctx)
+        state = "before yield"
+        ctx.ui.message("from previous buffer")
+        state = "resumed stale handler"
+    end,
+}
+red.command {
+    name = "Report",
+    run = function(ctx) ctx.ui.message("Same worker: " .. state) end,
+}
+""")
+        e = self.e
+        e.send(":PluginLoad late.lua\r")
+        e.sees("Loaded late")
+        # The buffer switch runs in the same input batch as the first command.
+        e.send(":Late\r:bn\r:Report\r")
+        e.sees("another")
+        e.sees("Same worker: before yield")
+        self.assertNotIn(b"from previous buffer", e.raw)
+        self.assertNotIn(b"Stopped late", e.raw)
+        e.quit()
+
     def test_workspace_history_selective_revert_via_bundled_agent(self):
         e = self.e
         e.send("ifirst ")
@@ -219,6 +247,14 @@ red.command {
         self.assertNotIn("first", e.screen)
         e.send("u")
         e.sees("first a👨‍👩‍👧‍👦b last")
+        e.send(":AgentHistory\r")
+        e.sees("3 edits")
+        e.send("q\x12")
+        e.sees("a👨‍👩‍👧‍👦b last")
+        e.send(":AgentHistory\r")
+        e.sees("3 edits")
+        self.assertNotIn(b"Stopped agent", e.raw)
+        e.send("q")
         e.quit()
         self.assertEqual(self.file.read_text(), "a👨‍👩‍👧‍👦b\n")
 

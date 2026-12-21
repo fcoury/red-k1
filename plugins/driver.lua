@@ -150,6 +150,13 @@ end
 local function answer(reply)
     local task = assert(current, "Unexpected host response")
     current = nil
+    if reply.abandon then
+        -- Only these tasks belong to the active dispatch. Other events are
+        -- still in the editor's queue, and deferred replies have their own IDs.
+        if task.key and live(task) then latest[task.key] = nil end
+        tasks = {}
+        return
+    end
     if reply.cancel then
         for _, list in pairs(deferred) do
             for i, pending in ipairs(list) do

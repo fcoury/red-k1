@@ -168,7 +168,13 @@ ns for app {
       if w.from-search == self.search.generation self.clear-search()
       :ok :null
     } else if unchanged self.live-action(w, method, args, id)
-    else :err "Plugin command context changed"
+    else if w.ready {
+      // An edit can overtake a yielded handler, e.g. Undo right after the
+      // history view closes. Retire that event and keep the worker and queue.
+      w.set-text(w.staged.&, "")
+      w.resume-step("{\"abandon\":true}")
+      return
+    } else :err "Plugin command context changed"
     let message = if reply is {
       :ok data -> std/json/to-string(.{ value = data }),
       :err reason -> {
@@ -189,9 +195,6 @@ ns for app {
     if method == "CancelWorkspaceSearch" {
       message = std/json/to-string(.{ cancel = value/number(value/arg(args, 0), -1) })
     }
-    let started = w.started
-    w.pending = 0
-    if not w.request("runtime/step", message) { w.failed = true }
-    w.started = started
+    w.resume-step(message)
   }
 }

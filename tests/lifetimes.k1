@@ -473,6 +473,32 @@
     assert(not w.failed)
   }
 
+  fn(test-runtime) edit-cancels-the-suspended-handler-and-keeps-the-queue() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("sample", "old", :none)
+    let w = plugins/new-worker("fixture:late", "late")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    w.child = child/start(["cat"]).!
+    a.send-step(w, "{}", true)
+    let started = w.started
+    w.set-text(w.staged.&, "old reply")
+    a.key("x")
+    assert(b.data.text.matches("ld"))
+    a.send-step(w, "{}", true)
+    let stale = std/json/to-value(.{ method = "OpenPicker", kind = "execute", id = 1 })
+    a.runtime-step(w, stale)
+    assert(a.mode is :normal)
+    assert(w.staged.is-empty() and not w.failed)
+    assert-equals(w.started, started)
+    assert(w.child.outgoing.view().contains-string("\"abandon\":true"))
+    a.runtime-step(w, :object [])
+    a.dispatch-next(w)
+    assert(w.pending > 0 and w.inbox.is-empty())
+    assert-equals(w.from-revision, b.data.revision)
+  }
+
   fn(test-runtime) plugin-churn-and-queued-cancellation() {
     let before = lifetime/census/live
     let a = editor/new()
