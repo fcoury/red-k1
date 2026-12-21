@@ -8,6 +8,12 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Waiting for the RPC picker to finish
+
+On Debian under QEMU at `a7b25c8`, the ordinary and optimized builds each passed 318 runtime tests. The process run passed 391 of 392. The test queried `RpcLastEvent` while the picker was still busy.
+
+At `376d5db`, the [test](../tests/plugin_test.py) waits for the plugin’s acknowledgment and checks the selected Beta item ID before reading storage. Both focused RPC checks passed eight times on Mac and four times in the same Debian guest. These reruns covered the two affected checks.
+
 ### Default options and palette shortcuts
 
 At `ec9f40a`, `:set rnu` and `:set nornu` toggle relative line numbers. Use `:wrap` and `:nowrap` for wrapping. To enable extra forms such as `:set wrap?`, `:set ro` and `:set tabstop=2`, add `k1_set_options = true` at the top of the configuration. The [option comparison](../tests/parity/set_options.py) matched 64 styled screens and four saves. Rejected commands left the editor settings unchanged. The 87 existing Ex checks passed again.
@@ -24,7 +30,9 @@ At `a7b25c8`, the [notice comparison](../tests/parity/helix_views.py) matched 11
 
 At `48a54af`, subscribed Lua workers receive progress grouped by server and token. At `28d432e`, Vim’s `Space k` opens Find References in the bundled Lua picker. The [local comparison](../tests/parity/references.py) matched 167 styled screens and 73 protocol messages against Rust Red. It covered cross-file jumps, filtering, including or omitting declarations, two simultaneous progress tokens, cancellation and retries.
 
-**One intermittent difference.** All 231 [symbol screens](../tests/parity/symbols.py) matched. After an invalid response, Rust sometimes issued three requests where K1 issued two. The message sequences matched in two group reruns, but the extra request remains unexplained.
+**An intermittent third request.** All 231 [symbol screens](../tests/parity/symbols.py) matched, but after an invalid response Rust sometimes issued three requests where K1 issued two. When the client attached immediately, the first movement could trigger an extra window layout event. At `6073788`, the driver waits for both startup requests before attaching and still compares the complete protocol log.
+
+With that driver and the frozen `28d432e` build, the 28-screen, 13-message group passed five times. All 16 symbol, reference and event groups then matched at `fe83d8c`. The Apple Silicon run at `6073788` passed 320 tests per runtime configuration, 393 process tests, 22 keyboard cases and 63 terminal replays, plus the desktop build and benchmarks.
 
 **Opening the picker.** Two development builds differed only in whether they used the worker-local helpers from `92eeb2e`. The local fixture returned 100 references and 99 after filtering. The trial used 12 opens per build and reversed the order for the second round. The median time to the complete terminal grid with the spinner gone was 168.28 ms before the change, 62.76 ms with local helpers and 103.99 ms in Rust Red. This measures terminal output for this fixture and excludes physical display time.
 
@@ -596,6 +604,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `5bbf7fc` | 6,172 | 1,706 | 4,462 | 4 |
 | `a90ce0f` | 6,172 | 1,626 | 4,542 | 4 |
 | `1e8e467` | 6,172 | 1,556 | 4,612 | 4 |
 | `af10d69` | 6,172 | 1,535 | 4,633 | 4 |
@@ -624,7 +633,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
 
-The earlier inventory at `809b87c` counted all 6,654 entries before the scope change. It recorded 800 partial, 5,850 unverified and four blocked.
+At `5bbf7fc`, 80 new partial evidence records left all 1,176 previous records unchanged. One record can cover multiple catalog entries. The earlier inventory at `809b87c` counted all 6,654 entries before the scope change. It recorded 800 partial, 5,850 unverified and four blocked.
 
 ### Reopening an inline conversation
 
