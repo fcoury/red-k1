@@ -8,6 +8,16 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Searching NeoTree without editing the file
+
+At `a0c1b7b`, use `/` to jump to a path, `D` to search directories and `f` to keep a filter visible while navigating. The search field has its own undo history. Cancelling restores the previous selection. Typing the query together with `Ctrl-E` also restores the original root on cancellation.
+
+The [NeoTree comparison](../tests/parity/neotree.py) matched 775 styled screens and both cursor positions across 112 cases. All 112 Git indexes stayed unchanged. [Custom Lua trees](../tests/parity/tree_panel.py) matched 101 screens and 100 complete callback events. The undo case ran directly in both editors because attached clients reserve `Ctrl-Z` for detaching.
+
+The first run captured loading rows. Waiting for the selected file and Git badges fixed the settled views, but two aliases never opened the tree. After correcting the wait, the six cases in the affected groups matched all 37 screens. The totals above include those reruns. The two startup tests still sent keys immediately. Each preserved file bytes across eight repeats.
+
+The run also passed 16 panel checks, 21 focused sanitizer checks, 75 process tests and 38 pinned Rust prompt and panel tests. Desktop input routing was tested in K1 only. File operations still needed separate comparisons.
+
 ### Undoing text in a new prompt
 
 Typing `x`, then `y`, then `Ctrl-Z` in a fresh prompt used to erase both characters in K1. At `8f0c229`, it leaves `x`, matching Rust Red. Explicit Vim insert and change operations still form a single undo group.
@@ -18,7 +28,7 @@ Seventeen sanitizer checks passed. The repeat comparisons matched 54 session bro
 
 ### Searching workspace paths from Lua
 
-At `2871ec8`, Lua plugins share an index of up to 100,000 eligible paths. A worker ranks matches outside the editor loop and returns up to 48 results plus their ancestors. The [API comparison](../tests/parity/workspace_paths.py) covered 35 cases. It matched 44 replies saved and read back by Lua, along with their styled screens. These checks covered the API only. Search input in the tree still needed a separate comparison.
+At `2871ec8`, Lua plugins share an index of up to 100,000 eligible paths. A worker ranks matches outside the editor loop and returns up to 48 results plus their ancestors. The [API comparison](../tests/parity/workspace_paths.py) covered 35 cases. It matched 44 replies saved and read back by Lua, along with their styled screens. The [later NeoTree comparison](#searching-neotree-without-editing-the-file) exercised the search field.
 
 An intermediate helper build processed 100,001 disposable files, indexed 100,000 and returned 48 results marked as truncated. The first file query took 674 ms and the repeat took 58 ms. This trial also checked resets and empty results. It excluded editor and display time.
 
