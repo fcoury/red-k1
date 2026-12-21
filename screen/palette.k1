@@ -11,9 +11,12 @@ type palette = {
   name: string,
   named: span[swatch-entry],
   rgb: array[string, ROLE_COUNT],
+  selected: list[{ fg: role, value: string }],
   faces: array[face, ROLE_COUNT],
   patch: patch-theme,
   badges: array[{ error: string, warning: string }, 3],
+  caret-fill: ?theme-color,
+  caret-ink: ?theme-color,
   selection-foreground: bool
 }
 
@@ -24,17 +27,7 @@ fn hex-digit(b: u8): size {
   -1
 }
 
-fn rgb-code(code: string): ?string {
-  if (code.len() != 7 and code.len() != 9) or code.[0] != '#' return :none
-  let values: array[size, 3] = .0
-  for i in 0.until(3) {
-    let high = hex-digit(code.[i * 2 + 1].as-u8())
-    let low = hex-digit(code.[i * 2 + 2].as-u8())
-    if high < 0 or low < 0 return :none
-    values.[i] = high * 16 + low
-  }
-  :some "${values.[0]};${values.[1]};${values.[2]}"
-}
+fn rgb-code(code: string): ?string { :some theme-color/read(code).try.rgb.decimal() }
 
 let STYLE_KEYS: span[{ role, name: string }] = [
   .{ role = :paper, name = "editor.background" },
@@ -80,6 +73,7 @@ ns for palette {
     let theme = decode-theme(name, data, []).try
     let colors = value/field(theme, "colors")
     if not colors is :object _ return :err "Expected VS Code theme colors"
+    colors = editor-colors(theme, colors)
     let next = palette.0
     let a = next.memory.space()
     next.name = name.copied-in(a)
@@ -93,9 +87,11 @@ ns for palette {
     // Red brightens the editor surface by ten percent of the full channel.
     let paper = rgb-code(value/prop(colors, "editor.background")) ? color(:paper, light)
     let bg = channels(paper)
+    next.editor-inks(colors, bg)
     next.status-colors(colors, bg)
     next.patch-colors-for(colors, bg, light)
     next.dialog-colors(colors, bg, light)
+    next.picker-colors(colors, bg)
     next.surface-colors(colors, bg, light)
     next.history-colors(theme, light)
     let match = card-background(colors, "editorBracketMatch.background", bg, bg)
@@ -224,27 +220,9 @@ fn is-light(r: size, g: size, b: size): bool {
 // Red paints the canvas over the theme background. Both colors may
 // include alpha, and theme metadata can disagree with what is visible.
 fn light-canvas(colors: json): bool {
-  let code = value/prop(colors, "editor.background")
-  if code.len() == 4 and code.[0] == '#' {
-    code = "#${code.[1]}${code.[1]}${code.[2]}${code.[2]}${code.[3]}${code.[3]}"
-  }
-  if (code.len() != 7 and code.len() != 9) or code.[0] != '#' return false
-  let values: array[size, 4] = .0
-  values.[3] = 255
-  for i in 0.until(code.len() / 2) {
-    let hi = hex-digit(code.[i * 2 + 1].as-u8())
-    let lo = hex-digit(code.[i * 2 + 2].as-u8())
-    if hi < 0 or lo < 0 return false
-    values.[i] = hi * 16 + lo
-  }
-  if values.[3] != 255 {
-    let a = values.[3]
-    for i in 0.until(3) {
-      let n = a * values.[i]
-      values.[i] = (n + (n / 255) * (255 - a)) / 255
-    }
-  }
-  is-light(values.[0], values.[1], values.[2])
+  require theme-swatch(colors, ["editor.background"]) is :some color else { return false }
+  let visible = color.over(color.over(.0))
+  is-light(visible.r, visible.g, visible.b)
 }
 
 // A preview owns its palette independently. Publishing or discarding
@@ -282,9 +260,7 @@ ns for theme {
 // dialog, while a card's connector crosses the editor background.
 fn swatch(colors: json, keys: span[string], fallback: channel-color): channel-color {
   for key in keys {
-    let code = value/prop(colors, key)
-    if code.len() == 9 and code.ends-with("00") continue
-    if rgb-code(code) is :some rgb return channels(rgb)
+    if theme-color/read(value/prop(colors, key)) is :some color and color.opacity > 0 return color.rgb
   }
   fallback
 }
@@ -313,7 +289,6 @@ ns for palette {
     let popup = swatch(colors, ["quickInput.background"], surface)
     let focus = pick.contrast(popup, 3.0)
     let selected = focus.contrast(surface, 3.0)
-    self.set-color(:result-selection, card-background(colors, "peekViewResult.selectionBackground", popup, pick).contrast(popup, 3.0))
     let preview = card-background(colors, "editor.lineHighlightBackground", popup, pick).contrast(popup, 3.0)
     self.set-color(:preview-focus, preview)
     self.set-color(:dialog, surface)
@@ -355,6 +330,7 @@ fn(test-runtime) dialog-colors-match-the-embedded-themes() {
     let light = p.load(name, assets/bundled("themes/$name").!).!
     let roles: span[role] = [
       :surface-text, :surface-muted, :surface-accent, :surface-secondary,
+      :popup-frame, :picker-prompt, :picker-field, :result-text, :result-detail, :popup, :popup-edge, :choice, :hint,
       :hx-selection, :hx-selection-ink, :hx-active-selection, :hx-active-ink,
       :hx-field, :hx-field-point, :hx-pair-selection, :hx-pair-ink, :hx-pair-point, :hx-pair-point-ink,
       :hx-point, :hx-active-point, :hx-point-ink, :hx-empty, :hx-empty-ink, :hx-candidate, :hx-hint,
@@ -385,14 +361,8 @@ ns for channel-color {
 }
 
 fn card-background(colors: json, key: string, paper: channel-color, fallback: channel-color): channel-color {
-  let raw = value/prop(colors, key)
-  require rgb-code(raw) is :some rgb else { return fallback }
-  let value = channels(rgb)
-  if raw.len() == 7 return value
-  let hi = hex-digit(raw.[7].as-u8())
-  let lo = hex-digit(raw.[8].as-u8())
-  if hi < 0 or lo < 0 return fallback
-  value.over(paper, hi * 16 + lo)
+  require theme-color/read(value/prop(colors, key)) is :some tint else { return fallback }
+  tint.rgb.over(paper, tint.opacity)
 }
 
 ns for palette {

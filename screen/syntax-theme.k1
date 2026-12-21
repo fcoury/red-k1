@@ -51,8 +51,8 @@ fn scope-name(name: string): string {
 
 type syntax-match = { rank: size, rgb: string, face }
 
-fn consider(matches: *array[syntax-match, ROLE_COUNT], raw: string, settings: json) {
-  let color = rgb-code(value/prop(settings, "foreground")) ? ""
+fn consider(matches: *array[syntax-match, ROLE_COUNT], raw: string, settings: json, paper: channel-color) {
+  let color = if theme-swatch(settings, ["foreground"]) is :some tint tint.over(paper).decimal() else ""
   let flags = value/prop(settings, "fontStyle")
   let face: face = .{
     bold = flags.contains-string("bold"),
@@ -73,11 +73,13 @@ fn consider(matches: *array[syntax-match, ROLE_COUNT], raw: string, settings: js
 
 fn token-styles(theme: json): array[syntax-match, ROLE_COUNT] {
   let matches: array[syntax-match, ROLE_COUNT] = .0
+  let colors = editor-colors(theme, value/field(theme, "colors"))
+  let paper = swatch(colors, ["editor.background"], .0)
   for item in value/elements(value/field(theme, "tokenColors")) {
     let settings = value/field(item, "settings")
     let scope = value/field(item, "scope")
-    if scope is :str name consider(matches.&, name, settings)
-    for name in value/elements(scope) { consider(matches.&, value/str(name, ""), settings) }
+    if scope is :str name consider(matches.&, name, settings, paper)
+    for name in value/elements(scope) { consider(matches.&, value/str(name, ""), settings, paper) }
   }
   matches
 }
@@ -133,6 +135,9 @@ ns for frame {
         if pair.error.non-empty() return if (c.fg is :status-error) pair.error else pair.warning
       }
       return channels(self.rgb(c.fg)).contrast(channels(self.rgb(c.bg)), 3.0).decimal()
+    }
+    if c.bg is :result-selection and self.palette is :some p {
+      for entry in p.selected { if entry.fg == c.fg return entry.value }
     }
     let active = c.bg is :hx-active-selection
     let plane = if c.bg is {

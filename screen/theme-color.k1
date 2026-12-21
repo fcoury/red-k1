@@ -1,0 +1,210 @@
+// Resolve each theme's canvas and picker layers when it loads. Only a
+// translucent cursor needs to sample the actual cell under it at draw time.
+ns screen
+use std/json/json
+
+type theme-color = { rgb: channel-color, opacity: size }
+
+ns for theme-color {
+  fn solid(rgb: channel-color): theme-color { .{ rgb, opacity = 255 } }
+
+  fn read(code: string): ?theme-color {
+    if code.is-empty() return :none
+    if code.[0] != '#' {
+      let rgb: channel-color = if code.to-ascii-lower() is {
+        "transparent" -> { return :some .0 },
+        "black" -> .0, "white" -> .{ r = 255, g = 255, b = 255 },
+        "red" -> .0 | .{ r = 255 }, "green" -> .0 | .{ g = 128 }, "blue" -> .0 | .{ b = 255 },
+        "yellow" -> .0 | .{ r = 255, g = 255 }, "cyan" -> .0 | .{ g = 255, b = 255 },
+        "magenta" -> .0 | .{ r = 255, b = 255 },
+        "gray" or "grey" -> .{ r = 128, g = 128, b = 128 },
+        _ -> { return :none }
+      }
+      return :some solid(rgb)
+    }
+
+    let hex = code.drop-while(fn c. c == '#')
+    let short = hex.len() == 3 or hex.len() == 4
+    if (not short) and hex.len() != 6 and hex.len() != 8 return :none
+    let values: array[size, 4] = [0, 0, 0, 255]
+    let step: size = if short 1 else 2
+    for i in 0.until(hex.len() / step) {
+      let hi = hex-digit(hex.[i * step].as-u8())
+      let lo = if short hi else hex-digit(hex.[i * step + 1].as-u8())
+      if hi < 0 or lo < 0 return :none
+      values.[i] = hi * 16 + lo
+    }
+    :some .{ rgb = .{ r = values.[0], g = values.[1], b = values.[2] }, opacity = values.[3] }
+  }
+
+  fn over(self, base: channel-color): channel-color {
+    if self.opacity == 255 return self.rgb
+    // Red uses single precision and truncates each composited channel.
+    let alpha = self.opacity.to-f32() / 255.0
+    let rest: f32 = 1.0 - alpha
+    .{
+      r = (self.rgb.r.to-f32() * alpha + base.r.to-f32() * rest).trunc[size],
+      g = (self.rgb.g.to-f32() * alpha + base.g.to-f32() * rest).trunc[size],
+      b = (self.rgb.b.to-f32() * alpha + base.b.to-f32() * rest).trunc[size]
+    }
+  }
+
+  fn adjusted(self, delta: size): theme-color {
+    if self.opacity != 255 return self
+    solid(.{
+      r = (self.rgb.r + delta).max(0).min(255),
+      g = (self.rgb.g + delta).max(0).min(255),
+      b = (self.rgb.b + delta).max(0).min(255)
+    })
+  }
+}
+
+fn theme-swatch(colors: json, names: span[string]): ?theme-color {
+  for key in names {
+    if theme-color/read(value/prop(colors, key)) is :some color return :some color
+  }
+  :none
+}
+
+fn surface-swatch(colors: json, names: span[string], fallback: theme-color): theme-color {
+  if theme-swatch(colors, names) is :some fill and fill.opacity > 0 fill else fallback
+}
+
+// Older standalone themes may supply the canvas in an unscoped rule.
+fn editor-colors(theme: json, colors: json): json {
+  let resolved = colors
+  for key in ["foreground", "background"]: span[string] {
+    let name = "editor.$key"
+    if resolved.get(name).is-some() continue
+    for token in value/elements(value/field(theme, "tokenColors")) {
+      if not value/field(token, "scope") is :null continue
+      if value/field(token, "settings").get(key) is :some color {
+        resolved = value/with-field(resolved, name, color)
+        break
+      }
+    }
+  }
+  resolved
+}
+
+ns for palette {
+  fn result-ink(*self, role, tint: theme-color, paper: channel-color, highlight: channel-color) {
+    self.set-color(role, tint.over(paper))
+    if tint.opacity < 255 {
+      let rgb = tint.over(highlight).contrast(highlight, 4.5)
+      let alloc = self.memory.space()
+      self.selected.append-in(alloc, .{ fg = role, value = rgb.decimal().copied-in(alloc) })
+    }
+  }
+
+  fn editor-inks(*self, colors: json, paper: channel-color) {
+    let text = theme-swatch(colors, ["editor.foreground"]) ? theme-color/solid(.{ r = 255, g = 255, b = 255 })
+    let current = theme-swatch(colors, ["editorLineNumber.activeForeground"]) ? text
+    let line = theme-swatch(colors, ["editor.lineHighlightBackground"]) ? theme-color/solid(paper)
+    self.set-color(:text, text.over(paper))
+    self.set-color(:current-gutter, current.over(paper))
+    self.set-color(:active, line.over(paper))
+    // The terminal cursor is a fallback for the entire editor cursor
+    // style. Missing components otherwise inherit the editor colors.
+    self.caret-fill = theme-swatch(colors, ["editorCursor.foreground"])
+    self.caret-ink = theme-swatch(colors, ["editorCursor.background"])
+    if self.caret-fill.is-none() and self.caret-ink.is-none() {
+      self.caret-fill = theme-swatch(colors, ["terminalCursor.foreground"])
+      self.caret-ink = theme-swatch(colors, ["terminalCursor.background"])
+    }
+  }
+
+  fn picker-colors(*self, colors: json, paper: channel-color) {
+    let base = theme-color/solid(paper)
+    let text = theme-swatch(colors, ["editor.foreground"]) ? theme-color/solid(.{ r = 255, g = 255, b = 255 })
+    let gutter = theme-swatch(colors, ["editorLineNumber.foreground"])
+    let surface = surface-swatch(colors, ["quickInput.background", "editorWidget.background"], base.adjusted(20))
+    let popup = surface.over(paper)
+    let label = theme-swatch(colors, ["quickInput.foreground", "editorWidget.foreground"]) ? text
+    let edge = surface-swatch(colors, [
+      "quickInputTitle.background", "focusBorder", "input.border", "editorWidget.border"
+    ], surface.adjusted(45))
+    let field = surface-swatch(colors, ["input.background"], surface)
+    let prompt = theme-swatch(colors, ["input.foreground"]) ? label
+    let muted = theme-swatch(colors, [
+      "input.placeholderForeground", "descriptionForeground", "editorLineNumber.foreground"
+    ]) ? label.adjusted(-76)
+    let detail = theme-swatch(colors, ["peekViewResult.lineForeground"]) ? muted
+
+    let requested = surface-swatch(colors, [
+      "quickInputList.focusBackground", "list.activeSelectionBackground", "editor.selectionBackground"
+    ], surface.adjusted(40))
+    let focus = requested.over(popup).contrast(popup, 3.0)
+    let raw = requested.over(.0)
+    let ink = theme-swatch(colors, ["quickInputList.focusForeground", "list.activeSelectionForeground"]) ?
+              theme-color/solid(label.over(raw).contrast(raw, 4.5))
+    let chosen = ink.over(focus).contrast(focus, 4.5)
+    let background = theme-swatch(colors, ["peekViewResult.selectionBackground"]) ? theme-color/solid(focus)
+    let title = theme-swatch(colors, ["peekViewResult.selectionForeground"]) ? theme-color/solid(chosen)
+    let highlight = background.over(popup).contrast(popup, 3.0)
+
+    // The outer frame uses the literal RGB. The picker composites the
+    // result rows and divider separately over the editor canvas.
+    self.set-color(:popup-frame, surface.rgb)
+    self.set-color(:popup, popup)
+    self.set-color(:popup-edge, edge.over(paper))
+    self.set-color(:choice, label.over(paper))
+    self.set-color(:chosen, focus)
+    self.set-color(:chosen-text, chosen)
+    self.set-color(:picker-field, field.over(paper))
+    self.set-color(:hint, muted.over(paper))
+    self.set-color(:result-selection, highlight)
+    self.set-color(:result-text, title.over(highlight).contrast(highlight, 4.5))
+    if gutter is :some ink { self.result-ink(:gutter, ink, paper, highlight) }
+    else {
+      self.set-color(:gutter, text.over(paper))
+      // A missing annotation color inherits the row's resolved foreground.
+      let title = self.rgb.[role:result-text.enum-value().as-size()]
+      self.selected.append-in(self.memory.space(), .{ fg = :gutter, value = title })
+    }
+    self.result-ink(:picker-prompt, prompt, paper, highlight)
+    self.result-ink(:result-detail, detail, paper, highlight)
+  }
+}
+
+#if k1/test fn(test-runtime) picker-theme-replacement-retains-only-the-current-layers() {
+  assert-equals(rgb-code("#abc").!, "170;187;204")
+  assert-equals(rgb-code("Green").!, "0;128;0")
+  assert-equals(theme-color/read("transparent").!.opacity, 0)
+  assert-equals(theme-color/read("#12f8").!.opacity, 136)
+  assert(theme-color/read("#112233zz").is-none())
+  assert(theme-color/read("#12345").is-none())
+  let baseline = lifetime/census/live
+  let p = palette.0
+  let files: span[string] = ["andromeda-colorizer.json", "ayu-light.json", "synthwave-84.json", "one-dark-pro.json"]
+  let reserved: array[size, 4] = .0
+  for i in 0.until(24) {
+    let index = i % files.len()
+    let file = files.[index]
+    let mark = mem/current-arena().mark()
+    let light = p.load(file, assets/bundled("themes/$file").!).!
+    mem/current-arena().pop-to-mark(mark)
+    let f = frame/new(20, 12, light)
+    f.palette = :some p.&
+    if file == "andromeda-colorizer.json" {
+      assert-equals(f.rgb(:paper), "35;38;46")
+      assert-equals(f.rgb(:text), "213;206;217")
+    } else if file == "ayu-light.json" {
+      assert-equals(f.rgb(:gutter), "200;206;213")
+      assert-equals(f.rgb(:active), "235;238;240")
+      assert-equals(f.rgb(:syntax-punctuation-delimiter), "138;142;146")
+    } else if file == "synthwave-84.json" {
+      assert-equals(f.rgb(:popup), "25;22;34")
+      assert-equals(f.rgb(:popup-frame), "23;21;32")
+    } else {
+      let fill = p.caret-fill.!.over(channels(f.rgb(:active)))
+      assert-equals(p.caret-ink.!.over(fill).contrast(fill, 4.5).decimal(), "39;41;46")
+    }
+    if i < files.len() { reserved.[index] = p.memory.reserved() }
+    else assert-equals(p.memory.reserved(), reserved.[index])
+    assert-equals(lifetime/census/live, baseline + 1)
+    mem/current-arena().pop-to-mark(mark)
+  }
+  p.clear()
+  assert-equals(lifetime/census/live, baseline)
+}

@@ -111,7 +111,9 @@ fn terminal-cursor(a: *editor/app, f: *frame) {
   let y = f.cursor-y.max(0).min(f.rows - 1)
   let cell = f.cells.[y * f.cols + x].&
   let surface = channels(f.rgb(cell.bg))
-  let fill = channels(f.rgb(:caret)).contrast(surface, 3.0)
+  let requested = if f.palette is :some palette and palette.caret-fill is :some tint tint.over(surface)
+                  else channels(f.rgb(:caret))
+  let fill = requested.contrast(surface, 3.0)
   f.caret-color = fill.decimal()
   if waiting or a.hx.register-prompt.non-empty() or a.tree.focus or a.browser.open or a.shortcuts.open or a.inline-form.open return
   if a.rename.open { f.shape = "steady_bar"; return }
@@ -121,7 +123,9 @@ fn terminal-cursor(a: *editor/app, f: *frame) {
     // cursor hidden throughout block-cursor modes.
     f.hide = true
     if cell.tail return
-    f.caret-ink = channels(f.rgb(:under-caret)).contrast(fill, 4.5).decimal()
+    let ink = if f.palette is :some palette and palette.caret-ink is :some tint tint.over(fill)
+              else channels(f.rgb(:under-caret))
+    f.caret-ink = ink.contrast(fill, 4.5).decimal()
     cell.ink = 0
     cell.fg = :under-caret
     cell.bg = :caret
