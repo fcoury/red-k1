@@ -143,20 +143,6 @@ ns for job {
   }
 }
 
-// A command can print arbitrary bytes. Keep valid UTF-8 and embedded NULs,
-// replacing invalid subsequences only at the text protocol boundary.
-fn decoded(bytes: string): string {
-  if std/utf8/is-valid(bytes.span-bytes()) return bytes
-  let out = string-builder/with-capacity(bytes.len())
-  let at: size = 0
-  while at < bytes.len() {
-    let next = unicode/decode(bytes, at)
-    std/utf8/write-codepoint(out.&, next.value.u())
-    at = next.end
-  }
-  out.build()
-}
-
 fn deliver(a: *app, w: *worker, id: string, kind: string, field: string, item: json): bool {
   let event: json = :object [
     .{ key = "plugin_name", value = :str w.name },
@@ -187,7 +173,7 @@ ns for stream {
             if not deliver(a, w, id, "error", "message", :str "raw process output exceeds $RAW_LIMIT bytes") return false
             self.skipping = true
           } else if not closed { return true }
-          else if not deliver(a, w, id, kind, "line", :str decoded(bytes)) { return false }
+          else if not deliver(a, w, id, kind, "line", :str unicode/lossy(bytes)) { return false }
         }
         q.consume(bytes.len())
         return true
@@ -204,7 +190,7 @@ ns for stream {
           return true
         } else {
           let line = bytes.take(count).drop-right-while(fn c. c == '\n' or c == '\r')
-          if not deliver(a, w, id, kind, "line", :str decoded(line)) return false
+          if not deliver(a, w, id, kind, "line", :str unicode/lossy(line)) return false
         }
       } else if stop.is-some() { self.skipping = false }
       self.scanned = 0

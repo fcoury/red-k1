@@ -20,6 +20,20 @@ fn decode(text: string, at: size): scalar {
   .{ value, end = at + n }
 }
 
+// File names and command output can contain arbitrary bytes. Only repair
+// invalid sequences when the receiving protocol requires UTF-8.
+fn lossy(bytes: string): string {
+  if std/utf8/is-valid(bytes.span-bytes()) return bytes
+  let out = string-builder/with-capacity(bytes.len())
+  let at: size = 0
+  while at < bytes.len() {
+    let next = decode(bytes, at)
+    std/utf8/write-codepoint(out.&, next.value.u())
+    at = next.end
+  }
+  out.build()
+}
+
 fn is-control(cp: i32): bool {
   cp < 32 or (cp >= 127 and cp <= 159)
 }

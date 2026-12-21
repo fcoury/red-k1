@@ -3,64 +3,7 @@
 ns provider-path
 use std/json/json
 
-fn quote(out: *string-builder, c: char) {
-  if ".^\$+()[]{}|?*\\".contains(c) out.write-char('\\')
-  out.write-char(c)
-}
-
-// Git-style single stars cannot cross directory boundaries. Translate
-// globs the same way on each platform. Reject invalid patterns as a whole.
-fn rule(text: string): ?string { glob(text, true) }
-
-fn glob(text: string, descendants: bool): ?string {
-  let source = text
-  if source.ends-with("/") { source = source.drop-right(1) }
-  let rooted = source.contains('/')
-  if source.starts-with("/") { source = source.drop(1) }
-  if source.is-empty() or source.contains-string("\0") or source.len() > 2048 return :none
-  let out = string-builder/new()
-  out.write(if rooted "\\A" else "(?:\\A|/)")
-  let at: size = 0
-  let braces: size = 0
-  while at < source.len() {
-    let c = source.[at]
-    at = at + 1
-    if c is {
-      '*' -> {
-        if source.drop(at).starts-with("*") {
-          at = at + 1
-          if source.drop(at).starts-with("/") {
-            out.write("(?:[^/]+/)*")
-            at = at + 1
-          } else out.write("(?s:.*)")
-        } else out.write("[^/]*")
-      },
-      '?' -> out.write("[^/]"),
-      '[' -> {
-        require source.drop(at).index-of-string("]") is :some end and end > 0 else { return :none }
-        let chars = source.slice(at, at + end)
-        at = at + end + 1
-        out.write("[")
-        if chars.starts-with("!") or chars.starts-with("^") { out.write("^"); chars = chars.drop(1) }
-        if chars.is-empty() or chars.contains('[') or chars.contains('\\') return :none
-        out.write(chars)
-        out.write("]")
-      },
-      '{' -> { if braces != 0 return :none; braces = 1; out.write("(?:") },
-      '}' -> { if braces == 0 return :none; braces = 0; out.write(")") },
-      ',' -> { if braces == 1 out.write("|") else out.write(",") },
-      '\\' -> {
-        if at >= source.len() return :none
-        quote(out.&, source.[at])
-        at = at + 1
-      },
-      _ -> quote(out.&, c)
-    }
-  }
-  if braces != 0 return :none
-  out.write(if descendants "(?:/|\\z)" else "\\z")
-  :some out.build()
-}
+fn rule(text: string): ?string { ignore/glob(text, true) }
 
 fn allowed(name: string, rules: json): bool {
   if name.is-empty() or name.contains-string("\0") or agent/sensitive(name) return false
