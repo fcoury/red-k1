@@ -8,15 +8,23 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Previewing Helix completions across panes
+
+At `cf2cb7c`, a multiline completion preview moves the Markdown table below it in both panes. Moving between candidates leaves the undo history alone. If a server’s extra edit overlaps a second cursor’s replacement, K1 rejects the conflicting batch. The [preview](../services/completion-preview.k1) limits the visible slice to 1 MiB.
+
+The [comparison against Rust Red](../tests/parity/helix_completion.py) matched 222 screens, 26 requests and 24 saves, including cancellation and undo. The focused run passed 22 process tests and 42 sanitizer checks, including eight Felix suites. The [lifetime check](../tests/helix-completion.k1) repeated 24 preview cycles. Snippet support remained open at this revision.
+
 ### Signature help in Vim and Helix
 
 At `a6d5dbf`, Insert mode can show a function’s parameters, emphasize the current argument and cycle through overloads. To request help manually, press `Ctrl-K` in Vim or `Alt-K` in Helix. Separate request IDs keep late signature replies from replacing newer results.
 
-- The expanded [language-server suite](../tests/parity/helix_language.py) matched 257 styled screens, 74 requests and eight saves against Rust Red. Signature cases disabled automatic completion to isolate the popup. Helix completion previews remain open.
+- The expanded [language-server suite](../tests/parity/helix_language.py) matched 257 styled screens, 74 requests and eight saves against Rust Red. Signature cases disabled automatic completion to isolate the popup. A [later comparison](#previewing-helix-completions-across-panes) covered Helix completion previews.
 - With an installed [clangd](../tests/parity/clang_completion.py), all 28 screens matched in each of the default asynchronous and `--sync` runs. The active argument changed at the comma in `add(11, 31)`. Undo restored the diagnostic, redo cleared it and each editor saved the same bytes to a second file.
 - The [lifetime test](../tests/signature-help.k1) replaced results 64 times. Six focused sanitizer checks and 30 process tests passed.
 
 At `80239e2`, completion and other language-server replies began sharing a check that the target document and window still match. All 33 server completion screens and 152 language screens matched. Ten sanitizer checks and 22 process tests passed.
+
+At `a6d5dbf`, Apple Silicon passed 272 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. All 324 Helix screens and four saves matched. AppKit and the Windows x64 cross-build under Wine passed their checks. Debian under Xvfb verified the GTK package hash and ran the hidden-window smoke test on both the build and the extracted app.
 
 ### Helix language-server navigation
 
@@ -26,7 +34,7 @@ Both editors matched on 152 styled screens, 33 request payloads and four saves. 
 
 Completion comparisons matched 117 word screens, 33 server screens, eight saves and six requests. The Agent language-server comparison matched 192 replies, 20 screens and 43 rename messages.
 
-At `fd0f47a`, Apple Silicon passed 268 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed.
+At `fd0f47a`, Apple Silicon and Debian x86-64 under QEMU each passed 268 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays. Linux verified the package digest and repeated all 63 replays after installation. The Mac desktop build and benchmarks passed.
 
 ### Rust highlighting and cursor placement
 
@@ -401,6 +409,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `9ae9b13` | 6,172 | 1,431 | 4,737 | 4 |
 | `217883e` | 6,172 | 1,399 | 4,769 | 4 |
 | `97fd05f` | 6,172 | 1,338 | 4,830 | 4 |
 | `b2f5bef` | 6,172 | 1,301 | 4,867 | 4 |
