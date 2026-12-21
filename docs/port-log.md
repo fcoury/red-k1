@@ -8,6 +8,24 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Agent edits and unsaved work
+
+At `9a67adc`, **both native Codex and editor-only mode can edit and save files.** Setting `native_codex = false` restricts Codex to editor tools, which now include `write_file` and `apply_edits`.
+
+Clean files save automatically. K1 rejects edits that would overwrite unsaved work. If the edits do not overlap, the dialog offers three choices.
+
+| Keys in the dialog | Result |
+| --- | --- |
+| `u` | Apply the edit and keep both sets of changes unsaved. |
+| `Right`, then `Enter` | Save both sets of changes. |
+| `n` | Decline the edit. |
+
+The choice applies to this file and conversation until a save or rename. Back in the editor, `u` undoes the transaction in the buffer. Use `:w` to save the undo. [Conflict tests](../tests/agent_writes_test.py) changed the file while a decision was pending and checked that a late answer preserved both versions.
+
+On Apple Silicon, the [write comparison](../tests/parity/agent_writes.py) matched 58 screens, 103 replies and 15 sets of file bytes and permissions against Rust Red. It normalized temporary paths, spinner frames and elapsed time. The separate editor tool suite matched 221 replies and 14 final screens. Both used local fixtures.
+
+Apple Silicon passed 224 runtime tests per configuration, 342 process tests, 22 keyboard cases, 63 terminal replays and AppKit input checks. The Windows smoke test passed under Wine.
+
 ### Workspace scans, directories and checked saves
 
 At `4992b5d`, workspace scans skip ignored directories before reading any rules inside them. This removed seven extra paths from the [scan fixture](../tests/agent_tools_test.py). An explicitly named read can still use a matching exception inside that directory. Across seven alternating runs listing the same 1,422 files, median time fell from 237.02 ms at `b04f471` to 10.91 ms.
@@ -16,7 +34,7 @@ At `b01a2dd`, Agent editor tools can create directories on Unix without changing
 
 At `1b6c155`, the workspace save path checks the file and parent directory before replacing the file atomically. The [save tests](../tests/agent-tools.k1) cover stale snapshots, hard links and a parent replaced by a symlink. These checks exercise the file operation in isolation.
 
-The first Debian run caught a cursor update before the theme picker repainted the editor. At `0d38544`, the [theme test](../tests/plugin_test.py) waits for the editor frame before checking its color.
+The first Debian run caught a cursor update before the theme picker repainted the editor. At `0d38544`, the [theme test](../tests/plugin_test.py) waits for the editor frame before checking its color. Debian x86-64 under QEMU passed 219 tests per runtime configuration, 335 process tests, 22 keyboard cases and 63 terminal replays. The installed package passed all 63 replays again.
 
 ### Agent navigation and inline comments
 
@@ -57,7 +75,7 @@ At `3314db4`, closing and reopening the pane preserves the draft. `Alt-C` clears
 
 ### Agent conversations and workspace trust
 
-At `624b99c`, press `Space A` to draft a Codex question. **Enter submits the prompt and eligible editor context, which can include unsaved text.** Native Codex asks for trust in the current workspace first. It can change files outside Red’s undo history. See [what the editor tools can do](#agent-navigation-and-inline-comments) when native Codex is off.
+At `624b99c`, press `Space A` to draft a Codex question. **Enter submits the prompt and eligible editor context, which can include unsaved text.** Native Codex asks for trust in the current workspace first. It can change files outside Red’s undo history. When native Codex is off, the editor tools still support [navigation and comments](#agent-navigation-and-inline-comments) and, since `9a67adc`, [file edits](#agent-edits-and-unsaved-work).
 
 At `232de54`, trust applies to the canonical workspace path. Declining keeps the draft and sends no turn. `Ctrl-C` stops the current turn and holds queued follow-ups. Use `:AgentSendQueued` to resume them or `:AgentDiscardQueued` to drop them.
 
@@ -212,6 +230,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `0549c23` | 6,172 | 1,240 | 4,928 | 4 |
 | `bfb4d50` | 6,172 | 1,211 | 4,957 | 4 |
 | `5d8e5a1` | 6,172 | 1,165 | 5,003 | 4 |
 | `ad7ad8b` | 6,172 | 1,130 | 5,038 | 4 |
