@@ -31,6 +31,10 @@ impl<'a> Client<'a> {
 }
 '''
 CASES = {
+    "ignore": (".ignore", "*.exclude\n# comment\n!Rescue.me\npackages/**/build/\n[0-9]*\n", [
+        "l", "j", "j", "j", "w", "0", "x", "u", "gg",
+    ]),
+    "gitignore": (".gitignore", "/target\n# keep this\n!.small\nout/*.log\n", ["w", "j", "j", "j", "$"]),
     "counted": ("jumps.txt", "".join(f"row {i} content\n" for i in range(1, 91)),
                 ["50G", "2l", "61G", "88G", "90G", "gg", "14G", "G", "gg"]),
     "large": ("large.rs", "fn sample(x: i32) -> Option<i32> { Some(x + 1) } // comment\n" * 6000,
