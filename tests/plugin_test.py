@@ -105,8 +105,13 @@ red.command {
         e.sees("Loaded panel")
         e.send(":HelloPanel\r")
         e.sees("Hello from a package")
-        e.send("\x1b")
+        # Publishing content and focusing the panel are separate Lua calls.
+        # Wait for both focus changes so Escape cannot combine with ':'.
+        e.wait(lambda: e.cursor is None)
+        e.send("\x1b", frame=False)
+        e.wait(lambda: "Hello from a package" not in e.screen and e.cursor is not None)
         e.quit()
+        self.assertEqual(self.file.read_text(), "a👨‍👩‍👧‍👦b\n")
 
     def test_native_modules_and_infinite_loop_rejected(self):
         e = self.e
