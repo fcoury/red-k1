@@ -8,6 +8,10 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Filtering files for content searches
+
+At `9750c1f`, content search and the project tree share directory traversal but apply different ignore rules. In the [regression test](../tests/path-search.k1), a root `.rgignore` and a nested `.ignore` disagreed. Content search returned `kept.txt` and the tree still listed `hidden.txt`. Across 32 iterations, including early stops, live arena counts returned to baseline. Fifteen live test groups passed. The complete search interface remained a separate check.
+
 ### Scrolling a selection beyond a window
 
 At `1a24b0e`, dragging across a divider keeps the selection in its original window. Holding the pointer outside the window scrolls the selection until release. A Visual selection started in Vim Normal mode can include the final newline. A selection started while typing preserves that newline.
@@ -23,6 +27,10 @@ The final focused Mac run compared settled frames because the two editors draw i
 The focused run also passed 49 sanitizer checks and 90 process tests. The first broader run passed 35 of 36 groups. Wheel scrolling reset on an eight-line file. Limiting the reset to cases where the old top row disappeared fixed that regression. All 41 groups in the broader rerun passed before the final pointer-coordinate cleanup.
 
 Independent Rust checks passed 26 filtered editing tests, 31 detached mouse-selection cases including helpers, and one wrapped-search movement case.
+
+A frozen Apple Silicon archive at `1a24b0e` passed 365 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 138.448 seconds, with 407 passes and two platform skips. The desktop app passed signing checks and the benchmark completed 100,000 redraws in 2,064 ms.
+
+At `3242917`, the [disconnect check](../tests/text-mouse.k1) began constructing the session owner with a live editor. Ten sanitizer checks and 27 session process tests passed without the earlier compiler warning.
 
 ### Selecting text with the mouse while typing
 
@@ -47,6 +55,10 @@ The first Mac archive run at `ffac9b4` stopped at 362 of 363 tests. An older tes
 A fresh Apple Silicon archive at `d7944c9` passed 363 tests per build mode, 22 keyboard cases and 63 terminal replays. The process suite took 144.688 seconds, with 407 passes and two Linux-only skips. The desktop build and benchmarks passed. The native smoke test injected a directory open and two clicks and checked a rejected Save As action.
 
 The GTK build at `d7944c9` passed the injected directory-open, input, menu, clipboard and undo checks under Xvfb. The extracted package executable matched the tested binary byte for byte and by SHA-256 (prefix `33dff1b1e5ca`).
+
+**Debian terminal retry.** The first `d7944c9` process run passed 407 of 409 tests, with one platform skip and one timeout saving after a late shell filter. The unchanged binary (SHA-256 prefix `6e15feb1ac6a`) passed 25 isolated retries. At `924da5a`, only the [test](../tests/workspace_test.py) changed. It now waits for Jobs to close and Normal mode to return and checks the file bytes before and after saving.
+
+The updated check passed 25 times on Mac and 25 times on the same Debian binary. The full Debian retry took 267.565 seconds for 408 process passes and one skip. It also passed 362 sanitizer tests, 63 terminal replays, package checksum verification, the installed self-check and 63 installed replays.
 
 ### Restoring NeoTree across editors
 
