@@ -238,12 +238,9 @@ ns for app {
         git-status/cancel(w, request)
         return :ok :null
       },
-      "SearchWorkspaceContent" -> {
-        let _ = w.search.start(self.root, id, first).try
-        return :ok :null
-      },
+      "SearchWorkspaceContent" -> { return grep/enqueue(w, self.root, id, first) },
       "CancelWorkspaceSearch" -> {
-        if w.search.request == value/number(first, -1) w.search.close()
+        grep/cancel(w, value/number(first, -1))
         return :ok :null
       },
       "RevertTransaction" -> {
@@ -259,7 +256,7 @@ ns for app {
       "OpenLocation" -> {
         let target = value/prop(first, "path")
         if self.existing(target).is-none() {
-          let resolved = grep/relative(self.root, target)
+          let resolved = disk/workspace-file(self.root, target)
           // The Git dashboard can open a deleted path as an empty buffer.
           // Resolve the parent first and never follow a dangling link.
           if resolved.is-none() and w.path == "builtin:git" and target.starts-with("/") and
@@ -375,10 +372,9 @@ ns for app {
       }
     }
     let deferred = agent-query or method == "GetGitStatus" or method == "ListDirectory" or
-                   method == "SearchWorkspacePaths" or
+                   method == "SearchWorkspacePaths" or method == "SearchWorkspaceContent" or
                    method == "DocumentSymbols" or method == "WorkspaceSymbols" or method == "References"
     if deferred and reply is :ok :null { message = "{\"wait\":true}" }
-    if method == "SearchWorkspaceContent" and w.search.request == id { message = "{\"wait\":true}" }
     if method == "CancelWorkspaceSearch" or method == "CancelGitStatus" {
       let target = if (method == "CancelGitStatus") "GetGitStatus" else "SearchWorkspaceContent"
       message = std/json/to-string(.{ cancel = value/number(value/arg(args, 0), -1), target })

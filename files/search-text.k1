@@ -1,0 +1,49 @@
+// Search offsets refer to the bytes after BOM decoding. Untagged input
+// always remains byte-for-byte intact, even when it is not valid UTF-8.
+ns grep
+
+type encoding = either(u8) { detect, raw, little, big }
+type decoder = { encoding, pending: ?u8, high: ?u32 }
+
+ns for decoder {
+  fn decode(*self, block: string, out: *string-builder): string {
+    let input = block
+    if self.encoding is :detect {
+      self.encoding = :raw
+      if block.span-bytes().starts-with(std/utf8/BOM) return block.drop(3)
+      if block.len() < 2 return block
+      let a = block.[0].as-u8()
+      let b = block.[1].as-u8()
+      if a == 255 and b == 254 { self.encoding = :little }
+      else if a == 254 and b == 255 { self.encoding = :big }
+      else return block
+      input = block.drop(2)
+    }
+    if self.encoding is :raw return input
+    out.reset()
+    // A short read can split either a code unit or a surrogate pair.
+    for c in input {
+      let byte = c.as-u8()
+      require self.pending is :some first else { self.pending = :some byte; continue }
+      self.pending = :none
+      let unit = if self.encoding is :little {
+        first.as[u32] | (byte.as[u32] << 8)
+      } else { (first.as[u32] << 8) | byte.as[u32] }
+      if self.high is :some high {
+        self.high = :none
+        if unit >= 0xDC00 and unit < 0xE000 {
+          let cp: u32 = 0x10000 + ((high - 0xD800) << 10) + (unit - 0xDC00)
+          std/utf8/write-codepoint(out, cp)
+          continue
+        }
+        out.write("�")
+      }
+      if unit >= 0xD800 and unit < 0xDC00 { self.high = :some unit }
+      else if unit >= 0xDC00 and unit < 0xE000 out.write("�")
+      else std/utf8/write-codepoint(out, unit)
+    }
+    out.peek()
+  }
+
+  fn incomplete(self): bool { self.high.is-some() or self.pending.is-some() }
+}

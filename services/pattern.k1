@@ -32,7 +32,8 @@ ns(lib("patterns")) re {
   fn(extern("pcre2_code_free_8")) free(code: ptr)
 }
 
-type matcher = { code: ptr, data: ptr, ctx: ptr, captures: size, error: i32 }
+type input = either(u8) { document, disk, bytes }
+type matcher = { code: ptr, data: ptr, ctx: ptr, captures: size, error: i32, input }
 type hit = { from: size, to: size }
 
 fn message(code: i32): string {
@@ -42,8 +43,21 @@ fn message(code: i32): string {
 }
 
 fn compile(text: string, insensitive: bool): result[matcher, string] {
-  if text.is-empty() or text.len() > 4096 return :err "Expected a search pattern"
-  let flags: u32 = 0x001A0400 | (if insensitive 8 else 0)
+  build(text, insensitive, :document)
+}
+
+fn build(text: string, insensitive: bool, input): result[matcher, string] {
+  // A quoted literal can be twice as long as its original search field.
+  let limit: size = if (input is :document) 4096 else 16384
+  if text.is-empty() or text.len() > limit return :err "Expected a search pattern"
+  // All modes use multiline anchors and forbid byte-splitting \C.
+  // Disk patterns also support nested classes and intersections.
+  let flags: u32 = 0x00100400 | (if insensitive 8 else 0)
+  if not input is :bytes { flags = flags | 0x000A0000 } // UTF and UCP
+  if not input is :document { flags = flags | 0x08000000 } // ALT_EXTENDED_CLASS
+  // MATCH_INVALID_UTF treats malformed sequences as barriers. Returned
+  // byte offsets still refer to the original unmodified bytes.
+  if input is :disk { flags = flags | 0x04000000 }
   let error: i32 = 0
   let pos: size = 0
   let p = re/compile(text.data-ptr(), text.len(), flags, error.&, pos.&, ptr/null)
@@ -58,7 +72,7 @@ fn compile(text: string, insensitive: bool): result[matcher, string] {
   }
   let _ = re/limit(ctx, 100000)
   let _ = re/depth(ctx, 512)
-  :ok .{ code = p, data, ctx, captures = 0, error = 0 }
+  :ok .{ code = p, data, ctx, captures = 0, error = 0, input }
 }
 
 fn boundary(text: string, at: size): bool {
@@ -86,16 +100,19 @@ ns for matcher {
     let ptr = re/offsets(self.data)
     let from = ptr.ref-at[size](index * 2).*
     let to = ptr.ref-at[size](index * 2 + 1).*
-    if from > to or (not boundary(text, from)) or not boundary(text, to) return :none
+    if from < 0 or from > to or to > text.len() return :none
+    if (self.input is :document) and ((not boundary(text, from)) or not boundary(text, to)) return :none
     :some .{ from, to }
   }
 
-  // Every caller uses text validated on load or insertion. PCRE2 would
-  // otherwise revalidate the entire suffix for every match.
+  // Document callers already validated the whole buffer. The on-disk
+  // search worker can see arbitrary bytes, so it uses PCRE2's UTF checks.
   fn find(*self, text: string, at: size): ?hit {
-    if self.code == ptr/null or not boundary(text, at) return :none
+    if self.code == ptr/null or at < 0 or at > text.len() return :none
+    if (self.input is :document) and not boundary(text, at) return :none
     let data = if text.is-empty() " ".data-ptr() else text.data-ptr()
-    let count = re/match(self.code, data, text.len(), at, 0x40000000, self.data, self.ctx)
+    let flags: u32 = if (self.input is :document) 0x40000000 else 0
+    let count = re/match(self.code, data, text.len(), at, flags, self.data, self.ctx)
     self.error = if count < -1 count else 0
     self.captures = count.as-size().max(0)
     let h = self.group(text, 0).try

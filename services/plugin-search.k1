@@ -1,105 +1,120 @@
-// Search jobs belong to the initiating worker. Include the request ID on
-// callbacks so a cancelled generation can never satisfy a newer query.
+// Each plugin owns its pending searches. Capture the working directory
+// on submission and run one child at a time. Cancelling another request
+// must leave the active child and its first-match notification alone.
 ns grep
 use std/json/json
+use plugins/worker
 
-type job = {
+type preview-data = { path: string, line: size, column: size, matches: span[span[size]] }
+
+type request = {
+  memory: lifetime/region,
   process: child/process,
-  request: size,
-  started: u64,
-  preview: bool,
+  id: size,
+  root: string,
+  options: string,
   generation: size,
+  started: u64,
   sent-first: bool
 }
 
-fn relative(root: string, path: string): ?string {
-  if path.is-empty() or path.contains-string("\0") return :none
-  let full = if path.starts-with("/") path else "$root/$path"
-  require disk/resolve(full) is :ok file else { return :none }
-  let prefix = if (root == "/") "/" else "$root/"
-  if not file.starts-with(prefix) return :none
-  :some file
-}
-
-fn item(root: string, row: json, preview: bool): json {
-  let file = value/prop(row, "path")
-  let path = "$root/$file"
-  let line = value/number(value/field(row, "row"), 1) - 1
-  let column = value/number(value/field(row, "column"), 0)
-  let to = value/number(value/field(row, "stop"), column)
-  let matches: span[span[size]] = [[column, to]]
-  let stored = .{ path, line, column, matches }
+// Encode while the disk worker still owns the line and its byte ranges.
+// The editor can forward this packet without decoding large result sets.
+fn item(root: string, row: match-row, preview: bool): string {
+  let path = directory/join(root, row.path)
+  let line = row.line
+  let column = row.spans.[0].[0]
+  let stored = preview-data.{ path, line, column, matches = row.spans }
+  let visible: ?preview-data = if preview :some stored else :none
   let location = .{ path, line, column, column_encoding = "utf8-byte" }
-  let label = disk/basename(file)
-  let parent = file.drop-right(label.len())
-  std/json/to-value(.{
-    id         = "$path:$line:$column",
-    kind       = "FileMatch",
+  let label = disk/basename(row.path)
+  let parent = value/replace(row.path.drop-right(label.len()), "\\", "/")
+  std/json/to-string(.{
+    id             = "$path:$line:$column",
+    kind           = "FileMatch",
     label,
-    annotation = "$parent:${line + 1}:${column + 1}",
-    detail     = value/prop(row, "detail"),
-    preview    = if preview std/json/to-value(stored) else json:null,
-    data       = .{ location, preview = stored }
+    annotation     = "$parent:${line + 1}:${column + 1}",
+    detail         = row.detail,
+    detail_matches = row.detail_matches,
+    preview        = visible,
+    data           = .{ location, preview = stored }
   })
 }
 
-ns for job {
-  fn close(*self) { self.process.destroy(); self.* = .0 }
+fn enqueue(w: *worker, root: string, id: size, options: json): result[json, string] {
+  require std/json/from-value[query](options) is :ok spec else { return :err "Invalid workspace search options" }
+  if spec.pattern.len() > 4096 return :err "Invalid search pattern"
+  let job = request.0 | .{ id, generation = spec.generation ? 0 }
+  let alloc = job.memory.space()
+  job.root = root.copied-in(alloc)
+  job.options = std/json/to-string(spec).copied-in(alloc)
+  w.searches.append-in(w.memory.space(), job)
+  :ok :null
+}
 
-  fn start(*self, root: string, request: size, options: json): result[empty, string] {
-    let pattern = value/prop(options, "pattern")
-    if pattern.is-empty() or pattern.len() > 4096 return :err "Invalid search pattern"
-    let args: span[string] = [std/sys/exe-path(), "--grep-plugin", std/json/to-string(options)]
-    self.close()
-    self.process = child/spawn(args, root, :some plugins/environment()).try
-    self.process.close-after-write = true
-    self.request = request
-    self.preview = value/yes(value/field(options, "preview"), false)
-    self.generation = value/number(value/field(options, "generation"), 0)
-    self.started = std/time/read-cpu-counter()
-    :ok
+fn cancel(w: *worker, id: size) {
+  for job in w.searches {
+    if job.id != id continue
+    w.searches.[it-index].&.destroy()
+    w.searches.remove(it-index)
+    return
+  }
+}
+
+ns for request {
+  fn destroy(*self) {
+    self.process.destroy()
+    self.memory.release()
+    self.* = .0
   }
 
-  fn poll(*self, a: *editor/app, w: *plugins/worker): bool {
+  fn failure(*self, error: string): string {
+    std/json/to-string(.{
+      error, root = "", generation = self.generation, preview_enabled = false,
+      total = 0, truncated = false, items = json:array []
+    })
+  }
+
+  fn poll(*self, a: *editor/app, w: *worker): ?string {
     let proc = self.process.&
-    if proc.pid == 0 return false
+    if proc.pid == 0 {
+      let args: span[string] = [std/sys/exe-path(), "--grep-plugin", self.options]
+      proc.* = if child/spawn(args, self.root, :some plugins/environment()) is {
+        :err reason -> return :some self.failure(reason),
+        :ok child -> child
+      }
+      proc.close-after-write = true
+      self.started = std/time/read-cpu-counter()
+    }
     proc.pump()
-    let raw = proc.incoming.view()
-    let id = self.request
-    if (not self.sent-first) and raw.contains('\n') {
-      let line = raw.split-once("\n").before
-      if std/json/parse[json](line) is :ok row {
-        let data = .{ request_id = id, item = item(a.root, row, self.preview) }
-        a.send-step(w, std/json/to-string(.{ event = "workspace_search:first_match", payload = data }), false)
+    if std/time/elapsed-ms(self.started) > 30000 return :some self.failure("Search timed out")
+    if proc.failed return :some self.failure("Cannot read search results")
+    // Only consume a preview once it has a place in the plugin's inbox.
+    if (not self.sent-first) and proc.incoming.view().index-of-string("\n") is :some end {
+      let first = proc.incoming.view().take(end)
+      if first != "null" {
+        let payload = `{"request_id":${self.id},"item":$first}`
+        let event = `{"event":"workspace_search:first_match","payload":$payload}`
+        if not a.enqueue-step(w, event, :event, 0, :none) return :none
       }
       self.sent-first = true
+      proc.incoming.consume(end + 1)
     }
-    let timeout = std/time/elapsed-ms(self.started) > 30000
-    if not (proc.done() or timeout or proc.failed) return false
-    defer self.close()
-    let error = ""
-    if timeout { error = "Search timed out" }
-    else if proc.failed or proc.status != 0 { error = proc.stderr() }
-    let items: list[json] = []
-    let total: size = 0
-    for line in raw.split("\n") {
-      if line.is-empty() continue
-      total = total + 1
-      if items.len >= 500 continue
-      if std/json/parse[json](line) is :ok row items.append(item(a.root, row, self.preview))
-    }
-    let result = .{
-      error,
-      root            = a.root,
-      generation      = self.generation,
-      total,
-      truncated       = total > items.len,
-      items           = items.as-span(),
-      preview_enabled = self.preview
-    }
-    a.send-step(w, std/json/to-string(.{
-      reply = "SearchWorkspaceContent", request_id = id, value = result
-    }), false)
-    true
+    if not proc.done() return :none
+    if proc.status != 0 return :some self.failure(proc.stderr())
+    let reply = proc.incoming.view().trim-ascii-space()
+    if reply.is-empty() or not self.sent-first return :some self.failure("Missing search results")
+    :some reply
   }
+}
+
+fn poll(a: *editor/app, w: *worker): bool {
+  if w.searches.is-empty() return false
+  let job = w.searches.[0].&
+  require job.poll(a, w) is :some result else { return false }
+  let reply = `{"reply":"SearchWorkspaceContent","request_id":${job.id},"value":$result}`
+  if not a.enqueue-step(w, reply, :event, 0, :none) return false
+  job.destroy()
+  w.searches.remove(0)
+  true
 }

@@ -1,4 +1,4 @@
-// The default search worker shares Red K1's regex and file type safety.
+// The standalone :grep picker uses the editor's document matcher.
 // It emits bounded UTF-8 JSON lines so cancellation never blocks input.
 ns grep
 
@@ -22,41 +22,15 @@ fn file(path: string, re: *pattern/matcher): size {
   count
 }
 
-fn literal(term: string): string {
-  let out = string-builder/new()
-  for c in term {
-    if "\\.^\$|()[]{}*+?".contains(c) out.write("\\")
-    out.write-char(c)
-  }
-  out.build()
-}
-
 fn run(term: string): i32 {
-  search(term, true, false, false, false)
-}
-
-fn plugin(options: string): i32 {
-  require std/json/parse[std/json/json](options) is :ok opts else { return 2 }
-  search(
-    value/prop(opts, "pattern"),
-    value/yes(value/field(opts, "regex"), true),
-    value/yes(value/field(opts, "hidden"), false),
-    value/yes(value/field(opts, "ignored"), false),
-    value/yes(value/field(opts, "follow"), false)
-  )
-}
-
-fn search(term: string, regex: bool, hidden: bool, ignored: bool, follow: bool): i32 {
-  let root = disk/resolve(".").!
-  let expression = if regex term else literal(term)
-  let matcher = if pattern/compile(expression, term.to-ascii-lower() == term) is {
+  let matcher = if pattern/compile(term, term.to-ascii-lower() == term) is {
     :ok m -> m, :err msg -> { eprintln(msg); return 2 }
   }
   defer matcher.destroy()
   let worker = picker/state.0
   worker.begin(:files)
   defer worker.close()
-  if ignored or follow worker.local-files-with(follow) else worker.find-files()
+  worker.find-files()
   let count: size = 0
   let scratch = arena/init(256 * arena/kb)
   defer scratch.release()
@@ -69,12 +43,7 @@ fn search(term: string, regex: bool, hidden: bool, ignored: bool, follow: bool):
       scratch.reset()
       let path = if raw.starts-with("./") raw.drop(2) else raw
       if path.is-empty() or (not std/utf8/is-valid(path.span-bytes())) continue
-      if (not hidden) and (path.starts-with(".") or path.contains-string("/.")) continue
-      if follow or disk/os/kind(path.to-c()) == 2 {
-        if not follow continue
-        require disk/resolve(path) is :ok full and full.starts-with("$root/") else { continue }
-        path = full.drop(root.len() + 1)
-      }
+      if path.starts-with(".") or path.contains-string("/.") continue
       count = count + file(path, matcher.&)
       if count >= 3000 return 0
     }

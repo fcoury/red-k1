@@ -1,0 +1,219 @@
+// Scan one block at a time, carrying only a line crossing the boundary.
+// The first matching row can reach the picker while the walk continues.
+ns grep
+let ROW_LIMIT: size = 500
+let ITEM_BYTES: size = 2 * 1024 * 1024
+let SPAN_LIMIT: size = 256
+let DETAIL_BYTES: size = 2048
+let BLOCK_BYTES: size = 65536
+
+type query = {
+  pattern: string, regex: bool, hidden: ?bool, ignored: ?bool,
+  follow: ?bool, preview: ?bool, generation: ?size
+}
+
+type match-row = {
+  path: string,
+  line: size,
+  detail: string,
+  spans: span[span[size]],
+  detail_matches: span[span[size]]
+}
+
+type scan = {
+  root: string,
+  preview: bool,
+  memory: lifetime/region,
+  items: list[string],
+  bytes: size,
+  matcher: pattern/matcher,
+  empty-anywhere: bool,
+  block: buffer[u8],
+  decoded: string-builder,
+  total: size,
+  truncated: bool,
+  failed: bool,
+  issue: string
+}
+
+// Locations use original byte offsets. Highlight ranges count Unicode
+// scalars inside the clipped detail. A replacement glyph is one scalar.
+fn result-row(path: string, line: size, raw: string, spans: span[span[size]]): match-row {
+  let start = (spans.[0].[0] - DETAIL_BYTES / 2).max(0)
+  while start > 0 and start < raw.len() and raw.[start].as-u8() & 192 == 128 { start = start - 1 }
+  let end = (start + DETAIL_BYTES).min(raw.len())
+  while end < raw.len() and end > start and raw.[end].as-u8() & 192 == 128 { end = end - 1 }
+  let detail = unicode/lossy(raw.slice(start, end)).drop-right-while(fn c. c == '\r')
+  let highlights: list[span[size]] = []
+  let points = std/utf8/code-points(raw.slice(start, end))
+  let count: size = 0
+  for range in spans {
+    if range.[0] >= end break
+    if range.[1] <= start continue
+    while points.pos < range.[0] - start {
+      let _ = points.next()
+      count = count + 1
+    }
+    let first = count
+    let stop = range.[1].min(end)
+    while points.pos < stop - start {
+      let _ = points.next()
+      count = count + 1
+    }
+    highlights.append([first, count])
+  }
+  .{ path, line, detail, spans, detail_matches = highlights.as-span() }
+}
+
+fn emit(data: string): bool {
+  std/fd/write-all(.{ raw = 1 }, data.concat("\n").span-bytes()).is-ok()
+}
+
+ns for scan {
+  fn report(*self, reason: string) {
+    if self.issue.is-empty() { self.issue = reason.copied-in(self.memory.space()) }
+  }
+
+  fn finish(*self, generation: size): i32 {
+    if self.failed return 1
+    if self.total == 0 and not emit("null") return 1
+    let rows = string/join(self.items, ",")
+    let header = std/json/to-string(.{
+      root = self.root, generation, preview_enabled = self.preview,
+      total = self.total, truncated = self.truncated, error = self.issue
+    })
+    let result = "${header.drop-right(1)},\"items\":[$rows]}"
+    if emit(result) 0 else 1
+  }
+
+  // An unanchored expression that accepts an empty string can emit
+  // a zero-width hit between UTF-8 bytes. Never start a UTF match in
+  // a continuation byte to reproduce it.
+  fn next(*self, raw: string, at: size): ?pattern/hit {
+    if at > raw.len() return :none
+    if self.empty-anywhere and not pattern/boundary(raw, at) return :some .{ from = at, to = at }
+    let found = self.matcher.find(raw, at)
+    if self.empty-anywhere and self.matcher.error == 0 {
+      if found is :some hit and hit.from == at return found
+      return :some .{ from = at, to = at }
+    }
+    found
+  }
+
+  fn line(*self, path: string, number: size, raw: string): bool {
+    let re = self.matcher.&
+    require self.next(raw, 0) is :some first else {
+      if re.error != 0 and self.issue.is-empty() self.report(pattern/message(re.error))
+      return true
+    }
+    if self.total == ROW_LIMIT { self.truncated = true; return false }
+    self.total = self.total + 1
+    let mark = mem/current-arena().mark()
+    defer mem/current-arena().pop-to-mark(mark)
+    if not std/utf8/is-valid(path.span-bytes()) {
+      if self.total == 1 and not emit("null") { self.failed = true; return false }
+      self.report("Some matching paths cannot be represented as UTF-8")
+      return true
+    }
+    let spans: list[span[size]] = [[first.from, first.to]]
+    let previous = first
+    let by-byte = self.empty-anywhere or re.input is :bytes
+    loop {
+      let at = if by-byte and previous.from == previous.to previous.to + 1 else pattern/advance(raw, previous)
+      require self.next(raw, at) is :some hit else { break }
+      // Do not count the empty match touching a non-empty one's end.
+      let duplicate = hit.from == hit.to and hit.to == previous.to
+      previous = hit
+      if duplicate continue
+      if spans.len == SPAN_LIMIT { self.truncated = true; break }
+      spans.append([hit.from, hit.to])
+    }
+    // Count collected rows even after the byte budget closes. Once
+    // closed, no later, smaller row may jump ahead of the omitted one.
+    if self.bytes > ITEM_BYTES return true
+    let encoded = item(self.root, result-row(path, number, raw, spans.as-span()), self.preview)
+    self.bytes = self.bytes + encoded.len()
+    if self.bytes > ITEM_BYTES { self.truncated = true; return true }
+    if self.total == 1 and not emit(encoded) { self.failed = true; return false }
+    let alloc = self.memory.space()
+    self.items.append-in(alloc, encoded.copied-in(alloc))
+    true
+  }
+
+  fn read(*self, entry: discovery/item): bool {
+    if entry.kind != "file" return true
+    let fd = disk/os/open(entry.absolute.to-c(), 0)
+    if fd < 0 {
+      self.report("${unicode/lossy(entry.absolute)}: ${disk/os-error(fd)}")
+      return true
+    }
+    defer { let _ = disk/os/close(fd) }
+    let row: size = 0
+    let decoder = decoder.0
+    let pending = string-builder/new()
+    let scratch = mem/current-arena()
+    let mark = scratch.mark()
+    defer scratch.pop-to-mark(mark)
+    loop {
+      let n = std/fd/read(.{ raw = fd }, self.block.data, self.block.len).raw
+      if n < 0 {
+        self.report("Cannot read ${unicode/lossy(entry.absolute)}")
+        return true
+      }
+      if n == 0 break
+      let part = decoder.decode(string/wrap-raw(self.block.data, n), self.decoded.&)
+      // Reject a binary block before publishing any of its matches.
+      if part.contains-string("\0") return true
+      let start: size = 0
+      for c in part {
+        if c != '\n' continue
+        let line = part.slice(start, it-index)
+        if pending.peek().non-empty() {
+          pending.write(line)
+          if not self.line(entry.relative, row, pending.build()) return false
+          scratch.pop-to-mark(mark)
+        } else if not self.line(entry.relative, row, line) return false
+        start = it-index + 1
+        row = row + 1
+      }
+      if start < part.len() {
+        if pending.peek().len() + part.len() - start > disk/LIMIT {
+          self.report("Search line exceeds the document size limit")
+          return true
+        }
+        pending.write(part.drop(start))
+      }
+    }
+    if decoder.incomplete() pending.write("�")
+    if pending.peek().non-empty() self.line(entry.relative, row, pending.build()) else true
+  }
+}
+
+fn plugin(options: string): i32 {
+  require std/json/parse[query](options) is :ok opts else { return 2 }
+  let term = opts.pattern
+  require disk/resolve(".") is :ok root else { return 1 }
+  let generation = opts.generation ? 0
+  let search = scan.0 | .{ root, preview = opts.preview ? true }
+  if term.is-empty() return search.finish(generation)
+  search.matcher = if content-pattern(term, opts.regex) is {
+    :ok compiled -> compiled,
+    :err reason -> { eprintln(reason); return 2 }
+  }
+  if search.matcher.input is :disk and search.matcher.find("", 0).is-some() {
+    search.empty-anywhere = not (term.contains('^') or term.contains('$') or term.contains-string("\\b") or
+      term.contains-string("\\B") or term.contains-string("\\A") or term.contains-string("\\z"))
+  }
+  search.block = buffer/allocate[u8](BLOCK_BYTES)
+  // Each UTF-16 unit needs at most three bytes, plus an incomplete pair.
+  search.decoded = string-builder/with-capacity(BLOCK_BYTES * 3 / 2 + 8)
+  defer { search.matcher.destroy(); search.memory.release() }
+  let filters: discovery/filters = .{
+    hidden = opts.hidden ? false, ignored = opts.ignored ? false, follow = opts.follow ? false
+  }
+  let state = search.&
+  if not discovery/walk(root, :content filters, fn[state] entry. state.read(entry)) {
+    search.report("Cannot list $root")
+  }
+  search.finish(generation)
+}

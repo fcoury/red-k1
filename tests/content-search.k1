@@ -1,0 +1,90 @@
+#if k1/test ns test-content-search {
+  use std/json/json
+
+  fn(test-runtime) offsets-before-and-after-lossy-display() {
+    let raw = string/wrap-bytes([240, 159, 152, 97, 98, 99, 13])
+    let row = grep/result-row("demo", 3, raw, [[3, 6]])
+    assert-equals(row.detail, "�abc")
+    assert-equals(row.spans.[0].[0], 3)
+    assert-equals(row.detail_matches.[0].[0], 1)
+    assert-equals(row.detail_matches.[0].[1], 4)
+    let clipped = grep/result-row("demo", 6, "🌸${editor/spaces(1021)}abc${editor/spaces(1060)}", [[1025, 1028]])
+    assert-equals(clipped.detail.len(), 2048)
+    assert-equals(clipped.detail_matches.[0].[0], 1022)
+    assert(std/utf8/is-valid(clipped.detail.span-bytes()))
+  }
+
+  fn(test-runtime) split-utf16-input() {
+    let out = string-builder/new()
+    let le = grep/decoder.0
+    let be = grep/decoder.0
+    // Split a surrogate pair, then split the following code unit.
+    assert-equals(le.decode(string/wrap-bytes([255, 254, 60, 216]), out.&), "")
+    assert(le.incomplete())
+    assert-equals(le.decode(string/wrap-bytes([56, 223, 65]), out.&), "🌸")
+    assert(le.incomplete())
+    assert-equals(le.decode(string/wrap-bytes([0]), out.&), "A")
+    assert(not le.incomplete())
+    assert-equals(be.decode(string/wrap-bytes([254, 255, 216, 60, 223]), out.&), "")
+    assert-equals(be.decode(string/wrap-bytes([56, 216, 0, 0, 65]), out.&), "🌸�A")
+    assert(not be.incomplete())
+  }
+
+  fn(test-runtime) disk-and-document-patterns() {
+    let raw = string/wrap-bytes([255, 65, 66, 67])
+    let smart = grep/content-pattern("(?P<Word>abc)", true).!
+    defer smart.destroy()
+    assert-equals(smart.find(raw, 0).!.from, 1)
+    let exact = grep/content-pattern("Abc", true).!
+    defer exact.destroy()
+    assert(exact.find(raw, 0).is-none())
+    let lit = grep/content-pattern("a.b", false).!
+    defer lit.destroy()
+    assert-equals(lit.find("abc A.B", 0).!.from, 4)
+    let bytes = grep/content-pattern("(?-u).", true).!
+    defer bytes.destroy()
+    assert-equals(bytes.find("猫", 0).!.to, 1)
+    let doc = pattern/compile(".", false).!
+    defer doc.destroy()
+    assert-equals(doc.find("猫", 0).!.to, 3)
+    assert(doc.find("猫", 1).is-none())
+    for bad in [ "\\n", "\\1", "a{", "a{3,2}", "[z-a]", "(?<=abc)", "(", "[", "\\x00" ]: span[string] {
+      assert(grep/content-pattern(bad, true) is :err _)
+    }
+  }
+
+  fn(test-runtime) cancellation-owns-only-the-requested-search() {
+    let baseline = lifetime/census/live
+    let w = plugins/new-worker("scope.lua", "scope")
+    let options = std/json/to-value(.{ pattern = "abc", regex = true, generation = 7 })
+    let live = lifetime/census/live
+    for i in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let _ = grep/enqueue(w, "/project/$i", 31, options).!
+      let _ = grep/enqueue(w, "/other/$i", 32, options).!
+      let _ = grep/enqueue(w, "/last/$i", 33, options).!
+      mem/current-arena().pop-to-mark(mark)
+      grep/cancel(w, 32)
+      grep/cancel(w, 32)
+      assert-equals(w.searches.len, 2)
+      assert-equals(w.searches.[0].root, "/project/$i")
+      assert-equals(w.searches.[1].root, "/last/$i")
+      assert-equals(w.searches.[1].generation, 7)
+      assert-equals(value/prop(std/json/parse[json](w.searches.[1].options).!, "pattern"), "abc")
+      grep/cancel(w, 31)
+      grep/cancel(w, 33)
+      assert-equals(w.searches.len, 0)
+      assert-equals(lifetime/census/live, live)
+    }
+    let _ = grep/enqueue(w, "/active", 1, options).!
+    let _ = grep/enqueue(w, "/queued", 2, options).!
+    w.searches.[0].process = child/start(["cat"]).!
+    let pid = w.searches.[0].process.pid
+    grep/cancel(w, 2)
+    assert-equals(w.searches.[0].process.pid, pid)
+    assert(disk/os/alive(pid) != 0)
+    w.destroy()
+    assert-equals(disk/os/alive(pid), 0)
+    assert-equals(lifetime/census/live, baseline)
+  }
+}

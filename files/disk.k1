@@ -58,6 +58,17 @@ fn resolve(path: string): result[string, i32] {
   if n < 0 :err n else :ok string/wrap-raw(b.data, n.as-size())
 }
 
+// Preview and open requests need an existing file inside the workspace.
+// Check the resolved target, including links in parent directories.
+fn workspace-file(root: string, path: string): ?string {
+  if path.is-empty() or path.contains-string("\0") return :none
+  let full = if path.starts-with("/") path else directory/join(root, path)
+  require resolve(full) is :ok file else { return :none }
+  let prefix = if (root == "/") "/" else "$root/"
+  if not file.starts-with(prefix) return :none
+  :some file
+}
+
 fn canonical(path: string): result[string, string] {
   if path.is-empty() or path.contains-string("\0") return :err "No valid file name"
   let expanded = if path.starts-with("~/") "${std/sys/env("HOME") ? "."}/${path.drop(2)}" else path

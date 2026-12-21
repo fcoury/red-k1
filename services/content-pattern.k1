@@ -1,0 +1,221 @@
+// Find in Files accepts Rust-style line expressions. Keep their smart
+// case, flags and diagnostics separate from document search and replace.
+ns grep
+
+let NEWLINE: string = "the literal \"\\n\" is not allowed in a regex"
+let NUL: string = "pattern contains \"\\0\" but it is impossible to match"
+let NO_OPERAND: string = "repetition operator missing expression"
+let BAD_RANGE: string = "invalid character class range, the start must be <= the end"
+
+fn syntax-error(term: string, at: size, width: size, reason: string): string {
+  // grep-regex wraps the expression before parsing it. Carets are
+  // relative to that wrapper and count Unicode characters.
+  let column = if at < 0 0 else 3 + std/utf8/count-code-points(term.take(at.min(term.len()))) + (at - term.len()).max(0)
+  let space = editor/spaces(4 + column)
+  let marker = editor/repeated("^", width)
+  "regex parse error:\n    (?:$term)\n$space$marker\nerror: $reason"
+}
+
+fn decimal(term: string, pos: *size): result[size, string] {
+  let start = pos.*
+  while pos.* < term.len() and term.[pos.*].is-ascii-digit() { pos.* = pos.* + 1 }
+  if pos.* == start return :err syntax-error(term, start, 1, "repetition quantifier expects a valid decimal")
+  require i64/from-string(term.slice(start, pos.*)) is :ok n and n <= 4294967295 else {
+    return :err syntax-error(term, start, pos.* - start, "decimal literal invalid")
+  }
+  :ok n
+}
+
+fn repetition(term: string, start: size): result[size, string] {
+  let at = start + 1
+  let min = decimal(term, at.&).try
+  if at < term.len() and term.[at] == ',' {
+    at = at + 1
+    if at == term.len() or term.[at] != '}' {
+      let max = decimal(term, at.&).try
+      if max < min return :err syntax-error(term, start, at - start + 1,
+        "invalid repetition count range, the start must be <= the end")
+    }
+  }
+  if at == term.len() or term.[at] != '}' {
+    return :err syntax-error(term, start, at - start, "unclosed counted repetition")
+  }
+  :ok (at + 1)
+}
+
+type expression = {
+  term: string,
+  out: string-builder,
+  at: size,
+  bracket: size,
+  groups: list[size],
+  has-literal: bool,
+  uppercase: bool,
+  input: pattern/input
+}
+
+ns for expression {
+  fn observe(*self, code: i32) {
+    self.has-literal = true
+    if unicode/proc/lower(code) != code { self.uppercase = true }
+  }
+
+  fn hex(*self, digits: size): result[empty, string] {
+    let term = self.term
+    let braces = self.at < term.len() and term.[self.at] == '{'
+    if braces { self.at = self.at + 1 }
+    let start = self.at
+    let code: size = 0
+    while braces or self.at < start + digits {
+      if braces and self.at < term.len() and term.[self.at] == '}' break
+      require self.at < term.len() and term.[self.at].to-ascii-hex-digit() is :some n else {
+        return :err syntax-error(term, self.at, 1, "invalid hexadecimal digit")
+      }
+      code = (code * 16 + n.as-size()).min(0x110000)
+      self.at = self.at + 1
+    }
+    if code > 0x10FFFF or (code >= 0xD800 and code <= 0xDFFF) or self.at == start {
+      return :err syntax-error(term, start, (self.at - start).max(1), "hexadecimal literal is not a Unicode scalar value")
+    }
+    if code == 0 return :err NUL
+    if code == 10 and self.bracket < 0 return :err NEWLINE
+    self.observe(code.low[i32])
+    self.out.write("\\x{")
+    self.out.write(term.slice(start, self.at))
+    self.out.write("}")
+    if braces { self.at = self.at + 1 }
+    :ok
+  }
+
+  fn escape(*self, start: size): result[empty, string] {
+    let term = self.term
+    if self.at == term.len() return :err syntax-error(term, -1, 1, "unclosed group")
+    let escaped = term.[self.at]
+    self.at = unicode/decode(term, self.at).end
+    if escaped == 'n' and self.bracket < 0 return :err NEWLINE
+    if escaped.is-ascii-digit() return :err syntax-error(term, start, 2, "backreferences are not supported")
+    if escaped == 'x' return self.hex(2)
+    if escaped == 'u' return self.hex(4)
+    if escaped == 'U' return self.hex(8)
+    if escaped == 'p' or escaped == 'P' {
+      if self.at < term.len() and term.[self.at] == '{' {
+        while self.at < term.len() and term.[self.at] != '}' { self.at = self.at + 1 }
+        if self.at < term.len() { self.at = self.at + 1 }
+      } else if self.at < term.len() { self.at = unicode/decode(term, self.at).end }
+    } else if escaped.is-ascii-letter() {
+      if not "aftnrvAbBzdDsSwW".contains(escaped) {
+        return :err syntax-error(term, start, 2, "unrecognized escape sequence")
+      }
+      // PCRE's \v is a character class. Rust's \v means vertical tab.
+      if escaped == 'v' { self.out.write("\\x0b"); return :ok }
+    } else { self.has-literal = true }
+    self.out.write(term.slice(start, self.at))
+    :ok
+  }
+
+  fn group(*self, start: size): result[empty, string] {
+    let term = self.term
+    self.groups.append(start)
+    let after = term.drop(self.at)
+    if not after.starts-with("?") { self.out.write("("); return :ok }
+    let ahead = after.starts-with("?=") or after.starts-with("?!")
+    if ahead or after.starts-with("?<=") or after.starts-with("?<!") {
+      return :err syntax-error(term, start, if ahead 3 else 4,
+        "look-around, including look-ahead and look-behind, is not supported")
+    }
+    if after == "?" return :err syntax-error(term, self.at, 1, NO_OPERAND)
+    // Group names and flags are syntax. Uppercase letters here do not
+    // switch a lowercase pattern to case-sensitive matching.
+    if after.starts-with("?P<") or after.starts-with("?<") {
+      require after.index-of-string(">") is :some end else {
+        return :err syntax-error(term, self.at + 1, 1, "unclosed capture group name")
+      }
+      self.at = self.at + end + 1
+    } else {
+      self.at = self.at + 1
+      while self.at < term.len() and term.[self.at] != ':' and term.[self.at] != ')' {
+        if not "imsUx-".contains(term.[self.at]) return :err syntax-error(term, self.at, 1, "unrecognized flag")
+        self.at = self.at + 1
+      }
+    }
+    self.out.write(term.slice(start, self.at))
+    :ok
+  }
+
+  fn compile(*self): result[pattern/matcher, string] {
+    let term = self.term
+    self.bracket = -1
+    self.input = :disk
+    // POSIX classes have ASCII membership even in a Unicode expression.
+    self.out.write("(?aP)")
+    if term.starts-with("(?-u)") {
+      self.at = 5
+      self.input = :bytes
+    } else if term.starts-with("(?-u:") and term.ends-with(")") {
+      self.at = 5
+      self.groups.append(0)
+      self.out.write("(?:")
+      self.input = :bytes
+    } else if term == "^" or term == "\\A" {
+      // A byte anchor also matches before an initial malformed scalar.
+      self.input = :bytes
+    }
+    while self.at < term.len() {
+      let here = self.at
+      let token = unicode/decode(term, here)
+      self.at = token.end
+      let ch = term.[here]
+      if ch == '\\' { let _ = self.escape(here).try; continue }
+      if ch == '[' and self.bracket < 0 { self.bracket = here }
+      else if ch == ']' and self.bracket >= 0 { self.bracket = -1 }
+      else if self.bracket >= 0 {
+        if ch == '-' and here > self.bracket + 1 and self.at < term.len() and term.[self.at] != ']' {
+          let a = term.[here - 1]
+          let b = term.[self.at]
+          if a.is-ascii-letter() and b.is-ascii-letter() and a.as-u8() > b.as-u8() {
+            return :err syntax-error(term, here - 1, 3, BAD_RANGE)
+          }
+        }
+        self.observe(token.value)
+      } else if ch == '(' { let _ = self.group(here).try; continue }
+      else if ch == ')' {
+        if self.groups.is-empty() return :err syntax-error(term, term.len(), 1, "unopened group")
+        self.groups.len = self.groups.len - 1
+      } else if "*+?{".contains(ch) {
+        if here == 0 return :err syntax-error(term, 0, 1, NO_OPERAND)
+        if ch == '{' { self.at = repetition(term, here).try }
+      } else if not "^\$|.".contains(ch) self.observe(token.value)
+      self.out.write(term.slice(here, self.at))
+    }
+    if self.bracket >= 0 return :err syntax-error(term, self.bracket, 1, "unclosed character class")
+    if self.groups.non-empty() {
+      let at = if (self.groups.len == 1) -1 else self.groups.[self.groups.len - 2]
+      return :err syntax-error(term, at, 1, "unclosed group")
+    }
+    pattern/build(self.out.build(), self.has-literal and not self.uppercase, self.input)
+  }
+}
+
+fn literal(term: string): string {
+  let out = string-builder/new()
+  for c in term {
+    if "\\.^\$|()[]{}*+?".contains(c) out.write("\\")
+    out.write-char(c)
+  }
+  out.build()
+}
+
+fn content-pattern(term: string, regex: bool): result[pattern/matcher, string] {
+  if term.contains('\n') return :err NEWLINE
+  if term.contains-string("\0") return :err NUL
+  if regex {
+    let exp = expression.0 | .{ term }
+    return exp.compile()
+  }
+  let insensitive = true
+  for c in std/utf8/code-points(term) {
+    let code = c.i()
+    if unicode/proc/lower(code) != code { insensitive = false; break }
+  }
+  pattern/build(literal(term), insensitive, :disk)
+}
