@@ -107,8 +107,10 @@ def smoke(exe, capture):
         env = {
             "PATH": os.environ["PATH"],
             "HOME": tmp,
-            "XDG_CONFIG_HOME": tmp,
-            "XDG_STATE_HOME": tmp,
+            # Recovery requires a private state directory even when the
+            # preferences fixture was created under the default umask.
+            "XDG_CONFIG_HOME": str(root / "config"),
+            "XDG_STATE_HOME": str(root / "state"),
             "XDG_RUNTIME_DIR": tmp,
             "GDK_BACKEND": "x11",
             "LANG": "C.UTF-8",

@@ -114,8 +114,8 @@ def verify_app(app, stage, intel):
             [executable, "--desktop-test", image, source],
             env={
                 "HOME": home,
-                "XDG_CONFIG_HOME": home,
-                "XDG_STATE_HOME": home,
+                "XDG_CONFIG_HOME": str(root / "config"),
+                "XDG_STATE_HOME": str(root / "state"),
                 "PATH": "/usr/bin:/bin",
             },
             cwd=root,
