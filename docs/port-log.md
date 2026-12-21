@@ -8,6 +8,18 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Following edits and reviewing changed files
+
+At `b4a2587`, press `Alt-F` in the Agent pane to preview edits. Move between changed sections with `Alt-J` and `Alt-K`. **A follow-up still uses the original file and cursor as context.** Click the preview to open the target file. The preview leaves the original selection and draft intact.
+
+The [Follow comparison](../tests/parity/agent_follow.py) made real edits in a disposable project on Apple Silicon. It matched 77 screens, including 56 color checks on nonblank preview cells, 60 tool replies and 16 submitted prompts. The paired runs used reduced motion. [Separate tests](../tests/agent-follow.k1) exercised the animation clock and 64 cycles of replacing preview targets.
+
+**Review navigation.** Click **Review** or run `:AgentChanges`, filter by file or line number and press `Enter` to jump there. At `b4b1fe8`, the picker realigned columns after filtering and centered the destination. At `8cbe14f`, rows sharing a source offset used the first visible row as their anchor. All 30 [review screens](../tests/parity/agent_changes.py) and 28 replies matched on Apple Silicon, including navigation through undo and redo.
+
+**Protecting edits while filtering.** Before `3b61789`, typing `/story` in `:AgentHistory` could trigger Revert on the `r`. The filter now consumes typed and pasted text. Row actions only target visible entries.
+
+Apple Silicon passed 240 runtime tests per configuration and 372 process tests at `b4a2587`, then 243 and 373 respectively at `8cbe14f`. Both runs passed 22 keyboard cases, 63 terminal replays and AppKit and Wine smoke checks. The later run also matched 144 inline prompt and style checks, 19 recovery screens and 90 search screens.
+
 ### Inspecting Agent activity
 
 At `b1f143d`, click **Activity** or use `:AgentActivity` to expand the latest turn. Choose **View all details…** to inspect command status and output. Press `q` to return to the conversation.
@@ -21,7 +33,7 @@ At `aa34229`, a [local provider fixture](../tests/parity/agent_tool_activity.py)
 | `aa34229` | 238 | 369 | 22 | 63 |
 | `b1f143d` | 235 | 366 | 22 | 63 |
 
-AppKit and Wine smoke tests passed at both revisions.
+AppKit and Wine smoke tests passed at both revisions. Debian x86-64 under QEMU matched the `aa34229` counts and the installed Linux package repeated all 63 replays successfully.
 
 ### Reviewing a native command or patch
 
@@ -128,7 +140,7 @@ At `0eb40b5`, use `:AgentModel` before a question or `Alt-M` inside the pane to 
 At `3314db4`, closing and reopening the pane preserves the draft. `Alt-C` clears the visible transcript while keeping the current thread and queued input. `Alt-N` starts a new thread and interrupts an active turn on the old one. The next prompt goes to the new thread.
 
 - **Model selection.** On Apple Silicon, all 30 [model screens and cursor positions](../tests/parity/agent_models.py) matched Rust before, during and after a turn. The local fixture received four matching settings updates, including one it rejected.
-- **Conversation controls.** All 53 [lifecycle screens](../tests/parity/agent_lifecycle.py) matched, including mouse targets, focus and the Follow toggle. The test checked which prompts and interrupts reached each thread. Full tool previews remain unverified.
+- **Conversation controls.** All 53 [lifecycle screens](../tests/parity/agent_lifecycle.py) matched, including mouse targets, focus and the Follow toggle. The test checked which prompts and interrupts reached each thread. The [later Follow comparison](#following-edits-and-reviewing-changed-files) exercised the edit previews.
 - **Regression checks.** At `3314db4`, 16 conversation tests and 48 [reset cycles](../tests/conversation.k1) passed. The comparison also matched 77 Agent draft frames, 144 inline prompt and style checkpoints, 25 history screens, 19 restored screens and 26 release controls.
 - **Platform checks.** At `0eb40b5`, Apple Silicon and Debian x86-64 under QEMU each passed 198 tests per runtime configuration, 321 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package passed all 63 again.
 
@@ -289,6 +301,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `c6b8c2b` | 6,172 | 1,292 | 4,876 | 4 |
 | `1852fbf` | 6,172 | 1,285 | 4,883 | 4 |
 | `5b9467d` | 6,172 | 1,275 | 4,893 | 4 |
 | `07abb8b` | 6,172 | 1,268 | 4,900 | 4 |
