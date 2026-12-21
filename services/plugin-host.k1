@@ -154,13 +154,19 @@ ns for app {
           "location" -> {
             let loc = value/field(params, "location")
             require self.existing(value/prop(loc, "path")) is :some b else { return :err "Location must be in an open buffer" }
+            let t = b.data.text.&
+            let row = value/number(value/field(loc, "line"), 0).max(0).min(t.rows() - 1)
+            let column = value/number(value/field(loc, "column"), 0).max(0)
+            let units = value/str(value/field(loc, "column_encoding"), "utf8-byte")
+            let at = plugin-column(t.line(row), column, units).try
             let direction = value/prop(params, "direction")
             if direction.non-empty() and not self.split(direction == "vertical") return :err "Cannot split"
             self.switch-to(b)
-            let t = self.text()
-            let row = value/number(value/field(loc, "line"), 0).max(0).min(t.rows() - 1)
-            let col = value/number(value/field(loc, "column"), 0).max(0).min(t.end(row) - t.start(row))
-            self.moved(t.start(row) + col)
+            self.moved(t.start(row) + at)
+            self.layout()
+            let height = measure(self, self.focus).height
+            self.view().top = t.start((row - height / 2).max(0))
+            self.view().skip = 0
           },
           _ -> { return :err "Unsupported Lua effect" }
         }
@@ -168,4 +174,37 @@ ns for app {
     }
     :ok "null"
   }
+}
+
+// Lua locations default to UTF-8 bytes. LSP-backed plugins may instead
+// provide a UTF-16 position. The document cursor stays on a grapheme.
+fn plugin-column(line: string, column: size, units: string): result[size, string] {
+  let at = if units is {
+    "utf8-byte" -> {
+      let byte = column.min(line.len())
+      if byte < line.len() and line.[byte].as-u8() & 0xC0 == 0x80 return :err "Location splits a UTF-8 character"
+      byte
+    },
+    "utf-16" -> {
+      // A location in the middle of a surrogate pair addresses that
+      // character. An out-of-range location points to the line end.
+      unicode/from-utf16(line, column) ? (unicode/from-utf16(line, (column - 1).max(0)) ? line.len())
+    },
+    _ -> return :err "Unsupported location column encoding"
+  }
+  let start = unicode/floor(line, at)
+  if start == at return :ok at
+  :ok unicode/next(line, start, 0, 1).end
+}
+
+fn(test-runtime) plugin-locations-use-declared-column-units() {
+  let text = "😀 é next"
+  assert-equals(plugin-column(text, 2, "utf-16").!, "😀".len())
+  assert-equals(plugin-column(text, 4, "utf8-byte").!, "😀".len())
+  assert-equals(plugin-column(text, 1, "utf-16").!, 0)
+  assert-equals(plugin-column(text, 4, "utf-16").!, "😀 é".len())
+  assert-equals(plugin-column(text, 6, "utf8-byte").!, "😀 é".len())
+  assert(plugin-column(text, 2, "utf8-byte") is :err _)
+  assert(plugin-column(text, 0, "display") is :err _)
+  assert-equals(plugin-column(text, 2048, "utf-16").!, text.len())
 }

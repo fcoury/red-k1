@@ -95,6 +95,7 @@ python3 tests/parity/agent_native.py .cache/reference/target/release/red
 python3 tests/parity/agent_activity.py .cache/reference/target/release/red
 python3 tests/parity/agent_tool_activity.py .cache/reference/target/release/red
 python3 tests/parity/agent_follow.py .cache/reference/target/release/red
+python3 tests/parity/agent_changes.py .cache/reference/target/release/red
 python3 tests/parity/agent_models.py .cache/reference/target/release/red
 python3 tests/parity/agent_lifecycle.py .cache/reference/target/release/red
 python3 tests/parity/agent_sessions.py .cache/reference/target/release/red
@@ -117,6 +118,8 @@ env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test age
 [Tool activity](agent_tool_activity.py) compares the 20 advertised tools in both modes at two terminal sizes. It inspects compact paths and full titles, successful reads, refusals, failures, durations, rename outcomes, undo boundaries and saved or unsaved labels. The fixture emits notifications without making editor calls. It checks the files stayed unchanged and excludes successful read contents from the transcript.
 
 [Follow trials](agent_follow.py) write disposable files, jump between changed ranges and inspect the preview while the original document remains active. They compare the grid, cursor, nonblank preview colors, saved bytes, tool replies and the submitted prompts, including the file and cursor in the context. The trials use reduced motion. [Lifetime tests](../agent-follow.k1) advance the animation clock directly, replace the latest file, reject stale targets and check the original viewport and jump list.
+
+[Change navigation](agent_changes.py) opens the review picker by click and by command. It filters a path and a line number, opens different edits, and checks the viewport, cursor and editor after undo and redo. The disk and tool checks use the Follow fixture.
 
 [Pane lifecycle tests](agent_lifecycle.py) compare Clear, Close, New, queued messages and mouse edits. [Session browser tests](agent_sessions.py) compare query and preview requests, scope changes, keyboard and mouse selection, resizing and text carried over to a fresh thread. [K1 lifetime tests](../tests/agent-sessions.k1) cover scratch resets, separate draft ownership and omission of tool calls from history transfers.
 
