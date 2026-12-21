@@ -27,7 +27,7 @@ ns for app {
       if not lsp/available(route) return
     }
     if self.servers.len >= 32 {
-      self.warn("Server limit reached. Use :LspStop")
+      self.warn("Language server limit reached")
       return
     }
     if lsp/spawn(lang, spec, route.root) is {
@@ -79,6 +79,37 @@ ns for app {
     self.reports.record(s.started, uri, buffer, params, source)
   }
 
+  fn language-error(*self, action: lsp/action, error: json) {
+    let code = value/number(value/field(error, "code"), 0)
+    if code == -32800 or code == -32802 return
+    let reason = value/prop(error, "message")
+    let cause = reason.split-once("\n").before
+    if action is :references { self.say("References unavailable: $cause"); return }
+    let operation = if action is {
+      :format -> "formatting",
+      :rename -> "Rename",
+      :code-actions -> "Code actions",
+      :definition -> "Go to definition",
+      :implementation -> "Go to implementation",
+      :declaration -> "textDocument/declaration",
+      :type-definition -> "Go to type definition",
+      _ -> { return }
+    }
+    let b = self.active()
+    require b.language.server is :some server else { return }
+    let name = server.lang
+    if code == -32801 and reason.contains-string("still being resolved") {
+      self.say("$name is loading the workspace. Retry shortly.")
+      return
+    }
+    let method = lsp/method(action)
+    let details = "Server: $name\nRequest: textDocument/$method\nCode: $code\nDocument: ${b.file.path}\n\n$reason"
+    let summary = "$name: $operation failed: $cause"
+    self.messages.notice(:error, summary, details)
+    self.say("× $summary")
+    self.error = true
+  }
+
   fn language-message(*self, s: *lsp/server, msg: json) {
     let method = value/prop(msg, "method")
     if method.non-empty() {
@@ -121,12 +152,18 @@ ns for app {
       self.hx-language-result(request, msg)
       return
     }
-    if (not request.origin.current(self)) or not (self.mode is :normal or self.mode is :insert) {
+    let document-edit = (not saving) and (request.action is :format or request.action is :rename)
+    let valid = if document-edit request.origin.unchanged(self) else request.origin.current(self)
+    if (not valid) or not (self.mode is :normal or self.mode is :insert) {
       if saving self.warn("Save cancelled. Document or cursor changed while formatting")
       else self.say("Ignored stale language server reply")
       return
     }
-    if msg.get("error") is :some err { self.warn(value/prop(err, "message")); return }
+    if msg.get("error") is :some err {
+      if document-edit or request.action is :code-actions { self.language-error(request.action, err) }
+      else self.warn(value/prop(err, "message"))
+      return
+    }
     self.say("")
     let result = value/field(msg, "result")
     if saving {
@@ -228,6 +265,18 @@ ns for app {
     let b = self.active()
     if action is :format and self.external-format(b.file.path, false, false) return
     if action is :completion { self.request-completion(); return }
+    let field = if action is {
+      :format -> "documentFormattingProvider",
+      :rename -> "renameProvider",
+      :code-actions -> "codeActionProvider",
+      _ -> ""
+    }
+    if field.non-empty() {
+      require b.language.server is :some s and s.ready and (not s.failed) and lsp/capability(s.capabilities, field) else {
+        self.say("no language server is available for this file")
+        return
+      }
+    }
     self.ask-server(action, arg)
   }
 
@@ -237,11 +286,11 @@ ns for app {
     let provider = if self.hx.enabled hx-provider(action) else ""
     if provider.non-empty() and not self.hx-service-ready(b, action, provider) return
     require a.server is :some s else {
-      self.warn("No language server. Use :LspStart")
+      self.warn("no language server is available for this file")
       return
     }
     if s.failed or not s.ready {
-      self.warn("Language server unavailable. See :LspInfo")
+      self.warn("Language server unavailable")
       return
     }
     a.publish(b.data.&, b.file.path)
@@ -268,7 +317,8 @@ ns for app {
         textDocument = base.textDocument,
         options      = .{
           tabSize      = self.indent-options().shiftwidth,
-          insertSpaces = self.indent-options().expandtab
+          insertSpaces = self.indent-options().expandtab,
+          trimTrailingWhitespace = true, insertFinalNewline = true, trimFinalNewlines = true
         }
       }),
       :rename -> std/json/to-string(.{
@@ -306,7 +356,9 @@ ns for app {
       selection  = if provider.non-empty() :some self.hx-owner() else :none,
       started    = std/time/read-cpu-counter()
     }
-    if provider.is-empty() and (not action is :completion) self.say("Requesting $method…")
+    if provider.is-empty() and (not action is :completion) and self.extra-language-commands() {
+      self.say("Requesting $method…")
+    }
   }
 
   fn show-diagnostics(*self, local: bool) {

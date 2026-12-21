@@ -219,7 +219,7 @@ class ServerTest(unittest.TestCase):
         config.write_text('[formatting]\nprovider="lsp"\non_save=false\n')
         source = 'fn main() {\nstd::println("💡");\n}\n'
         self.path.write_text(source)
-        editor = Editor(self.root, [self.path.name])
+        editor = Editor(self.root, ["-c", "k1_lsp_commands=true", self.path.name])
         self.addCleanup(editor.close)
         editor.sees("language server ready")
         editor.send(":format\r")

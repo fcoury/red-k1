@@ -14,6 +14,22 @@ from welcome import BINARY, first_launch
 SERVER = Path(__file__).resolve().parents[1] / "helix_lsp_fixture.py"
 SOURCE = "👋ab foo = foo\n  bar();\nfinal\n"
 CASES = {
+    "rename-nav": ("ready", ["4l", " r", "\x1b[D", "x", "\x7f", "\x01", "α", "\x05", "1", "\x17", ESC]),
+    "rename-abort": ("ready", ["4l", " r", "\x7f", "\r", ESC]),
+    "rename-help": ("ready", ["4l", " r", "\x1bOP", ESC, ESC]),
+    "rename-narrow": ("ready", ["4l", " r", "verylongName_1234567890abcdefghijklmnop", ESC]),
+    "rename-light": ("ready", ["4l", " r", "x", ESC]),
+    "rename-long": ("ready", ["4l", " r", "\x1b[200~"+"veryLong"*11+"\nsecond\x1b[201~", "\x01", "\x05", ESC]),
+    "rename-before-space": ("ready", ["4l", "h", " r", "x", ESC]),
+    "rename-empty": ("ready", ["4l", " r", "\r", ESC]),
+    "rename-no-server": ("unsupported", ["4l", " r", "abc", "\r", ESC]),
+    "rename-error": ("reject", ["4l", " r", "xx", "\r", ESC]),
+    "format-no-server": ("unsupported", ["4l", " =", ESC]),
+    "format-error": ("reject", ["4l", " =", ESC]),
+    "lsp-commands": ("ready", [f":{cmd}\r" for cmd in (
+        "rename x", "Rename x", "CodeAction", "format", "Format", "references", "symbols", "diagnostics",
+        "Diagnostics", "LspInfo", "LspStart", "LspStop", "LspRestart", "lsp-restart",
+    )]),
     "hover-action": ("hover-links", ["4l", " k", "K", "\r", "\x0f"]),
     "hover-number": ("hover-links", ["4l", " k", "1", "\x0f"]),
     "hover-shortcuts": ("ready", ["4l", " k", "\x1bOP", ESC, ESC]),
@@ -68,6 +84,16 @@ CASES = {
     "many-references": ("many", ["4l", "gr", "\x0f", "\t"]),
     "choices": ("many", ["4l", "gd", "\x1b[B", "\r", "\x0f", "\t"]),
 }
+for suffix, fmt, redo in (("", " =", "U"), ("-vim", " f", "\x12")):
+    CASES["rename" + suffix] = "ready", ["4l", " r", "t", "wo", "\r", "write", "u", "write", redo]
+    CASES["rename-grow" + suffix] = "ready", ["4l", " r", "longer", "\r", "write", "u", "write", redo]
+    CASES["rename-paste" + suffix] = "ready", ["4l", " r", "\x1b[200~new👋名\nnext\x1b[201~", "\r", "write", "u", "write"]
+    CASES["rename-repeat" + suffix] = "ready", ["4l", " r", "x", ESC, " r", "y", "\r", "write", "u", "write"]
+    CASES["format-doc" + suffix] = "ready", ["4l", fmt, "write", "u", "write", redo]
+    CASES["format-grow" + suffix] = "growth", ["4l", fmt, "write", "u", "write", redo]
+    CASES["format-mid" + suffix] = "ready", ["4l", "l", fmt, "write", "u", "write", redo]
+    CASES["format-held" + suffix] = "hold", ["4l", fmt, "l", "reply", "u"]
+
 for variant in ("light", "wide", "top"):
     CASES["choices-" + variant] = CASES["choices"]
 for command in ("gd", "gD", "gi", "gy", "gr"):
@@ -147,7 +173,7 @@ def trial(exe, reference, case):
     with first_launch(exe, reference, content=content, options=options, name="sample.rs") as (ed, folder):
         root = folder.parents[1]
         source = root / "sample.rs"
-        if case == "hover-narrow":
+        if case in ("hover-narrow", "rename-narrow"):
             ed.resize(31, 10)
         if case == "choices-wide":
             ed.resize(130, 32)
@@ -168,12 +194,12 @@ def trial(exe, reference, case):
                 saved.append(source.read_bytes())
             else:
                 ed.send(step, frame=False)
-                if behavior in ("hold", "reordered") and step in (" h", "=", "gd", "gi", "gy", ALT_K):
+                if behavior in ("hold", "reordered") and step in (" h", "=", "gd", "gi", "gy", ALT_K, " =", " f"):
                     ed.wait(lambda: bool(requests(root)))
                 if case.startswith("hover-") and step in (" k", "K") and behavior in ("hold", "hold-types"):
                     if behavior == "hold" or step == "K":
                         ed.wait((root / "blocked").exists)
-                request = step in (" k", "K", "\t", " h", "=", "gd", "gi", "gy", "gr", "gD") or signature and step not in (ESC, "i")
+                request = step in (" =", " f", "\r", " k", "K", "\t", " h", "=", "gd", "gi", "gy", "gr", "gD") or signature and step not in (ESC, "i")
                 settle(ed, 0.4 if request else 0.15)
             lines, cursor, native, styles = painted(ed)
             lines[-1] = lines[-1].replace(str(source), "<file>")
@@ -184,12 +210,16 @@ def trial(exe, reference, case):
         for _, params in actual:
             assert params["textDocument"]["uri"] == source.as_uri()
             params["textDocument"]["uri"] = "<source>"
-        assert bool(actual) == (behavior not in ("disabled", "unsupported") and case != "multiple"), case
+        silent = case in {"multiple", "lsp-commands", "rename-nav", "rename-abort", "rename-help",
+                          "rename-narrow", "rename-light", "rename-long", "rename-before-space"}
+        assert bool(actual) == (behavior not in ("disabled", "unsupported") and not silent), case
         if signature:
             assert all(method == "textDocument/signatureHelp" for method, _ in actual), (case, actual)
         if saved:
             assert saved[-1] == content.encode()
             assert saved[0] != saved[-1]
+            if case.startswith("rename-paste"):
+                assert saved[0] == content.replace("foo", "new👋名").encode()
             if case == "hover-erase-vim":
                 assert saved[0] == content.replace("bar()", "ar()").encode()
             if case == "hover-target-vim":

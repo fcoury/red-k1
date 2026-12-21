@@ -17,6 +17,8 @@ def capabilities(case):
         "documentRangeFormattingProvider": True,
         "definitionProvider": True,
         "hoverProvider": True,
+        "renameProvider": {"prepareProvider": True},
+        "documentFormattingProvider": True,
         "implementationProvider": True,
         "declarationProvider": True,
         "typeDefinitionProvider": True,
@@ -38,6 +40,11 @@ def reply(method, params, case):
     uri = params["textDocument"]["uri"]
     if case == "empty":
         return []
+    if method == "formatting":
+        return [dict(range=span(0, 5, 8), newText="much_larger" if case == "growth" else "BOX")]
+    if method == "rename":
+        edits = [dict(range=span(0, start, start + 3), newText=params["newName"]) for start in (5, 11)]
+        return {"changes": {uri: edits}}
     if method == "hover":
         if case == "hover-links":
             dest = dict(uri=uri, range=span(0, 11, 14))

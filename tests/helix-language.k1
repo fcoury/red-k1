@@ -49,3 +49,35 @@
     assert(not owner.current(a))
   }
 }
+
+#if k1/test ns test-language-edits {
+  fn(test-runtime) server-cursors-follow-common-text-in-byte-coordinates() {
+    assert-equals(editor/language-offset(0, "foo", "two"), 2)
+    assert-equals(editor/language-offset(0, "foo", "longer"), 1)
+    let old = "a👋foo 猫\nright"
+    let next = "xyz👋foo 猫\nend"
+    assert-equals(editor/language-offset("a👋".len(), old, next), "xyz👋".len())
+    assert-equals(editor/language-offset("a👋foo ".len(), old, next), "xyz👋foo ".len())
+    assert-equals(editor/language-offset(0, "foo", "👋"), "👋".len())
+  }
+
+  fn(test-runtime) rename-input-is-owned-by-the-original-document() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let first = a.install("first.rs", "let alpha = 1;\n", :none)
+    let other = a.install("other.rs", "let beta = 2;\n", :none)
+    a.switch-to(first)
+    a.moved(4)
+    a.start-rename()
+    assert(a.rename.selected)
+    assert-equals(a.prompt, "alpha")
+    a.paste("new👋\r\nanother")
+    assert-equals(a.prompt, "new👋")
+    a.switch-to(other)
+    a.key("<Enter>")
+    assert(not a.rename.open)
+    assert(a.msg.starts-with("Rename cancelled"))
+    assert(first.data.text.matches("let alpha = 1;\n"))
+    assert(other.data.text.matches("let beta = 2;\n"))
+  }
+}

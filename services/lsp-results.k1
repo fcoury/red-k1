@@ -12,7 +12,8 @@ ns for app {
     self.begin(source)
     for i in 0.until(changes.len) {
       let edit = changes.[changes.len - 1 - i]
-      let _ = self.edit(edit.start, edit.stop, edit.text)
+      if source is :lsp and not insert self.language-edit(b, edit)
+      else { let _ = self.edit(edit.start, edit.stop, edit.text) }
     }
     self.clamp(insert)
     self.restore-hx-cursor()
@@ -26,7 +27,7 @@ ns for app {
     if workspace return self.apply-workspace(b, result)
     let _ = lsp/edits(b.data.text.&, result, patches.&).try
     let _ = self.apply-patches(patches.&, :lsp).try
-    self.say("${patches.len} language server edits")
+    if self.extra-language-commands() self.say("${patches.len} language server edits")
     :ok
   }
 
@@ -59,7 +60,10 @@ ns for app {
   }
 
   fn language-result(*self, b: *item, request: lsp/request, result: json) {
-    if result is :null { self.say("No result"); return }
+    if result is :null {
+      if not (request.action is :rename or request.action is :format) self.say("No result")
+      return
+    }
     if request.action is {
       :format or :rename -> {
         if self.apply-response(b, result, request.action is :rename) is :err err self.warn(err)

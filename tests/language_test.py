@@ -76,7 +76,7 @@ class LanguageTest(unittest.TestCase):
         return e, log
 
     def test_reload_reuses_unchanged_server_and_moves_every_open_buffer(self):
-        editor, first = self.fixture()
+        editor, first = self.fixture("-c", "k1_lsp_commands=true")
         config = self.root / "config/red-k1/config.toml"
         original = config.read_text()
         other = self.root / "other.rs"
@@ -144,7 +144,7 @@ class LanguageTest(unittest.TestCase):
             'documents=[{language_id="javascript",file_extensions=["js"]},'
             '{language_id="typescriptreact",file_extensions=["tsx"]}]\n'
         )
-        e = Editor(self.root, ["one/src/first.js", "one/src/second.tsx"])
+        e = Editor(self.root, ["-c", "k1_lsp_commands=true", "one/src/first.js", "one/src/second.tsx"])
         self.addCleanup(e.close)
 
         def ready():
@@ -210,7 +210,7 @@ class LanguageTest(unittest.TestCase):
     def test_rename_open_files_is_unsaved_and_independently_undoable(self):
         second = self.root / "second.rs"
         second.write_text("old\n")
-        e, _ = self.fixture()
+        e, _ = self.fixture("-c", "k1_lsp_commands=true")
         e.send(":e second.rs\r:bp\r:rename group\r")
         e.sees("2 edits in 2 buffers")
         e.sees("👋z")
@@ -238,7 +238,7 @@ class LanguageTest(unittest.TestCase):
 
     def test_formatting_is_undoable_and_saves_publish_only_on_success(self):
         e, log = self.fixture()
-        e.send(":format\r")
+        e.send(" f")
         e.sees("👋abc")
         e.send("u")
         e.sees("👋xyz")
@@ -257,7 +257,7 @@ class LanguageTest(unittest.TestCase):
 
     def test_reject_stale_and_cross_file_edits(self):
         # Only the explicit :format request should run in the stale-response test.
-        e, log = self.fixture("-c", "formatting.on_save=false")
+        e, log = self.fixture("-c", "formatting.on_save=false", "-c", "k1_lsp_commands=true")
         e.send(":rename z\r")
         e.sees("crosses documents")
         e.send(":format\r")

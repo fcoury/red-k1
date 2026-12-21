@@ -48,7 +48,7 @@ ns for app {
 
   fn hx-language-result(*self, request: lsp/request, msg: json) {
     if msg.get("error") is :some error {
-      self.hx-language-error(request.action, error)
+      self.language-error(request.action, error)
       return
     }
     let data = value/field(msg, "result")
@@ -72,34 +72,6 @@ ns for app {
       },
       _ -> {}
     }
-  }
-
-  fn hx-language-error(*self, action: lsp/action, error: json) {
-    let code = value/number(value/field(error, "code"), 0)
-    if code == -32800 or code == -32802 return
-    let reason = value/prop(error, "message")
-    let cause = reason.split-once("\n").before
-    if action is :references { self.say("References unavailable: $cause"); return }
-    let operation = if action is {
-      :definition -> "Go to definition",
-      :implementation -> "Go to implementation",
-      :declaration -> "textDocument/declaration",
-      :type-definition -> "Go to type definition",
-      _ -> { return }
-    }
-    let b = self.active()
-    require b.language.server is :some server else { return }
-    let name = server.lang
-    if code == -32801 and reason.contains-string("still being resolved") {
-      self.say("$name is loading the workspace. Retry shortly.")
-      return
-    }
-    let method = lsp/method(action)
-    let details = "Server: $name\nRequest: textDocument/$method\nCode: $code\nDocument: ${b.file.path}\n\n$reason"
-    let summary = "$name: $operation failed: $cause"
-    self.messages.notice(:error, summary, details)
-    self.say("× $summary")
-    self.error = true
   }
 
   fn hx-highlights(*self, data: json, at: size) {

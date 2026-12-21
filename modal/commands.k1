@@ -46,6 +46,10 @@ ns for app {
     if cmd == "wq" or cmd == "x" self.close-view(false)
   }
 
+  fn extra-language-commands(*self): bool {
+    value/yes(value/field(self.config, "k1_lsp_commands"), false)
+  }
+
   fn command(*self, raw: string) {
     self.execute-command(raw.trim-ascii-space(), false)
   }
@@ -65,6 +69,12 @@ ns for app {
     if cmd == "j" or cmd == "join" { self.join-lines(call); return }
     if call.range.non-empty() { self.warn("command ${value/quote(cmd)} does not support a line range"); return }
     if self.guide-command(cmd, arg) return
+    // Rust exposes these actions through keys and the palette. Its Ex
+    // parser leaves the spellings available to user-defined commands.
+    if k1-language-command(cmd) and not self.extra-language-commands() {
+      if not self.invoke-plugin(cmd, arg) self.warn("× unknown command ${value/quote(input)}")
+      return
+    }
     if ex/helix-split(self, cmd) {
       let names = ex/paths(arg)
       // Validate the entire invocation before creating a pane. A stray
@@ -279,7 +289,7 @@ ns for app {
   }
 
   fn prompt-edit(*self, from: size, to: size, value: string) {
-    let limit = if self.inline-form.open inline-log/MAX-ANSWER else 4096
+    let limit = if self.rename.open FIELD_LIMIT else if self.inline-form.open inline-log/MAX-ANSWER else 4096
     if self.prompt.len() - to + from + value.len() > limit return
     let updated = "${self.prompt.take(from)}$value${self.prompt.drop(to)}"
     self.prompt = self.prompt-storage.store(updated)
@@ -345,5 +355,14 @@ ns for app {
       "<End>" or "<C-e>" -> { self.prompt-at = text.len() },
       _ -> { if literal(key) self.prompt-edit(at, at, key) }
     }
+  }
+}
+
+fn k1-language-command(name: string): bool {
+  if name is {
+    "LspInfo" or "LspStop" or "LspStart" or "LspRestart" or "lsp-restart" or
+    "format" or "Format" or "rename" or "Rename" or "diagnostics" or "Diagnostics" or
+    "CodeAction" or "references" or "symbols" -> true,
+    _ -> false
   }
 }

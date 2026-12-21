@@ -80,7 +80,7 @@ else:
 
     def test_manual_format_is_unsaved_and_undoable(self):
         e = self.start()
-        e.send(":format\r")
+        e.send(" f")
         e.sees("formatted with Test tool")
         e.sees("after 雪")
         self.assertEqual(self.file.read_bytes(), b"before   \r\n")
@@ -98,7 +98,7 @@ else:
 
     def test_non_utf8_output_does_not_replace_text(self):
         e = self.start("binary")
-        e.send(":format\r")
+        e.send(" f")
         e.sees("non-UTF-8")
         e.sees("before")
         e.quit(":q\r")
