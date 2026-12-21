@@ -59,6 +59,25 @@ fn home(name: string): string {
 fn directory(): string { home("red-k1") }
 fn red-directory(): string { home("red") }
 
+// LSP and external formatters use the nearest marker, but their fallback
+// directories differ when the file is outside a marked project.
+fn marker-root(path: string, markers: json): ?string {
+  let names = value/elements(markers)
+  if names.is-empty() return :none
+  let dir = std/files/dir-of(path)
+  while dir.non-empty() {
+    for name in names {
+      let marker = value/str(name, "")
+      if marker.is-empty() or marker.contains-string("\0") continue
+      if disk/os/kind("$dir/$marker".to-c()) >= 0 return :some dir
+    }
+    let parent = std/files/dir-of(dir)
+    if parent == dir break
+    dir = parent
+  }
+  :none
+}
+
 // Include Rust-provided field defaults as well as the shipped TOML file.
 // tools/settings.py refreshes this normalized snapshot from an isolated Red.
 let DEFAULTS: string = std/files/read-to-string("${k1/module-dir()}/runtime/default_config.toml").!

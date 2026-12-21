@@ -75,6 +75,23 @@ class LanguageTest(unittest.TestCase):
         e.wait(lambda: log.exists() and "didOpen" in log.read_text())
         return e, log
 
+    def test_unmarked_subdirectory_uses_the_existing_workspace_server(self):
+        editor, log = self.fixture("-c", 'lsp.servers.rust.root_markers=["project.cfg"]')
+        nested = self.root / "src/extra.rs"
+        nested.parent.mkdir()
+        nested.write_text("fn target() {}\n")
+        editor.send(":e src/extra.rs\r")
+        editor.sees("fn target()")
+        editor.wait(lambda: log.read_text().count("didOpen") == 2)
+        records = [json.loads(line) for line in log.read_text().splitlines()]
+        roots = [msg["params"]["rootUri"] for msg in records if msg.get("method") == "initialize"]
+        self.assertEqual(roots, [self.root.as_uri()])
+        opened = [
+            msg["params"]["textDocument"]["uri"] for msg in records
+            if msg.get("method") == "textDocument/didOpen"
+        ]
+        self.assertEqual(opened, [self.file.as_uri(), nested.as_uri()])
+
     def test_reload_reuses_unchanged_server_and_moves_every_open_buffer(self):
         editor, first = self.fixture("-c", "k1_lsp_commands=true")
         config = self.root / "config/red-k1/config.toml"
