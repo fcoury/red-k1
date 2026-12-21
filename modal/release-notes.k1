@@ -1,0 +1,81 @@
+ns editor
+
+ns for app {
+  fn open-notes(*self) {
+    let prior = if preferences/read(config/directory()) is :ok prefs value/prop(prefs, "last_seen_version") else ""
+    let fetch = self.startup.problems.is-empty() and value/yes(value/field(self.config, "fetch_release_notes"), true)
+    let panel = self.guide.notes.&
+    panel.close()
+    panel.source.start(prior, fetch)
+    self.remember-guide(std/json/to-value(.{ last_seen_version = release/VERSION }))
+  }
+
+  fn open-release-link(*self, url: string) {
+    if self.open-url(url) is :err why self.warn(why)
+  }
+
+  fn notes-key(*self, key: string) {
+    let panel = self.guide.notes.&
+    panel.reflow(self.cols, self.rows)
+    let view = panel.layout.&
+    let page = view.height.max(1)
+    let links = view.links.as-span()
+    if key is {
+      "<Esc>" or "q" -> {
+        self.guide.page = :none
+        panel.close()
+      },
+      "<Tab>" or "<S-Tab>" -> panel.switch(),
+      "j" or "<Down>" -> panel.shift(1),
+      "k" or "<Up>" -> panel.shift(-1),
+      "<PageDown>" or "<C-d>" -> panel.shift(page),
+      "<PageUp>" or "<C-u>" -> panel.shift(0 - page),
+      "g" or "<Home>" -> { panel.scroll = 0 },
+      "G" or "<End>" -> { panel.scroll = view.limit() },
+      "[" or "]" -> {
+        if links.is-empty() return
+        let step = if key == "]" 1 else links.len() - 1
+        panel.selected = (panel.selected + step) % links.len()
+        let at = links.[panel.selected].first
+        panel.scroll = panel.scroll.min(at).max(at + 1 - page).min(view.limit())
+      },
+      "<Enter>" -> {
+        if panel.selected < links.len() self.open-release-link(links.[panel.selected].url)
+      },
+      "o" -> self.open-release-link(panel.source.notes.url),
+      _ -> {}
+    }
+  }
+
+  fn notes-click(*self, m: terminal/mouse) {
+    if m.release return
+    let panel = self.guide.notes.&
+    panel.reflow(self.cols, self.rows)
+    let view = panel.layout.&
+    if m.button & 64 != 0 { panel.shift(if (m.button & 1 == 0) -3 else 3); return }
+    if m.button & 32 != 0 return
+    if not contains(view.box, m.x, m.y) { self.notes-key("q"); return }
+    for tab in view.tabs {
+      if contains(tab.area, m.x, m.y) {
+        if panel.full != (it-index == 1) panel.switch()
+        return
+      }
+    }
+    let y = m.y - view.body
+    if y < 0 or y >= view.height or y + panel.scroll >= view.lines.len return
+    let line = view.lines.[y + panel.scroll]
+    if line.cells.is-empty() return
+    let col = m.x - view.box.x - 3 - line.indent + line.cells.[0].column
+    for glyph in line.cells {
+      if col < glyph.column or col >= glyph.column + glyph.width continue
+      for link in view.links {
+        if glyph.at >= link.start and glyph.at < link.end {
+          panel.selected = it-index
+          self.open-release-link(link.url)
+          return
+        }
+      }
+      return
+    }
+  }
+}

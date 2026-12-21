@@ -95,6 +95,8 @@ Run `python3 tests/parity/learn.py .cache/reference/target/release/red` to compa
 
 `python3 tests/parity/prompts.py .cache/reference/target/release/red` compares 101 live drafts and the saved command and search history through the v5 client. It includes caret movement, prefix recall, forward and reverse Tab, file paths, nested `bufdo` commands and multiline paste. [Prompt tests](../prompt_test.py) also exercise Unicode suffixes, a fresh process and quoted Helix split arguments.
 
+Run `python3 tests/parity/release_notes.py .cache/reference/target/release/red` to compare panel sizing, tabs, scrolling, F1, keyboard and mouse navigation. Each editor uses its own version and release text. The test checks each panel height against the amount of content it has to show. [The local fixtures](../release_notes_test.py) intercept both network and browser commands and check timeout, cancellation and published metadata.
+
 Run `python3 tests/parity/positions.py .cache/reference/target/release/red` to compare status positions, physical cursor cells and mouse targets across variable tabs, wide glyphs, combining marks and emoji. It covers wrapped indentation, counted horizontal motions and the Normal-mode `z` commands.
 
 Run `python3 tests/parity/diagnostics.py .cache/reference/target/release/red` to compare the signs, inline text, colors, italic styling, truncation and status counts for controlled server messages. The [live clangd workflow](../../docs/testing.md#check-live-language-servers) exercises diagnostic updates while completing a C field.

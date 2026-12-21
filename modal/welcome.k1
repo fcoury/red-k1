@@ -10,7 +10,7 @@ type guidance = {
   pending: guide-page,
   page: guide-page,
   selected: bool,
-  alternate: bool,
+  notes: news/panel,
   top: size,
   limit: size,
   resumable: bool,
@@ -74,17 +74,14 @@ ns for app {
 
   fn open-guide(*self, page: guide-page): bool {
     let welcome = page is :welcome
-    if self.cols < (if welcome 36 else 26) or self.rows < (if welcome 12 else 9) return false
+    if self.cols < (if welcome 36 else 26) or self.rows < (if welcome 12 else 11) return false
     let guide = self.guide.&
     guide.pending = :none
     guide.page = page
     guide.top = 0
     guide.limit = 0
     guide.selected = false
-    guide.alternate = false
-    if page is :notes {
-      self.remember-guide(std/json/to-value(.{ last_seen_version = release/VERSION }))
-    }
+    if page is :notes { self.open-notes() }
     true
   }
 
@@ -125,6 +122,7 @@ ns for app {
   fn guide-key(*self, key: string) {
     let g = self.guide.&
     if (g.page is :learn) { self.learn-hub-key(key); return }
+    if (g.page is :notes) { self.notes-key(key); return }
     if g.page is :welcome {
       if key is {
         "<Esc>" or "q" -> self.finish-welcome(),
@@ -168,14 +166,12 @@ ns for app {
       "<PageUp>" or "<C-u>" -> { g.top = (g.top - (self.rows - 10).max(1)).max(0) },
       "g" or "<Home>" -> { g.top = 0 },
       "G" or "<End>" -> { g.top = g.limit },
-      "<Tab>" or "<Right>" or "<Left>" or "<S-Tab>" -> {
-        if g.page is :notes { g.alternate = not g.alternate; g.top = 0 }
-      },
       _ -> {}
     }
   }
 
   fn guide-input(*self, s: stroke): bool {
+    if self.guide.page is :notes and self.shortcut-input(s) return true
     if not self.guide.page is :none {
       if not s.paste self.guide-key(s.value)
       return true

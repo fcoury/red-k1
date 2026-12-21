@@ -1,0 +1,205 @@
+// The release panel starts from the embedded changelog. A matching GitHub
+// release may replace just the current section while the panel is open.
+ns news
+use std/json/json
+
+let LIMIT: size = 128 * 1024
+let CHANGELOG: string = std/files/read-to-string("${k1/module-dir()}/CHANGELOG.md").!
+let REPO: string = "https://github.com/${release/REPOSITORY}"
+let RELEASES: string = "$REPO/releases"
+
+type publication = { current: string, earlier: string, date: string, url: string }
+
+fn heading(line: string): ?string {
+  if not line.starts-with("## [") return :none
+  let tag = line.drop(4).split-once("]")
+  if tag.after.is-none() return :none
+  let version = if tag.before.starts-with("v") tag.before.drop(1) else tag.before
+  if release/stable(version) is :err _ return :none
+  :some version
+}
+
+fn bundled(source: string, version: string, previous: string): publication {
+  let current = string-builder/new()
+  let earlier = string-builder/new()
+  let include-skipped = release/newer(version, previous) is :ok true
+  let installed = false
+  let skipped = false
+  for line in source.split("\n") {
+    if heading(line) is :some number {
+      installed = number == version
+      skipped = include-skipped and (release/newer(version, number) is :ok true) and
+                (release/newer(number, previous) is :ok true)
+    }
+    if installed current.writeln(line)
+    else if skipped earlier.writeln(line)
+  }
+  let text = current.build().trim-ascii-space()
+  if text.is-empty() { text = "## Red K1 v$version\n\n[Release notes on GitHub]($RELEASES)" }
+  .{ current = text, earlier = earlier.build().trim-ascii-space(), date = "", url = RELEASES }
+}
+
+fn published(iso: string): string {
+  if iso.len() < 20 or iso.[10] != 'T' return ""
+  require calendar/parse-date(iso.take(10)) is :some value else { return "" }
+  let d = value.date
+  "${calendar/MONTHS.[d.month - 1]} ${d.day}, ${d.year}"
+}
+
+fn refresh(bytes: string, fallback: publication): ?publication {
+  if bytes.len() > LIMIT or not std/utf8/is-valid(bytes.span-bytes()) return :none
+  require std/json/parse[json](bytes) is :ok data else { return :none }
+  let tag = "v${release/VERSION}"
+  if value/prop(data, "tag_name") != tag return :none
+  if data.get("draft") is :some flag and not (flag is :bool false) return :none
+  let out = string-builder/new()
+  for line in value/prop(data, "body").split("\n") {
+    let title = line.trim-ascii-space()
+    if title == "## Installation" or title == "## Checksums" or title == "## Full Changelog" break
+    out.writeln(line)
+  }
+  let body = out.build().trim-ascii-space()
+  if body.is-empty() return :none
+  :some .{
+    current = body,
+    earlier = fallback.earlier,
+    date    = published(value/prop(data, "published_at")),
+    url     = "$RELEASES/tag/$tag"
+  }
+}
+
+// Keep the issue link a reader can act on. The full tab still shows
+// the commit links from the original Markdown.
+fn summary-line(text: string, commits: *pattern/matcher): string {
+  let out = string-builder/new()
+  let start: size = 0
+  while commits.find(text, start) is :some m {
+    out.write(text.slice(start, m.from))
+    start = m.to
+  }
+  if start == 0 return text
+  out.write(text.drop(start))
+  out.build().trim-ascii-space()
+}
+
+fn highlights(source: string): string {
+  let re = "\\s*\\(\\[[0-9a-f]{7,40}\\]\\(https://github\\.com/[^)]+/commit/[0-9a-f]{7,40}\\)\\)"
+  let commits = pattern/compile(re, false).!
+  defer commits.destroy()
+  let result = string-builder/new()
+  for group in [
+    .{ heading = "features", label = "New features" },
+    .{ heading = "performance", label = "Faster and smoother" },
+    .{ heading = "bug fixes", label = "Fixes" }
+  ]: span[{ heading: string, label: string }] {
+    let count: size = 0
+    let inside = false
+    for line in source.split("\n") {
+      if line.starts-with("## ") { inside = false }
+      if line.starts-with("### ") { inside = line.drop(4).trim-ascii-space().to-ascii-lower() == group.heading }
+      if (not inside) or not line.starts-with("- ") continue
+      if count == 0 { result.writeln("## ${group.label}\n") }
+      result.writeln(summary-line(line, commits.&))
+      count = count + 1
+      if count == 5 break
+    }
+    if count > 0 result.writeln("")
+  }
+  let summary = result.build().trim-ascii-space()
+  if summary.is-empty() source else summary
+}
+
+type feed = {
+  content: lifetime/region,
+  notes: publication,
+  transfer: child/process,
+  started: u64
+}
+
+ns for feed {
+  fn close(*self) {
+    self.transfer.destroy()
+    self.content.release()
+    self.* = .0
+  }
+
+  fn start(*self, previous: string, fetch: bool) {
+    self.close()
+    self.notes = mem/with-arena(self.content.space(), bundled(CHANGELOG, release/VERSION, previous))
+    if not fetch return
+    let url = "https://api.github.com/repos/${release/REPOSITORY}/releases/tags/v${release/VERSION}"
+    let args: span[string] = [
+      "curl", "-q", "--silent", "--fail", "--proto", "=https", "--max-filesize", "$LIMIT",
+      "--max-time", "4", "--user-agent", "red-k1/${release/VERSION}",
+      "--header", "Accept: application/vnd.github+json", "--", url
+    ]
+    if child/spawn(args, "", :some packages/tool-environment("curl")) is :ok process {
+      self.transfer = process
+      self.transfer.close-after-write = true
+      self.started = std/time/read-cpu-counter()
+    }
+  }
+
+  fn poll(*self): bool {
+    let job = self.transfer.&
+    if job.pid == 0 return false
+    job.pump()
+    let bytes = job.incoming.view()
+    if job.failed or bytes.len() > LIMIT or std/time/elapsed-ms(self.started) >= 4000 {
+      job.destroy()
+      return false
+    }
+    if not job.done() return false
+    defer job.destroy()
+    if job.status != 0 return false
+    require refresh(bytes, self.notes) is :some next else { return false }
+    // The body and formatted date are scratch values. The earlier releases
+    // already belong to this panel and live through its single refresh.
+    let a = self.content.space()
+    self.notes = next | .{
+      current = next.current.copied-in(a),
+      date    = next.date.copied-in(a),
+      url     = next.url.copied-in(a)
+    }
+    true
+  }
+}
+
+fn(test-runtime) filter-releases-by-version() {
+  let history = "## [2.0.0]\nfuture\n## [1.2.0]\ncurrent\n## [v1.1.0]\nmiddle\n## [1.0.0]\nold"
+  let first = bundled(history, "1.2.0", "")
+  assert-equals(first.current, "## [1.2.0]\ncurrent")
+  assert(first.earlier.is-empty())
+  let update = bundled(history, "1.2.0", "1.0.0")
+  assert-equals(update.earlier, "## [v1.1.0]\nmiddle")
+  assert(bundled(history, "1.2.0", "2.0.0").earlier.is-empty())
+  assert(bundled(history, "3.0.0", "").current.contains-string(RELEASES))
+  assert(bundled(CHANGELOG, release/VERSION, "").current.contains-string("### Features"))
+}
+
+fn(test-runtime) refresh-only-the-running-release() {
+  let markdown = "### Features\n- added\n## Checksums\nunrelated"
+  let response = .{ tag_name = "v${release/VERSION}", draft = false, body = markdown }
+  let fallback = publication.0 | .{ earlier = "older notes" }
+  let next = refresh(std/json/to-string(response), fallback).!
+  assert-equals(next.earlier, "older notes")
+  assert-equals(next.current, "### Features\n- added")
+  let no-flag = .{ tag_name = response.tag_name, body = markdown }
+  assert(refresh(std/json/to-string(no-flag), fallback).is-some())
+  assert(refresh(std/json/to-string(response | .{ draft = true }), fallback).is-none())
+  assert(refresh(std/json/to-string(response | .{ tag_name = "v9.8.7" }), fallback).is-none())
+  assert(refresh(std/json/to-string(response | .{ body = "" }), fallback).is-none())
+  assert(refresh("{", fallback).is-none())
+  assert(refresh(editor/spaces(LIMIT + 1), fallback).is-none())
+}
+
+fn(test-runtime) highlights-preserve-issue-links() {
+  let issue = "[#13]($REPO/issues/13)"
+  let commit = "([abcdef0]($REPO/commit/abcdef0))"
+  let source = "### Features\n- Useful change ($issue) $commit\n- Two\n- Three\n- Four\n- Five\n- Six"
+  let summary = highlights(source)
+  assert(summary.contains-string(issue))
+  assert(not summary.contains-string("/commit/"))
+  assert(summary.contains-string("Five") and not summary.contains-string("Six"))
+  assert-equals(highlights("Plain note"), "Plain note")
+}

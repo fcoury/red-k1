@@ -682,6 +682,29 @@
 }
 
 #if k1/test ns test-lifetimes {
+  fn(test-runtime) release-view-replaces-layout-without-retaining-frames() {
+    let before = lifetime/census/live
+    let p = news/panel.0
+    for 0.until(8) {
+      let scratch = mem/current-arena()
+      let mark = scratch.mark()
+      p.source.start("", false)
+      p.reflow(94, 24)
+      let high = p.memory.reserved()
+      p.switch()
+      p.reflow(32, 14)
+      p.switch()
+      p.reflow(94, 24)
+      scratch.pop-to-mark(mark)
+      assert-equals(p.memory.reserved(), high)
+      assert(p.layout.links.non-empty())
+      assert(p.layout.links.[0].url.starts-with(news/REPO))
+      assert(p.layout.lines.len > 0)
+      p.close()
+      assert-equals(lifetime/census/live, before)
+    }
+  }
+
   fn(test-runtime) theme-preview-releases-on-replace-and-close() {
     let before = lifetime/census/live
     let a = editor/new()

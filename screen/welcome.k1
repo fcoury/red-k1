@@ -14,18 +14,6 @@ let HIGHLIGHTS: span[string] = [
   "", "Extensions", "",
   "• Run red-k1 --self-check to test every bundled plugin and theme."
 ]
-let RELEASE_DETAILS: span[string] = [
-  "Red K1 preview", "",
-  "This build uses its own preferences and recovery files.",
-  "Your Rust Red installation keeps its original configuration.",
-  "", "Language tools", "",
-  "• Inspect a document with :LspInfo or press K for hover.",
-  "• Use red-k1 language detect to inspect filetype selection.",
-  "• Run red-k1 husk --help for the embedded Husk tools.",
-  "", "Updates", "",
-  "• Use red-k1 update --check to look for a stable K1 release.",
-  "• Preview builds have no release signing key."
-]
 let WELCOME_KEYS: span[string] = [
   "Enter     Choose the selected card",
   "← → Tab   Switch cards",
@@ -113,11 +101,9 @@ fn wrap-guidance(lines: span[string], width: size): span[string] {
 
 fn notes(a: *app, f: *frame, box: rect) {
   let g = a.guide.&
-  let short = g.page is :highlights
   let keys = g.page is :shortcuts
-  let lines = if keys WELCOME_KEYS else if g.alternate RELEASE_DETAILS else HIGHLIGHTS
-  let title = if keys "Keyboard shortcuts" else if short "What’s new in Red"
-    else if g.alternate "Highlights   ·   [Details]" else "[Highlights]   ·   Details"
+  let lines = if keys WELCOME_KEYS else HIGHLIGHTS
+  let title = if keys "Keyboard shortcuts" else "What’s new in Red"
   center-in(f, box, 1, title, :bright, true)
   if not keys center-in(f, box, 2, "Release ${release/VERSION}", :cyan, false)
   let offset: size = if keys 3 else 4
@@ -131,14 +117,14 @@ fn notes(a: *app, f: *frame, box: rect) {
     let _ = f.label(box.x + 3, box.y + offset + it-index, box.width - 6, text,
                     if header :cyan else :text, :active, header)
   }
-  let hint = if short "Esc Back · t Guided tour · j/k Scroll · o Full release notes"
-    else if keys "Esc Back" else "Esc Close · Tab Switch view · j/k Scroll"
+  let hint = if keys "Esc Back" else "Esc Back · t Guided tour · j/k Scroll · o Full release notes"
   let _ = f.label(box.x + 1, box.y + box.height - 2, box.width - 2, hint, :dim, :active, false)
 }
 
 fn draw-guide(a: *app, f: *frame) {
   let page = a.guide.page
   if page is :none return
+  if page is :notes { f.hide = true; a.guide.notes.paint(f); return }
   f.hide = true
   if f.cols < 18 or f.rows < 7 { centered(f, 0, "Esc  Close", :accent); return }
   let w = (f.cols - 4).min(100)
@@ -146,7 +132,7 @@ fn draw-guide(a: *app, f: *frame) {
   let box: rect = .{ x = (f.cols - w) / 2, y = (f.rows - h) / 2, width = w, height = h }
   if page is :learn { draw-learn-hub(a, f); return }
   if page is :git or page is :proposal { draw-demo(a, f); return }
-  let title = if (page is :notes) "RELEASE NOTES" else "WELCOME TO RED · v${release/VERSION}"
+  let title = "WELCOME TO RED · v${release/VERSION}"
   overlay(f, box, "", "")
   let width = unicode/column(title, title.len(), 1)
   let x = box.x + ((w - width - 2) / 2).max(1)

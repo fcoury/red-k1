@@ -11,11 +11,11 @@ fn run-process(args: span[string], dir: string, limit: size): result[string, str
   run-bounded(args, dir, limit, 120000)
 }
 
-fn run-bounded(args: span[string], dir: string, limit: size, timeout-ms: size): result[string, string] {
+fn tool-environment(command: string): span[string] {
   let env = list/from-span(plugins/environment())
   // Honor the user's proxy and certificate store only in the transfer
   // tools. These variables are intentionally absent from plugin workers.
-  if args.[0] == "curl" or args.[0] == "git" {
+  if command == "curl" or command == "git" {
     for key in [
       "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy",
       "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO"
@@ -24,7 +24,11 @@ fn run-bounded(args: span[string], dir: string, limit: size, timeout-ms: size): 
     }
   }
   env.append("GIT_TERMINAL_PROMPT=0")
-  let worker = child/spawn(args, dir, :some env.as-span()).try
+  env.as-span()
+}
+
+fn run-bounded(args: span[string], dir: string, limit: size, timeout-ms: size): result[string, string] {
+  let worker = child/spawn(args, dir, :some tool-environment(args.[0])).try
   defer worker.destroy()
   worker.close-after-write = true
   let output: list[u8] = []

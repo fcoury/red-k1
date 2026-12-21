@@ -1,0 +1,236 @@
+// A release keeps one layout until its viewport, content or tab changes.
+// The same character positions drive painting, keyboard links and mouse hits.
+ns news
+use editor/rect
+use editor/display-cells
+use screen/frame
+use screen/role
+
+type row = { cells: span[markdown/glyph], indent: size, marker: string, heading: bool }
+type link = { first: size, start: size, end: size, url: string }
+type tab = { area: rect, label: string }
+type action = { key: string, label: string, token: string, priority: size }
+type layout = {
+  cols: size,
+  rows: size,
+  box: rect,
+  top: size,
+  tabs: array[tab, 2],
+  body: size,
+  height: size,
+  padding: size,
+  lines: list[row],
+  links: list[link]
+}
+type panel = {
+  source: feed,
+  memory: lifetime/region,
+  layout,
+  full: bool,
+  selected: size,
+  scroll: size
+}
+
+ns for layout {
+  fn limit(*self): size { (self.lines.len - self.height).max(0) }
+
+  fn add-line(*self, text: string, base: size, width: size) {
+    let title = text.starts-with("## ") or text.starts-with("### ")
+    let bullet = text.starts-with("- ") or text.starts-with("* ")
+    let marker = if title "▍ " else if bullet "• " else ""
+    let skip = if title text.take-while(fn c. c == '#').len() + 1 else if bullet 2 else 0
+    let body = text.drop(skip)
+    let first = base + skip
+    let names = std/map/new[string, string]()
+    let found: list[markdown/link] = []
+    markdown/line-links(body, first, names.&, found.&)
+    let index = markdown/index.0 | .{ links = found.as-span() }
+    let tabs = unicode/stops/fixed(4)
+    let line = markdown/present-line(index.&, body, first, tabs, true, :none, true, false) ? {
+      let raw = markdown/line.0
+      raw.source(first, body, [], tabs)
+      raw
+    }
+    let glyphs = line.glyphs.as-span()
+    let indent = display-cells(marker)
+    let available = (width - indent).max(1)
+    if glyphs.is-empty() {
+      self.lines.append(.{ cells = [], marker, indent, heading = title })
+      return
+    }
+    let begin: size = 0
+    let next-link: size = 0
+    while begin < glyphs.len() {
+      let col = glyphs.[begin].column
+      let stop = begin
+      let split = begin
+      while stop < glyphs.len() {
+        let glyph = glyphs.[stop]
+        if stop > begin and glyph.column + glyph.width - col > available break
+        if glyph.text == " " { split = stop }
+        stop = stop + 1
+      }
+      if stop < glyphs.len() and split > begin { stop = split }
+      let cells = glyphs.slice(begin, stop)
+      let last = cells.[cells.len() - 1].at
+      while next-link < found.len and found.[next-link].label-start <= last {
+        let entry = found.[next-link]
+        next-link = next-link + 1
+        if entry.image or not markdown/web-url(entry.target) continue
+        self.links.append(.{
+          first = self.lines.len,
+          start = entry.label-start,
+          end   = entry.label-end,
+          url   = entry.target
+        })
+      }
+      self.lines.append(.{ cells, marker, indent, heading = title })
+      marker = ""
+      begin = stop
+      while begin < glyphs.len() and glyphs.[begin].text == " " { begin = begin + 1 }
+    }
+  }
+
+  fn build(notes: publication, full: bool, cols: size, rows: size): layout {
+    let doc = if notes.earlier.is-empty() notes.current else "${notes.current}\n\n${notes.earlier}"
+    let source = if full doc else highlights(doc)
+    let view = layout.0 | .{ cols, rows }
+    let width = (cols - 4).max(1).min(100)
+    let base: size = 0
+    for line in source.split("\n") {
+      view.add-line(line.trim-ascii-space(), base, (width - 4).max(1))
+      base = base + line.len() + 1
+    }
+    let height = (rows - 5).max(1).min(30).min((view.lines.len + 10).max(20))
+    let x = ((cols - width - 2) / 2).max(0)
+    let y = ((rows - height - 4) / 2).max(0)
+    view.box = .{ x, y, width = width + 2, height = height + 2 }
+    view.top = if height >= 18 2 else 1
+    view.padding = if height >= 18 2 else if height >= 11 1 else 0
+    let row = y + (if height >= 18 6 else if height >= 11 4 else 3)
+    view.body = row + 2
+    view.height = (y + height - view.body - view.padding).max(0)
+    let a = if width >= 34 " Highlights " else " New "
+    let b = if width >= 34 " Full changelog " else " Changes "
+    let left = x + 1 + ((width - a.len() - b.len() - 3) / 2).max(0)
+    view.tabs = [
+      .{ label = a, area = .{ x = left, y = row, width = a.len(), height = 1 } },
+      .{ label = b, area = .{ x = left + a.len() + 3, y = row, width = b.len(), height = 1 } }
+    ]
+    view
+  }
+}
+
+ns for panel {
+  fn invalidate(*self) {
+    self.layout = .0
+    self.memory.reset()
+    self.selected = 0
+  }
+
+  fn switch(*self) {
+    self.full = not self.full
+    self.scroll = 0
+    self.invalidate()
+  }
+
+  fn shift(*self, delta: size) {
+    self.scroll = (self.scroll + delta).max(0).min(self.layout.limit())
+  }
+
+  fn close(*self) {
+    self.memory.release()
+    self.source.close()
+    self.* = .0
+  }
+
+  fn reflow(*self, cols: size, rows: size) {
+    if self.layout.cols == cols and self.layout.rows == rows return
+    self.invalidate()
+    self.layout = mem/with-arena(self.memory.space(), layout/build(self.source.notes, self.full, cols, rows))
+    self.scroll = self.scroll.min(self.layout.limit())
+  }
+
+  fn actions(*self): list[action] {
+    let view = self.layout.&
+    let destination = if self.full "Highlights" else "Changelog"
+    let items: list[action] = [
+      .{ key = "Esc", label = "close", token = "<Esc>", priority = 0 },
+      .{ key = "Tab", label = destination, token = "<Tab>", priority = 0 },
+      .{ key = "o", label = "GitHub", token = "o", priority = 1 }
+    ]
+    if view.limit() > 0 { items.append(.{ key = "j/k", label = "scroll", token = "j", priority = 2 }) }
+    if view.links.len > 1 { items.append(.{ key = "[/]", label = "links", token = "]", priority = 2 }) }
+    if view.links.non-empty() {
+      items.append(.{ key = "Enter", label = "open link", token = "<Enter>", priority = 1 })
+    }
+    items
+  }
+
+  fn footer(*self, width: size): string {
+    let fields: list[editor/bar-item] = []
+    for item in self.actions() {
+      fields.append(.{ label = "${item.key} ${item.label}", priority = item.priority })
+    }
+    editor/bar-label(width, "", fields.as-span())
+  }
+
+  fn paint(*self, f: *frame) {
+    self.reflow(f.cols, f.rows)
+    let view = self.layout.&
+    let box = view.box
+    let width = box.width - 2
+    let bottom = box.y + box.height - 1
+    editor/overlay(f, box, "", "")
+    let date = self.source.notes.date
+    let meta = if date.is-empty() " v${release/VERSION} " else " v${release/VERSION} · $date "
+    let status = display-cells(meta).min(width)
+    let _ = f.label(box.x + 1, box.y, (width - status - 1).max(0), " RELEASE NOTES ", :accent, :active, true)
+    let _ = f.label(box.x + 1 + width - status, box.y, status, meta, :dim, :active, false)
+    editor/center-in(f, box, view.top, "red ●", :accent, true)
+    let title = "What’s new in Red"
+    let room = (width - 4).max(0)
+    editor/center-in(f, box, view.top + 1, title.take(unicode/at-column(title, room, 1)), :bright, true)
+    if view.padding > 0 {
+      let tagline = "the editor that respects your muscle memory"
+      editor/center-in(f, box, view.top + 2, tagline.take(room.min(tagline.len())), :dim, false)
+    }
+    if view.tabs.[0].area.y < bottom and width >= 17 {
+      for tab in view.tabs {
+        let area = tab.area
+        let active = self.full == (it-index == 1)
+        let _ = f.label(area.x, area.y, area.width, tab.label, if active :accent else :dim, :active, active)
+        if it-index == 0 f.put(area.x + area.width + 1, area.y, "·", 1, :dim, :active, false)
+      }
+    }
+    let selected = if view.links.non-empty() view.links.[self.selected] else link.0
+    for line in view.lines.as-span().drop(self.scroll).take(view.height) {
+      let y = view.body + it-index
+      let x = box.x + 3
+      let _ = f.label(x, y, line.indent, line.marker, :accent, :active, false)
+      if line.cells.is-empty() continue
+      for glyph in line.cells {
+        let col = glyph.column - line.cells.[0].column + line.indent
+        if col + glyph.width > width - 4 break
+        let focus = glyph.at >= selected.start and glyph.at < selected.end
+        let fg: role = if focus :ink else if line.heading :bright else if glyph.style is {
+          :link -> :blue, :code -> :green, :emphasis -> :violet, _ -> :text
+        }
+        let text = if glyph.text.is-empty() " " else glyph.text
+        f.put(x + col, y, text, glyph.width, fg, if focus :accent else :active, line.heading or glyph.style is :strong)
+      }
+    }
+    if view.limit() > 0 and view.padding > 0 {
+      let progress = "${self.scroll + 1}–${self.scroll + view.height} of ${view.lines.len}"
+      let n = display-cells(progress)
+      if n <= width - 4 { let _ = f.label(box.x + width - n - 1, bottom - 2, n, progress, :dim, :active, false) }
+    }
+    if box.height >= 6 {
+      let inset = if width >= 40 2 else 1
+      let room = width - inset * 2
+      if room > 0 {
+        let _ = f.label(box.x + 1 + inset, bottom - 1, room, self.footer(room), :dim, :active, false)
+      }
+    }
+  }
+}
