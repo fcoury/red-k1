@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Formatting a document and renaming a symbol
+
+At `2465078`, press `Space r` to rename a symbol in Vim or Helix. Format the document with `Space f` in Vim or `Space =` in Helix. To enable K1’s extra commands such as `:format`, `:rename` and `:LspStart`, set `k1_lsp_commands = true` at the top level of the configuration.
+
+On Apple Silicon, the new [language-server cases](../tests/parity/helix_language.py) matched Rust Red on 190 screens, 19 requests and 28 saves. They exercised the default bindings with the extra commands disabled, multiline paste into the single-line rename field, cursor movement during delayed formatting, failed requests and undo.
+
+The same revision passed 280 tests per runtime configuration, 380 process tests, 22 keyboard cases and 63 terminal replays on Apple Silicon. The desktop build and benchmarks passed.
+
 ### Hover help and the Vim edit position
 
 At `dc2da51`, use `K` in Vim or `Space k` in Helix to open language-server help. The [hover comparison](../tests/parity/helix_language.py) matched Rust Red on 155 screens, 44 requests and six saves. It covered scrolling, links, delayed replies, narrow windows and splits.
@@ -15,6 +23,8 @@ At `dc2da51`, use `K` in Vim or `Space k` in Helix to open language-server help.
 **Three additional frames checked a cursor correction.** After following a type link, [Rust Red could draw the block on the wrong character](https://github.com/codersauce/red/issues/535). In `bar()`, the block appeared over `(`, but `x` deleted `b`. K1 showed the block on `b`. Both editors wrote `ar()` and restored the same original bytes after undo.
 
 The focused run passed 29 process tests, six sanitizer checks and 24 [hover card lifetime cycles](../tests/hover.k1). Repeat comparisons matched 26 release controls, 30 command screens, 144 inline prompt and style checks and 96 annotation screens.
+
+At `dc2da51`, the Windows x64 cross-build and private console and desktop checks under Wine passed. Native Windows validation remains open.
 
 ### Previewing Helix completions across panes
 
@@ -427,6 +437,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `33705c0` | 6,172 | 1,473 | 4,695 | 4 |
 | `9ae9b13` | 6,172 | 1,431 | 4,737 | 4 |
 | `217883e` | 6,172 | 1,399 | 4,769 | 4 |
 | `97fd05f` | 6,172 | 1,338 | 4,830 | 4 |
