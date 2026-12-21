@@ -1,0 +1,189 @@
+// A panel owns a flat index into its retained publication. Only the visible
+// rows and a row sent to a plugin need text segments and indentation.
+ns tree-panel
+use std/json/json
+use std/map
+
+type source = either(u8) { root, file, custom, notice }
+type node = {
+  source,
+  id: string,
+  name: string,
+  path: json,
+  directory: bool,
+  expanded: bool,
+  last: bool,
+  parent: size,
+  marker: string,
+  status: string,
+  ranges: span[json],
+  row: json
+}
+
+type group = { rows: span[json], notice: string }
+type level = { group, parent: size, next: size }
+type builder = {
+  custom: bool,
+  folders: map[string, group],
+  open: map[string, bool],
+  markers: map[string, string],
+  statuses: map[string, string],
+  matches: map[string, json],
+  status-root: string
+}
+
+fn status-entries(index: json): json {
+  let rows: list[{ path: string, status: string }] = []
+  if index is :object fields {
+    for field in fields {
+      if field.value is :str status rows.append(.{ path = field.key, status })
+    }
+  }
+  rows.sort-by(fn row. row.path)
+  std/json/to-value(rows.as-span())
+}
+
+fn register(ids: *map[string, bool], row: json): result[empty, string] {
+  require value/field(row, "id") is :str name else { return :err "Expected a tree node ID" }
+  if name.starts-with("notice:") return :err "tree node ids starting with `notice:` are reserved for loading rows"
+  if ids.contains(name) return :err "duplicate tree node id `$name`"
+  let kind = value/prop(row, "kind")
+  let _ = value/variant(kind, ["file", "directory"]).try
+  ids.insert(name, kind == "directory")
+  :ok
+}
+
+fn normalized(path: string): string {
+  let text = if path.contains('\\') value/replace(path, "\\", "/") else path
+  while text.len() > 1 and text.ends-with("/") { text = text.drop-right(1) }
+  text
+}
+
+ns for builder {
+  fn set-expanded(*self, paths: json) {
+    for id in value/elements(paths) { if id is :str name self.open.insert(name, true) }
+  }
+
+  fn filesystem(*self, args: span[json]): result[node, string] {
+    if args.len() < 7 or args.len() > 8 return :err "a filesystem tree requires seven arguments and optional match ranges"
+    require args.[0] is :str cwd else { return :err "tree panel cwd must be a string" }
+    self.status-root = normalized(value/str(args.[5], ""))
+    self.set-expanded(args.[2])
+    for group in value/elements(args.[1]) {
+      require group.get("path") is :some :str name and group.get("entries") is :some :array rows else { continue }
+      self.folders.insert(name, .{ rows, notice = value/prop(group, "notice") })
+    }
+    for item in value/elements(args.[4]) {
+      let action = value/prop(item, "action")
+      if action == "copy" or action == "move" {
+        self.markers.insert(value/prop(item, "path"), if (action == "copy") "⧉ " else "✂ ")
+      }
+    }
+    for selected in value/elements(args.[3]) {
+      if selected is :str path self.markers.insert(path, "✓ ")
+    }
+    for entry in value/elements(args.[6]) {
+      self.statuses.insert(value/prop(entry, "path"), value/prop(entry, "status"))
+    }
+    for entry in value/elements(value/arg(args, 7)) {
+      self.matches.insert(value/prop(entry, "path"), value/field(entry, "ranges"))
+    }
+    :ok(node.0 | .{
+      source = :root, id = ".", path = :str ".", name = disk/basename(cwd),
+      directory = true, parent = -1, last = true, expanded = self.open.contains("."), status = self.status(".")
+    })
+  }
+
+  fn status(*self, path: string): string {
+    if self.status-root.is-empty() return ""
+    let name = if path.starts-with("./") path.drop(2) else path
+    let absolute = if name.is-empty() or name == "." self.status-root else directory/join(self.status-root, name)
+    self.statuses.get(absolute) ? ""
+  }
+
+  fn decorated(*self, spec: json): result[node, string] {
+    self.custom = true
+    let root = value/field(spec, "root")
+    require value/field(spec, "children") is :array groups else { return :err "Expected tree children" }
+    if spec.get("expanded") is :some paths and not paths is :array _ return :err "Expected expanded node IDs"
+    self.set-expanded(value/field(spec, "expanded"))
+    let ids = map/new[string, bool]()
+    let _ = register(ids.&, root).try
+    for group in groups {
+      require value/field(group, "rows") is :array rows else { return :err "Expected tree rows" }
+      for row in rows { let _ = register(ids.&, row).try }
+    }
+    for group in groups {
+      let parent = value/prop(group, "parent")
+      if not (ids.get(parent) ? false) return :err "tree parent `$parent` must name a directory node"
+      if self.folders.contains(parent) return :err "duplicate tree child listing"
+      self.folders.insert(parent, .{ rows = value/elements(value/field(group, "rows")), notice = "" })
+    }
+    require self.child(root, -1, true) is :some item else { return :err "Expected a tree root" }
+    :ok item
+  }
+
+  fn child(*self, row: json, parent: size, last: bool): ?node {
+    let folder = value/prop(row, "kind") == "directory"
+    if (not folder) and value/prop(row, "kind") != "file" return :none
+    let path = value/field(row, "path")
+    let id = if self.custom value/prop(row, "id") else value/str(path, "")
+    if id.is-empty() and not self.custom return :none
+    let item = node.0 | .{
+      id, path, parent, last, row, directory = folder, expanded = folder and self.open.contains(id)
+    }
+    if self.custom return :some(item | .{ source = :custom })
+    :some(item | .{
+      source = :file,
+      name = value/prop(row, "name"),
+      status = self.status(id),
+      marker = self.markers.get(id) ? "  ",
+      ranges = value/elements(self.matches.get(id) ? json:null)
+    })
+  }
+
+  // Keep parent indices instead of addresses into a list that can grow.
+  // A deep tree or a cyclic plugin reply never recurses on the native stack.
+  fn flatten(*self, root: node, alloc: *arena): result[span[node], string] {
+    let nodes: list[node] = [root]
+    let levels: list[level] = []
+    let visited = map/new[string, bool]()
+    if root.expanded {
+      let group = self.folders.get(root.id) ? group.{ rows = [], notice = "Loading…" }
+      visited.insert(root.id, true)
+      levels.append(.{ group, parent = 0, next = 0 })
+    }
+    while levels.non-empty() {
+      let top = levels.[levels.len - 1].&
+      let parent = top.parent
+      let group = top.group
+      if top.next == group.rows.len() {
+        levels.len = levels.len - 1
+        if group.notice.non-empty() {
+          let above = nodes.[parent]
+          let id = "notice:${above.id}".copied-in(alloc)
+          nodes.append(node.0 | .{
+            id, parent, source = :notice, last = true, name = group.notice, path = above.path, directory = true
+          })
+        }
+        continue
+      }
+      let row = group.rows.[top.next]
+      top.next = top.next + 1
+      require self.child(row, parent, top.next == group.rows.len()) is :some item else { continue }
+      nodes.append(item)
+      if not item.expanded continue
+      if visited.contains(item.id) return :err "tree contains a cycle or repeated branch"
+      visited.insert(item.id, true)
+      let branch = self.folders.get(item.id) ? group.{ rows = [], notice = "Loading…" }
+      levels.append(.{ group = branch, parent = nodes.len - 1, next = 0 })
+    }
+    :ok nodes.as-span().copied-in(alloc)
+  }
+}
+
+fn index(data: json, filesystem: bool, alloc: *arena): result[span[node], string] {
+  let builder = builder.0
+  let root = if filesystem builder.filesystem(value/elements(data)).try else builder.decorated(data).try
+  builder.flatten(root, alloc)
+}

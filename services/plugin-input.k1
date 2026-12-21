@@ -63,37 +63,41 @@ ns for app {
       return true
     }
     if paste return true
+    self.say("")
     if self.pending == "window" {
       self.reset-keys()
-      if self.current-panel() is :some p { self.panel-key(p, key) }
+      if key != "c" and key != "q" and self.current-panel() is :some p { self.panel-key(p, key) }
       return true
     }
-    let rows = layer.rows()
-    let old = layer.index
-    let delta: size = if key is {
-      "j" or "<Down>" -> 1,
-      "k" or "<Up>" -> -1,
-      "<C-d>" or "<PageDown>" -> self.rows / 2,
-      "<C-u>" or "<PageUp>" -> 0 - self.rows / 2,
-      "g" or "<Home>" -> 0 - rows.len(),
-      "G" or "<End>" -> rows.len(),
-      _ -> 0
-    }
-    if delta != 0 {
-      layer.index = (old + delta).max(0).min((rows.len() - 1).max(0))
-      if layer.index != old self.view-action(target, "selection")
+    if key == "<Esc>" { layer.focused = false; return true }
+    if key == "<C-e>" and layer.id == "neotree" { self.command("NeoTree"); return true }
+    if key.len() == 1 and key.[0].is-ascii-digit() and (key != "0" or self.count > 0) {
+      self.count = (self.count * 10 + key.[0].as-u8().as-size() - 48).min(100000)
       return true
     }
     let action = if key is {
-      "q" or "<Esc>" -> "close",
+      "j" or "<Down>" -> { layer.move-row(1); "down" },
+      "k" or "<Up>" -> { layer.move-row(-1); "up" },
+      "<PageUp>" or "<C-b>" -> {
+        layer.scroll-rows(0 - (layer.page-size() - 2).max(1), self.options.scrolloff)
+        "page_up"
+      },
+      "<PageDown>" or "<C-f>" -> {
+        layer.scroll-rows((layer.page-size() - 2).max(1), self.options.scrolloff)
+        "page_down"
+      },
+      "g" -> { layer.move-row(0 - layer.row-count()); "top" },
+      "G" -> { layer.move-row(layer.row-count()); "bottom" },
+      "q" -> "close", "R" -> "refresh",
       "<Tab>" -> "Tab", "<Enter>" -> "activate", " " -> "toggle",
       "l" or "<Right>" -> "expand", "h" or "<Left>" -> "collapse",
       "<C-w>" -> { self.pending = "window"; return true },
-      "<C-r>" -> "Ctrl-r", "<C-x>" -> "Ctrl-x",
+      "<C-r>" -> "Ctrl-r", "<C-x>" -> "Ctrl-x", "<C-c>" -> "interrupt",
+      "H" -> "history", "N" -> "new",
       ":" -> { self.start-prompt(:command, ""); return true },
-      _ -> key
+      _ -> setting-key(key)
     }
-    if key == "q" or key == "<Esc>" {
+    if key == "q" {
       self.unzoom()
       layer.focused = false
       layer.visible = false
@@ -110,9 +114,10 @@ ns for app {
     let event = "$surface:event:${layer.id}"
     if not plugins/matches(target.worker.events, event) return
     let hidden = workspace and layer.workspace.position(layer.index).is-none()
-    let row = if hidden json:null else value/arg(layer.rows(), layer.index)
+    let row = if hidden json:null else layer.row-at(layer.index)
     let payload = if workspace layer.workspace-payload(action, row)
-                  else std/json/to-value(.{ action, row, index = layer.index, id = layer.id })
-    self.send-step(target.worker, std/json/to-string(.{ event, payload }), true)
+                  else std/json/to-value(.{ action, row, selected_index = layer.index, panel_id = layer.id })
+    let scope: plugins/scope = if workspace :document else :panel
+    let _ = self.enqueue-step(target.worker, std/json/to-string(.{ event, payload }), scope, 0, :none)
   }
 }

@@ -1,4 +1,4 @@
-"""Exercise panel layout persistence with the native tree and a Lua worker."""
+"""Exercise panel layout persistence with NeoTree and a second Lua panel."""
 
 import json
 from pathlib import Path
@@ -31,6 +31,10 @@ class PanelLayoutTest(unittest.TestCase):
         e.sees("the editor")
         return e
 
+    def open_tree(self, ed):
+        ed.send("\x05", frame=False)
+        ed.wait(lambda: "󰈙 main.txt" in ed.screen and ed.cursor is None)
+
     def layouts(self):
         data = json.loads(self.file.read_text())
         self.assertEqual(data["panel_layouts"]["/other"], self.foreign)
@@ -39,30 +43,31 @@ class PanelLayoutTest(unittest.TestCase):
 
     def test_both_axes_survive_resize_restart_and_reset(self):
         e = self.start()
-        e.send("\x05\x17>\x17J\x17+\x17K")
+        self.open_tree(e)
+        e.send("\x17>\x17J\x17+\x17K")
         expected = {"side": "top", "horizontal_size": 9, "vertical_size": 31}
-        self.assertEqual(self.layouts()["neotree"], expected)
+        e.wait(lambda: self.layouts().get("neotree") == expected)
         e.send("\x17j")
-        self.assertIn("the editor", e.lines[12])
+        e.wait(lambda: "the editor" in e.lines.get(12, "") and e.cursor is not None)
         e.resize(35, 11)
         e.wait(lambda: "the editor" in e.lines.get(6, ""))
         self.assertEqual(self.layouts()["neotree"], expected)
         e.quit()
         e = self.start()
-        e.send("\x05")
-        self.assertIn("the editor", e.lines[12])
-        e.send("\x17H")
-        self.assertEqual(e.lines[2].find("the editor"), 36)
-        e.send("\x17l:panel-layout-reset neotree\r")
+        self.open_tree(e)
+        e.wait(lambda: "the editor" in e.lines.get(12, ""))
+        e.send("\x17H", frame=False)
+        e.wait(lambda: e.lines.get(2, "").find("the editor") == 36)
+        e.send("\x17l:panel-layout-reset neotree\r", frame=False)
+        e.wait(lambda: e.lines.get(2, "").find("the editor") == 35)
         self.assertEqual(self.layouts(), {})
-        self.assertEqual(e.lines[2].find("the editor"), 35)
         e.quit()
 
     def test_drag_focus_zoom_and_close_do_not_corrupt_the_window_layout(self):
         e = self.start()
-        e.send("\x05")
+        self.open_tree(e)
         e.send("\x1b[<0;31;3M\x1b[<32;50;4M\x1b[<0;50;4m")
-        self.assertEqual(self.layouts()["neotree"]["vertical_size"], 49)
+        e.wait(lambda: self.layouts().get("neotree", {}).get("vertical_size") == 49)
         e.send("\x17w\x17v")
         e.sees("[2/2]")
         e.send("\x17w\x17z")
@@ -70,16 +75,17 @@ class PanelLayoutTest(unittest.TestCase):
         self.assertNotIn("the editor", e.screen)
         e.send("\x17z\x17w")
         e.sees("[1/2]")
-        e.send("\x17o")
-        self.assertNotIn("Ctrl-E  Files", e.screen)
-        self.assertEqual(e.lines[2].find("the editor"), 4)
+        e.send("\x17o", frame=False)
+        e.wait(lambda: e.lines.get(2, "").find("the editor") == 4)
+        self.assertNotIn("󰈙 main.txt", e.screen)
         e.quit()
         self.assertEqual(self.source.read_text(), "the editor\n")
 
     def test_plugin_and_tree_can_be_reset_independently(self):
         shutil.copyfile(Path(__file__).with_name("panel.lua"), self.root / "panel.lua")
         e = self.start()
-        e.send("\x05\x17>\x17l")
+        self.open_tree(e)
+        e.send("\x17>\x17l")
         e.send(":PluginLoad panel.lua\r")
         e.sees("Loaded panel")
         e.send(":HelloPanel\r")
@@ -89,7 +95,7 @@ class PanelLayoutTest(unittest.TestCase):
         e.send("\x17K")
         e.wait(lambda: self.layouts().get("external-hello", {}).get("side") == "top")
         e.send("\x17j:panel-layout-reset neotree\r")
-        self.assertEqual(set(self.layouts()), {"external-hello"})
+        e.wait(lambda: set(self.layouts()) == {"external-hello"})
         e.send(":panel-layout-reset wrong\r")
         e.sees('unknown panel "wrong"')
         e.send(":panel-layout-reset bad arguments\r")

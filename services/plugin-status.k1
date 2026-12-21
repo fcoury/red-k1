@@ -3,7 +3,7 @@
 ns plugins
 use std/json/json
 
-type problem = { path: string, name: string, reason: string }
+type problem = { path: string, name: string, reason: string, commands: span[string] }
 type failures = { memory: lifetime/region, entries: span[problem] }
 type status = { name: string, path: string, rank: size, reason: string, order: string }
 
@@ -18,6 +18,12 @@ ns for failures {
   }
 
   fn replace(*self, path: string, name: string, reason: string) {
+    self.record(path, name, reason, [])
+  }
+
+  // Only runtime failures that stopped an active plugin reserve its
+  // commands. A rejected reload leaves the prior generation callable.
+  fn record(*self, path: string, name: string, reason: string, commands: span[string]) {
     if reason.is-empty() and self.get(path).is-none() return
     let next = lifetime/region.0
     let items: list[problem] = []
@@ -25,6 +31,7 @@ ns for failures {
       let a = next.space()
       let text = if std/utf8/is-valid(reason.span-bytes()) reason else "Invalid plugin output"
       items.append-in(a, .{
+        commands = retained-commands(a, commands),
         path   = path.copied-in(a),
         name   = name.copied-in(a),
         reason = text.take(unicode/floor(text, text.len().min(8192))).copied-in(a)
@@ -35,6 +42,7 @@ ns for failures {
       if items.len >= 64 break
       let a = next.space()
       items.append-in(a, .{
+        commands = retained-commands(a, entry.commands),
         path   = entry.path.copied-in(a),
         name   = entry.name.copied-in(a),
         reason = entry.reason.copied-in(a)
@@ -44,6 +52,12 @@ ns for failures {
     self.memory = next
     self.entries = items.as-span()
   }
+}
+
+fn retained-commands(a: *arena, names: span[string]): span[string] {
+  let copy = a.alloc-list[string](names.len())
+  for name in names { copy.append-in(a, name.copied-in(a)) }
+  copy.as-span()
 }
 
 fn describe(a: *editor/app, name: string, path: string, disabled: bool): status {

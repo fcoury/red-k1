@@ -260,7 +260,14 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       }
       a.layout()
     },
-    "UpdateWorkspace" or "UpdatePanel" or "UpdateTextPanel" or "UpdateTreePanel" or
+    "update_directory" or "UpdateTreePanel" -> {
+      if w.lookup(:panel, text, 0) is :some panel {
+        let filesystem = method == "update_directory"
+        let data = if filesystem json:array args.drop(1) else second
+        let _ = w.publish-tree(panel, data, filesystem).try
+      }
+    },
+    "UpdateWorkspace" or "UpdatePanel" or "UpdateTextPanel" or
     "UpdateOverlay" or "SetDecorations" or "SetGutterSigns" or "UpdateWindowBar" -> {
       let kind: plugins/surface = if method is {
         "UpdateWorkspace" -> :workspace, "UpdateOverlay" -> :overlay, "UpdateWindowBar" -> :bar,
@@ -317,9 +324,7 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
           layer.focused = true
           layer.visible = true
         } else if method == "SelectPanelRow" {
-          for row in layer.rows() {
-            if value/prop(row, "id") == value/str(second, "") { layer.index = it-index; break }
-          }
+          if layer.position(value/str(second, "")) is :some at { layer.index = at }
         } else if method == "SetPanelVisible" { layer.visible = value/yes(second, false) }
         else {
           let label = value/str(second, value/prop(second, "label"))
@@ -332,7 +337,8 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
     "UpdateOverlayBusy" -> {
       if w.lookup(:overlay, text, 0) is :some layer { layer.set-busy(value/yes(second, false)) }
     },
-    "Refresh" or "log" -> {},
+    // Directory reads are fresh. There is no retained path index to invalidate.
+    "InvalidateWorkspacePaths" or "Refresh" or "log" -> {},
     _ -> {
       if pure-helper(method, args) is :some answer return :ok answer
       return :err "$method requires a live service. For a request, list it in the fixture's defer array and supply a reply step"
@@ -349,6 +355,7 @@ fn pure-helper(method: string, args: span[json]): ?json {
   let third = value/arg(args, 2)
   let text = value/str(first, "")
   if method is {
+    "status_entries" -> :some tree-panel/status-entries(first),
     "diff_preview" -> :some diff-preview(text),
     "document_symbol_chain" -> :some symbol-chain(first, second, third),
     "trim" -> :some :str unicode/trim-text(text),

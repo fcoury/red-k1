@@ -171,10 +171,10 @@ class Editor:
         assert self.lines[self.rows] == expected, (self.lines[self.rows], expected)
 
     def dismiss_panel(self, title):
-        # Publishing rows and focusing the panel are separate Lua calls.
-        # Wait for both focus changes so Escape cannot combine with ':'.
+        # Rows can arrive before focus. Escape returns focus to the
+        # editor while keeping the panel open. Use q to dismiss it.
         self.wait(lambda: title in self.screen and self.cursor is None)
-        self.send("\x1b", frame=False)
+        self.send("q", frame=False)
         self.wait(lambda: title not in self.screen and self.cursor is not None)
 
     def quit(self, command=":qa!\r"):

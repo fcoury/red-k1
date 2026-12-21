@@ -1,0 +1,253 @@
+// Produce the same row for drawing and for the plugin's selection event.
+// Positions sent by the tree search are Unicode scalars, never byte offsets.
+ns tree-panel
+use std/json/json
+
+let FOLDER: span[string] = [
+  "symbolIcon.folderForeground", "sideBarTitle.foreground", "list.highlightForeground",
+  "scope:entity.name.type", "editor.foreground"
+]
+let TITLE: span[string] = [
+  "sideBarTitle.foreground", "symbolIcon.folderForeground", "list.highlightForeground",
+  "scope:entity.name.type", "editor.foreground"
+]
+let INDENT: span[string] = [
+  "tree.indentGuidesStroke", "editorIndentGuide.background", "editorLineNumber.foreground",
+  "scope:comment"
+]
+let FILE: span[string] = ["symbolIcon.fileForeground", "sideBar.foreground", "editor.foreground"]
+let NAME: span[string] = ["sideBar.foreground", "editor.foreground"]
+let MATCH: span[string] = [
+  "list.highlightForeground", "editor.findMatchHighlightForeground", "editor.foreground"
+]
+
+type symbol = { icon: string, colors: span[string] }
+
+fn git-symbol(status: string): symbol {
+  if status is {
+    "added" -> .{
+      icon = "✚",
+      colors = [
+        "gitDecoration.addedResourceForeground", "gitDecoration.untrackedResourceForeground",
+        "editorGutter.addedBackground", "scope:string"
+      ]
+    },
+    "deleted" -> .{
+      icon = "✖",
+      colors = [
+        "gitDecoration.deletedResourceForeground", "gitDecoration.stageDeletedResourceForeground",
+        "editorGutter.deletedBackground", "editorError.foreground", "scope:markup.deleted",
+        "scope:invalid.illegal", "scope:keyword"
+      ]
+    },
+    "modified" -> .{
+      icon = "",
+      colors = [
+        "gitDecoration.modifiedResourceForeground", "gitDecoration.stageModifiedResourceForeground",
+        "editorGutter.modifiedBackground", "scope:constant.numeric"
+      ]
+    },
+    "renamed" -> .{
+      icon = "",
+      colors = [
+        "gitDecoration.renamedResourceForeground", "gitDecoration.modifiedResourceForeground",
+        "editorGutter.modifiedBackground", "scope:constant.numeric"
+      ]
+    },
+    "untracked" -> .{
+      icon = "",
+      colors = [
+        "gitDecoration.untrackedResourceForeground", "gitDecoration.addedResourceForeground",
+        "editorGutter.addedBackground", "scope:string"
+      ]
+    },
+    "ignored" -> .{
+      icon = "",
+      colors = ["gitDecoration.ignoredResourceForeground", "editorLineNumber.foreground", "scope:comment"]
+    },
+    "staged" -> .{
+      icon = "",
+      colors = [
+        "gitDecoration.stageModifiedResourceForeground", "gitDecoration.addedResourceForeground",
+        "gitDecoration.untrackedResourceForeground", "editorGutter.addedBackground", "scope:string"
+      ]
+    },
+    "conflict" -> .{
+      icon = "",
+      colors = [
+        "gitDecoration.conflictingResourceForeground", "editorError.foreground", "scope:invalid.illegal",
+        "scope:markup.deleted", "scope:keyword"
+      ]
+    },
+    _ -> .0
+  }
+}
+
+fn file-symbol(item: node): symbol {
+  if item.directory return .{ icon = if item.expanded "" else "", colors = FOLDER }
+  let extension = item.name
+  for part in item.name.split(".") { extension = part }
+  let ext = extension.to-ascii-lower()
+  if ext is {
+    "rs" or "toml" -> .{
+      icon = if (ext == "rs") "" else "",
+      colors = [
+        "terminal.ansiBrightYellow", "terminal.ansiYellow", "scope:constant.numeric", "sideBar.foreground",
+        "editor.foreground"
+      ]
+    },
+    "js" or "mjs" or "cjs" or "json" -> .{
+      icon = if (ext == "json") "" else "",
+      colors = [
+        "terminal.ansiYellow", "terminal.ansiBrightYellow", "scope:constant.numeric", "sideBar.foreground",
+        "editor.foreground"
+      ]
+    },
+    "ts" or "lua" -> .{
+      icon = if (ext == "ts") "" else "",
+      colors = [
+        "terminal.ansiBlue", "terminal.ansiCyan", "scope:entity.name.function", "sideBar.foreground",
+        "editor.foreground"
+      ]
+    },
+    "tsx" or "jsx" -> .{
+      icon = "",
+      colors = [
+        "terminal.ansiCyan", "terminal.ansiBlue", "scope:entity.name.tag", "scope:entity.name.function",
+        "sideBar.foreground", "editor.foreground"
+      ]
+    },
+    "sh" or "zsh" or "fish" -> .{
+      icon = "",
+      colors = ["terminal.ansiGreen", "scope:string", "sideBar.foreground", "editor.foreground"]
+    },
+    "md" or "markdown" -> .{
+      icon = "",
+      colors = [
+        "scope:markup.heading", "terminal.ansiBlue", "scope:entity.name.function", "sideBar.foreground",
+        "editor.foreground"
+      ]
+    },
+    "lock" -> .{
+      icon = "",
+      colors = [
+        "descriptionForeground", "editorLineNumber.foreground", "scope:comment", "sideBar.foreground",
+        "editor.foreground"
+      ]
+    },
+    _ -> .{ icon = "󰈙", colors = FILE }
+  }
+}
+
+fn segment(text: string, foreground: span[string], bold: bool): json {
+  let semantic = .{ foreground, background = json:array [], bold, italic = json:null }
+  std/json/to-value(.{ text, semantic, style = json:null })
+}
+
+fn guides(out: *list[json], nodes: span[node], row: node) {
+  let ends: list[bool] = []
+  let parent = row.parent
+  while parent > 0 {
+    ends.append(nodes.[parent].last)
+    parent = nodes.[parent].parent
+  }
+  if ends.is-empty() { out.append(segment("  ", INDENT, false)); return }
+  ends.reverse()
+  for last in ends {
+    out.append(segment(if it-index > 0 and not last "│ " else "  ", INDENT, false))
+  }
+  out.append(segment(if row.last "└ " else "├ ", INDENT, false))
+}
+
+fn filename(out: *list[json], row: node, colors: span[string]) {
+  let name = row.name
+  if row.ranges.is-empty() { out.append(segment(name, colors, false)); return }
+  let offsets: list[size] = [0]
+  let at: size = 0
+  while at < name.len() {
+    at = unicode/decode(name, at).end
+    offsets.append(at)
+  }
+  let cursor: size = 0
+  for range in row.ranges {
+    let pair = value/elements(range)
+    if pair.len() != 2 continue
+    let start = value/number(pair.[0], -1)
+    let end = value/number(pair.[1], -1)
+    if start < cursor or end <= start or end >= offsets.len continue
+    if start > cursor { out.append(segment(name.slice(offsets.[cursor], offsets.[start]), colors, false)) }
+    out.append(segment(name.slice(offsets.[start], offsets.[end]), MATCH, true))
+    cursor = end
+  }
+  if offsets.[cursor] < name.len() { out.append(segment(name.drop(offsets.[cursor]), colors, false)) }
+}
+
+// Panel events serialize optional style fields explicitly. Decode the
+// same defaults for caller-decorated rows and for generated tree rows.
+fn published-parts(parts: json): span[json] {
+  let result: list[json] = []
+  for part in value/elements(parts) {
+    let style = value/field(part, "style")
+    let semantic = value/field(part, "semantic")
+    if semantic is :object _ {
+      semantic = std/json/to-value(.{
+        foreground = value/elements(value/field(semantic, "foreground")),
+        background = value/elements(value/field(semantic, "background")),
+        bold       = value/field(semantic, "bold"),
+        italic     = value/field(semantic, "italic")
+      })
+    }
+    if style is :object _ {
+      let underline = value/yes(value/field(style, "underline"), false)
+      style = std/json/to-value(.{
+        fg     = value/field(style, "fg"),
+        bg     = value/field(style, "bg"),
+        bold   = value/yes(value/field(style, "bold"), false),
+        italic = value/yes(value/field(style, "italic"), false)
+      })
+      if underline { style = value/with-field(style, "underline", :bool true) }
+    }
+    result.append(std/json/to-value(.{ text = value/prop(part, "text"), style, semantic }))
+  }
+  result.as-span()
+}
+
+fn materialize(nodes: span[node], index: size): json {
+  if index < 0 or index >= nodes.len() return :null
+  let item = nodes.[index]
+  let segments: list[json] = []
+  let right: span[json] = []
+  if item.source is :file { segments.append(segment(item.marker, ["list.highlightForeground"], true)) }
+  if item.parent >= 0 guides(segments.&, nodes, item)
+  let git = git-symbol(item.status)
+  if item.source is {
+    :custom -> {
+      segments.append-span(published-parts(value/field(item.row, "segments")))
+      right = published-parts(value/field(item.row, "right_segments"))
+    },
+    :notice -> segments.append(segment(item.name, INDENT, false)),
+    :root -> {
+      segments.append(segment(" ", [], false))
+      segments.append(segment(" ", FOLDER, false))
+      segments.append(segment(item.name, TITLE, true))
+    },
+    :file -> {
+      let icon = file-symbol(item)
+      let colors = if (item.status == "ignored") git.colors else icon.colors
+      segments.append(segment("${icon.icon} ", colors, false))
+      let ink = if git.colors.non-empty() git.colors else if item.directory FOLDER else NAME
+      filename(segments.&, item, ink)
+    }
+  }
+  if git.icon.non-empty() and not item.expanded {
+    right = [segment(git.icon, git.colors, item.status == "conflict")]
+  }
+  std/json/to-value(.{
+    id             = item.id,
+    path           = item.path,
+    kind           = if item.directory "directory" else "file",
+    expanded       = item.expanded,
+    segments       = segments.as-span(),
+    right_segments = right
+  })
+}

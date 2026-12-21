@@ -1,0 +1,43 @@
+ns plugins
+
+ns for view {
+  fn row-heading(*self): size {
+    if value/prop(self.options.data, "title").non-empty() 1 else 0
+  }
+
+  fn page-size(*self): size {
+    let status = if self.status.non-empty() 1 else 0
+    (self.dock.box.height - self.row-heading() - status).max(1)
+  }
+
+  fn move-row(*self, amount: size) {
+    self.index = (self.index + amount).min(self.row-count() - 1).max(0)
+    self.top = self.top.min(self.index).max(self.index + 1 - self.page-size()).max(0)
+  }
+
+  // Paging and wheel input scroll the viewport. Keep the current row
+  // selected until the scroll margin would push it out of view.
+  fn scroll-rows(*self, lines: size, margin: size) {
+    let height = self.page-size()
+    let count = self.row-count()
+    let next = (self.top + lines).min(count - height).max(0)
+    if next == self.top return
+    self.top = next
+    let edge = margin.min((height - 1) / 2)
+    self.index = self.index.max(next + edge).min(next + height - edge - 1)
+  }
+
+  fn click-row(*self, index: size): string {
+    if index < 0 or index >= self.row-count() return ""
+    self.index = index
+    // The plugin can replace or reorder rows between two clicks.
+    let id = self.current-id()
+    if self.clicked != 0 and self.click-id == id and std/time/elapsed-ms(self.clicked) <= 400 {
+      self.clicked = 0
+      return "activate"
+    }
+    self.clicked = std/time/read-cpu-counter()
+    self.click-id = self.click-memory.store(id)
+    "select"
+  }
+}

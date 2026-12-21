@@ -1,0 +1,79 @@
+#if k1/test ns test-tree-panel {
+  use std/json/json
+
+  fn files(count: size, swap: bool): json {
+    let rows: list[json] = []
+    for i in 0.until(count) {
+      let n = if swap and i < 2 1 - i else i
+      rows.append(std/json/to-value(.{ name = "row$n", path = "./row$n", kind = "file" }))
+    }
+    let folder = std/json/to-value(.{ path = ".", entries = rows.as-span() })
+    :array [
+      :str "/project", :array [folder], :array [:str "."], :array [], :array [], :str "", :array []
+    ]
+  }
+
+  fn(test-runtime) tree-replacements-keep-the-reference-selection-boundary() {
+    let baseline = lifetime/census/live
+    let w = plugins/worker.0
+    let panel = w.surface-for(:panel, "tree", 0).!
+    for i in 0.until(16) {
+      let mark = mem/current-arena().mark()
+      // The root counts toward the 192-row threshold.
+      let count = 191 + i % 2
+      let _ = w.publish-tree(panel, files(count, false), true).!
+      panel.index = 1
+      let _ = w.publish-tree(panel, files(count, true), true).!
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(panel.row-count(), count + 1)
+      assert-equals(panel.index, if count == 191 1 else 2)
+      assert-equals(value/prop(panel.row-at(1), "id"), "./row1")
+      assert-equals(editor/row-label(panel.row-at(count)), "    󰈙 row${count - 1}")
+    }
+    w.destroy()
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) double-click-follows-the-row-id-after-a-refresh() {
+    let w = plugins/worker.0
+    defer w.destroy()
+    let panel = w.surface-for(:panel, "tree", 0).!
+    let _ = w.publish-tree(panel, files(4, false), true).!
+    assert-equals(panel.click-row(1), "select")
+    let _ = w.publish-tree(panel, files(4, true), true).!
+    assert-equals(panel.click-row(1), "select")
+    let _ = w.publish-tree(panel, files(4, false), true).!
+    assert-equals(panel.click-row(2), "activate")
+    assert-equals(panel.click-row(2), "select")
+  }
+
+  fn(test-runtime) opaque-ids-and-rejected-branches-preserve-the-active-model() {
+    let w = plugins/worker.0
+    defer w.destroy()
+    let panel = w.surface-for(:panel, "objects", 0).!
+    let initial = std/json/parse[json](`{
+      "root":{"id":"root:1","kind":"directory","segments":[{"text":"Objects"}]},
+      "children":[{"parent":"root:1","rows":[
+        {"id":"@abc","kind":"directory","segments":[{"text":"Folder"}]},
+        {"id":"#leaf","kind":"file","segments":[{"text":"Leaf"}]}
+      ]}],
+      "expanded":["root:1","@abc"]
+    }`).!
+    let _ = w.publish-tree(panel, initial, false).!
+    assert-equals(panel.row-count(), 4)
+    assert-equals(value/prop(panel.row-at(2), "id"), "notice:@abc")
+    assert-equals(editor/row-label(panel.row-at(2)), "  └ Loading…")
+    assert-equals(panel.position("#leaf").!, 3)
+    let invalid = std/json/parse[json](`{
+      "root":{"id":"root:1","kind":"directory"},
+      "children":[{"parent":"root:1","rows":[{"id":"root:1","kind":"directory"}]}]
+    }`).!
+    assert(w.publish-tree(panel, invalid, false) is :err _)
+    assert-equals(editor/row-label(panel.row-at(3)), "  Leaf")
+    let cycle = std/json/parse[json](`[".",[{"path":".","entries":[
+      {"name":"again","path":".","kind":"directory"}
+    ]}],["."],[],[],"",[]]`).!
+    assert(w.publish-tree(panel, cycle, true) is :err _)
+    assert-equals(panel.position("#leaf").!, 3)
+  }
+}

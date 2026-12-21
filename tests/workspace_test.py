@@ -84,8 +84,25 @@ class WorkspaceTest(unittest.TestCase):
         self.assertRegex(e.ansi_rows[row], rb"38;2;143;168;200;48;2;[\d;]+mmain")
         e.quit()
 
+    def test_tree_owns_keys_arriving_with_the_open_shortcut(self):
+        path = self.root / "src/main.rs"
+        before = path.read_bytes()
+        e = self.start("src/main.rs")
+        # In Vim x deletes a character. In the tree it only marks a path.
+        e.send("\x05x", frame=False)
+        e.wait(lambda: " src" in e.screen and " main.rs" in e.screen and e.cursor is None, timeout=10)
+        self.assertNotIn("[+]", e.screen)
+        e.send("\x1b", frame=False)
+        e.wait(lambda: e.cursor is not None)
+        e.send(":w\r")
+        e.saved(path)
+        self.assertEqual(path.read_bytes(), before)
+        e.send("\x05", frame=False)
+        e.wait(lambda: " " not in e.screen and e.cursor is not None and e.cursor[0] == 5)
+        e.quit()
+
     def test_tree_focus_and_mouse(self):
-        e = self.start("a.txt")
+        e = self.start("-c", "k1_file_tree=true", "a.txt")
         e.send("\x05")
         e.sees("▸ src")
         # The temporary home can also contain a newly created config
@@ -273,7 +290,8 @@ class WorkspaceTest(unittest.TestCase):
         e.saved(self.root / "src/main.rs")
         e.send(" b")
         e.sees("Open buffers")
-        e.send("\x1b")
+        e.send("\x1b", frame=False)
+        e.wait(lambda: "Open buffers" not in e.screen)
         e.quit()
 
     def test_filter_is_undoable_and_late_output_is_rejected(self):

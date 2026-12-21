@@ -1,0 +1,86 @@
+ns editor
+use std/json/json
+use screen/frame
+use plugins/view
+
+fn row-colors(f: *frame, spec: json, fallback: screen/override-color): screen/override-color {
+  .{
+    fg = plugin-color(f, spec, :null, "fg", fallback.fg),
+    bg = plugin-color(f, spec, :null, "bg", fallback.bg)
+  }
+}
+
+fn panel-selection(f: *frame, ink: screen/override-color, content: bool): screen/override-color {
+  let paper = screen/channels(ink.bg)
+  let requested = f.named("list.activeSelectionBackground") ? f.rgb(:chosen)
+  let bg = screen/channels(requested).contrast(paper, 3.0)
+  let fg = if content ink.fg else f.named("list.activeSelectionForeground") ? f.rgb(:chosen-text)
+  .{ fg = screen/channels(fg).contrast(bg, 4.5).decimal(), bg = bg.decimal() }
+}
+
+fn panel-segments(
+  f: *frame, x: size, y: size, width: size, items: span[json], base: screen/override-color, selected: bool
+) {
+  let used: size = 0
+  for part in items {
+    if used >= width break
+    let text = sdk/text-of(part)
+    let style = plugin-style(f, part, base)
+    if selected { style.ink = panel-selection(f, style.ink, true) }
+    plugin-span(f, x + used, y, width - used, text, style)
+    used = used + display-cells(text)
+  }
+}
+
+fn draw-row-panel(a: *app, f: *frame, layer: *view) {
+  let area = layer.dock.box
+  let width = area.width
+  let options = layer.options.data
+  let paper = screen/override-color.{ fg = f.rgb(:text), bg = f.rgb(:paper) }
+  let surface = row-colors(f, value/field(options, "surface"), paper)
+  let selected = panel-selection(f, surface, false)
+  let title = value/prop(options, "title")
+  let heading: size = if title.non-empty() 1 else 0
+  let visible = (area.height - heading - (if layer.status.non-empty() 1 else 0)).max(0)
+  let border = layer.dock.border
+  if (not (layer.dock.dragging or (layer.focused and a.resize.active))) and options.get("border") is :some spec {
+    let colors = row-colors(f, spec, paper)
+    let ink = f.ink-index(colors.fg, colors.bg)
+    for y in border.y.max(0).until((border.y + border.height).min(f.rows)) {
+      for x in border.x.max(0).until((border.x + border.width).min(f.cols)) {
+        f.cells.[f.cols * y + x].ink = ink
+      }
+    }
+  }
+
+  let blank = spaces(width)
+  let count = layer.row-count()
+  layer.top = layer.top.min(layer.index).max(layer.index - visible + 1).max(0)
+  for n in 0.until(area.height) {
+    let y = area.y + n
+    let index = layer.top + n - heading
+    let row = n >= heading and n < heading + visible and index < count
+    let chosen = row and index == layer.index
+    let style = plugin-colors.0 | .{ ink = if chosen selected else surface }
+    style.face.bold = n < heading
+    plugin-span(f, area.x, y, width, blank, style)
+    if not row {
+      if n < heading {
+        plugin-span(f, area.x, y, width, title, style)
+      } else if n == heading + visible { plugin-span(f, area.x, y, width, layer.status, style) }
+      continue
+    }
+    let data = layer.row-at(index)
+    let right = value/field(data, "right_segments")
+    let wanted = display-cells(sdk/lines(right, ""))
+    let available = if wanted > 0 and wanted < width width - 1 else width
+    let badge = wanted.min(available)
+    let room = (available - badge - (if badge > 0 1 else 0)).max(0)
+    if data.get("segments") is :some :array left {
+      panel-segments(f, area.x, y, room, left, surface, chosen)
+    } else { plugin-span(f, area.x, y, room, row-label(data), style) }
+    if badge > 0 {
+      panel-segments(f, area.x + available - badge, y, badge, value/elements(right), surface, chosen)
+    }
+  }
+}

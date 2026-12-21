@@ -236,9 +236,19 @@ local function advance()
                             task.callback = v
                         elseif kind == "execute" and (((name == "OpenPicker" or name == "OpenComposer") and i == 7)
                             or ((name == "OpenInput" or name == "OpenConfirm") and i == 6)) then
-                            assert(type(v) == "table" and next(v), "expected a handler table")
-                            for _, callback in pairs(v) do
-                                assert(type(callback) == "function", "expected a dialog callback")
+                            assert(type(v) == "table", "expected a handler table")
+                            local picker = name == "OpenPicker" or name == "OpenConfirm"
+                            local callbacks = picker and {"selected", "changed", "query", "action", "cancelled"}
+                                or {"submitted", "cancelled"}
+                            local present = false
+                            for _, field in ipairs(callbacks) do
+                                if v[field] ~= nil then
+                                    assert(type(v[field]) == "function", "expected a dialog callback")
+                                    present = true
+                                end
+                            end
+                            if not present then
+                                error(picker and "expected a picker callback" or "expected a composer callback", 0)
                             end
                             task.dialog = v
                         else

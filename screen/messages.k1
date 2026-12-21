@@ -86,7 +86,7 @@ fn draw-messages(a: *app, f: *frame) {
   }
 }
 
-fn draw-issue(store: *messages/store, f: *frame, y: size, message: string, error: bool): bool {
+fn draw-issue(store: *messages/store, f: *frame, y: size, message: string, error: bool, room: size): bool {
   let latest: ?*messages/record = :none
   let count: size = 0
   let missed: size = 0
@@ -104,7 +104,7 @@ fn draw-issue(store: *messages/store, f: *frame, y: size, message: string, error
     if latest is :some previous and previous.changed > item.changed continue
     latest = :some item
   }
-  let show-notice = message.non-empty() or count == 0
+  let show-notice = room == f.cols and (message.non-empty() or count == 0)
   if missed > 0 and show-notice and recent is :some row {
     let fallback = message.is-empty()
     let label = if fallback "× ${row.summary}" else message
@@ -120,14 +120,15 @@ fn draw-issue(store: *messages/store, f: *frame, y: size, message: string, error
     let _ = f.label(f.cols - width, y, width, badge, :dim, :paper, false)
     return true
   }
-  if message.non-empty() return false
   require latest is :some issue else { return false }
-  let suffix = " [$count needs attention · :messages]"
+  if message.non-empty() and not message.starts-with("! ") return false
+  let suffix = "[$count needs attention · :messages]"
   let width = display-cells(suffix)
-  if width + 8 >= f.cols { suffix = ""; width = 0 }
-  let label = if (issue.severity is :warning) "! ${issue.summary}" else "× ${issue.source}: ${issue.summary}"
-  let text = elide-right(label, f.cols - width)
-  let _ = f.label(0, y, f.cols - width, text, :accent, :paper, false)
-  let _ = f.label(f.cols - width, y, width, suffix, :dim, :paper, false)
+  if width + 9 >= room { suffix = ""; width = 0 }
+  let label = if message.non-empty() message
+              else if (issue.severity is :warning) "! ${issue.summary}" else "× ${issue.source}: ${issue.summary}"
+  let available = if width > 0 room - width - 1 else room
+  let _ = f.label(0, y, available, elide-right(label, available), :text, :paper, false)
+  let _ = f.label(room - width, y, width, suffix, :hint, :paper, false)
   true
 }

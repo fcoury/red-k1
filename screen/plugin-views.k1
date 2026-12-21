@@ -13,32 +13,13 @@ fn row-label(row: json): string {
 
 fn draw-panel(a: *app, f: *frame, layer: *view) {
   let area = layer.dock.box
-  let x = area.x
-  let width = area.width
-  let height = area.height
-  if width <= 0 or height <= 0 return
-  draw-border(a, f, layer.dock.&, layer.focused)
-  if layer.composer.area.is-some() { draw-text-panel(a, f, layer); return }
-  let rows = layer.rows()
-  let visible = if layer.status.is-empty() height else height - 1
-  layer.top = layer.top.min(layer.index).max(layer.index - visible + 1).max(0)
-  for n in 0.until(height) {
-    let y = area.y + n
-    if n == visible {
-      let _ = f.label(x, y, width, layer.status, :dim, :panel, false)
-      continue
-    }
-    let index = layer.top + n
-    if index >= rows.len() continue
-    let row = rows.[index]
-    let selected = layer.focused and index == layer.index
-    let bg: screen/role = if selected :selection else :panel
-    f.fill(x, y, width, bg)
-    let right = sdk/lines(value/field(row, "right_segments"), "")
-    let cols = unicode/column(right, right.len(), 1).min(width)
-    let _ = f.label(x, y, width - cols, row-label(row), :text, bg, selected)
-    let _ = f.label(x + width - cols, y, cols, right, :dim, bg, false)
+  if area.width <= 0 or area.height <= 0 return
+  if layer.composer.area.is-some() or layer.dock.dragging or (layer.focused and a.resize.active) or
+     value/field(layer.options.data, "border") is :object _ {
+    draw-border(a, f, layer.dock.&, layer.focused)
   }
+  if layer.composer.area.is-some() { draw-text-panel(a, f, layer); return }
+  draw-row-panel(a, f, layer)
 }
 
 // Clip in display cells before aligning. A two-cell glyph at the cut

@@ -15,7 +15,10 @@ ns for app {
     if self.workers.len >= 32 { self.warn("Plugin limit reached"); return }
     if plugins/start(name, rpc, launch, self.unchecked-husk) is {
       :ok w -> {
-        if launch.non-empty() { w.launch-ticket = self.plugin-ticket() }
+        if launch.non-empty() {
+          w.launch-ticket = self.plugin-ticket()
+          w.opening-tree = w.path == "builtin:neotree" and launch.starts-with("NeoTree")
+        }
         self.workers.append-in(self.registry.space(), w)
         w.announce = announce and not w.automatic
         if w.announce self.say("Loading ${w.name}…")
@@ -130,6 +133,9 @@ ns for app {
 
   fn plugin-command(*self, w: *worker, cmd: string, arg: string, ticket: size) {
     if not self.playback-current(ticket) return
+    if w.path == "builtin:neotree" and cmd.starts-with("NeoTree") and w.lookup(:panel, "neotree", 0).is-none() {
+      w.opening-tree = true
+    }
     let params = app/plugin-input(w, cmd, arg)
     if not w.rpc { self.issue-step(w, params, true, ticket); return }
     // A complete reply can already be waiting in the pipe when the next
@@ -198,6 +204,12 @@ ns for app {
 
   fn invoke-plugin(*self, command: string, arg: string): bool {
     if self.run-plugin(command, arg) return true
+    for problem in self.failures.entries {
+      if problem.commands.contains(command) {
+        self.routine-warning("`$command` is unavailable because plugin `${problem.name}` was stopped: ${problem.reason}")
+        return true
+      }
+    }
     for pkg in self.packages {
       if not (pkg.lua or pkg.rpc or pkg.husk) continue
       for cmd in pkg.commands() {
@@ -338,6 +350,11 @@ ns for app {
       w.retire-prompt()
       self.cancel-playback(w.ticket)
       w.ticket = 0
+      if w.ready and (not w.rpc) and w.scope is :panel {
+        w.fatal = value/prop(error, "message").copied-in(w.memory.space())
+        w.failed = true
+        return true
+      }
       self.warn("${w.name}: ${value/prop(error, "message")}")
       w.pending = 0
       w.set-text(w.staged.&, "")
@@ -430,6 +447,26 @@ ns for app {
     self.send-step(w, result, true)
   }
 
+  // A whole key burst may arrive before the worker's first panel.
+  // Replay it only into that tree, never into the underlying document.
+  fn finish-tree-opening(*self, w: *worker) {
+    if not w.ready return
+    let panel = w.lookup(:panel, "neotree", 0)
+    let active = panel is :some layer and layer.visible and layer.focused and layer.content.tree.non-empty()
+    if (not active) and (w.pending != 0 or w.inbox.non-empty() or w.directories.non-empty()) return
+    w.opening-tree = false
+    let input = w.early-input
+    w.early-input = .0
+    defer input.release()
+    if input.truncated { self.warn("Tree input exceeded the recording limit"); return }
+    if not active return
+    for s in input.strokes {
+      require self.input-target() is :some target and target.worker.instance == w.instance and
+              target.layer.id == "neotree" and self.mode is :normal else { break }
+      let _ = self.view-input(s.value, s.paste)
+    }
+  }
+
   fn finish-opening(*self, w: *worker) {
     let active = w.composer.area.is-some() and w.dialog.non-empty()
     if (not active) and (w.pending != 0 or w.inbox.non-empty()) return
@@ -475,13 +512,23 @@ ns for app {
       if (not w.failed) and w.ready and w.processes.non-empty() plugin-process/poll(self, w)
       if (not w.rpc) and w.child.outgoing.view().non-empty() w.child.pump()
       if w.opening-composer and (not w.failed) self.finish-opening(w)
+      if w.opening-tree and (not w.failed) self.finish-tree-opening(w)
       let timeout = w.pending > 0 and std/time/elapsed-ms(w.started) > (if w.rpc and w.ready 30000 else 5000)
       if w.failed or w.child.ended or w.child.failed or timeout or w.child.incoming.view().len() > plugins/FRAME_LIMIT {
         let err = if timeout "Timed out" else w.child.stderr().split-once("\n").before
         if w.fatal.non-empty() { err = w.fatal }
         if err.is-empty() { err = "Plugin stopped before completing its request" }
-        self.failures.replace(w.path, w.name, err)
-        self.warn("Stopped ${w.name}. $err")
+        if w.ready and (not w.rpc) and w.scope is :panel {
+          let reason = err.split-once("\n").before.trim-ascii-space()
+          self.failures.record(w.path, w.name, reason, w.commands.as-span())
+          self.messages.publish-issue(w.path, w.name, "quarantine", "stopped for this session: $reason", err)
+          self.say("")
+          w.failed = true
+          self.layout()
+        } else {
+          self.failures.replace(w.path, w.name, err)
+          self.warn("Stopped ${w.name}. $err")
+        }
         w.child.destroy()
         w.failed = true
         changed = true

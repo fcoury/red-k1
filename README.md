@@ -53,7 +53,7 @@ Use `red-k1 --help`, `red-k1 help plugin api` or `red-k1 husk help run` to disco
 | Task | Keys or command |
 |---|---|
 | Files, buffers, project search | **Ctrl-P**, **Space b**, **Space g** |
-| Project tree | **Ctrl-E**, **j k h l**, **Enter**, **Esc** to return, **q** to hide |
+| Project tree | **Ctrl-E** in Vim or `:NeoTree`, **j k h l**, **Enter**, **Esc** to return, **q** to hide |
 | Split and focus | **Ctrl-W v**, **Ctrl-W s**, **Ctrl-W w**, **Ctrl-W h j k l** |
 | Move a pane to an edge | **Ctrl-W H J K L** |
 | Zoom, maximize, balance | **Ctrl-W z**, **Ctrl-W _**, **Ctrl-W =** |
@@ -116,6 +116,8 @@ Use `:statusline` to preview the layout. Move between columns with **h/l**, sele
 Use `:config-diagnostics` to inspect ignored settings and jump to a reported line. `:plugin-status` shows current plugin activity and rejected reloads. Pick a syntax with `:ft` or restore automatic detection with `:syntax auto`.
 
 Run `:!command` for a shell job or `:%!command` to filter a document. **Esc** returns to editing while the job continues. Use `:jobs` to review captured output or cancel the selected command with **Ctrl-C**. Use `:messages` for warnings. In either view **/** searches, **f** changes the filter, and **d** acknowledges the selected item.
+
+Use `:NeoTreeDocumentDirectory` to start in the current file’s directory or `:NeoTreeFileWorkspace` to show its workspace. **Tab** marks a path. **Ctrl-R** clears the tree clipboard. Set `k1_file_tree = true` to use the original K1 sidebar with **Ctrl-E** and `:tree`.
 
 Panel placement is saved independently for each workspace. Use `:panel-layout-reset neotree` to restore the project tree’s default side and size, or `:panel-layout-reset` to reset all panels in that workspace.
 

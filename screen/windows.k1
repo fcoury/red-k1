@@ -213,6 +213,15 @@ ns for app {
       "r" -> { self.resize.active = true },
       "q" or "c" -> self.close-view(false),
       "o" -> {
+        // A plugin that owns a row panel also owns its subscriptions.
+        // Notify it before hiding the view so it can open again cleanly.
+        for worker in self.workers {
+          for layer in worker.views {
+            if layer.visible and layer.kind is :panel and layer.composer.area.is-none() {
+              self.view-action(.{ worker, layer }, "close")
+            }
+          }
+        }
         for p in self.panels() { p.focused.* = false; p.visible.* = false }
         let v = self.view().*
         for id in self.windows() {

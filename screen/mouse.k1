@@ -36,7 +36,7 @@ ns for app {
     }
     if self.rename.open return
     if self.hover.open() { self.hover-click(m); return }
-    for w in self.workers { if w.opening-composer or w.dialog.non-empty() return }
+    for w in self.workers { if w.opening-composer or w.opening-tree or w.dialog.non-empty() return }
     if self.inline-browser.open { self.history-click(m); return }
     if self.inline-form.open { self.inline-prompt-click(m); return }
     if self.status.open {
@@ -67,7 +67,7 @@ ns for app {
     }
     self.snippet.close()
     if self.mode is :normal or self.mode is :insert or self.visual() {
-      if self.dock-mouse(m) or self.text-panel-mouse(m) return
+      if self.dock-mouse(m) or self.text-panel-mouse(m) or self.row-panel-mouse(m) return
     }
     if m.x >= self.cols or m.y >= self.rows return
     if m.release and not self.hx.enabled return
@@ -207,6 +207,34 @@ ns for app {
 }
 
 ns for app {
+  fn row-panel-mouse(*self, m: terminal/mouse): bool {
+    for w in self.workers {
+      if w.failed continue
+      for layer in w.views {
+        if (not layer.visible) or layer.composer.area.is-some() or not layer.kind is :panel continue
+        let box = layer.dock.box
+        if not contains(box, m.x, m.y) continue
+        if m.release return true
+        let target = view-target.{ worker = w, layer }
+        if m.button & 64 != 0 {
+          let lines = value/number(value/field(self.config, "mouse_scroll_lines"), 3).max(0)
+          let up = m.button & 1 == 0
+          layer.scroll-rows(if up 0 - lines else lines, self.options.scrolloff)
+          self.view-action(target, if up "mouse_up" else "mouse_down")
+        } else if m.button == 0 {
+          self.focus-panel(layer.id)
+          let row = m.y - box.y - layer.row-heading()
+          if row >= 0 and row < layer.page-size() {
+            let action = layer.click-row(layer.top + row)
+            if action.non-empty() self.view-action(target, action)
+          }
+        }
+        return true
+      }
+    }
+    false
+  }
+
   fn text-panel-mouse(*self, m: terminal/mouse): bool {
     for w in self.workers {
       if w.failed continue

@@ -3,13 +3,16 @@
 ns plugins
 use std/json/json
 
-type model = { memory: ?*arena, data: json, bytes: size }
+type model = { memory: ?*arena, data: json, bytes: size, tree: span[tree-panel/node] }
 type surface = either(u8) { panel, workspace, overlay, decorations, gutter, bar }
 type text-focus = either(u8) { prompt, transcript, actions }
 
 type view = {
   owner: lifetime/region,
   status-storage: lifetime/bytes,
+  click-memory: lifetime/bytes,
+  click-id: string,
+  clicked: u64,
   id: string,
   dock: dock/pane,
   kind: surface,
@@ -75,6 +78,7 @@ ns for view {
     self.filter.destroy()
     self.hint-storage.release()
     self.status-storage.release()
+    self.click-memory.release()
     self.action-storage.release()
     self.workspace.clear()
     self.owner.release()
@@ -93,7 +97,33 @@ ns for view {
     self.selected-action = self.action-storage.store(id)
   }
 
+  fn row-count(*self): size {
+    if self.content.tree.non-empty() self.content.tree.len() else self.rows().len()
+  }
+
+  fn row-at(*self, index: size): json {
+    if self.content.tree.non-empty() return tree-panel/materialize(self.content.tree, index)
+    if index < 0 return :null
+    value/arg(self.rows(), index)
+  }
+
+  fn current-id(*self): string {
+    if self.index < 0 or self.index >= self.row-count() return ""
+    if self.content.tree.non-empty() return self.content.tree.[self.index].id
+    value/prop(self.rows().[self.index], "id")
+  }
+
+  fn position(*self, id: string): ?size {
+    if self.content.tree.non-empty() {
+      for node in self.content.tree { if node.id == id return :some it-index }
+    } else {
+      for row in self.rows() { if value/prop(row, "id") == id return :some it-index }
+    }
+    :none
+  }
+
   fn rows(*self): span[json] {
+    if self.content.tree.non-empty() return []
     if self.content.data is :array elements return elements
     value/elements(value/field(self.content.data, "rows"))
   }
@@ -134,14 +164,39 @@ ns for worker {
     self.views.len = keep
   }
 
-  fn publish(*self, target: *model, data: json): result[empty, string] {
+  fn publication-size(*self, previous: size, data: json): result[size, string] {
     let n: size = 0
     for view in self.views {
       n = n + view.options.bytes + view.content.bytes + view.header.bytes + view.actions.bytes
       n = n + view.filter.options.bytes + view.filter.content.bytes + view.filter.preview.bytes
     }
     let bytes = std/json/to-string(data).len()
-    if n - target.bytes + bytes > child/LIMIT return :err "Too many retained plugin rows"
-    target.replace(data, bytes)
+    if n - previous + bytes > child/LIMIT return :err "Too many retained plugin rows"
+    :ok bytes
+  }
+
+  fn publish(*self, target: *model, data: json): result[empty, string] {
+    target.replace(data, self.publication-size(target.bytes, data).try)
+  }
+
+  fn publish-tree(*self, layer: *view, data: json, filesystem: bool): result[empty, string] {
+    // Flatten only after retaining the source. A rejected replacement
+    // must leave all the old row IDs and their backing strings intact.
+    let next = model.0
+    let _ = next.replace(data, self.publication-size(layer.content.bytes, data).try).try
+    if tree-panel/index(next.data, filesystem, next.memory.!) is {
+      :err reason -> { next.clear(); return :err reason },
+      :ok nodes -> { next.tree = nodes }
+    }
+    // The reference preserves a small directory panel's numeric selection.
+    // Its custom and large trees preserve the selected ID across a refresh.
+    let keep-id = (not filesystem) or next.tree.len() > 192
+    let previous = if keep-id layer.current-id().copied() else ""
+    layer.content.clear()
+    layer.content = next
+    layer.index = layer.index.min(next.tree.len() - 1)
+    if keep-id and layer.position(previous) is :some at { layer.index = at }
+    layer.top = layer.top.min(layer.index)
+    :ok
   }
 }
