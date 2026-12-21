@@ -28,9 +28,12 @@ class AgentPromptTest(unittest.TestCase):
     def test_early_input_belongs_to_the_opening_prompt(self):
         ed = self.ed
         ed.send(" Aifast draft", frame=False)
-        ed.sees("Agent prompt")
-        ed.sees("ifast draft")
+        # A cold plugin launch can include several redraws under emulation.
+        # Require the prompt and the complete draft to coexist on one frame.
+        ed.wait(lambda: "Agent prompt" in ed.screen and "ifast draft" in ed.screen, timeout=12)
         self.assertIn("original", ed.screen)
+        self.assertEqual(self.path.read_bytes(), b"original\n")
+        self.assertFalse(self.marker.exists())
         self.assertNotIn("[+]", ed.screen)
         ed.send("\x13", frame=False)
         ed.send("\x1b")

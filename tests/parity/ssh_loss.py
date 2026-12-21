@@ -37,6 +37,14 @@ def eventually(predicate, description, timeout=15):
     raise AssertionError(f"Timeout waiting for {description}")
 
 
+def exited(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
 def interrupt(client):
     # Close the transport in raw mode without sending Red's detach shortcut.
     assert client.proc.poll() is None
@@ -116,8 +124,12 @@ def run(root, command=local_command):
         check_owner()
         os.kill(int(agent), 0)
         (root / "release").touch()
-        eventually((root / "provider.done").exists, "provider output without a client")
-        assert (root / "provider.done").read_text() == agent
+        eventually((root / "provider.sent").exists, "provider output without a client")
+        assert (root / "provider.sent").read_text() == agent
+        # Verify the owner finished the turn before attaching a new client.
+        # Reconnection below must recover the actual proposed replacement.
+        eventually(lambda: exited(int(agent)), "provider exit after the reply")
+        check_owner()
         print("Provider finished under the original owner after transport loss", flush=True)
 
         again = connect("attach")

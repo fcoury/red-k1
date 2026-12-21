@@ -102,12 +102,14 @@ def main():
                         **params, "item": {"type": "agentMessage", "text": wrong},
                     })
                 send("turn/completed", {"threadId": "test", "turn": {"id": "old", "status": "failed"}})
+            # The owner can stop this process as soon as it reads the
+            # final turn. Signal only after the proposal has been flushed.
+            if info["instruction"] == "wait for reconnect":
+                signal_provider("provider.sent")
             send(
                 "turn/completed",
                 {"threadId": "test", "turn": {"id": "turn", "status": "completed"}},
             )
-            if info["instruction"] == "wait for reconnect":
-                signal_provider("provider.done")
             continue
         send(id_=req["id"], result=result)
 
