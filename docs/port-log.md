@@ -6,13 +6,21 @@
 
 ## 21 December 2026
 
-### Exploring a file without losing your place
+### Following a name across files
 
-With `:explore on`, follow a name to its definition, move between references and retrace your jumps in the active pane. The same sidebar shows headings in Markdown files. At `872eada`, all 26 [Explore screens](../tests/parity/explore.py) matched Rust Red on Apple Silicon, including the drawn and native cursor positions. The cases cover mouse targets, shortcut help, dimming, explicit types and the jump history within a file. Cross-file indexing remains open.
+With `:explore on`, follow a name to its definition, move between references and retrace your jumps in the active pane. The same sidebar shows headings in Markdown files. At `872eada`, all 26 [Explore screens](../tests/parity/explore.py) matched Rust Red on Apple Silicon, including the drawn and native cursor positions. The cases cover mouse targets, shortcut help, dimming, explicit types and the jump history within a file.
+
+**Project and review scope.** At `a93cec7`, `:explore index` scans the project and `:explore pr HEAD~1` focuses on changes since the parent commit. In [isolated sessions](../tests/parity/explore_project.py), both editors found the same cross-file references and review changes. The 26 local screens still matched. [Additional checks](../tests/explore_test.py) passed for cancellation, navigation through unsaved edits and keeping the previous index after an error.
+
+**Large files.** At `e680bcf`, Explore [resumes parsing](../services/explore-buffer.k1) between input frames and drops stale results after an edit or buffer switch. Explore uses syntax and spelling. Use `gd` for language-server navigation. A project scan considers up to 400 files of at most 512 KiB each.
+
+### Process and platform checks
 
 **Child processes.** On macOS and systems with glibc 2.34 or later, language servers and shell jobs no longer inherit unrelated file descriptors from the launcher. This prevents a child from keeping a pipe open after the editor closes it. The [shell regression](../tests/child_test.py) failed before `3231de8` and passed afterward on Apple Silicon.
 
 **Apple Silicon verification at `872eada`.** Each of the ordinary, optimized and sanitized builds passed 154 runtime tests. All 245 process tests, 51 terminal replays and 22 keyboard cases passed. The desktop app built and its signature verified.
+
+**Windows under Wine at `872eada`.** The GNU terminal and desktop binaries passed the [smoke test](../tests/windows_smoke.py), including input, undo and a capture of the project tree. Native Windows testing remains open.
 
 ### Checking and rebuilding after an edit
 
