@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from replay import CONFIG
 
 
-def sample(binary, reference, size, cols, rows, root):
+def sample(binary, reference, size, cols, rows, root, *, completion=False):
     data = b"first line\n" + (
         b"source text for a typical line in a project\n" * (size // 43 + 1)
     )
@@ -42,7 +42,11 @@ def sample(binary, reference, size, cols, rows, root):
     )
     settings = root / "config" / ("red" if reference else "red-k1")
     settings.mkdir(parents=True)
-    (settings / "config.toml").write_text(CONFIG)
+    config = CONFIG
+    if completion:
+        assert "auto_trigger = false" in config
+        config = config.replace("auto_trigger = false", "auto_trigger = true")
+    (settings / "config.toml").write_text(config)
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
     start = time.perf_counter_ns()
@@ -112,6 +116,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--red", help="optional reference binary")
     p.add_argument("--k1", default="bin/red-k1")
+    p.add_argument("--completion", action="store_true", help="enable automatic buffer-word completion")
     args = p.parse_args()
     for cmd, reference in ((args.k1, False), (args.red, True)):
         if not cmd:
@@ -129,6 +134,7 @@ def main():
                                 cols,
                                 rows,
                                 Path(folder).resolve(),
+                                completion=args.completion,
                             )
                         ),
                         flush=True,

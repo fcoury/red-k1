@@ -96,9 +96,10 @@ Run `python3 tests/parity/servers.py` with Taplo and clangd on PATH. The script 
 ```fish
 ./bin/red-k1 --bench
 python3 tools/latency.py --red red
+python3 tools/latency.py --red red --completion
 ```
 
-The first command runs 100,000 movement and redraw events and samples scratch and retained frame bytes. The second launches both programs with background services disabled. At two terminal sizes and three file sizes it times each unique glyph until its UTF-8 bytes appear on the terminal stream. It verifies all text after saving. It excludes actual display time. Red's startup time includes terminal negotiation with a synthetic terminal.
+The first command runs 100,000 movement and redraw events and samples scratch and retained frame bytes. The second launches both programs with background services disabled. At two terminal sizes and three file sizes it times each unique glyph until its UTF-8 bytes appear on the terminal stream. It verifies all text after saving. It excludes actual display time. Red's startup time includes terminal negotiation with a synthetic terminal. The last command turns on automatic completion from open buffers so that typing also exercises candidate scanning and filtering.
 
 ## Check the desktop app
 
