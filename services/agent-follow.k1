@@ -1,0 +1,148 @@
+// Follow is a view of committed editor changes. Keep the first source
+// and, briefly, a more recent edit. Neither owns the underlying buffer.
+ns agent-follow
+use editor/app
+use editor/item
+use editor/rect
+use line-diff/change
+
+type target = {
+  memory: lifetime/region,
+  id: size, generation: size, revision: size, name: string,
+  saved: bool, created: bool, added: size, removed: size,
+  first: size, edits: span[change]
+}
+
+type state = {
+  primary: ?*target, recent: ?*target,
+  started: u64, phase: size, anchor: size
+}
+
+type preview = {
+  edit: *target, buffer: *item, area: rect, anchor: size, top: size, phase: size
+}
+
+fn supporting(path: string): bool {
+  let name = disk/basename(path).to-ascii-lower()
+  if name.starts-with("readme") or name.starts-with("test_") or name.ends-with("_test.go") return true
+  if name is {
+    "cargo.toml" or "cargo.lock" or "package.json" or "package-lock.json" or "tests.rs" -> return true,
+    _ -> {}
+  }
+  for part in path.split("/") { if part == "tests" or part == "test" return true }
+  false
+}
+
+ns for target {
+  fn new(b: *item, name: string, created: bool, saved: bool, stats: agent-tools/summary, edits: span[change]): *target {
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    alloc.new(target.{
+      memory, id = b.data.id, generation = b.generation, revision = b.data.revision,
+      name = agent-tools/display-label(name, 512).copied-in(alloc), saved, created,
+      added = stats.added, removed = stats.removed, first = stats.lines.[0],
+      edits = edits.take(256).copied-in(alloc)
+    })
+  }
+
+  fn destroy(*self) {
+    let memory = self.memory
+    memory.release()
+  }
+
+  fn prefer(*self, next: *target): bool {
+    self.id == next.id or (supporting(self.name) and not supporting(next.name))
+  }
+}
+
+ns for state {
+  fn clear(*self) {
+    if self.primary is :some prior prior.destroy()
+    if self.recent is :some latest latest.destroy()
+    self.* = .0
+  }
+
+  fn current(*self): ?*target {
+    if self.recent is :some latest return :some latest
+    self.primary
+  }
+
+  fn record(*self, next: *target, reduced: bool) {
+    if self.recent is :some latest latest.destroy()
+    self.recent = :none
+    if self.primary is :some prior and not prior.prefer(next) {
+      self.recent = :some next
+    } else {
+      if self.primary is :some prior prior.destroy()
+      self.primary = :some next
+    }
+    self.anchor = next.first
+    self.started = std/time/read-cpu-counter()
+    self.phase = if reduced 10 else 0
+  }
+
+  fn advance(*self, elapsed: u64, finished: bool): bool {
+    if self.started == 0 return false
+    if finished and elapsed >= 1100 {
+      if self.recent is :some latest latest.destroy()
+      self.recent = :none
+      if self.primary is :some source { self.anchor = source.first }
+      self.started = 0
+      self.phase = 10
+      return true
+    }
+    let phase = self.phase.max((elapsed / 55).i().min(10))
+    if phase == self.phase return false
+    self.phase = phase
+    true
+  }
+
+  fn poll(*self, a: *app): bool {
+    if self.started == 0 return false
+    self.advance(std/time/elapsed-ms(self.started), a.chat.current.is-none()) and visible(a).is-some()
+  }
+
+  fn move(*self, line: size, last: size) {
+    // An explicit jump or wheel movement cancels the timed return.
+    self.anchor = line.min(last).max(0)
+    self.started = 0
+    self.phase = 10
+  }
+}
+
+fn enabled(a: *app): bool {
+  value/yes(value/nested(a.config, "agent", "follow_tool_calls"), false)
+}
+
+fn visible(a: *app): ?preview {
+  let follow = a.chat.follow.&
+  let entry = follow.current().try
+  if (not enabled(a)) or a.zoomed or a.chat.asking() return :none
+  if not (a.mode is :normal or a.visual()) return :none
+  let panel = a.input-target().try
+  if panel.worker.path != "builtin:agent" or panel.layer.id != "agent-conversation" return :none
+  for worker in a.workers { if (not worker.failed) and worker.dialog.non-empty() return :none }
+  let b = a.lookup(entry.id).try
+  if b.generation != entry.generation or b.data.revision != entry.revision return :none
+  let area = a.view().area
+  if area.width < 25 or area.height < 4 return :none
+  let anchor = follow.anchor.min(b.data.text.rows() - 1).max(0)
+  let top = (anchor - (area.height - 1) / 3).max(0)
+  :some .{ edit = entry, buffer = b, area, anchor, top, phase = follow.phase }
+}
+
+ns for preview {
+  fn jump(self, a: *app, forward: bool) {
+    let edits = self.edit.edits
+    if edits.is-empty() return
+    let next = if forward edits.[0].right else edits.[edits.len() - 1].right
+    for i in 0.until(edits.len()) {
+      let start = edits.[if forward i else edits.len() - 1 - i].right
+      if (forward and start > self.anchor) or ((not forward) and start < self.anchor) {
+        next = start
+        break
+      }
+    }
+    a.chat.follow.move(next, self.buffer.data.text.rows() - 1)
+  }
+}

@@ -96,6 +96,7 @@ ns for app {
       }
       if key == "<C-w>" { self.pending = "window"; return }
       if key.starts-with("<A-") {
+        if w.path == "builtin:agent" and layer.id == "agent-conversation" and self.follow-key(layer, key) return
         if panel-binding(layer, key) is :some action {
           self.text-panel-action(w, layer, action)
           return
@@ -294,6 +295,7 @@ ns for app {
   // callback can replace the blocks and release their model arena.
   fn activate-row(*self, w: *worker, layer: *view, row: transcript-line) {
     if row.action.is-empty() or self.vim.depth != 0 or self.mapping.running return
+    if w.path == "builtin:agent" and row.action.starts-with("change:") self.chat.follow.clear()
     let payload = .{ id = layer.id, action = "activate_block", text = row.action }
     self.send-step(w, std/json/to-string(.{ event = "panel:event:${layer.id}", payload }), false)
   }
@@ -301,11 +303,8 @@ ns for app {
   fn text-panel-action(*self, w: *worker, layer: *view, action: string) {
     if action.is-empty() return
     self.say("")
-    if w.path == "builtin:agent" and action == "agent_follow" {
-      let enabled = not value/yes(value/nested(self.config, "agent", "follow_tool_calls"), false)
-      let update = std/json/to-value(.{ agent = .{ follow_tool_calls = enabled } })
-      self.config = self.overrides.apply(self.config, update)
-      return
+    if w.path == "builtin:agent" {
+      if action == "agent_follow" { self.toggle-follow(); return }
     }
     self.send-step(w, std/json/to-string(.{
       event = "panel:event:${layer.id}", payload = .{ id = layer.id, action }

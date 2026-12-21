@@ -1,0 +1,78 @@
+#if k1/test ns follow-tests {
+  fn edit(b: *editor/item, path: string, saved: bool): *agent-follow/target {
+    let changes = agent-tools/compare("one\ntwo\nthree", "first\ntwo\nlast").!
+    agent-follow/target/new(b, path, false, saved, changes.counts(2), changes.edits)
+  }
+
+  fn(test-runtime) supporting-files-use-independent-replaceable-storage() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let b = a.install("src/main.k1", "first\ntwo\nlast", :none)
+    let other = a.register-buffer(a.allocate-buffer-id(), "README", "docs", :none)
+    let state = a.chat.follow.&
+    let idle = lifetime/census/live
+    for pass in 0.until(64) {
+      let mark = mem/current-arena().mark()
+      state.record(edit(other, "tests/$pass", true), true)
+      assert-equals(state.phase, 10)
+      state.record(edit(b, "src/module-$pass.k1", false), false)
+      assert-equals(state.phase, 0)
+      assert(state.advance(55, false))
+      assert-equals(state.phase, 1)
+      state.record(edit(other, "README-$pass", true), false)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(state.current().!.name, "README-$pass")
+      assert(state.advance(1100, false))
+      assert-equals(state.current().!.name, "README-$pass")
+      assert(state.advance(1100, true))
+      let source = state.current().!
+      assert-equals(source.name, "src/module-$pass.k1")
+      assert-equals(source.edits.len(), 2)
+      assert(not source.saved)
+      state.clear()
+      assert-equals(lifetime/census/live, idle)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) preview-never-changes-the-source-view-or-follows-stale-identities() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let file = a.install("active", "current", :none)
+    let b = a.register-buffer(a.allocate-buffer-id(), "other", "first\ntwo\nlast", :none)
+    a.view().area = .{ x = 0, y = 0, width = 60, height = 20 }
+    a.moved(3)
+    let w = plugins/new-worker("builtin:agent", "agent")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    let panel = w.surface-for(:panel, "agent-conversation", 0).!
+    panel.focused = true
+    a.chat.follow.record(edit(b, "other", true), true)
+    assert(agent-follow/visible(a).is-none())
+    a.toggle-follow()
+    agent-follow/visible(a).!.jump(a, true)
+    let preview = agent-follow/visible(a).!
+    assert-equals(preview.anchor, 2)
+    let f = screen/frame/new(60, 21, false)
+    editor/draw-follow(a, f.&, preview)
+    assert-equals(a.active().data.id, file.data.id)
+    assert-equals(a.view().cursor, 3)
+    assert-equals(a.view().top, 0)
+    assert-equals(a.view().jumps.len, 0)
+    assert(not a.chat.follow.advance(1200, true))
+    panel.focused = false
+    assert(agent-follow/visible(a).is-none())
+    panel.focused = true
+    b.generation = b.generation + 1
+    assert(agent-follow/visible(a).is-none())
+    a.chat.follow.record(edit(b, "other", false), true)
+    assert(agent-follow/visible(a).is-some())
+    b.data.revision = b.data.revision + 1
+    assert(agent-follow/visible(a).is-none())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

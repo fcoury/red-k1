@@ -1,0 +1,49 @@
+ns editor
+
+ns for app {
+  fn toggle-follow(*self) {
+    self.say("")
+    let enabled = not agent-follow/enabled(self)
+    let update = std/json/to-value(.{ agent = .{ follow_tool_calls = enabled } })
+    self.config = self.overrides.apply(self.config, update)
+  }
+
+  fn follow-key(*self, layer: *plugins/view, key: string): bool {
+    if key == "<A-f>" { self.toggle-follow(); return true }
+    require agent-follow/visible(self) is :some preview else { return false }
+    if key is {
+      "<A-j>" or "<A-k>" -> preview.jump(self, key == "<A-j>"),
+      "<A-q>" -> {
+        let draft = layer.composer.area.!
+        let text = "About ${preview.edit.name} at line ${preview.anchor + 1}: "
+        if layer.disabled or (draft.text().len() != 0 and not draft.text().matches(text)) return true
+        layer.region = :prompt
+        layer.composer.status = ""
+        if not draft.mode is :insert { draft.start-insert(draft.view().cursor) }
+        if draft.text().len() == 0 {
+          let _ = layer.composer.key(text, true, (layer.dock.box.width - 4).max(1))
+        }
+      },
+      _ -> return false
+    }
+    true
+  }
+
+  // A wheel event only changes the preview. A deliberate click is the
+  // point at which the editor records a jump and shows the real file.
+  fn preview-mouse(*self, p: agent-follow/preview, m: terminal/mouse) {
+    if m.release return
+    let last = p.buffer.data.text.rows() - 1
+    if m.button & 64 != 0 {
+      let amount = value/number(value/field(self.config, "mouse_scroll_lines"), 3).max(0)
+      self.chat.follow.move(p.anchor + (if m.button & 1 == 0 { 0 - amount } else amount), last)
+    } else if m.button == 0 {
+      let line = p.top + m.y - p.area.y - 1
+      let at = if m.y == p.area.y or line > last p.anchor else line
+      for panel in self.panels() { panel.focused.* = false }
+      self.normal()
+      agent-tools/show-source(self, p.buffer, self.location-here(), .{ line = at, character = 0 })
+      self.layout()
+    }
+  }
+}

@@ -1,0 +1,86 @@
+// Build a temporary window for the source renderer and status line.
+// No preview cursor, wrapping or viewport change reaches the real pane.
+ns editor
+use screen/frame
+use screen/role
+use agent-follow/preview
+
+fn title-tail(text: string, width: size): string {
+  let cells = display-cells(text)
+  let at: size = 0
+  while cells > width and at < text.len() {
+    let part = unicode/next(text, at, 0, 1)
+    at = part.end
+    cells = cells - part.cells
+  }
+  text.drop(at)
+}
+
+fn follow-title(p: preview): string {
+  let edit = p.edit
+  let icon = "◆"
+  if edit.created and edit.saved {
+    icon = if p.phase < 2 "·" else if p.phase < 4 "✧" else if p.phase < 7 "✦" else if p.phase < 9 "✧" else "+"
+  }
+  let state = if (not edit.saved) "Unsaved" else if edit.created "Created" else "Saved"
+  let totals = " · $state +${edit.added} −${edit.removed}"
+  let width = p.area.width
+  let file = title-tail(edit.name, (width - 3 - display-cells(totals)).max(0))
+  let title = " $icon $file$totals"
+  for hint in ["  Alt-q ask", "  Alt-j/k jump"]: span[string] {
+    if display-cells(title) + hint.len() <= width { title = title.concat(hint) }
+  }
+  title
+}
+
+fn draw-follow(a: *app, f: *frame, p: preview) {
+  let b = p.buffer
+  let t = b.data.text.&
+  let box = p.area
+  let w = window.0 | .{
+    buffer-id = b.data.id, area = box, wrap = :some false, cursor = t.start(p.anchor), top = t.start(p.top)
+  }
+  b.syntax.sync-view(b.data.&, false)
+  let gutter = a.gutter(box.width, t.rows())
+  let l = layout.0 | .{ gutter, width = box.width - gutter, y = box.y + 1, height = box.height - 2 }
+  let paper = screen/channels(f.rgb(:paper))
+  let green = screen/channel-color.{ r = 54, g = 192, b = 127 }
+  let red = screen/channel-color.{ r = 212, g = 82, b = 80 }
+  f.follow-added = green.over(paper, 32 + (10 - p.phase) * 6).decimal()
+  f.follow-removed = red.over(paper, 44).decimal()
+  let highlights = search-highlights.0
+  let marker: size = -1
+  let changes = p.edit.edits
+  let hunk: size = 0
+  for y in l.y.until(l.y + l.height) {
+    let row = p.top + it-index
+    if row >= t.rows() { f.fill(box.x, y, box.width, :paper); continue }
+    let line = segment.0 | .{ row, start = t.start(row), end = t.end(row), clipped = true }
+    let _ = draw-source(a, f, w.&, b, l, line, y, false, highlights.&)
+    while hunk < changes.len() and changes.[hunk].right-end <= row and changes.[hunk].right < row {
+      hunk = hunk + 1
+    }
+    let sign = " "
+    if hunk < changes.len() and changes.[hunk].right <= row {
+      sign = if row < changes.[hunk].right-end "+" else "−"
+    }
+    if gutter >= 3 {
+      let number = "${row + 1}"
+      let label = spaces((gutter - number.len() - 3).max(0)).concat("$number$sign ")
+      let _ = f.label(box.x + 1, y, gutter - 1, title-tail(label, gutter - 1), :gutter, :paper, false)
+    }
+    if sign != " " {
+      let bg: role = if (sign == "+") :follow-added else :follow-removed
+      for x in box.x.until(box.x + box.width) { f.cells.[y * f.cols + x].bg = bg }
+    }
+    if row == p.anchor { marker = y }
+  }
+  if marker >= 0 {
+    let at = (marker - (5 - p.phase).max(0)).max(l.y)
+    if p.phase < 8 and at > l.y f.put(box.x, at - 1, "·", 1, :choice, :popup, true)
+    f.put(box.x, at, "◆", 1, :choice, :popup, true)
+  }
+  f.fill-styled(box.x, box.y, box.width, :choice, :popup)
+  let _ = f.label(box.x, box.y, box.width, follow-title(p), :choice, :popup, true)
+  draw-status(a, f, w.&, b)
+}

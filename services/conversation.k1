@@ -15,6 +15,7 @@ type session = {
   stage,
   trust: agent-tools/controls,
   execution: agent-native/turn,
+  follow: agent-follow/state,
   paused: bool,
   opening: bool,
   thread-memory: lifetime/region,
@@ -56,6 +57,7 @@ fn native(cfg: json): bool {
 
 ns for session {
   fn destroy(*self) {
+    self.follow.clear()
     self.cancel-tools()
     self.child.destroy()
     self.restoring.clear()
@@ -237,6 +239,7 @@ ns for session {
       }))
     }
     let _ = self.request("turn/start", fields, :sending).try
+    self.follow.clear()
     self.turn-start = self.started
     self.publish(a)
     :ok
@@ -494,6 +497,8 @@ ns for session {
   // provider thread. Keep request IDs monotonic on a reused connection.
   fn reset(*self, a: *app, start: bool) {
     if self.restoring.active() { a.warn("Wait for the selected session to open"); return }
+    // The preview belongs to the last submitted turn. Starting an empty
+    // conversation keeps it until the next submission.
     self.cancel-tools()
     if self.stage is :working {
       let args = std/json/to-value(.{ threadId = self.thread, turnId = self.turn })
