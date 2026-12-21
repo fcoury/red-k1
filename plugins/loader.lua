@@ -1,31 +1,75 @@
 -- Trusted Lua bridge. The plugin receives only the bindings installed below.
 -- The host owns every file it can require and every operation it can request.
-local null, arrays = {}, setmetatable({}, { __mode = "k" })
+local null, array_type = json_null, json_array
 local function array(t)
-    t = t or {}
-    arrays[t] = true
-    return t
+    return setmetatable(t or {}, array_type)
 end
 
--- json.lua represents an empty table as []. Red distinguishes an empty
--- object, an empty sequence and an explicit JSON null at the wire boundary.
-local function encode(v, seen, depth)
+local function decode(text)
+    assert(type(text) == "string", "Expected JSON text")
+    local value, reason = json_decode(text)
+    if value == nil then error(source_trace(reason or "Invalid JSON"), 0) end
+    return value
+end
+
+-- Use the fewest significant digits that round-trip to the same double.
+-- Red keeps the decimal point on whole floats and uses exponents outside
+-- this range. Lua's default string conversion can lose significant digits.
+local function number_text(value)
+    if math.type(value) == "integer" then return tostring(value) end
+    for places = 0, 16 do
+        local text = string.format("%." .. places .. "e", value)
+        if tonumber(text) == value then
+            local digits, exponent = text:match("^(.-)e(.*)$")
+            local e = tonumber(exponent)
+            if e < -5 or e >= 16 then
+                return digits .. "e" .. (e < 0 and "" or "+") .. e
+            end
+            return string.format("%." .. math.max(1, places - e) .. "f", value)
+        end
+    end
+    error("Cannot represent number as JSON")
+end
+
+-- Red reports the field or item that owns a malformed subtree.
+local function invalid(context, reason)
+    if type(context) == "string" then reason = "field " .. context
+    elseif context then reason = "item [" .. context .. "]" end
+    error(source_trace(reason), 0)
+end
+
+-- Explicit null, empty arrays and empty objects have distinct wire values.
+local function encode(v, seen, depth, context)
     if v == null or v == nil then return "null" end
-    if type(v) ~= "table" then return json.encode(v) end
+    local kind = type(v)
+    if kind == "number" and math.abs(v) < math.huge then return number_text(v) end
+    if kind == "string" or kind == "boolean" then return json.encode(v) end
+    if kind ~= "table" then invalid(context, "cannot pass " .. kind .. " as editor data") end
     seen, depth = seen or {}, depth or 0
-    assert(not seen[v] and depth <= 64, "Cyclic or excessively nested value")
+    if seen[v] then invalid(context, "cyclic table") end
+    if depth >= 64 then invalid(context, "table nesting exceeds 64 levels") end
     seen[v] = true
     local out = {}
-    local seq = arrays[v] or rawget(v, 1) ~= nil
+    local seq = getmetatable(v) == array_type or rawlen(v) > 0
     if seq then
-        for key in pairs(v) do
-            assert(math.type(key) == "integer" and key > 0 and key <= #v, "Invalid array index")
+        for i = 1, #v do
+            if v[i] == nil then invalid(context, "array has a hole at " .. i) end
+            out[i] = encode(v[i], seen, depth + 1, context or i)
         end
-        for i = 1, #v do out[i] = encode(v[i], seen, depth + 1) end
+        for key in pairs(v) do
+            if math.type(key) ~= "integer" or key <= 0 or key > #v then
+                invalid(context, "runtime error: expected a dense array")
+            end
+        end
     else
-        for key, value in pairs(v) do
-            assert(type(key) == "string", "Expected string object key")
-            out[#out + 1] = json.encode(key) .. ":" .. encode(value, seen, depth + 1)
+        local keys = {}
+        for key in pairs(v) do
+            if type(key) ~= "string" then invalid(context, "record keys must be strings") end
+            keys[#keys + 1] = key
+        end
+        table.sort(keys)
+        for i, key in ipairs(keys) do
+            out[i] = json.encode(key) .. ":" .. encode(v[key], seen, depth + 1, context or key)
         end
     end
     seen[v] = nil
@@ -33,6 +77,9 @@ local function encode(v, seen, depth)
     if seq then return "[" .. body .. "]" end
     return "{" .. body .. "}"
 end
+
+function encode_plugin_value(value) return encode(value) end
+function decode_plugin_value(text) return decode(text) end
 
 local schema = json.decode(host_schema)
 local function bindings()
@@ -42,7 +89,7 @@ local function bindings()
         if helper.native then bind(helper.name, "helper", helper.native) end
     end
     red.state, red.array, red.host_version = {}, array, schema.version
-    red.json = { null = null, encode = encode, decode = json.decode }
+    red.json = { null = null, encode = sdk_encode, decode = sdk_decode }
     red.util = assert(load(red_values, "@red/values.lua", "t"))(red)
     finish()
     return red, decl, seal
@@ -198,5 +245,5 @@ function next_test(result)
     return encode(value)
 end
 
-return { encode = encode, array = array, null = null, instance = instance, bindings = bindings,
+return { encode = encode, decode = decode, array = array, null = null, instance = instance, bindings = bindings,
          active = function() return active end, package = function() return package end }

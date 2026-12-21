@@ -1,0 +1,75 @@
+// Preserve the location a plugin sees in Red. Columns count UTF-8 bytes.
+// At EOF the column points at the last consumed byte.
+ns lua
+use std/codec
+use std/json/text-decoder
+
+type expected = either { value, number, string, literal, list, object, key, colon, end }
+
+fn located(text: string, at: size, reason: string): string {
+  let row: size = 1
+  let start: size = 0
+  for c in text.take(at.min(text.len())) {
+    if c == '\n' { row = row + 1; start = it-index + 1 }
+  }
+  let column = (at + 1).min(text.len()) - start
+  "$reason at line $row column $column"
+}
+
+fn escape-error(text: string, at: size): string {
+  let rest = text.drop(at)
+  if rest.len() < 2 return located(text, text.len(), "EOF while parsing a string")
+  if not rest.starts-with("\\u") return located(text, at + 1, "invalid escape")
+  for i in 2.until(6) {
+    if i >= rest.len() return located(text, text.len(), "EOF while parsing a string")
+    if rest.[i].to-ascii-hex-digit().is-none() return located(text, at + i, "invalid escape")
+  }
+  let lone-low = rest.[2].to-ascii-lower() == 'd' and rest.[3].to-ascii-hex-digit().! >= 12
+  if lone-low return located(text, at + 5, "lone leading surrogate in hex escape")
+  if not rest.drop(6).starts-with("\\u") return located(text, at + 6, "unexpected end of hex escape")
+  located(text, at + 11, "lone leading surrogate in hex escape")
+}
+
+fn decode-error(d: *text-decoder, expected: expected, kind: codec/error-kind): string {
+  let at = d.pos
+  let text = d.input
+  if kind is :depth { return located(text, at, "recursion limit exceeded") }
+  if kind is :overflow { return located(text, at - 1, "number out of range") }
+  if kind is :bad-escape { return escape-error(text, at) }
+  if kind is :control-char {
+    return located(text, at, "control character (\\u0000-\\u001F) found while parsing a string")
+  }
+  if expected is :literal {
+    let word = if d.peek() is { 'f' -> "false", 't' -> "true", _ -> "null" }
+    for c in word {
+      if at == text.len() break
+      if text.[at] != c return located(text, at, "expected ident")
+      at = at + 1
+    }
+  }
+  if at >= text.len() or kind is :unexpected-end {
+    let want = if expected is {
+      :string -> "a string",
+      :list -> "a list",
+      :object or :key or :colon -> "an object",
+      _ -> "a value"
+    }
+    return located(text, text.len(), "EOF while parsing $want")
+  }
+  let reason = if expected is {
+    :end -> "trailing characters",
+    :number -> "invalid number",
+    :key -> if (d.peek() == '}') "trailing comma" else "key must be a string",
+    :colon -> "expected `:`",
+    :list -> if (d.peek() == ']') "trailing comma" else "expected `,` or `]`",
+    :object -> "expected `,` or `}`",
+    _ -> "expected value"
+  }
+  located(text, at, reason)
+}
+
+fn reject-json(p: ptr, reason: string): i32 {
+  api/push-nil(p)
+  let _ = api/push-string(p, reason.data-ptr(), reason.len())
+  2
+}

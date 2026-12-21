@@ -1,0 +1,29 @@
+#if k1/test ns test-plugin-json {
+  fn(test-runtime) plugin-decoder-releases-scratch-before-lua-reuses-the-values() {
+    let p = lua/vm/create()
+    assert(p != ptr/null)
+    defer lua/vm/close(p)
+    lua/install-json(p)
+    let code = `local previous
+      return function(input)
+        local data, err = json_decode(input)
+        if err then return err end
+        if previous then
+          assert(previous[1] == json_null and previous[2].name == '雪')
+          assert(getmetatable(previous[3]) == json_array)
+          assert(getmetatable(previous[4]) == nil and previous[5] == false)
+          assert(previous[6] == 9007199254740993)
+        end
+        previous = data
+        return 'ready'
+      end`
+    assert(lua/vm/load(p, code.data-ptr(), code.len(), "read_values".to-c()) != 0)
+    for i in 0.until(64) {
+      let mark = mem/current-arena().mark()
+      let message = "[null,{\"name\":\"\\u96ea\"},[],{},false,9007199254740993,$i]"
+      assert-equals(lua/call(p, "read_values", message).!, "ready")
+      assert-equals(lua/call(p, "read_values", "[1,\n]").!, "trailing comma at line 2 column 1")
+      mem/current-arena().pop-to-mark(mark)
+    }
+  }
+}

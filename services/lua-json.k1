@@ -1,0 +1,184 @@
+// The SDK must distinguish an absent key from JSON null, and [] from {}.
+// Decode inside the plugin VM's process and copy values onto its Lua stack.
+ns lua
+use std/json/text-decoder
+use std/codec
+use std/codec/decoder
+
+ns(lib("lua")) api {
+  fn(extern("lua_settop")) set-top(p: ptr, index: i32)
+  fn(extern("lua_pushvalue")) push-value(p: ptr, index: i32)
+  fn(extern("lua_callk")) invoke(p: ptr, args: i32, results: i32, ctx: i64, continuation: ptr)
+  fn(extern("lua_checkstack")) check-stack(p: ptr, room: i32): i32
+  fn(extern("lua_pushnil")) push-nil(p: ptr)
+  fn(extern("lua_pushlightuserdata")) push-pointer(p: ptr, value: ptr)
+  fn(extern("lua_pushboolean")) push-bool(p: ptr, value: i32)
+  fn(extern("lua_pushinteger")) push-integer(p: ptr, value: i64)
+  fn(extern("lua_pushnumber")) push-number(p: ptr, value: f64)
+  fn(extern("lua_pushcclosure")) push-function(p: ptr, callback: *fn(ptr) -> i32, upvalues: i32)
+  fn(extern("lua_createtable")) table(p: ptr, array: i32, fields: i32)
+  fn(extern("lua_rawset")) set(p: ptr, index: i32)
+  fn(extern("lua_rawseti")) set-index(p: ptr, index: i32, key: i64)
+  fn(extern("lua_getglobal")) get-global(p: ptr, key: *u8): i32
+  fn(extern("lua_setmetatable")) set-meta(p: ptr, index: i32): i32
+}
+
+// The pinned Red parser converts the significand to a double before
+// scaling. Rounding once at the end can differ by one representable value.
+// The standard decoder has already validated the number's syntax.
+fn scaled-number(token: string): ?f64 {
+  let digits: u64 = 0
+  let exponent: size = 0
+  let fraction = false
+  let full = false
+  for c in token {
+    if c == '-' continue
+    if c == '.' { fraction = true; continue }
+    if c == 'e' or c == 'E' {
+      let power = token.drop(it-index + 1)
+      let value: size = 0
+      for ch in power {
+        if ch.to-ascii-digit() is :some d { value = (10 * value + d.as-size()).min(100000000) }
+      }
+      exponent = exponent + (if power.starts-with("-") 0 - value else value)
+      break
+    }
+    let digit = c.to-ascii-digit().!.as[u64]
+    if full or digits > (u64/max-value - digit) / 10 {
+      full = true
+      if not fraction { exponent = exponent + 1 }
+    } else {
+      digits = digits * 10 + digit
+      if fraction { exponent = exponent - 1 }
+    }
+  }
+  let value = digits.to-f64()
+  if value != 0.0 {
+    if exponent > 308 return :none
+    if exponent < -650 { value = 0.0 }
+    else {
+      while exponent < -308 {
+        value = value / 1.0e308
+        exponent = exponent + 308
+      }
+      let factor = f64/from-string("1e${exponent.abs()}").as-ok().try
+      value = if exponent < 0 value / factor else value * factor
+      if value == f64/inf return :none
+    }
+  }
+  :some(if token.starts-with("-") value * -1.0 else value)
+}
+
+// Read each value directly into the Lua table that will own it. An
+// invalid frame leaves its partial tables on this callback's stack only.
+fn push-json(p: ptr, d: *text-decoder, want: *expected): result[empty, codec/error] {
+  want.* = :value
+  if api/check-stack(p, 3) == 0 return d.error(:depth)
+  if d.depth >= 127 and (d.peek() == '[' or d.peek() == '{') return d.error(:depth)
+  if d.peek-kind().try is {
+    :null -> { want.* = :literal; d.read-null().try; api/push-pointer(p, ptr/null) },
+    :bool -> { want.* = :literal; api/push-bool(p, if d.read-bool().try 1 else 0) },
+    :number -> {
+      want.* = :number
+      let from = d.pos
+      if d.read-number().try is {
+        :int n -> {
+          if n == 0 and d.peek().is-ascii-digit() return d.error(:bad-number)
+          if n == 0 and d.input.[from] == '-' api/push-number(p, -0.0)
+          else api/push-integer(p, n)
+        },
+        :uint n -> api/push-number(p, n.to-f64()),
+        :float _ -> {
+          require scaled-number(d.input.slice(from, d.pos)) is :some value else { return d.error(:overflow) }
+          api/push-number(p, value)
+        }
+      }
+    },
+    :string -> {
+      want.* = :string
+      let s = d.read-string().try
+      let _ = api/push-string(p, s.data-ptr(), s.len())
+    },
+    :seq -> {
+      let _ = d.begin-seq().try
+      api/table(p, 0, 0)
+      let _ = api/get-global(p, "json_array\0".to-c())
+      let _ = api/set-meta(p, -2)
+      let i: size = 0
+      loop {
+        want.* = :list
+        if not d.begin-item(i).try break
+        if i == 0 and d.at-end() return d.error(:unexpected-end)
+        if d.peek() == ']' return d.unexpected()
+        push-json(p, d, want).try
+        i = i + 1
+        api/set-index(p, -2, i)
+      }
+    },
+    :map -> {
+      d.begin-map().try
+      api/table(p, 0, 0)
+      let i: size = 0
+      loop {
+        want.* = :object
+        if not d.begin-entry('}', i).try break
+        want.* = :key
+        if d.peek() != '"' return d.unexpected()
+        want.* = :string
+        let key = d.read-string().try
+        let _ = api/push-string(p, key.data-ptr(), key.len())
+        want.* = :colon
+        d.skip-ws()
+        d.expect(':').try
+        d.skip-ws()
+        push-json(p, d, want).try
+        api/set(p, -3)
+        i = i + 1
+      }
+    }
+  }
+  :ok
+}
+
+// Let the wrapper raise the error once K1 has reclaimed its scratch.
+fn decode-json(p: ptr): i32 {
+  let scratch = mem/current-arena()
+  let mark = scratch.mark()
+  defer scratch.pop-to-mark(mark)
+  let length: size = 0
+  let bytes = api/to-string(p, 1, length.&)
+  if bytes == ptr/null or length > plugins/FRAME_LIMIT return 0
+  let d = text-decoder/new(string/wrap-raw(bytes, length))
+  d.skip-ws()
+  let want = expected:value
+  if push-json(p, d.&, want.&) is :err err { return reject-json(p, decode-error(d.&, want, err.kind)) }
+  d.skip-ws()
+  if d.at-end() 1 else reject-json(p, decode-error(d.&, :end, :trailing))
+}
+
+// A Lua-to-Lua tail call erases the plugin line that made it. Keep the
+// public SDK calls on Lua's native stack so a decoding or encoding error
+// still points at the caller. The actual codec runs under the VM's pcall.
+fn call-codec(p: ptr, name: string): i32 {
+  api/set-top(p, 1)
+  let _ = api/get-global(p, name.to-c())
+  api/push-value(p, 1)
+  api/invoke(p, 1, 1, 0, ptr/null)
+  1
+}
+
+fn encode-value(p: ptr): i32 { call-codec(p, "encode_plugin_value\0") }
+fn decode-value(p: ptr): i32 { call-codec(p, "decode_plugin_value\0") }
+
+fn install-json(p: ptr) {
+  api/push-pointer(p, ptr/null)
+  api/set-global(p, "json_null".to-c())
+  api/table(p, 0, 0)
+  api/set-global(p, "json_array".to-c())
+  api/push-function(p, decode-json.&, 0)
+  api/set-global(p, "json_decode".to-c())
+  api/push-function(p, encode-value.&, 0)
+  api/set-global(p, "sdk_encode".to-c())
+  api/push-function(p, decode-value.&, 0)
+  api/set-global(p, "sdk_decode".to-c())
+}

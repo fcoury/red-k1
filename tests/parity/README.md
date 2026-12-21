@@ -62,6 +62,8 @@ Use `python3 tests/parity/explore.py .cache/reference/target/release/red` to com
 
 Use `python3 tests/parity/explore_project.py .cache/reference/target/release/red` for project and review indexing. Each session gets a fresh repository, two commits, an untracked source, ignored files and a directory with another call site. The test follows references in file order and checks the review summary against the parent commit.
 
+Run `python3 tests/parity/plugin_json.py .cache/reference/target/release/red` to compare Lua types, complete re-encoded JSON strings and the first diagnostic line for malformed input. The cases check explicit nulls, empty containers, Unicode escapes, object key order, signed zero, large integers and decimal rounding. For sparse or cyclic tables and other invalid values, verify the plugin source path and line as well as the diagnostic.
+
 Run `python3 tests/parity/plugin_helpers.py .cache/reference/target/release/red` to compare Lua text helpers. The driver checks offline return values and helper calls, then compares the same commands on screen. It covers Unicode whitespace, contextual lowercase and UTF-8 offsets inside a scalar.
 
 Run `python3 tests/parity/plugin_events.py .cache/reference/target/release/red` to compare the movement events a Lua plugin receives. The handler checks three synchronous snapshots for each queued movement and reports the editor’s grapheme position, the UTF-16 column and the byte offset. A second command reads the current cursor, viewport and windows through the request API. The driver compares both styled screens in each scenario.

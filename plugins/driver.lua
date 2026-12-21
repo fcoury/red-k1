@@ -273,7 +273,12 @@ function reset_runtime(mode)
 end
 
 function step_runtime(message)
-    local frame = json.decode(message)
+    local frame = loader.decode(message)
+    -- Absent command arguments and cancelled dialogs use nil in Lua.
+    -- Inside the payload, a JSON null is a real plugin value.
+    for key, item in pairs(frame) do
+        if item == null then frame[key] = nil end
+    end
     if current then answer(frame) else input(frame) end
     return advance()
 end
