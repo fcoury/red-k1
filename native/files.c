@@ -1,4 +1,7 @@
 /* Only system-specific file and directory primitives live here. */
+#ifdef __linux__
+#define _GNU_SOURCE
+#endif
 #define _DEFAULT_SOURCE
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
@@ -59,7 +62,7 @@ int rk_lstat(const char *path, struct rk_stamp *out) {
 }
 /* Watchers need directory timestamps too. Keep normal file opens restricted
  * to regular files and never descend through a link in a recursive watch. */
-int rk_watch_stat(const char *path, int64_t out[3]) {
+int rk_watch_stat(const char *path, int64_t out[3], int64_t *details) {
     struct stat st;
     if (lstat(path, &st) != 0) return -errno;
 #ifdef __APPLE__
@@ -70,6 +73,22 @@ int rk_watch_stat(const char *path, int64_t out[3]) {
     out[0] = st.st_size;
     out[1] = m.tv_sec;
     out[2] = m.tv_nsec;
+    if (details) {
+        details[0] = st.st_mode & 0777;
+        details[1] = -1;
+        details[2] = 0;
+#ifdef __APPLE__
+        details[1] = st.st_birthtimespec.tv_sec;
+        details[2] = st.st_birthtimespec.tv_nsec;
+#elif defined(STATX_BTIME)
+        struct statx extra;
+        if (statx(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, STATX_BTIME | STATX_INO, &extra) == 0 &&
+            (extra.stx_mask & STATX_BTIME) && extra.stx_ino == st.st_ino) {
+            details[1] = extra.stx_btime.tv_sec;
+            details[2] = extra.stx_btime.tv_nsec;
+        }
+#endif
+    }
     return S_ISDIR(st.st_mode) ? 1 : S_ISLNK(st.st_mode) ? 2 : 0;
 }
 int rk_resolve(const char *path, char *dst, size_t cap) {

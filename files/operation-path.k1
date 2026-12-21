@@ -1,0 +1,103 @@
+// An operation changes a directory entry, which may itself be a symlink.
+// Keep the caller's spelling for replies and resolve only the parent for
+// writes. Two hard links are distinct entries even when their inodes match.
+ns file-op
+use std/json/json
+
+type workspace = { root: string, identity: disk/identity }
+type target = { name: string, resolved: string }
+let ROOT_ERROR: string = "the workspace root cannot be modified"
+
+fn required(operation: json, key: string): result[string, string] {
+  let text = value/prop(operation, key)
+  if unicode/trim-text(text).is-empty() return :err "file operation requires `$key`"
+  if text.contains-string("\0") return :err "file name contains a null byte"
+  :ok text
+}
+
+fn display(path: string): string {
+  if path.contains('\\') value/replace(path, "\\", "/") else path
+}
+
+fn parent(name: string): string {
+  let leaf = disk/basename(name)
+  name.take((name.len() - leaf.len() - 1).max(0))
+}
+
+fn relative(raw: string): result[string, string] {
+  let path = if params.windows display(raw) else raw
+  if path.starts-with("/") return :err "absolute paths are not allowed"
+  if path.contains-string("\0") return :err "file name contains a null byte"
+  #if params.windows {
+    if path.len() >= 3 and path.slice(1, 3) == ":/" return :err "absolute paths are not allowed"
+    if path.contains(':') return :err "path escapes the workspace"
+  }
+  let parts: list[string] = []
+  for part in path.split("/") {
+    if part.is-empty() or part == "." continue
+    if part == ".." return :err "path escapes the workspace"
+    parts.append(part)
+  }
+  :ok string/join(parts, "/")
+}
+
+fn inside(path: string, folder: string): bool {
+  path == folder or (path.len() > folder.len() and path.starts-with(folder) and path.[folder.len()] == '/')
+}
+
+ns for workspace {
+  fn open(path: string): result[workspace, string] {
+    require disk/resolve(path) is :ok root and disk/identify-root(root) is :ok identity else {
+      return :err "workspace root is unavailable"
+    }
+    :ok .{ root, identity }
+  }
+
+  fn absolute(self, name: string): string {
+    if name.is-empty() self.root else directory/join(self.root, name)
+  }
+
+  fn local(self, path: string): ?string {
+    if path == self.root return :some ""
+    let prefix = directory/join(self.root, "")
+    if path.starts-with(prefix) :some path.drop(prefix.len()) else :none
+  }
+
+  fn resolve(self, raw: string): result[target, string] {
+    let name = relative(raw).try
+    if name.is-empty() return :ok .0
+    let path = self.absolute(name)
+    let dir = std/files/dir-of(path)
+    while dir != self.root and disk/os/kind(dir.to-c()) == -2 { dir = std/files/dir-of(dir) }
+    require disk/resolve(dir) is :ok real else { return :err "could not resolve $dir" }
+    if disk/os/kind(real.to-c()) != 1 return :err "$dir is not a directory"
+    if (not std/utf8/is-valid(real.span-bytes())) or self.local(real).is-none() {
+      return :err "path resolves outside the workspace"
+    }
+    let rest = path.drop(if (dir == "/") 1 else dir.len() + 1)
+    let file = directory/join(real, rest)
+    let kind = disk/os/kind(file.to-c())
+    if kind == 0 or kind == 1 {
+      require disk/resolve(file) is :ok actual else { return :err "could not resolve $file" }
+      file = actual
+    }
+    require self.local(file) is :some resolved else { return :err "path resolves outside the workspace" }
+    if resolved.is-empty() return :err ROOT_ERROR
+    if not disk/valid-relative(resolved) return :err "path escapes the workspace"
+    :ok .{ name, resolved }
+  }
+
+  fn existing(self, entry: target): result[empty, string] {
+    if entry.resolved.is-empty() return :err ROOT_ERROR
+    let path = self.absolute(entry.resolved)
+    if disk/os/kind(path.to-c()) < 0 :err "$path does not exist" else :ok
+  }
+
+  fn unused(self, name: string): result[empty, string] {
+    if name.is-empty() return :err ROOT_ERROR
+    let path = self.absolute(name)
+    let kind = disk/os/kind(path.to-c())
+    if kind == -2 return :ok
+    if kind < 0 :err disk/os-error(kind) else :err "$path already exists"
+  }
+}

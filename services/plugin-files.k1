@@ -1,0 +1,51 @@
+// Lua callbacks receive the complete operation reply. The SDK converts
+// failed results for callers using the synchronous form of the same API.
+ns file-op
+use std/json/json
+
+// Rebind every open descendant without replacing its document, saved
+// baseline, undo tree or selections. Parent aliases share one target.
+fn moved(a: *editor/app, ws: workspace, plan: move) {
+  for b in a.buffers {
+    require ws.local(b.file.path) is :some path else { continue }
+    let source = if inside(path, plan.source.name) plan.source.name else plan.source.resolved
+    if not inside(path, source) continue
+    let suffix = path.drop(source.len())
+    let destination = ws.absolute(plan.destination.resolved).concat(suffix)
+    a.rebind(b, destination)
+    b.missing = false
+    let spelling = plan.destination.name.concat(suffix)
+    b.excluded-alias = b.excluded-alias or not provider-path/original(ws.root, spelling, a.config)
+  }
+}
+
+fn transfer(a: *editor/app, ws: workspace, operation: json): result[json, string] {
+  let plan = ws.prepare(operation).try
+  let source = display(plan.source.name)
+  let destination = display(plan.destination.name)
+  if not ws.move(plan.source.resolved, plan.destination.resolved) {
+    return :err "could not move $source to $destination"
+  }
+  moved(a, ws, plan)
+  :ok std/json/to-value(.{ ok = true, error = json:null, source, destination })
+}
+
+fn apply(a: *editor/app, operation: json): result[json, string] {
+  let ws = workspace/open(a.root).try
+  let kind = required(operation, "kind").try
+  // A compound operation can create a parent before a later step fails.
+  defer { if kind != "stat" a.tree-paths.invalidate() }
+  if kind is {
+    "stat" -> ws.stat(operation),
+    "rename" or "move" -> transfer(a, ws, operation),
+    "create" or "create_file" or "create_directory" -> ws.create(operation, kind),
+    _ -> :err "unsupported file operation `$kind`"
+  }
+}
+
+fn request(a: *editor/app, operation: json): json {
+  if apply(a, operation) is {
+    :ok reply -> reply,
+    :err reason -> std/json/to-value(.{ ok = false, error = reason })
+  }
+}

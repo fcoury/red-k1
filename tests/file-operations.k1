@@ -1,0 +1,48 @@
+#if k1/test ns test-file-operations {
+  use std/files
+
+  fn(test-runtime) late-destination-preserves-both-directory-entries() {
+    let dir = disk/temporary-directory("red-move").!
+    defer { let _ = files/remove-dir(dir) }
+    let _ = files/write-entire-file("$dir/a", "origin").!
+    defer { let _ = files/remove("$dir/a") }
+    let ws = file-op/workspace/open(dir).!
+    let plan = ws.prepare(std/json/to-value(.{ source = "a", destination = "b" })).!
+    let _ = files/write-entire-file("$dir/b", "another writer").!
+    defer { let _ = files/remove("$dir/b") }
+    assert(not ws.move(plan.source.resolved, plan.destination.resolved))
+    assert-equals(disk/read("$dir/a", 32).!.content, "origin")
+    assert-equals(disk/read("$dir/b", 32).!.content, "another writer")
+  }
+
+  fn(test-runtime) validate-every-create-before-writing-any-of-them() {
+    let dir = disk/temporary-directory("red-create").!
+    defer { let _ = files/remove-dir(dir) }
+    let _ = files/write-entire-file("$dir/taken", "keep").!
+    defer { let _ = files/remove("$dir/taken") }
+    let ws = file-op/workspace/open(dir).!
+    for path in ["{new,taken}", "{new,./new}", "{new,../outside}", "new/../escape"]: span[string] {
+      let request = std/json/to-value(.{ path })
+      assert(ws.create(request, "create") is :err _)
+      assert-equals(disk/os/kind("$dir/new".to-c()), -2)
+    }
+    assert-equals(disk/read("$dir/taken", 32).!.content, "keep")
+  }
+
+  fn(test-runtime) replaced-workspace-does-not-inherit-a-pending-move() {
+    let dir = disk/temporary-directory("red-identity").!
+    defer { let _ = files/remove-dir(dir) }
+    let root = "$dir/project"
+    let _ = files/make-dir(root).!
+    let ws = file-op/workspace/open(root).!
+    let _ = files/rename(root, "$dir/prior").!
+    defer { let _ = files/remove-dir("$dir/prior") }
+    let _ = files/make-dir(root).!
+    defer { let _ = files/remove-dir(root) }
+    let _ = files/write-entire-file("$root/kept", "unchanged").!
+    defer { let _ = files/remove("$root/kept") }
+    assert(not ws.move("kept", "other"))
+    assert-equals(disk/read("$root/kept", 32).!.content, "unchanged")
+    assert-equals(disk/os/kind("$root/other".to-c()), -2)
+  }
+}

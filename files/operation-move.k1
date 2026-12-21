@@ -1,0 +1,57 @@
+// Publishing a new entry must never replace a destination that appeared
+// after preflight. Pin both parents while moving between Unix directories.
+ns file-op
+use std/json/json
+
+#if params.windows fn(extern("rk_move_new")) move-new(source: *u8, destination: *u8): i32
+
+#if (not params.windows) ns unix {
+  let EXCLUSIVE: u32 = if k1/platform-macos 4 else 1 // RENAME_EXCL or RENAME_NOREPLACE
+  #if k1/platform-macos fn(extern("renameatx_np")) rename(
+    from: i32, source: *u8, to: i32, destination: *u8, flags: u32
+  ): i32
+  #if (not k1/platform-macos) fn(extern("renameat2")) rename(
+    from: i32, source: *u8, to: i32, destination: *u8, flags: u32
+  ): i32
+}
+
+type move = { source: target, destination: target }
+
+ns for workspace {
+  fn prepare(self, operation: json): result[move, string] {
+    let source = self.resolve(required(operation, "source").try).try
+    let destination = self.resolve(required(operation, "destination").try).try
+    if destination.resolved.is-empty() return :err ROOT_ERROR
+    let _ = self.existing(source).try
+    let _ = self.unused(destination.resolved).try
+    if inside(destination.name, source.name) or inside(destination.resolved, source.resolved) {
+      return :err "cannot copy or move an item into itself"
+    }
+    let dir = parent(destination.resolved)
+    if self.ensure(dir) is :err _ return :err "could not create ${self.absolute(dir)}"
+    :ok .{ source, destination }
+  }
+
+  fn move(self, from: string, to: string): bool {
+    let old = parent(from)
+    let new = parent(to)
+    if not self.identity.current(self.root) return false
+    #if params.windows {
+      require disk/resolve(self.absolute(old)) is :ok source and source == self.absolute(old) and
+              disk/resolve(self.absolute(new)) is :ok destination and destination == self.absolute(new) else {
+        return false
+      }
+      move-new(self.absolute(from).to-c(), self.absolute(to).to-c()) == 0
+    } else {
+      let source = disk/beneath(self.root, old, disk/DIRECTORY)
+      if source < 0 return false
+      defer { let _ = disk/os/close(source) }
+      let destination = disk/beneath(self.root, new, disk/DIRECTORY)
+      if destination < 0 return false
+      defer { let _ = disk/os/close(destination) }
+      if (not disk/unix/still-here(self.root, self.identity, old, source)) or
+         not disk/unix/still-here(self.root, self.identity, new, destination) return false
+      unix/rename(source, disk/basename(from).to-c(), destination, disk/basename(to).to-c(), unix/EXCLUSIVE) == 0
+    }
+  }
+}

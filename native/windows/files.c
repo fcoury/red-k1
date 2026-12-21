@@ -65,7 +65,7 @@ int rk_lstat(const char *name, struct rk_stamp *out) {
     return rc;
 }
 
-int rk_watch_stat(const char *name, int64_t out[3]) {
+int rk_watch_stat(const char *name, int64_t out[3], int64_t *details) {
     wchar_t *path = rk_path(name);
     if (!path) return -EINVAL;
     WIN32_FILE_ATTRIBUTE_DATA info;
@@ -78,6 +78,13 @@ int rk_watch_stat(const char *name, int64_t out[3]) {
     out[0] = ((int64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow;
     out[1] = write / 10000000 - 11644473600LL;
     out[2] = (write % 10000000) * 100;
+    if (details) {
+        int64_t created = ((int64_t)info.ftCreationTime.dwHighDateTime << 32) |
+                          info.ftCreationTime.dwLowDateTime;
+        details[0] = (info.dwFileAttributes & FILE_ATTRIBUTE_READONLY) ? 0444 : 0666;
+        details[1] = created / 10000000 - 11644473600LL;
+        details[2] = (created % 10000000) * 100;
+    }
     if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return 2;
     return (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 0;
 }
@@ -122,6 +129,15 @@ int rk_open(const char *path, int mode) {
     int rc = stamp(h, &initial);
     if (rc < 0) { CloseHandle(h); return rc; }
     return rk_descriptor(h, mode == 3 ? (_O_APPEND | _O_WRONLY) : mode ? _O_RDWR : _O_RDONLY);
+}
+
+int rk_move_new(const char *source, const char *destination) {
+    wchar_t *from = rk_path(source), *to = rk_path(destination);
+    int result = -EINVAL;
+    if (from && to) result = MoveFileExW(from, to, 0) ? 0 : rk_win_error(GetLastError());
+    free(from);
+    free(to);
+    return result;
 }
 
 int rk_close(int fd) { return _close(fd) == 0 ? 0 : -errno; }

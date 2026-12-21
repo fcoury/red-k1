@@ -1,0 +1,93 @@
+ns file-op
+use std/json/json
+use std/map
+
+let WRITE_BITS: i64 = 0x92 // Unix owner, group and other write bits.
+type creation = { target, directory: bool }
+
+fn milliseconds(seconds: i64, nanos: i64): ?i64 {
+  if seconds < 0 :none else :some(seconds * 1000 + nanos / 1000000)
+}
+
+ns for workspace {
+  fn stat(self, operation: json): result[json, string] {
+    let entry = self.resolve(required(operation, "path").try).try
+    let path = display(entry.name)
+    let fields: array[i64, 3] = .0
+    let info = disk/inspect-with(self.absolute(entry.resolved), fields.data-ptr())
+    if info.kind < 0 return :err "could not inspect $path"
+    let kind = if info.kind is { 1 -> "directory", 2 -> "symlink", _ -> "file" }
+    :ok std/json/to-value(.{
+      ok          = true,
+      error       = json:null,
+      path,
+      kind,
+      size        = info.length,
+      readonly    = fields.[0] & WRITE_BITS == 0,
+      modified_ms = milliseconds(info.seconds, info.nanos),
+      created_ms  = milliseconds(fields.[1], fields.[2])
+    })
+  }
+
+  fn ensure(self, name: string): result[empty, string] {
+    if name.is-empty() {
+      if not self.identity.current(self.root) return :err "workspace root is unavailable"
+      return :ok
+    }
+    #if params.windows {
+      let dir = self.root
+      for part in name.split("/") {
+        if not self.identity.current(self.root) return :err "Workspace changed"
+        dir = directory/join(dir, part)
+        if disk/os/kind(dir.to-c()) == -2 and std/files/make-dir(dir) is :err _ return :err "Cannot create directory"
+        require disk/os/kind(dir.to-c()) == 1 and disk/resolve(dir) is :ok actual and actual == dir else {
+          return :err "Workspace changed"
+        }
+      }
+    } else {
+      let _ = disk/create-directories(self.root, self.identity, name).try
+    }
+    :ok
+  }
+
+  fn create-one(self, plan: creation): bool {
+    let name = plan.target.resolved
+    if plan.directory return self.ensure(name).is-ok()
+    let dir = parent(name)
+    let fd: i32 = -1
+    #if params.windows {
+      if self.ensure(dir) is :err _ return false
+      fd = disk/os/open(self.absolute(name).to-c(), 2)
+    } else {
+      let created: list[string] = []
+      require disk/unix/ensure-directory(self.root, self.identity, dir, created.&) is :ok handle else { return false }
+      defer { let _ = disk/os/close(handle) }
+      fd = disk/os/open-at(handle, disk/basename(name).to-c(), 2)
+    }
+    fd >= 0 and disk/os/close(fd) == 0
+  }
+
+  fn create(self, operation: json, kind: string): result[json, string] {
+    let paths = path-pattern/expand(required(operation, "path").try).try
+    if paths.is-empty() return :err "file name is empty"
+    let plans: list[creation] = []
+    let seen = map/new[string, bool]()
+    for path in paths {
+      let text = path.drop-right-while(fn c. c == '/' or c == '\\')
+      let entry = self.resolve(text).try
+      if seen.contains(entry.resolved) {
+        return :err "${display(entry.name)} appears more than once in the expanded path"
+      }
+      seen.insert(entry.resolved, true)
+      let _ = self.unused(entry.name).try
+      let directory = kind == "create_directory" or (kind == "create" and path != text)
+      plans.append(.{ target = entry, directory })
+    }
+    let created: list[string] = []
+    for plan in plans {
+      if not self.create-one(plan) return :err "could not create ${self.absolute(plan.target.name)}"
+      created.append(display(plan.target.name))
+    }
+    :ok std/json/to-value(.{ ok = true, error = json:null, created = created.as-span() })
+  }
+}
