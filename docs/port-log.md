@@ -8,6 +8,10 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Vim and Helix notices
+
+At `a7b25c8`, the [notice comparison](../tests/parity/helix_views.py) matched 112 additional screens, including empty selections, invalid searches, unbound keys, macro feedback and Escape. All 14 groups in the combined editor and [wheel](../tests/parity/helix_wheel.py) rerun passed. The focused run passed 26 sanitizer checks and 36 process tests.
+
 ### Finding references while the language server is busy
 
 At `48a54af`, subscribed Lua workers receive progress grouped by server and token. At `28d432e`, Vim’s `Space k` opens Find References in the bundled Lua picker. The [local comparison](../tests/parity/references.py) matched 167 styled screens and 73 protocol messages against Rust Red. It covered cross-file jumps, filtering, including or omitting declarations, two simultaneous progress tokens, cancellation and retries.
@@ -39,6 +43,10 @@ In the [Rust #536 reproduction](https://github.com/codersauce/red/issues/536), `
 The [29 development cases](../tests/parity/helix_wheel.py) matched 193 screens and checked 57 intentional display corrections separately. All 60 saves matched byte for byte, including undo and redo. Twelve sanitizer checks and 37 Python tests passed.
 
 A fresh Apple Silicon build at `970cb6e` repeated the same 193 matches, 57 corrections and 60 saves. It passed 311 tests per runtime configuration, 389 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed.
+
+**Debian x86-64 under QEMU.** At `970cb6e`, the ordinary and optimized builds each passed 311 runtime tests. The run also passed 389 process tests, 63 terminal replays and 22 keyboard checks. The first sanitizer run passed 310 of 311. The two-window completion test had compared a parsed preview with one that timed out.
+
+The [revised test](../tests/helix-completion.k1) at `092e089` holds parser availability constant within each run. Two, one and zero Markdown indexes yielded 26, 25 and 24 live arenas respectively. With only this test updated on the frozen Linux snapshot, all 311 sanitizer tests passed. Package verification, the installed self-check and all 63 installed replays passed.
 
 **Gutter width.** At `9f615f2`, eight lines with a final newline and nine lines without one reserve the same width for line numbers. The [gutter test](../tests/scroll.k1) checks when adding a digit widens the gutter and how undo restores it. Two extra cases matched 16 Vim and 16 Helix screens, with four separate Helix cursor corrections and four matching saves. The focused run passed 21 sanitizer checks including Felix and 49 process tests.
 
