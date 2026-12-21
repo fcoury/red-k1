@@ -2,11 +2,23 @@
 
 **Red K1 0.1 is a preview.** The terminal and desktop apps share one K1 editor. The goal is to match what people see, type and save in [Rust Red at `705bf1bd`](https://github.com/codersauce/red/tree/705bf1bd203f49d99aeedd9468bad19a1ffa54bd). Each result below covers the named scenarios and revision.
 
-[Port plan](port-plan.md) · [Current limits](compatibility.md) · [How to run the comparisons](../tests/parity/README.md)
+[Port plan](port-plan.md) · [Current limits](compatibility.md) · [Comparison inventory](#what-the-comparison-inventory-counts) · [Build times](#checking-and-rebuilding-after-an-edit) · [How to run the comparisons](../tests/parity/README.md)
 
 ## 21 December 2026
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
+
+### Desktop text input and accessibility
+
+At `22999f8`, when an input method commits text, the desktop editor inserts it literally in one undo step. The [desktop tests](testing.md#check-the-desktop-app) inserted and undid an ASCII `i`, Japanese text and a combined emoji. They passed on AppKit, Windows under Wine and both the built and unpacked GTK app.
+
+At `8015e39`, AppKit exposes the visible text, selection and focus through its [accessibility interface](../desktop/accessibility.k1). The checks covered a selection with a combining mark and a wide glyph, its screen bounds and the position returned by a click. The screenshots matched and all 20 Revide tests passed. Live VoiceOver navigation and switching input methods remain untested.
+
+### Stopping a macro when a plugin cannot proceed
+
+At `87a9cc4`, Vim macros and mapped actions wait for the plugin to reply. Both editors stopped recorded keys after a plugin edit and allowed a mapped save. **K1 stops playback on a denied or busy command.** In the pinned Rust version, later keys could still delete text and write the file. K1 kept the original bytes in the [denial comparison](../tests/parity/macro_plugins.py).
+
+[Local tests](../tests/macro_plugin_test.py) also covered nested playback, interruption, resize and reconnect. Apple Silicon passed all 1,263 per-key comparisons, 184 runtime tests per build mode, 304 process tests, 22 keyboard cases and 63 terminal replays.
 
 ### Saving an inline draft without sending it
 
@@ -16,7 +28,7 @@ Press `Esc` to edit, discard or save a draft in memory. Reopen it with `Space H`
 
 At `3c342b8`, dialogs began sharing layout rules and selection colors derived from the active theme. On Apple Silicon at `bafdb34`, the [prompt comparison](../tests/parity/inline_prompt.py) matched all 132 screens and caret positions plus 12 style checks across light and dark themes. Opening, saving and discarding drafts never invoked the test provider. A [lifetime check](../tests/inline-history.k1) repeated the draft cycle 48 times. Live provider behavior remains unverified.
 
-The same revision matched 25 history screens, 19 restored history screens, 26 release controls and 117 completion screens. Each runtime build passed 182 tests, alongside 292 process tests, 22 keyboard cases and 63 terminal replays. The desktop build and benchmarks passed.
+The same revision matched 25 history screens, 19 restored history screens, 26 release controls and 117 completion screens. Apple Silicon and Debian x86-64 under QEMU each passed 182 tests per runtime build, 292 process tests, 22 keyboard cases and 63 terminal replays. The installed Linux package passed another 63 replays, and the OpenSSH trial passed. The Mac desktop build and benchmarks passed.
 
 ### Keeping inline proposals in the right split
 
@@ -127,6 +139,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `9483b28` | 6,172 | 1,054 | 5,114 | 4 |
 | `a78fb14` | 6,172 | 1,024 | 5,144 | 4 |
 | `97b5bac` | 6,172 | 998 | 5,170 | 4 |
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
@@ -249,7 +262,7 @@ At [`8998cbe`](https://github.com/fcoury/red-k1/commit/8998cbeade2df6cef171ddf49
 - **Linux.** At [`5421d01`](https://github.com/fcoury/red-k1/commit/5421d0194a4c6ea07c763e370b6e1156fc28036f), 148 runtime tests passed in each of the ordinary, optimized and sanitized builds. The build and installed package passed 234 process tests and 51 terminal replays.
 - **Windows and Intel Macs.** The Windows x64 smoke test passed under Wine. Intel Mac packages passed static checks. Both still need native launch and input tests.
 - **Copilot.** Both editors used a local provider to compare saved choices, device confirmation, displayed suggestions and accepted edits. Live sign-in still needs testing.
-- **Remaining gaps.** Other provider tests also used local fixtures. SSH, the full agent conversation pane and some desktop features remain open.
+- **Remaining gaps on 20 December.** Other provider tests also used local fixtures. Built-in SSH transport, the full agent conversation pane and some desktop features remained open.
 
 ### Earlier milestones
 
