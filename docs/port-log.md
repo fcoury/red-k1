@@ -6,6 +6,14 @@
 
 ## 21 December 2026
 
+### Exploring a file without losing your place
+
+With `:explore on`, follow a name to its definition, move between references and retrace your jumps in the active pane. The same sidebar shows headings in Markdown files. At `872eada`, all 26 [Explore screens](../tests/parity/explore.py) matched Rust Red on Apple Silicon, including the drawn and native cursor positions. The cases cover mouse targets, shortcut help, dimming, explicit types and the jump history within a file. Cross-file indexing remains open.
+
+**Child processes.** On macOS and systems with glibc 2.34 or later, language servers and shell jobs no longer inherit unrelated file descriptors from the launcher. This prevents a child from keeping a pipe open after the editor closes it. The [shell regression](../tests/child_test.py) failed before `3231de8` and passed afterward on Apple Silicon.
+
+**Apple Silicon verification at `872eada`.** Each of the ordinary, optimized and sanitized builds passed 154 runtime tests. All 245 process tests, 51 terminal replays and 22 keyboard cases passed. The desktop app built and its signature verified.
+
 ### Checking and rebuilding after an edit
 
 After a one-line version change, the K1 terminal at `c85c9c5` took **0.14 seconds to check and 0.38 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts. The Markdown milestone brought the port to 43,522 lines of K1 and 3,629 lines of C and Objective-C.
