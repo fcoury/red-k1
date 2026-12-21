@@ -33,25 +33,15 @@ ns for workspace {
   }
 
   fn move(self, from: string, to: string): bool {
-    let old = parent(from)
-    let new = parent(to)
-    if not self.identity.current(self.root) return false
+    require folder/open(self, parent(from)) is :some source else { return false }
+    defer source.close()
+    require folder/open(self, parent(to)) is :some destination else { return false }
+    defer destination.close()
+    let leaf = disk/basename(from)
+    let name = disk/basename(to)
+    if not source.current() return false
     #if params.windows {
-      require disk/resolve(self.absolute(old)) is :ok source and source == self.absolute(old) and
-              disk/resolve(self.absolute(new)) is :ok destination and destination == self.absolute(new) else {
-        return false
-      }
-      move-new(self.absolute(from).to-c(), self.absolute(to).to-c()) == 0
-    } else {
-      let source = disk/beneath(self.root, old, disk/DIRECTORY)
-      if source < 0 return false
-      defer { let _ = disk/os/close(source) }
-      let destination = disk/beneath(self.root, new, disk/DIRECTORY)
-      if destination < 0 return false
-      defer { let _ = disk/os/close(destination) }
-      if (not disk/unix/still-here(self.root, self.identity, old, source)) or
-         not disk/unix/still-here(self.root, self.identity, new, destination) return false
-      unix/rename(source, disk/basename(from).to-c(), destination, disk/basename(to).to-c(), unix/EXCLUSIVE) == 0
-    }
+      move-new(source.path(leaf).to-c(), destination.path(name).to-c()) == 0
+    } else unix/rename(source.fd, leaf.to-c(), destination.fd, name.to-c(), unix/EXCLUSIVE) == 0
   }
 }

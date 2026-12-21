@@ -40,6 +40,16 @@ int main(void) {
     CHECK(rk_read_exact(fd, data, 7) == 0 && !memcmp(data, "start\r\n", 7));
     CHECK(rk_close(fd) == 0);
     CHECK(!before.readonly);
+    CHECK(rk_copy_new(absolute, "cloned.txt") == 0);
+    CHECK(rk_copy_new(absolute, "cloned.txt") != 0);
+    CHECK(rk_move_new(absolute, "cloned.txt") != 0);
+    CHECK(rk_move_new("cloned.txt", "moved.txt") == 0);
+    fd = rk_open("moved.txt", 0);
+    CHECK(fd >= 0 && rk_read_exact(fd, data, 7) == 0 && !memcmp(data, "start\r\n", 7));
+    CHECK(rk_close(fd) == 0);
+    CHECK(rk_remove_entry("moved.txt", 1) != 0);
+    CHECK(rk_remove_entry("moved.txt", 0) == 0);
+    CHECK(rk_kind("cloned.txt") == -ENOENT && rk_kind("moved.txt") == -ENOENT);
     CHECK(SetFileAttributesW(L"test-λ-💡.txt", FILE_ATTRIBUTE_READONLY));
     CHECK(rk_watch_stat(absolute, meta, details) == 0 && (details[0] & 0222) == 0);
     CHECK(rk_lstat(absolute, &current) == 0 && current.readonly);

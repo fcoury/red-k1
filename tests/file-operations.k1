@@ -29,6 +29,23 @@
     assert-equals(disk/read("$dir/taken", 32).!.content, "keep")
   }
 
+  fn(test-runtime) failed-copy-never-publishes-a-partial-tree() {
+    let dir = disk/temporary-directory("red-copy").!
+    defer { let _ = files/remove-dir(dir) }
+    let _ = files/make-dir("$dir/src").!
+    defer { let _ = files/remove-dir("$dir/src") }
+    let _ = files/write-entire-file("$dir/src/a", "source").!
+    defer { let _ = files/remove("$dir/src/a") }
+    let ws = file-op/workspace/open(dir).!
+    let plan = ws.prepare(std/json/to-value(.{ source = "src", destination = "dest" })).!
+    let _ = files/write-entire-file("$dir/dest", "other writer").!
+    defer { let _ = files/remove("$dir/dest") }
+    assert(not ws.copy(plan.source.resolved, plan.destination.resolved))
+    assert-equals(disk/read("$dir/dest", 32).!.content, "other writer")
+    assert-equals(disk/read("$dir/src/a", 32).!.content, "source")
+    assert-equals(files/list-dir(dir).!.len, 2)
+  }
+
   fn(test-runtime) replaced-workspace-does-not-inherit-a-pending-move() {
     let dir = disk/temporary-directory("red-identity").!
     defer { let _ = files/remove-dir(dir) }

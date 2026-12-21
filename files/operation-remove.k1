@@ -1,0 +1,59 @@
+// Selections are ordered by components. A sibling named a.txt must not
+// separate a from a/b when collapsing a selected directory and its children.
+ns file-op
+use std/json/json
+
+fn compare-path(left: string, right: string): ordering {
+  let a = left
+  let b = right
+  loop {
+    let x = a.split-once("/")
+    let y = b.split-once("/")
+    if x.before != y.before return x.before.compare(y.before)
+    if x.after.is-none() or y.after.is-none() return a.len().compare(b.len())
+    a = x.after.!
+    b = y.after.!
+  }
+}
+
+fn collapse(items: *list[target], resolved: bool) {
+  items.sort-with(fn[resolved](a, b) {
+    if resolved and a.resolved != b.resolved compare-path(a.resolved, b.resolved)
+    else compare-path(a.name, b.name)
+  })
+  let count: size = 0
+  let previous = ""
+  for item in items.* {
+    let path = if resolved item.resolved else item.name
+    if count > 0 and inside(path, previous) continue
+    items.[count] = item
+    count = count + 1
+    previous = path
+  }
+  items.len = count
+}
+
+ns for workspace {
+  fn targets(self, operation: json): result[span[target], string] {
+    require value/field(operation, "paths") is :array paths else { return :err "file operation requires `paths`" }
+    if paths.is-empty() return :err "file operation requires at least one path"
+    let items: list[target] = []
+    for path in paths {
+      require path is :str text else { return :err "file operation paths must be strings" }
+      items.append(self.resolve(text).try)
+    }
+    // A selected link subsumes its spelled children. Resolving aliases
+    // first would also remove the children from the target directory.
+    collapse(items.&, false)
+    collapse(items.&, true)
+    items.sort-with(fn (a, b) compare-path(a.name, b.name))
+    :ok items.as-span()
+  }
+
+  fn erase(self, path: string): bool {
+    if path.is-empty() return false
+    require folder/open(self, parent(path)) is :some dir else { return false }
+    defer dir.close()
+    dir.erase(disk/basename(path))
+  }
+}

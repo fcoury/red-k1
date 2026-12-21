@@ -1,0 +1,97 @@
+// Only a validated workspace path may produce a parent handle. Entry
+// operations take a single component. Never descend through a leaf link.
+ns file-op
+use std/files
+
+type folder = { workspace, name: string, fd: i32 }
+
+#if (not params.windows) ns unix {
+  let REMOVE_DIR: i32 = if k1/platform-macos 0x80 else 0x200 // AT_REMOVEDIR
+  fn(extern("dup")) dup(fd: i32): i32
+}
+
+#if params.windows fn(extern("rk_remove_entry")) remove-entry(path: *u8, directory: i32): i32
+
+ns for folder {
+  fn open(ws: workspace, name: string): ?folder {
+    if name.non-empty() and not disk/valid-relative(name) return :none
+    let dir = folder.{ workspace = ws, name, fd = -1 }
+    #if (not params.windows) {
+      dir.fd = disk/beneath(ws.root, name, disk/DIRECTORY)
+      if dir.fd < 0 return :none
+    }
+    if not dir.current() { dir.close(); return :none }
+    :some dir
+  }
+
+  fn current(self): bool {
+    let ws = self.workspace
+    #if params.windows {
+      let path = ws.absolute(self.name)
+      ws.identity.current(ws.root) and disk/os/kind(path.to-c()) == 1 and
+        disk/resolve(path) is :ok now and now == path
+    } else disk/unix/still-here(ws.root, ws.identity, self.name, self.fd)
+  }
+
+  fn close(self) {
+    if self.fd >= 0 { let _ = disk/os/close(self.fd) }
+  }
+
+  fn path(self, leaf: string): string {
+    directory/join(self.workspace.absolute(self.name), leaf)
+  }
+
+  fn child(self, leaf: string): ?folder {
+    let name = directory/join(self.name, leaf)
+    #if params.windows { folder/open(self.workspace, name) }
+    else {
+      let fd = disk/os/open-at(self.fd, leaf.to-c(), disk/DIRECTORY)
+      if fd < 0 return :none
+      :some .{ workspace = self.workspace, name, fd }
+    }
+  }
+
+  fn stream(self): ?files/dir-handle {
+    #if params.windows {
+      if not self.current() return :none
+      if files/dir-open(self.workspace.absolute(self.name)) is { :ok dir -> :some dir, :err _ -> :none }
+    } else {
+      // closedir owns its descriptor. Keep the original for openat and unlinkat.
+      let fd = unix/dup(self.fd)
+      if fd < 0 return :none
+      let raw = disk/os/dir-stream(fd)
+      if raw.is-null() { let _ = disk/os/close(fd); return :none }
+      :some .{ raw }
+    }
+  }
+
+  fn make(self, leaf: string): bool {
+    #if params.windows self.current() and files/make-dir(self.path(leaf)).is-ok()
+    else disk/os/mkdir-at(self.fd, leaf.to-c(), 448) == 0
+  }
+
+  fn remove(self, leaf: string, directory: bool): bool {
+    #if params.windows self.current() and remove-entry(self.path(leaf).to-c(), if directory 1 else 0) == 0
+    else disk/unix/unlink-at(self.fd, leaf.to-c(), if directory unix/REMOVE_DIR else 0) == 0
+  }
+
+  fn erase(self, leaf: string): bool {
+    let kind = disk/os/kind(self.path(leaf).to-c())
+    if kind < 0 return false
+    let dir = kind == 1
+    if dir {
+      require self.child(leaf) is :some sub else { return false }
+      defer sub.close()
+      require sub.stream() is :some stream else { return false }
+      defer files/dir-close(stream)
+      while files/dir-next(stream) is :some name {
+        if name == "." or name == ".." continue
+        let mark = mem/current-arena().mark()
+        defer mem/current-arena().pop-to-mark(mark)
+        if not sub.erase(name) return false
+      }
+      if not sub.current() return false
+    }
+    self.remove(leaf, dir)
+  }
+}

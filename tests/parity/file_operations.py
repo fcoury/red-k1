@@ -22,6 +22,10 @@ def transfer(source, destination, kind="move"):
     return {"kind": kind, "source": source, "destination": destination}
 
 
+def delete(*paths):
+    return {"kind": "delete", "paths": paths}
+
+
 def inspect(path):
     return {"kind": "stat", "path": path}
 
@@ -42,12 +46,30 @@ CASES = {
     "paths": [inspect("../peer/file.txt"), inspect("/outside"), inspect("lab/away/file.txt"), inspect("lab/away")],
     "aliases": [create("lab/alias/new.md"), create("lab/away/no"), create("lab/broken/no")],
     "file-parent": [create("lab/src/file.txt/other"), create("lab/src/file.txt/sub/child")],
+    "copy": [transfer("lab/src/file.txt", "lab/deep/copied", "copy"), transfer("lab/readonly.txt", "lab/copied", "copy")],
+    "copy-large": [transfer("lab/large.bin", "lab/dir/large.copy", "copy")],
+    "copy-parent": [transfer("lab/alias/file.txt", "lab/copied.txt", "copy")],
+    "copy-broken-parent": [transfer("lab/broken/no", "lab/copy", "copy")],
+    "copy-tree": [transfer("lab/src", "lab/sub/src", "copy"), transfer("lab/src", "lab/sub/src", "copy")],
+    "copy-link": [transfer("lab/alias", "lab/copied", "copy"), transfer("lab/broken", "lab/another", "copy")],
+    "self": [transfer("lab/src", "lab/src/sub"), transfer("lab/src", "lab/alias/sub", "copy")],
+    "escape": [transfer("lab/src", "lab/away/src"), transfer("lab/away/file.txt", "lab/new"), create("lab/away/foo")],
     "rename": [transfer("lab/src/file.txt", "lab/src/renamed.txt", "rename")],
     "move": [transfer("lab/src", "lab/new/renamed"), transfer("lab/new/renamed/file.txt", "lab/other.txt")],
     "move-link": [transfer("lab/alias", "lab/other"), transfer("lab/broken", "lab/new-link")],
     "sync-create": [create("lab/one/two"), inspect("lab/one/two"), create("lab/one/two")],
     "move-errors": [transfer("lab/src", "lab/alias/deep"), transfer("lab/away/file.txt", "lab/bad")],
     "transfer-errors": [transfer("lab/no", "lab/not-here"), transfer("lab/src", "lab/src"), transfer("lab/src", ".")],
+    "remove": [delete("lab/src/file.txt", "lab/link"), delete("lab/src", "lab/broken")],
+    "remove-tree": [delete("lab/src/file.txt", "./lab/src/", "lab/src", "lab/readonly.txt")],
+    "remove-alias": [delete("lab/alias", "lab/alias/file.txt"), delete("lab/away")],
+    "remove-overlap": [delete("lab/src", "lab/src/file.txt", "lab/src.txt", "lab/src/nested")],
+    "remove-shared": [delete("lab/src/file.txt", "lab/alias/file.txt")],
+    "remove-hardlink": [delete("lab/link-2", "lab/link-3")],
+    "remove-errors": [delete(), delete("lab/link", "lab/missing"), delete("lab/away/file.txt"), delete(".")],
+    "wrong-input": [{"kind": "move"}, {"kind": "copy", "source": "lab/link"},
+                    {"kind": "delete"}, {"kind": "delete", "paths": [None]}],
+    "open-delete": [delete("lab/src")],
     "open-rename": [transfer("lab/src/file.txt", "lab/src/other.txt", "rename")],
     "open-move": [transfer("lab/alias", "lab/new-link"), transfer("lab/src", "lab/sub")],
 }
@@ -104,6 +126,14 @@ def setup(root, reference, case):
     (lab / "src/nested/binary").write_bytes(b"\0\xff\n")
     (lab / "readonly.txt").write_bytes(b"unchanged")
     (lab / "readonly.txt").chmod(0o444)
+    if case == "copy-large":
+        (lab / "large.bin").write_bytes(bytes(range(256)) * 2048 + b"end")
+        (lab / "large.bin").chmod(0o751)
+    if case == "remove-overlap":
+        (lab / "src.txt").touch()
+    if case == "remove-hardlink":
+        for name in ("link-2", "link-3"):
+            os.link(lab / "src/file.txt", lab / name)
     (lab / "alias").symlink_to("src", target_is_directory=True)
     (lab / "src/nested/parent").symlink_to("..", target_is_directory=True)
     (lab / "link").symlink_to("src/file.txt")
@@ -170,9 +200,11 @@ def run(binary, reference, case, home):
                 check_metadata(home, operation, reply)
         frames.append((*grid(ed), styled_cells(ed)))
         if case.startswith("open-"):
-            path = home / {"open-move": "lab/sub/file.txt", "open-rename": "lab/src/other.txt"}[case]
+            path = home / {"open-move": "lab/sub/file.txt", "open-rename": "lab/src/other.txt",
+                           "open-delete": "lab/rescued.txt"}[case]
             assert not (home / "lab/src/file.txt").exists()
-            ed.send(":w\r", frame=False)
+            command = ":w lab/rescued.txt\r" if case == "open-delete" else ":w\r"
+            ed.send(command, frame=False)
             ed.wait(lambda: path.exists() and path.read_bytes() == b"EDIT kept on disk\n")
             settle(ed, 0.18)
             frames.append((*grid(ed), styled_cells(ed)))

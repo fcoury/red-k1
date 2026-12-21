@@ -19,15 +19,43 @@ fn moved(a: *editor/app, ws: workspace, plan: move) {
   }
 }
 
-fn transfer(a: *editor/app, ws: workspace, operation: json): result[json, string] {
+fn transfer(a: *editor/app, ws: workspace, operation: json, copy: bool): result[json, string] {
   let plan = ws.prepare(operation).try
   let source = display(plan.source.name)
   let destination = display(plan.destination.name)
-  if not ws.move(plan.source.resolved, plan.destination.resolved) {
-    return :err "could not move $source to $destination"
+  if copy {
+    if not ws.copy(plan.source.resolved, plan.destination.resolved) return :err "could not copy $source to $destination"
+  } else {
+    if not ws.move(plan.source.resolved, plan.destination.resolved) return :err "could not move $source to $destination"
+    moved(a, ws, plan)
   }
-  moved(a, ws, plan)
   :ok std/json/to-value(.{ ok = true, error = json:null, source, destination })
+}
+
+fn detached(a: *editor/app, ws: workspace, removed: target) {
+  for b in a.buffers {
+    require ws.local(b.file.path) is :some path else { continue }
+    if not (inside(path, removed.name) or inside(path, removed.resolved)) continue
+    b.file.present = false
+    b.file.info = .0
+    b.conflict = false
+    b.missing = false
+    a.rebind(b, "")
+    a.say("Removed file kept open as an unsaved scratch buffer")
+  }
+}
+
+fn remove(a: *editor/app, ws: workspace, operation: json): result[json, string] {
+  let targets = ws.targets(operation).try
+  for entry in targets { let _ = ws.existing(entry).try }
+  let removed: list[string] = []
+  for entry in targets {
+    // Only detach names actually removed, even if a later entry fails.
+    if not ws.erase(entry.resolved) return :err "could not remove ${display(entry.name)}"
+    detached(a, ws, entry)
+    removed.append(display(entry.name))
+  }
+  :ok std/json/to-value(.{ ok = true, error = json:null, removed = removed.as-span() })
 }
 
 fn apply(a: *editor/app, operation: json): result[json, string] {
@@ -37,7 +65,8 @@ fn apply(a: *editor/app, operation: json): result[json, string] {
   defer { if kind != "stat" a.tree-paths.invalidate() }
   if kind is {
     "stat" -> ws.stat(operation),
-    "rename" or "move" -> transfer(a, ws, operation),
+    "delete" -> remove(a, ws, operation),
+    "rename" or "move" or "copy" -> transfer(a, ws, operation, kind == "copy"),
     "create" or "create_file" or "create_directory" -> ws.create(operation, kind),
     _ -> :err "unsupported file operation `$kind`"
   }

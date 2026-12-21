@@ -131,6 +131,36 @@ int rk_open(const char *path, int mode) {
     return rk_descriptor(h, mode == 3 ? (_O_APPEND | _O_WRONLY) : mode ? _O_RDWR : _O_RDONLY);
 }
 
+int rk_remove_entry(const char *name, int directory) {
+    wchar_t *path = rk_path(name);
+    if (!path) return -EINVAL;
+    DWORD flags = GetFileAttributesW(path);
+    int result = -EINVAL;
+    if (flags == INVALID_FILE_ATTRIBUTES) result = rk_win_error(GetLastError());
+    else {
+        int folder = (flags & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        // A link to a directory uses RemoveDirectoryW but is still a leaf.
+        if (directory == (folder && !(flags & FILE_ATTRIBUTE_REPARSE_POINT))) {
+            BOOL ok = folder ? RemoveDirectoryW(path) : DeleteFileW(path);
+            result = ok ? 0 : rk_win_error(GetLastError());
+        }
+    }
+    free(path);
+    return result;
+}
+
+int rk_copy_new(const char *source, const char *destination) {
+    wchar_t *from = rk_path(source), *to = rk_path(destination);
+    int result = -EINVAL;
+    if (from && to) {
+        DWORD flags = COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_COPY_SYMLINK;
+        result = CopyFileExW(from, to, NULL, NULL, NULL, flags) ? 0 : rk_win_error(GetLastError());
+    }
+    free(from);
+    free(to);
+    return result;
+}
+
 int rk_move_new(const char *source, const char *destination) {
     wchar_t *from = rk_path(source), *to = rk_path(destination);
     int result = -EINVAL;

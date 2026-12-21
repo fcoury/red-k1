@@ -1,0 +1,101 @@
+// Build a complete copy in a private sibling directory and publish it
+// with the same exclusive rename as a move. A failed copy has no visible
+// destination, even if a deep child was unreadable.
+ns file-op
+use std/files
+
+#if params.windows fn(extern("rk_copy_new")) copy-new(source: *u8, destination: *u8): i32
+
+#if (not params.windows) ns unix {
+  fn(extern("readlinkat")) read-link(dir: i32, name: *u8, data: ptr, size: size): size
+  fn(extern("symlinkat")) make-link(data: *u8, dir: i32, name: *u8): i32
+
+  fn copy-mode(from: i32, to: i32): bool {
+    let key = disk/identity.0
+    let mode = disk/os/identify(from, key.device.&, key.inode.&)
+    mode >= 0 and disk/unix/set-mode(to, mode.as-size().low[u32]) == 0
+  }
+
+  fn copy-link(from: i32, leaf: string, to: i32, name: string): bool {
+    let data = buffer/allocate[u8](4097)
+    let count = read-link(from, leaf.to-c(), data.data, data.len)
+    if count < 0 or count == data.len return false
+    data.[count] = 0
+    make-link(data.data.ref[u8], to, name.to-c()) == 0
+  }
+
+  fn copy-file(from: i32, leaf: string, to: i32, name: string): bool {
+    let input = disk/os/open-at(from, leaf.to-c(), 0)
+    if input < 0 return false
+    defer { let _ = disk/os/close(input) }
+    let before = disk/stamp.0
+    if disk/os/stat-fd(input, before.&) < 0 return false
+    let output = disk/os/open-at(to, name.to-c(), disk/unix/NEW_PRIVATE)
+    if output < 0 return false
+    defer { let _ = disk/os/close(output) }
+    let block = buffer/allocate[u8](65536)
+    let remaining = before.bytes
+    while remaining > 0 {
+      let n = std/fd/read(.{ raw = input }, block.data, remaining.min(block.len)).raw
+      if n <= 0 return false
+      let bytes = string/wrap-raw(block.data, n)
+      if std/fd/write-all(.{ raw = output }, bytes.span-bytes()) is :err _ return false
+      remaining = remaining - n
+    }
+    let after = disk/stamp.0
+    disk/os/stat-fd(input, after.&) == 0 and disk/unchanged(before, after) and copy-mode(input, output)
+  }
+}
+
+ns for folder {
+  fn copy-entry(self, leaf: string, to: folder, name: string): bool {
+    let kind = disk/os/kind(self.path(leaf).to-c())
+    if kind < 0 return false
+    if kind != 1 {
+      #if params.windows {
+        if (not self.current()) or not to.current() return false
+        copy-new(self.path(leaf).to-c(), to.path(name).to-c()) == 0
+      } else {
+        if kind == 2 unix/copy-link(self.fd, leaf, to.fd, name)
+        else unix/copy-file(self.fd, leaf, to.fd, name)
+      }
+    } else {
+      require self.child(leaf) is :some source else { return false }
+      defer source.close()
+      if not to.make(name) return false
+      require to.child(name) is :some destination else { return false }
+      defer destination.close()
+      require source.stream() is :some stream else { return false }
+      defer files/dir-close(stream)
+      while files/dir-next(stream) is :some item {
+        if item == "." or item == ".." continue
+        let mark = mem/current-arena().mark()
+        defer mem/current-arena().pop-to-mark(mark)
+        if not source.copy-entry(item, destination, item) return false
+      }
+      #if params.windows true else unix/copy-mode(source.fd, destination.fd)
+    }
+  }
+}
+
+ns for workspace {
+  fn copy(self, from: string, to: string): bool {
+    require folder/open(self, parent(from)) is :some source else { return false }
+    defer source.close()
+    require folder/open(self, parent(to)) is :some dest else { return false }
+    defer dest.close()
+    let temp = ".red-copy-${doc/transaction-id()}"
+    if not dest.make(temp) return false
+    require dest.child(temp) is :some stage else {
+      let _ = dest.remove(temp, true)
+      return false
+    }
+    defer {
+      if stage.current() { let _ = dest.erase(temp) }
+      stage.close()
+    }
+    if not source.copy-entry(disk/basename(from), stage, "entry") return false
+    if not stage.current() return false
+    self.move(directory/join(stage.name, "entry"), to)
+  }
+}
