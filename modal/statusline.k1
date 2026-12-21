@@ -54,7 +54,34 @@ ns for status-fields {
   }
 }
 
+fn status-box(cols: size, rows: size): rect {
+  let width = cols.min(98)
+  let room = (rows - 2).max(0)
+  let height = room.min(9)
+  .{ x = (cols - width) / 2, y = (room - height) / 2, width, height }
+}
+
+fn status-actions(): list[dialog-action] {
+  [
+    .{ key = "h/l", label = "focus", token = "h", priority = 1 },
+    .{ key = "j/k", label = "select", token = "j", priority = 1 },
+    .{ key = "H", label = "move left", token = "H", priority = 1 },
+    .{ key = "L", label = "move right", token = "L", priority = 1 },
+    .{ key = "K/J", label = "reorder", token = "K", priority = 1 },
+    .{ key = "x", label = "remove", token = "x", priority = 1 },
+    .{ key = "s", label = "save", token = "s", priority = 0 },
+    .{ key = "Esc", label = "cancel", token = "<Esc>", priority = 0 }
+  ]
+}
+
 ns for status-layout {
+  fn resize(*self, cols: size, rows: size) {
+    let visible = (status-box(cols, rows).height - 3).max(1)
+    if self.rows == visible return
+    self.rows = visible
+    self.clamp()
+  }
+
   fn group(*self, slot: size): status-fields {
     if slot == 1 return self.left
     if slot == 2 return self.right
@@ -71,7 +98,8 @@ ns for status-layout {
       let count = self.group(slot).len
       let selected = self.selected.[slot].max(0).min((count - 1).max(0))
       self.selected.[slot] = selected
-      self.top.[slot] = self.top.[slot].min(selected).max(selected + 1 - self.rows.max(1)).max(0)
+      let top = self.top.[slot].min(selected).max(selected + 1 - self.rows.max(1))
+      self.top.[slot] = top.min(count - self.rows).max(0)
     }
   }
 
@@ -115,6 +143,7 @@ ns for app {
       :ok fields -> { next.right = fields }, :err why -> { self.warn(why); return }
     }
     if next.group(0).len == 0 { next.focus = 1 }
+    next.resize(self.cols, self.rows)
     self.status = next
     self.refresh = true
   }
@@ -143,7 +172,7 @@ ns for app {
       .{ path = ["statusline", "icons", "color"], value = value/field(icons, "color") }
     ]
     if self.persist-settings(changes) is {
-      :ok -> { draft.open = false; self.say("saved status-line layout") },
+      :ok -> { draft.open = false; self.notice("saved status-line layout") },
       :err why -> self.warn("could not save status-line layout: $why")
     }
   }

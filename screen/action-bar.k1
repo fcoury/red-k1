@@ -110,18 +110,29 @@ fn bar-label(width: size, mode: string, items: span[bar-item]): string {
   pack-bar(width, mode, items).text
 }
 
-fn draw-dialog-bar(f: *frame, x: size, y: size, width: size, choices: span[dialog-action]) {
+fn dialog-bar(width: size, choices: span[dialog-action]): bar-layout {
   let items: list[bar-item] = []
   for item in choices {
     items.append(bar-action("${item.key} ${item.label}", item.priority))
   }
-  let layout = pack-bar(width, "", items.as-span())
+  pack-bar(width, "", items.as-span())
+}
+
+fn dialog-help(m: terminal/mouse, box: rect, actions: span[dialog-action]): bool {
+  if m.release or m.button != 0 or m.y != box.y + box.height - 2 or box.width < 3 return false
+  let end = box.x + box.width - 1
+  let bar = dialog-bar(box.width - 2, actions)
+  m.x >= end - bar.suffix.len() and m.x < end
+}
+
+fn draw-dialog-bar(f: *frame, x: size, y: size, width: size, choices: span[dialog-action]) {
+  let layout = dialog-bar(width, choices)
   let _ = f.label(x, y, width, layout.text, :dialog-hint, :dialog, false)
   let offset: size = 0
   for item in choices {
     if not layout.shown.[it-index] continue
     let _ = f.label(x + offset, y, width - offset, item.key, :dialog-key, :dialog, true)
-    offset = offset + display-cells(items.[it-index].label) + 3
+    offset = offset + display-cells(layout.labels.[it-index]) + 3
   }
   let start = width - layout.suffix.len()
   let _ = f.label(x + start, y, width - start, layout.suffix, :dialog-key, :dialog, true)

@@ -10,70 +10,71 @@ let SECTION_LABELS: span[string] = [
 ]
 let BUCKET_NAMES: span[string] = ["Available", "Left · edge → center", "Right · edge → center"]
 
+let TABS: span[string] = ["Available", "Left", "Right"]
+
+fn status-label(index: size, style: string): string {
+  let key = config/SECTIONS.[index]
+  let icon = if key == "filename" or key == "syntax" screen/file-icon("editor.rs", style)
+             else screen/status-icon(key, style)
+  let text = SECTION_LABELS.[index]
+  if icon.is-empty() text else "$icon  $text"
+}
+
 fn status-column(a: *app, f: *frame, box: rect, slot: size) {
   let draft = a.status.&
   let fields = draft.group(slot)
   let focus = draft.focus == slot
-  let style = value/str(value/field(value/nested(a.config, "statusline", "icons"), "style"), "nerd_font")
-  let heading: role = if focus :cyan else :dim
-  let _ = f.label(box.x + 1, box.y, box.width - 2, BUCKET_NAMES.[slot], heading, :active, true)
-  if fields.len == 0 {
-    let _ = f.label(box.x + 2, box.y + 1, box.width - 3, "(empty)", :dim, :active, false)
+  let style = value/str(value/nested(value/field(a.config, "statusline"), "icons", "style"), "nerd_font")
+  if fields.len == 0 and box.height > 0 {
+    let _ = f.label(box.x + 1, box.y, box.width - 1, "(empty)", :hint, :popup, false)
     return
   }
   let top = draft.top.[slot]
-  for i in top.until((top + draft.rows).min(fields.len)) {
-    let index = fields.ids.[i]
-    let row = box.y + i - top + 1
+  for i in top.until((top + box.height).min(fields.len)) {
+    let row = box.y + i - top
     let selected = focus and i == draft.selected.[slot]
-    let bg: role = if selected :selection else :active
-    let fg: role = if selected :bright else :text
-    let number = if (slot == 0) "+" else "${i + 1}"
-    let icon = screen/status-icon(config/SECTIONS.[index], style)
-    let mark = if icon.is-empty() number else "$number $icon"
-    f.fill(box.x, row, box.width, bg)
-    let _ = f.label(box.x + 1, row, box.width - 2, "$mark  ${SECTION_LABELS.[index]}", fg, bg, selected)
+    let bg: role = if selected :dialog-selection else :dialog
+    let fg: role = if selected :dialog-selected-text else :dialog-text
+    let tag = if slot == 0 " + " else " ${i + 1} "
+    let tone = if slot == 0 status-tone.{ fg = :hint, bg, bold = false } else status-slot(i)
+    f.fill-styled(box.x, row, box.width, fg, bg)
+    let _ = f.label(box.x, row, box.width, tag, tone.fg, tone.bg, tone.bold)
+    let label = status-label(fields.ids.[i], style)
+    let _ = f.label(box.x + 3, row, box.width - 3, label, fg, bg, false)
   }
 }
 
 fn draw-status-editor(a: *app, f: *frame) {
   f.hide = true
-  if f.cols < 24 or f.rows < 9 {
-    centered(f, 0, "s Save · Esc Cancel", :accent)
-    return
-  }
-  let draft = a.status.&
-  let w = f.cols.min(132)
-  let h = (f.rows - 3).min(27)
-  let x = (f.cols - w) / 2
-  let y = (f.rows - h - 2) / 2
-  let wide = w >= 72
-  let title = if wide "Statusline Layout · live preview below" else "Statusline Layout"
-  let actions = if w < 64 { "s save · Esc cancel" } else {
-    "h/l focus · j/k select · H/L move · K/J reorder · x remove · s save · Esc cancel"
-  }
-  overlay(f, .{ x, y, width = w, height = h }, title, "")
-  let start = y + 1
-  if not wide {
-    let tabs = string-builder/new()
-    for name in ["Available", "Left", "Right"]: span[string] {
-      if it-index == draft.focus tabs.write("[$name] ") else tabs.write("$name  ")
-    }
-    let _ = f.label(x + 1, start, w - 2, tabs.build(), :cyan, :active, true)
-    start = start + 1
-  }
-  draft.rows = y + h - start - 3
-  draft.clamp()
-  if wide {
-    let third = (w - 4) / 3
-    for i in 0.until(3) {
-      let left = x + 1 + (third + 1) * i
+  let box = status-box(f.cols, f.rows)
+  if box.width < 3 or box.height < 3 return
+  let x = box.x + 1
+  let y = box.y + 1
+  let width = box.width - 2
+  let height = box.height - 2
+  rounded-box(f, box, :dialog-text, :dialog, :dialog-edge)
+  box-title(f, box, "Statusline Layout · live preview below", :dialog-text, :dialog)
+  // In Red the panes share the last body row with their shortcut bar.
+  // A populated row covers the bar only inside its own pane.
+  draw-dialog-bar(f, x, y + height - 1, width, status-actions().as-span())
+  let wide = width >= 72
+  let pane = if wide (width - 2) / 3 else width / 3
+  let gap: size = if wide 1 else 0
+  for i in 0.until(3) {
+    let left = x + (pane + gap) * i
+    let room = if i == 2 x + width - left else pane
+    let active = i == a.status.focus
+    let bg: role = if active { if wide :dialog else :dialog-selection } else :popup
+    let fg: role = if active { if wide :dialog-text else :dialog-selected-text } else :hint
+    let title = if wide BUCKET_NAMES.[i] else TABS.[i]
+    if not wide f.fill-styled(left, y, room, fg, bg)
+    let _ = f.label(left, y, room, " $title", fg, bg, active and wide)
+    if wide {
       if i > 0 {
-        for row in start.until(y + h - 2) { f.put(left - 1, row, "│", 1, :edge, :active, false) }
+        for row in y.until(y + height) { f.put(left - 1, row, "│", 1, :dialog-edge, :dialog, false) }
       }
-      let width = if i == 2 { x + w - left - 1 } else third
-      status-column(a, f, .{ x = left, y = start, width, height = draft.rows + 1 }, i)
+      status-column(a, f, .{ x = left, y = y + 1, width = room, height = height - 1 }, i)
     }
-  } else status-column(a, f, .{ x = x + 1, y = start, width = w - 2, height = draft.rows + 1 }, draft.focus)
-  let _ = f.label(x + 1, y + h - 2, w - 2, actions, :dim, :active, false)
+  }
+  if not wide status-column(a, f, .{ x, y = y + 1, width, height = height - 1 }, a.status.focus)
 }
