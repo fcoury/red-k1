@@ -181,6 +181,21 @@ class WorkspaceTest(unittest.TestCase):
         e.quit(":wq\r")
         self.assertEqual((self.root / "a.txt").read_bytes(), b"hello\n")
 
+    def test_helix_rejects_late_output_after_moving_back_to_the_same_range(self):
+        e = self.start("-c", "editing_model=helix", "a.txt")
+        e.send("|touch started; while ! test -f go; do sleep .02; done; printf stale\r", frame=False)
+        try:
+            e.wait((self.root / "started").exists)
+            e.send("l")
+            e.sees("1:2")
+            e.send("h")
+            e.sees("1:1")
+        finally:
+            (self.root / "go").touch()
+        e.sees("Discarded shell result")
+        e.quit(":wq\r")
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"hello\n")
+
     def test_helix_multiple_cursors_through_real_keys(self):
         source = self.root / "a.txt"
         source.write_bytes("foo 👋 foo\r\n".encode())

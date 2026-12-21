@@ -5,8 +5,7 @@ ns editor
 type filter-batch = {
   kind: string,
   original: visit,
-  window: size,
-  mode,
+  owner: hx-owner,
   outputs: list[string],
   keep: list[bool],
   bytes: size
@@ -40,17 +39,13 @@ ns for app {
       }
       let s = self.shell.&
       close-shell(s)
-      let b = self.active()
+      let owner = self.hx-owner()
       let memory = s.memory.space()
       s.command = command.copied-in(memory)
-      s.id = b.data.id
-      s.generation = b.generation
-      s.revision = b.data.revision
       s.batch = .0 | .{
         kind     = h.op.copied-in(memory),
-        original = .{ id = s.id, ranges = self.hx-set().snapshot(memory) },
-        window   = self.focus,
-        mode     = self.mode
+        original = .{ id = owner.document, ranges = self.hx-set().snapshot(memory) },
+        owner
       }
       if self.hx-launch-filter() is :err reason { self.warn(reason); close-shell(s) }
       return
@@ -82,9 +77,7 @@ ns for app {
     let s = self.shell.&
     let batch = s.batch.&
     let p = s.proc.&
-    let b = self.active()
-    if self.focus != batch.window or b.generation != s.generation or b.data.revision != s.revision or
-       self.mode != batch.mode or not batch.original.same(b.data.id, self.hx-set()) {
+    if (not batch.owner.current(self)) or not batch.original.same(batch.owner.document, self.hx-set()) {
       return :err "Discarded shell result because the document or selections changed"
     }
     let selections = batch.original.ranges.&

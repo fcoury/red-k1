@@ -54,6 +54,7 @@ ns for item {
 ns for app {
   fn forget-hx-window(*self, identity: size) {
     if identity == 0 return
+    if self.shell.batch.owner.window == identity close-shell(self.shell.&)
     for b in self.buffers { b.drop-hx-view(identity) }
   }
 
@@ -83,5 +84,35 @@ ns for app {
       }
       s.set(mapped.ranges.as-span(), s.primary)
     }
+  }
+}
+
+// Be stricter than a cursor comparison. Moving away and back recreates
+// the same ranges, but the old command no longer owns the selection.
+type hx-owner = { document: size, window: size, generation: size, revision: size, input: u64, mode }
+
+ns for app {
+  fn hx-owner(*self): hx-owner {
+    let b = self.active()
+    .{
+      document   = b.data.id,
+      window     = self.window-identity(),
+      generation = b.generation,
+      revision   = b.data.revision,
+      input      = self.hx.input-version,
+      mode       = self.mode
+    }
+  }
+}
+
+ns for hx-owner {
+  fn current(self, a: *app): bool {
+    if (not a.hx.enabled) or a.mode != self.mode or a.hx.input-version != self.input return false
+    let w = a.view()
+    if w.identity != self.window or w.buffer-id != self.document return false
+    let b = a.active()
+    if b.generation != self.generation or b.data.revision != self.revision return false
+    if a.prompt-active() or a.current-panel().is-some() or a.visible-workspace().is-some() return false
+    not (a.tree.focus or a.status.open or a.comparison.open or a.shortcuts.open or a.browser.open)
   }
 }
