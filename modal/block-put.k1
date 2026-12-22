@@ -52,7 +52,20 @@ ns for app {
     let plan = block-put.0 | .{ remaining = limit - t.len(), extra = string-builder/new() }
     let removed = string-builder/new()
     let end = if replacing shape.last + 1 else first
-    let value = if reg.block "" else repeated(reg.value, count)
+    // The extra line insertion has no selected columns. Keep it out
+    // of the row projection so P cannot displace the tab padding.
+    let insertion = doc/patch.0
+    if reg.lines {
+      let row = if after shape.last else shape.first
+      require put-lines(t, row, reg.value, count, after) is :some lines else {
+        self.warn("Paste exceeds size limit")
+        return
+      }
+      insertion = .{ start = lines.at, stop = lines.at, text = lines.text }
+      at = lines.cursor
+      if not after plan.edits.append(insertion)
+    }
+    let value = if reg.block or reg.lines "" else repeated(reg.value, count)
     // A block register stores a final LF even when the last row is empty.
     let rows: ?string = :none
     if reg.block {
@@ -73,6 +86,9 @@ ns for app {
         let pad: size = 0
         if row < end {
           r = shape.range(t, row, tabs)
+          // Vimlet's cursor uses the removed byte extents, before
+          // adding back spaces for partially selected display cells.
+          if reg.lines and after { at = at - (r.to - r.from) }
           if after and not shape.copy-row(removed.&, t, r, tabs) {
             self.warn("Block exceeds the 64 MiB register limit")
             return
@@ -90,6 +106,7 @@ ns for app {
       }
       row = row + 1
     }
+    if reg.lines and after plan.edits.append(insertion)
     plan.finish(t.len())
     if t.check-patches(plan.edits.as-span(), limit) is :err reason { self.warn(reason); return }
     self.begin(:user)

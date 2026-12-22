@@ -154,6 +154,45 @@
     }
   }
 
+  fn(test-runtime) linewise-put-over-block-retains-tab-cells-and-undo() {
+    for key in ["p", "P"]: span[string] {
+      let a = editor/new()
+      defer editor/destroy(a)
+      let source = "cat one\nDOG two\nabcdE\n\tword\n12345\nlast\n"
+      let b = a.install("", source, :none)
+      b.indentation.tabstop = 4
+      keys(a, ["y", "y", "2", "j", "2", "l", "<C-v>", "2", "j", key])
+      let expected = if (key == "p") "cat one\nDOG two\nabdE\n   word\n1245\ncat one\nlast\n"
+                     else "cat one\nDOG two\ncat one\nabdE\n   word\n1245\nlast\n"
+      assert(b.data.text.matches(expected))
+      let reg = a.vim.registers.[0]
+      assert-equals(reg.value, if (key == "p") "c\n \n3\n" else "cat one\n")
+      assert-equals(reg.block, key == "p")
+      assert-equals(reg.lines, key == "P")
+      keys(a, ["u"])
+      assert(b.data.text.matches(source))
+      assert(not b.data.dirty)
+      keys(a, ["<C-r>"])
+      assert(b.data.text.matches(expected))
+    }
+  }
+
+  fn(test-runtime) block-lines-respect-tab-stops-final-separators-and-counts() {
+    for width in [2, 4, 8]: span[size] {
+      let a = editor/new()
+      defer editor/destroy(a)
+      let source = "hi\r\nab\r\n\tword\r\ncd"
+      let b = a.install("", source, :none)
+      b.indentation.tabstop = width
+      keys(a, ["y", "y", "j", "l", "<C-v>", "2", "j", "2", "p"])
+      let pad = editor/spaces(width - 1)
+      assert(b.data.text.matches("hi\r\na\r\n${pad}word\r\nc\r\nhi\r\nhi"))
+      keys(a, ["u"])
+      assert(b.data.text.matches(source))
+      assert(not b.data.dirty)
+    }
+  }
+
   fn(test-runtime) control-marker-and-next-character-are-distinct-edit-targets() {
     for helix in [false, true]: span[bool] {
       let a = editor/new()

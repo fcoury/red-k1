@@ -103,8 +103,8 @@ def run(exe, reference, home, name, case, changed=True, helix=False, *, filename
 
 
 def compare(red, names, cases=CASES, unchanged=(), helix=(), launch=None, correction=None,
-            correction_label="Vim cursor corrections (#535)"):
-    total = saved = mismatches = different = corrected = 0
+            correction_label="Vim cursor corrections (#535)", expected_edits=None):
+    total = saved = mismatches = different = corrected = separate = 0
     for name in names:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-word-") as tmp:
             home = Path(tmp).resolve() / "work"
@@ -123,9 +123,21 @@ def compare(red, names, cases=CASES, unchanged=(), helix=(), launch=None, correc
                     mismatches += 1
                     print(name, i, diff)
             saved += len(wanted)
+            if expected_edits and name in expected_edits:
+                original_edit, fixed_edit = expected_edits[name]
+                assert results[0] == fixed_edit, (name, results[0], fixed_edit)
+                if wanted[0] != fixed_edit:
+                    assert wanted[0] == original_edit, (name, wanted[0], original_edit)
+                    # run() independently checked each undo against the input.
+                    assert wanted[1] == results[1]
+                    separate += 1
+                    saved -= 1
+                    continue
             if wanted != results:
                 print(name, "saves", wanted, results)
                 different += sum(a != b for a, b in zip(wanted, results, strict=True))
+    if separate:
+        print(f"Verified {separate} intentionally different saves against both byte strings.")
     if corrected:
         print(f"Verified {corrected} separate {correction_label}.")
     print(f"{total-mismatches}/{total} editing grids and {saved-different}/{saved} exact saves matched.")

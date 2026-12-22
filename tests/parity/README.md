@@ -153,6 +153,8 @@ Run `python3 tests/parity/vim_blocks.py .cache/reference/target/release/red` to 
 
 Run `python3 tests/parity/vim_transform.py .cache/reference/target/release/red` for Vim case operators, character, line and block replacement, and Unicode case changes across Helix selections. The tests compare styled screens, written bytes and undo. They also check the expected output of the matching examples in Rust Red’s `tests/editing.rs`.
 
+Run `python3 tests/parity/vim_block_lines.py .cache/reference/target/release/red` for linewise registers over a block. The driver checks each paste and its undo. When a block cuts through a tab or wide character, both `p` and `P` preserve the cells outside the rectangle with spaces. A paste at the end of a file without a final newline keeps a CRLF pair together. The driver checks the specific corrected cells and both byte strings for those differences. Use `--strict` to require identical results throughout.
+
 The editor uses [K1 case mappings](../../services/case-data.k1) for the scalars where Rust’s Unicode 17 tables differ from the bundled utf8proc. To verify the table and compare upper, lower and toggle output for every Unicode scalar, run these commands in fish. Use a Rust compiler with Unicode 17, such as Rust 1.99.1. The exporter runs separately from the editor.
 
 ```fish

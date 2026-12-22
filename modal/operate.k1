@@ -15,6 +15,23 @@ fn repeated(s: string, count: size): string {
   out.build()
 }
 
+type line-put = { at: size, cursor: size, text: string }
+
+// A linewise paste after an unterminated last row moves the separator
+// in front of the register. Leave the pasted last row unterminated too.
+fn put-lines(t: *doc/text, row: size, value: string, count: size, after: bool): ?line-put {
+  let nl = t.newline(row)
+  let line = if value.ends-with("\n") value else value.concat(nl)
+  if count > disk/LIMIT / line.len() return :none
+  let text = repeated(line, count)
+  let at = if after t.after(row) else t.start(row)
+  if after and t.end(row) == at and t.len() > 0 {
+    let suffix = if text.ends-with("\r\n") 2 else 1
+    return :some .{ at, cursor = at + nl.len(), text = nl.concat(text.drop-right(suffix)) }
+  }
+  :some .{ at, cursor = at, text }
+}
+
 ns for app {
   fn selection(*self): target {
     let t = self.text()
@@ -112,13 +129,24 @@ ns for app {
       self.warn("Paste exceeds size limit")
       return
     }
-    if (self.mode is :block and not reg.lines) or (reg.block and not self.visual()) {
+    if self.mode is :block or (reg.block and not self.visual()) {
       self.put-block(reg, after, count)
+      return
+    }
+    if reg.lines and not self.visual() {
+      let t = self.text()
+      let row = t.row(self.view().cursor)
+      require put-lines(t, row, reg.value, count, after) is :some lines else {
+        self.warn("Paste exceeds size limit")
+        return
+      }
+      self.begin(:user)
+      if self.edit(lines.at, lines.at, lines.text) self.moved(lines.cursor)
+      self.commit-vim-edit()
       return
     }
     let w = self.view()
     let t = self.text()
-    let row = t.row(w.cursor)
     let at = if after self.sideways(true, 1) else w.cursor
     self.begin(:user)
     if self.visual() {
@@ -128,14 +156,6 @@ ns for app {
       let _ = self.edit(s.from, s.to, value)
       self.normal()
       self.moved(s.from)
-    } else if reg.lines {
-      let nl = t.newline(row)
-      let end = after and t.end(row) == t.after(row) and t.len() > 0
-      let line = if reg.value.ends-with("\n") reg.value else reg.value.concat(nl)
-      let repeated = repeated(line, count)
-      let value = if end nl.concat(repeated.drop-right(if repeated.ends-with("\r\n") 2 else 1)) else repeated
-      let start = if after t.after(row) else t.start(row)
-      if self.edit(start, start, value) self.moved(start + (if end nl.len() else 0))
     } else {
       let text = repeated(reg.value, count)
       if self.edit(at, at, text) {
