@@ -188,6 +188,19 @@ results in the [port log](../docs/port-log.md).
   The [line-break tests](../tests/text.k1) use the same helper for
   U+0085, U+2028 and U+2029 so each separator is visible in review.
 
+## 2026-12-22 · Comparing array parameters at b7cd4f2
+
+- **Spans give fixed arrays a useful comparison.** K1 v2026.12.02
+  found no `equals` implementation for `array[u64, 3]`. Comparing spans
+  checks each component. This lets [the version check](../services/semver.k1)
+  compare all three numbers together. The [tests](../tests/plugin-versions.k1)
+  cover prereleases of two adjacent patch versions.
+- **Where the array lives matters to the compiler.** With an array passed
+  by value, taking a span directly from the parameter passed type checking
+  and panicked during code generation. Binding the arrays to local names
+  first worked in optimized and sanitized builds. The [small reproducer](k1_wishlist.md#language-gaps)
+  also triggers the panic with the compiler's IR optimizations disabled.
+
 ## Source size and compile time
 
 | Revision | K1 lines | Native C/ObjC lines |
@@ -206,6 +219,7 @@ results in the [port log](../docs/port-log.md).
 | f564f53 | 86,322 | 4,260 |
 | 608b9b9 | 87,807 | 4,260 |
 | 3990594 | 89,646 | 4,260 |
+| c442c48 | 90,989 | 4,260 |
 
 Count physical lines, including comments, blanks and tests. Use
 `git grep -c '^' REV -- '*.k1'` and sum the counts. For native code use
@@ -243,6 +257,8 @@ Count physical lines, including comments, blanks and tests. Use
 | 608b9b9 | Desktop | 202 ms | 210 ms |
 | 3990594 | Terminal | 201 ms | 209 ms |
 | 3990594 | Desktop | 208 ms | 211 ms |
+| c442c48 | Terminal | 203 ms | 211 ms |
+| c442c48 | Desktop | 204 ms | 211 ms |
 
 Run [`python3 tools/check_time.py`](../tools/check_time.py) and repeat with
 `--desktop`. Each number is the median wall time of five `--no-cache` runs
@@ -300,7 +316,11 @@ a [broken asset manifest](k1_wishlist.md#language-gaps).
 | 3990594 | `./tools/k1 check .` | 8.59 s | 0.30 s | 0.31 s |
 | 3990594 | `./tools/k1 build .` | 8.92 s | 0.68 s | 0.71 s |
 | 3990594 | `./tools/k1 build . --optimize` | 11.45 s | 2.00 s | 3.32 s |
+| c442c48 | `./tools/k1 check .` | 6.81 s | 0.18 s | 0.18 s |
+| c442c48 | `./tools/k1 build .` | 6.49 s | 0.58 s | 0.60 s |
+| c442c48 | `./tools/k1 build . --optimize` | 10.76 s | 2.01 s | 3.31 s |
 
+At `c442c48`, the three optimized edits took 5.13, 3.31 and 3.21 s.
 At `3990594`, the three optimized edits took 4.89, 3.32 and 3.31 s.
 At `608b9b9`, the three optimized edits took 4.92, 3.11 and 3.12 s.
 At `f564f53`, the three optimized edits took 5.00, 3.10 and 3.23 s.

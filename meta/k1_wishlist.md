@@ -38,6 +38,28 @@ toolchain upgrades and remove requests once Red can use the replacement.
   }
   ```
 
+- **Compile span comparisons on array parameters.** With K1 v2026.12.02
+  on Apple Silicon, `k1 check args.k1 --no-cache` accepts this program.
+  `k1 run args.k1 --no-cache` panics at `src/k1/typer/types.rs:1352`
+  while generating code. The same panic occurs with `--optimize` and
+  `--no-optimize-ir`. It should exit successfully in all three modes.
+
+  ```k1
+  fn same(x: array[u64, 3], y: array[u64, 3]): bool {
+    x.&.as-span() == y.&.as-span()
+  }
+
+  fn main(): i32 {
+    assert(same([1, 2, 3], [1, 2, 3]))
+    0
+  }
+  ```
+
+  [Red’s version checks](../services/semver.k1) bind both arrays to
+  locals before comparing their spans. In this example, adding
+  `let a = x` and `let b = y` and comparing `a` and `b` through
+  their spans passes with both `--sanitize` and `--optimize`.
+
 - **Give quoted strings a way to spell an invisible Unicode scalar.**
   The [word-object test](../tests/editor.k1) and [line-break cases](../tests/text.k1)
   construct strings at runtime to distinguish spaces and separators in
