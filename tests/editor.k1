@@ -85,6 +85,29 @@
     assert(b.data.text.matches("💡a\r\n💡界\r\n💡z"))
   }
 
+  fn(test-runtime) control-marker-and-next-character-are-distinct-edit-targets() {
+    for helix in [false, true]: span[bool] {
+      let a = editor/new()
+      defer editor/destroy(a)
+      a.hx.enabled = helix
+      let t = a.install("sample.txt", "abc\0def\n", :none).data.text.&
+      a.surface-size(80, 24)
+      keys(a, ["l", "l", "l"])
+      let marker = editor/paint(a)
+      assert(marker.row-text(0).starts-with("  1 abc·def"))
+      assert-equals(marker.cursor-x, 7)
+      if helix keys(a, ["r", "Z"]) else a.key("x")
+      assert(t.matches(if helix "abcZdef\n" else "abcdef\n"))
+      keys(a, ["u", "l"])
+      let next = editor/paint(a)
+      assert-equals(next.cursor-x, 8)
+      if helix keys(a, ["r", "Z"]) else a.key("x")
+      assert(t.matches(if helix "abc\0Zef\n" else "abc\0ef\n"))
+      a.key("u")
+      assert(t.matches("abc\0def\n"))
+    }
+  }
+
   fn(test-runtime) pairs-and-registers() {
     let a = editor/new()
     defer editor/destroy(a)

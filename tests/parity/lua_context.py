@@ -167,19 +167,24 @@ def compare(red, cases):
                     if left.get(key) != right.get(key):
                         print(name, key, "Red", repr(left.get(key))[:160], "K1", repr(right.get(key))[:160])
             if name == "binary":
-                # Track the unresolved control-byte rendering separately.
-                # Both replies omit the data and the cursor stays on column 1.
+                # Rust #548. Both replies omit the data. The marker shifts
+                # the suffix one cell and takes the last blank's place.
                 assert a[0][0] == "  1 " + SECRET + "end"
                 assert b[0][0] == "  1 " + SECRET + "·end"
                 assert a[1:3] == b[1:3] and a[0][1:] == b[0][1:]
-                assert [c for c in a[3] if c[0] > 1] == [c for c in b[3] if c[0] > 1]
+                offset = 4 + len(SECRET)
+                row = [c[2:] for c in a[3] if c[0] == 1]
+                assert row[-1][0] == " "
+                marker = ("·", b"", b"142;142;157", row[offset][-1])
+                assert [c[2:] for c in b[3] if c[0] == 1] == row[:offset] + [marker] + row[offset:-1]
+                assert a[3][len(row):] == b[3][len(row):]
                 markers += 1
             elif reason := difference(a, b):
                 print(name, reason)
             else:
                 grids += 1
     print(f"{matched}/{len(cases)} Lua contexts, {grids}/{len(cases)} identical styled screens, "
-          f"{markers} open control-byte differences.")
+          f"{markers} verified control markers (#548).")
     if grids + markers != len(cases) or matched != len(cases):
         raise SystemExit(1)
 
