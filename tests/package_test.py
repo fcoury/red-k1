@@ -55,6 +55,30 @@ class PackageTest(unittest.TestCase):
         e.sees("NORMAL")
         return e
 
+    def test_install_without_bindings_preserves_builtin_window_and_motion_prefixes(self):
+        manifest = self.manifest.read_text().split("[keymaps.normal]")[0]
+        self.manifest.write_text(manifest)
+        self.cli("install", "--path", self.lua)
+        (self.root / "other.txt").write_text("left\nright\n")
+        ed = self.editor()
+        ed.send(":vs other.txt\r", frame=False)
+        ed.sees("[2/2]")
+        ed.send("\x17h", frame=False)
+        ed.sees("[1/2]")
+        ed.send("\x17l", frame=False)
+        ed.sees("[2/2]")
+        ed.send("G", frame=False)
+        ed.sees("2:1")
+        ed.send("gg", frame=False)
+        ed.sees("1:1")
+        ed.send("i!", frame=False)
+        ed.sees("!left")
+        ed.send("\x1b", frame=False)
+        ed.sees("NORMAL")
+        ed.quit(":wqa!\r")
+        self.assertEqual((self.root / "file.txt").read_text(), "first\n")
+        self.assertEqual((self.root / "other.txt").read_text(), "!left\nright\n")
+
     def catalog(
         self, *, bad_path=None, link=False, wrong_size=False, wrong_digest=False
     ):
