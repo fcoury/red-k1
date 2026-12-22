@@ -17,6 +17,7 @@ ns for app {
       :ok w -> {
         if launch.non-empty() {
           w.launch-ticket = self.plugin-ticket()
+          if w.rpc { w.clipboard-action = :launch self.copy-input() }
           if w.path == workspace/TREE and launch.starts-with("NeoTree") { w.opening = :tree }
           w.expect-picker(self, launch.split-once(" ").before)
         }
@@ -250,6 +251,8 @@ ns for app {
       self.warn("Plugin busy or command too large")
       return
     }
+    let input = if w.clipboard-action is { :launch previous -> previous, _ -> self.copy-input() }
+    w.clipboard-action = :queued .{ input, source = :command w.pending }
     w.ticket = ticket
     w.from-id = self.active().data.id
     w.from-revision = self.active().data.revision
@@ -298,6 +301,7 @@ ns for app {
       if w.launch.is-empty() {
         w.set-text(w.launch.&, launch)
         w.launch-ticket = self.plugin-ticket()
+        if w.rpc { w.clipboard-action = :launch self.copy-input() }
         w.expect-picker(self, command)
       } else self.warn("Plugin still starting")
       return
@@ -488,6 +492,10 @@ ns for app {
         },
         :ok :notification -> return false,
         :ok :request call -> {
+          if call.method == CLIPBOARD_WRITE and w.ready {
+            self.rpc-copy(w, call)
+            return true
+          }
           let result = self.rpc-host(w, call.method, call.params)
           if result is :err _ self.cancel-playback(w.ticket)
           w.respond(call.method, call.id, result)
@@ -600,7 +608,7 @@ ns for app {
 
   fn drain-plugin(*self, w: *worker): bool {
     let changed = false
-    w.child.pump()
+    w.pump-action()
     for 0.until(32) {
       if w.startup.waiting-since.is-some() and w.wait-for-registration(self.workers.as-span()) break
       let mark = mem/current-arena().mark()
@@ -631,7 +639,7 @@ ns for app {
     }
     // Hand host replies to the child before drawing a picker that may
     // immediately trigger its next command.
-    if w.rpc and w.child.outgoing.view().non-empty() w.child.pump()
+    if w.rpc and w.child.outgoing.view().non-empty() w.pump-action()
     changed
   }
 

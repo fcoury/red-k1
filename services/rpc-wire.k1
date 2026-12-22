@@ -46,7 +46,38 @@ fn read-envelope(msg: json): result[envelope, string] {
   :ok :response key
 }
 
+// Only a user-invoked command or panel action may grant one write.
+// Activation has its own phase because a lazy command starts the worker.
+type copy-grant = { input: u64, source: either { command(size), panel } }
+type copy-action = either { idle, launch(u64), queued(copy-grant), sent(copy-grant) }
+
 ns for worker {
+  fn pump-action(*self) {
+    // Drop a grant when older input is still buffered at dispatch.
+    if self.clipboard-action is :queued _ and self.child.incoming.view().non-empty() {
+      self.clipboard-action = :idle
+    }
+    self.child.pump()
+    if self.clipboard-action is :queued grant and self.child.outgoing.view().is-empty() {
+      self.clipboard-action = :sent grant
+    }
+  }
+
+  fn take-copy(*self, current: u64): bool {
+    require self.clipboard-action is :sent grant else { return false }
+    self.clipboard-action = :idle
+    if grant.input == 0 or grant.input != current or not self.stopping is :running return false
+    if self.failed or self.child.failed or self.child.ended return false
+    if grant.source is :command id return id != 0 and id == self.pending
+    // Panel notifications have no completion. Use the clipboard timeout
+    // and require the original view to still own the action.
+    if std/time/elapsed-ms(current) >= 3000 return false
+    for view in self.views {
+      if view.kind is :panel and view.visible and view.copy-input == current return true
+    }
+    false
+  }
+
   fn frame-error(*self, reason: string) {
     self.fatal = reason.copied-in(self.memory.space())
     self.failed = true

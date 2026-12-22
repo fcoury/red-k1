@@ -97,6 +97,8 @@ Open `:plugins` to search language packs. It refreshes the catalog in the backgr
 
 Use `red-k1 plugin list` to see installed packages. `red-k1 plugin install --path DIR` links a local checkout. `red-k1 plugin catalog` lists available language packs. Installation can add commands that run with your user permissions. Review packages before enabling them. Use `red-k1 language trust NAME` only after reviewing the native grammar. A different digest requires a fresh approval.
 
+**RPC clipboard access.** When clipboard support is enabled, invoking an RPC command or panel action lets that plugin write once, up to 1 MiB. The terminal can set a lower limit. K1 rejects automatic startup writes, macro playback and multi-action key sequences. A shortcut mapped directly to one command can copy. Disable this access with `clipboard.enabled = false`, which also turns off the editor’s system clipboard. [The permission rules](docs/architecture.md#memory-ownership) describe the timing and ownership checks.
+
 Use `--runtime-files` to see which plugins and themes come from user settings, `RED_RUNTIME` or the bundled catalog. Run `--eject themes/nord.json` to customize a copy. Lua ejection includes the plugin’s modules. Use `plugin api list` to explore the Red 0.23.0 catalog and `plugin api describe editor.info` to inspect a call. The live host is still incomplete.
 
 Run an existing plugin's checks, or try a new package in a disposable editor.

@@ -76,10 +76,15 @@ for name in (
     CASES[name] = ([], [START, START])
 
 
-def records(path):
+def records(path, *, live=False):
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_bytes().splitlines()]
+    data = path.read_bytes()
+    if live:
+        # A notification can still be in flight. Parse the complete trace
+        # strictly when the fixture has exited.
+        data = data.rpartition(b"\n")[0]
+    return [json.loads(line) for line in data.splitlines()]
 
 
 def run(exe, reference, root, name):
@@ -93,18 +98,45 @@ def run(exe, reference, root, name):
 
     trace = root / "calls.jsonl"
     history = []
+    expected = []
     with first_launch(exe, reference, home=root, prepare=prepare) as (ed, _):
         ed.send("q", frame=False)
         ed.sees("NORMAL")
         settle(ed, 0.25)
+        holding = "release" in steps
         for step in [None, *steps]:
             if step == "release":
+                holding = False
                 (root / "release").touch()
             elif step:
                 ed.send(step, frame=False)
             if step:
                 settle(ed, 0.25)
-            history.append((len(records(trace)), ed.lines[ed.rows].strip()))
+                # While the fixture holds a reply, the startup notice is
+                # the checkpoint. Otherwise compare the completed command
+                # or rejection, even when launch takes more than one frame.
+                if step == SAVE and name in ("missing-events", "duplicate-event"):
+                    # These save-triggered handshakes reject the event list.
+                    # The save notice can arrive before the plugin warning.
+                    ed.wait(lambda: "needs attention" in ed.lines[ed.rows], timeout=6)
+                if not holding and (step == "release" or step.startswith(f":{ALPHA}")):
+                    def resolved():
+                        line = ed.lines[ed.rows]
+                        return "is starting" not in line or "needs attention" in line
+
+                    ed.wait(resolved, timeout=6)
+            # Sample successful event activations after the worker sees the
+            # notification. Keep the gated and rejected handshakes independent.
+            if name in ("ready", "opened", "saved", "all", "many-files"):
+                event = {None: READY, OPEN: OPENED, ":edit third.txt\r": OPENED, SAVE: SAVED}.get(step)
+                if event in events:
+                    expected.append(event)
+
+                    def delivered():
+                        return [p["name"] for k, p in records(trace, live=True) if k == "event/notify"] == expected
+
+                    ed.wait(delivered, timeout=6)
+            history.append((len(records(trace, live=True)), ed.lines[ed.rows].strip()))
         assert (root / "other.txt").read_text() == "second\n"
         if "needs attention" in ed.lines[ed.rows]:
             ed.send(":messages\r", frame=False)

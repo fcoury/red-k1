@@ -1,0 +1,37 @@
+// A direct key or button press can authorize one write. A matching
+// mouse release belongs to the same click even if the worker is busy.
+ns clipboard
+use std/json/json
+
+ns for state {
+  fn begin-input(*self, e: terminal/event, when: u64) {
+    self.dispatching = false
+    if e is {
+      :key _ -> { self.dispatching = true },
+      :mouse m -> {
+        if m.release or m.button == 35 return
+        self.dispatching = m.button == 0
+      },
+      :repeat _ or :paste _ or :focus false -> {},
+      _ -> { return }
+    }
+    self.user-input = if self.dispatching when else 0
+  }
+}
+
+// A terminal's native clipboard helper may still be running when the
+// request frame expires. Keep only the caller and the original JSON ID.
+type rpc-receipt = { memory: lifetime/region, owner: string, id: json }
+
+ns for rpc-receipt {
+  fn hold(*self, worker: string, id: json) {
+    let alloc = self.memory.space()
+    self.owner = worker.copied-in(alloc)
+    self.id = value/retained(id, alloc)
+  }
+
+  fn release(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+}

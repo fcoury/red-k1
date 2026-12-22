@@ -51,6 +51,7 @@ ns for owner {
     self.editor.clip.transfer.clear()
     self.editor.hx.playback.cancel()
     self.editor.clip.capabilities = .0
+    self.editor.clip.user-input = 0
     self.paste.destroy()
     self.chunking = false
     self.frame.clear()
@@ -80,10 +81,12 @@ ns for owner {
     let d = delta(f.&, self.frame.&, self.revision)
     if (not initial) and a.clip.take() is :some text {
       let pos: size = 0
-      while pos < text.len() {
+      // Clearing the clipboard is a write with one empty final chunk.
+      loop {
         let end = (pos + 131072).min(text.len())
         while end < text.len() and text.[end].as-u8() & 192 == 128 { end = end - 1 }
         self.peer.send("{\"type\":\"clipboard_write\",\"text\":${value/quote(text.slice(pos, end))},\"final_chunk\":${end == text.len()}}")
+        if end == text.len() break
         pos = end
       }
     }

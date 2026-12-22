@@ -1,0 +1,77 @@
+ns editor
+use plugins/worker
+use plugins/rpc-error
+use std/json/json
+
+let CLIPBOARD_WRITE: string = "red/ClipboardWrite"
+
+fn copy-params(params: json): result[string, string] {
+  let _ = rpc-ui/check-keys(params, "RpcClipboardWriteParams", ["text"]).try
+  rpc-ui/required(params, "text")
+}
+
+fn copy-error(reason: string): rpc-error { .{ code = -32003, message = reason } }
+
+ns for app {
+  // A key, pointer press or palette choice can start one command. Its
+  // callbacks and recorded replays cannot grant the next one access.
+  fn copy-input(*self): u64 {
+    let c = self.clip.&
+    if (not c.dispatching) or self.detached or self.unfocused return 0
+    if self.vim.depth > 0 or self.hx.repeating return 0
+    c.dispatching = false
+    c.user-input
+  }
+
+  fn rpc-copy(*self, w: *worker, call: plugins/request) {
+    let c = self.clip.&
+    let allowed = w.take-copy(c.user-input)
+    let result = self.write-copy(call.params, allowed)
+    if result is :err error {
+      self.cancel-playback(w.ticket)
+      w.respond(call.method, call.id, :err error)
+    } else if c.proc.pid > 0 {
+      c.receipt.hold(w.instance, call.id)
+    } else w.respond(call.method, call.id, :ok "null")
+  }
+
+  fn write-copy(*self, payload: json, allowed: bool): result[empty, rpc-error] {
+    let text = if copy-params(payload) is {
+      :ok value -> value,
+      :err why -> return :err plugins/invalid-params(CLIPBOARD_WRITE, why)
+    }
+    if text.len() > clipboard/LIMIT {
+      return :err .{ code = -32602, message = "red/ClipboardWrite text may not exceed ${clipboard/LIMIT} UTF-8 bytes" }
+    }
+    if clipboard/backend(self.config) == "none" {
+      return :err .{ code = -32004, message = "system clipboard is unavailable" }
+    }
+    if (not allowed) or self.detached or self.unfocused {
+      return :err .{ code = -32004, message = "Clipboard write requires a current user command or panel action" }
+    }
+    let c = self.clip.&
+    if c.transfer.active() or c.pending or c.proc.pid > 0 return :err copy-error("Clipboard busy")
+    // An attachment owns delivery. The editor never falls back to the
+    // host machine's clipboard when the terminal goes away.
+    if c.remote { self.copy-text(text); return :ok }
+    #if params.desktop {
+      if c.desktop {
+        if desktop/os/copy(text.data-ptr(), text.len(), 0) == 0 return :err copy-error("Native clipboard unavailable")
+        return :ok
+      }
+    }
+    if c.deliver(self.config, text) is :err why return :err copy-error(why)
+    :ok
+  }
+
+  fn finish-rpc-copy(*self, result: result[?string, string]) {
+    let receipt = self.clip.receipt.&
+    defer receipt.release()
+    for w in self.workers {
+      if w.instance != receipt.owner or w.failed or not w.ready continue
+      if result is :err why w.respond(CLIPBOARD_WRITE, receipt.id, :err copy-error(why))
+      else w.respond(CLIPBOARD_WRITE, receipt.id, :ok "null")
+      return
+    }
+  }
+}

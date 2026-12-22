@@ -5,6 +5,9 @@ ns clipboard
 type state = {
   capabilities,
   transfer,
+  user-input: u64,
+  dispatching: bool,
+  receipt: rpc-receipt,
   system: editor/slot,
   primary: editor/slot,
   storage: lifetime/bytes,
@@ -61,6 +64,7 @@ fn target-args(read: bool, _target: target): span[string] {
 ns for state {
   fn free(*self) {
     self.transfer.clear()
+    self.receipt.release()
     self.system.memory.release()
     self.primary.memory.release()
     self.proc.destroy()
@@ -80,6 +84,7 @@ ns for state {
   fn start(*self, input: ?string): result[empty, string] { self.start-target(input, :system) }
 
   fn start-target(*self, input: ?string, target): result[empty, string] {
+    if self.receipt.owner.non-empty() return :err "Clipboard busy"
     self.proc.destroy()
     self.reading = input.is-none()
     self.proc = child/start(target-args(self.reading, target)).try

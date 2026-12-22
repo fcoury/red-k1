@@ -1,0 +1,149 @@
+#if k1/test ns test-rpc-clipboard {
+  use std/json/json
+  use test-rpc-ui/connect
+
+  fn owner(a: *editor/app): *plugins/worker {
+    let w = connect(a, "copy")
+    w.child = child/start(["cat"]).!
+    w
+  }
+
+  fn request(a: *editor/app, w: *plugins/worker, text: string): json {
+    let frame = std/json/to-value(.{
+      jsonrpc = "2.0", method = "red/ClipboardWrite", id = 47, params = .{ text }
+    })
+    assert(a.plugin-message(w, frame))
+    let reply = std/json/parse[json](w.child.outgoing.take-line("\n").!).!
+    assert-equals(value/number(value/field(reply, "id"), 0), 47)
+    reply
+  }
+
+  fn refused(reply: json) {
+    assert-equals(value/number(value/nested(reply, "error", "code"), 0), -32004)
+  }
+
+  fn(test-runtime) a-user-command-permits-one-write-from-its-own-worker() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    a.config = std/json/to-value(.{ clipboard = .{ enabled = true, backend = "osc52" } })
+    a.clip.remote = true
+    let _ = a.install("", "original", :none)
+    let w = owner(a)
+    let other = owner(a)
+    for i in 1.until(49) {
+      let mark = mem/current-arena().mark()
+      let now = std/time/read-cpu-counter()
+      a.clip.begin-input(:key "<Enter>", now)
+      let user = a.copy-input()
+      assert-equals(user, now)
+      assert-equals(a.copy-input(), 0)
+      w.pending = i
+      w.clipboard-action = :launch user
+      refused(request(a, w, "activation"))
+      w.clipboard-action = :queued .{ input = user, source = :command i }
+      refused(request(a, w, "not sent"))
+      w.pump-action()
+      other.pending = i
+      refused(request(a, other, "different worker"))
+      assert(a.clip.take().is-none())
+      assert(request(a, w, "hello 🌊 $i").get("result") is :some :null)
+      refused(request(a, w, "again"))
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(a.clip.take().!, "hello 🌊 $i")
+      assert(a.clip.take().is-none())
+    }
+    assert(a.text().matches("original"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) playback-focus-changes-and-queued-requests-cannot-spend-a-later-action() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("", "original", :none)
+    a.config = std/json/to-value(.{ clipboard = .{ enabled = true, backend = "osc52" } })
+    a.clip.remote = true
+    let w = owner(a)
+    let now = std/time/read-cpu-counter()
+    a.clip.begin-input(:key "<Enter>", now)
+    a.vim.depth = 1
+    assert-equals(a.copy-input(), 0)
+    a.vim.depth = 0
+    a.hx.repeating = true
+    assert-equals(a.copy-input(), 0)
+    a.hx.repeating = false
+    a.clip.begin-input(:paste "command", now)
+    assert-equals(a.copy-input(), 0)
+    a.clip.begin-input(:key "<Enter>", now)
+    w.pending = 4
+    w.clipboard-action = :queued .{ input = a.copy-input(), source = :command 4 }
+    assert(w.child.incoming.append("pending"))
+    w.pump-action()
+    w.child.incoming.consume(7)
+    refused(request(a, w, "buffered"))
+    w.clipboard-action = :queued .{ input = now, source = :command 4 }
+    w.pump-action()
+    w.pending = 5
+    refused(request(a, w, "old command"))
+    w.clipboard-action = :queued .{ input = now, source = :command 5 }
+    w.pump-action()
+    w.failed = true
+    assert(not w.take-copy(now))
+    w.failed = false
+    w.clipboard-action = :queued .{ input = now, source = :command 5 }
+    w.pump-action()
+    a.clip.begin-input(:focus false, now)
+    refused(request(a, w, "lost focus"))
+    assert(a.clip.take().is-none())
+  }
+
+  fn(test-runtime) panel-grant-ends-with-the-view-and-survives-only-the-click-release() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let w = owner(a)
+    let layer = w.surface-for(:panel, "panel", 0).!
+    let click = terminal/mouse.{ x = 1, y = 2, button = 0, release = false }
+    let now = std/time/read-cpu-counter()
+    a.clip.begin-input(:mouse click, now)
+    layer.copy-input = a.copy-input()
+    w.clipboard-action = :queued .{ input = layer.copy-input, source = :panel }
+    w.pump-action()
+    a.clip.begin-input(:mouse(click | .{ release = true }), now + 1)
+    assert(w.take-copy(a.clip.user-input))
+    w.clipboard-action = :queued .{ input = now, source = :panel }
+    w.pump-action()
+    w.discard(:panel, "panel")
+    let replacement = w.surface-for(:panel, "panel", 0).!
+    assert(not w.take-copy(now))
+    replacement.copy-input = 1
+    w.clipboard-action = :queued .{ input = 1, source = :panel }
+    w.pump-action()
+    assert(not w.take-copy(1))
+  }
+
+  fn(test-runtime) native-results-survive-scratch-and-cannot-reach-replacements() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let w = owner(a)
+    let other = owner(a)
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      a.clip.receipt.hold(w.instance, :str "owner-$i")
+      mem/current-arena().pop-to-mark(mark)
+      if i % 2 == 0 a.finish-rpc-copy(:ok :none)
+      else a.finish-rpc-copy(:err "Local copy failed")
+      let msg = std/json/parse[json](w.child.outgoing.take-line("\n").!).!
+      assert-equals(value/prop(msg, "id"), "owner-$i")
+      if i % 2 == 0 assert(msg.get("result") is :some :null)
+      else assert-equals(value/number(value/nested(msg, "error", "code"), 0), -32003)
+      assert(a.clip.receipt.owner.is-empty())
+      assert-equals(a.clip.receipt.memory.reserved(), 0)
+    }
+    a.clip.receipt.hold(w.instance, :str "retired")
+    w.failed = true
+    a.finish-rpc-copy(:ok :none)
+    assert(w.child.outgoing.view().is-empty() and other.child.outgoing.view().is-empty())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+}
