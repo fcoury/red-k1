@@ -36,6 +36,16 @@
 
 ## 22 December 2026
 
+### Pasting whole lines over a Vim block
+
+At `6544434`, pasting a linewise register over a block preserves unselected cells when the block cuts through a tab or a wide character. It also keeps CRLF pairs together. The original comparison matched the first save in only one of 36 histories.
+
+On the Mac development build against the isolated Rust `8d4f5bb0` terminal, the [36 linewise histories](../tests/parity/vim_block_lines.py) matched 312 screens and 68 saves, including every undo. Another 14 screens checked selection and padding separately. Four additional saves had explicit byte checks.
+
+All 64 groups across the block and text object suites passed. The totals include the new cases. Across 251 histories, 1,920 screens and 498 saves matched directly. Another 120 screens and four saves had separate checks. The focused run passed 47 sanitizer checks, including counts and tab widths of two, four and eight.
+
+Six cases also ran against the older Rust `705bf1bd` reference. They matched 43 screens and eight saves, with ten screens and four saves checked separately.
+
 ### Reading restored answers and following source links
 
 At `d6f97b6`, inline history shows linked source locations, status, Markdown, code and both sides of a diff. The [recovery comparison](../tests/parity/inline_recovery.py) used the isolated Rust `8d4f5bb0` terminal on Mac. All 19 restored screens matched, including every styled cell in 16 visible dialogs. The tests checked the resolved flag in the export and confirmed that both editors could undo the same restored transaction without another provider call.
@@ -208,7 +218,7 @@ In a [separate test](../tests/session_test.py), the connection closed after the 
 
 ### Pasting into a Visual Block selection
 
-All 20 initial cases changed extra rows. At `31c13fa`, pasting a character or block register replaces one range per selected row. The [comparison](../tests/parity/vim_block_cells.py) matched 216 screens and 40 saves. Six additional screens checked corrected highlights for [Rust #550](https://github.com/codersauce/red/issues/550). All 48 comparison groups and 58 focused sanitizer checks passed. Pasting a linewise register remained open at this revision.
+All 20 initial cases changed extra rows. At `31c13fa`, pasting a character or block register replaces one range per selected row. The [comparison](../tests/parity/vim_block_cells.py) matched 216 screens and 40 saves. Six additional screens checked corrected highlights for [Rust #550](https://github.com/codersauce/red/issues/550). All 48 comparison groups and 58 focused sanitizer checks passed. [Pasting a linewise register](#pasting-whole-lines-over-a-vim-block) was checked later.
 
 ### Matching Visual Block highlights to edits
 
