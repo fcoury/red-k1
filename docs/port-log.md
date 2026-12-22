@@ -8,6 +8,14 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Lua navigation and diagnostic refresh
+
+At `3ff61fa`, Lua plugins can open Find Files, switch buffers by name and request diagnostics, hover help or a definition. To enable the additional `:find` and `:FilePicker` commands, set `k1_file_picker_commands = true` at the top of the configuration.
+
+Each document tracks [requested diagnostics](../services/lsp-pull.k1) separately from reports the server sends on its own. Edits and saves restart a 250 ms timer. Repeated requests can queue one refresh. K1 checks the server and document version before replacing the results.
+
+The optimized Mac comparison used local fixtures. All 39 [navigation cases](../tests/parity/lua_navigation.py) matched across 126 grids, 39 data and history checks and five buffer-list replies. The 18 [language-server workflows](../tests/parity/lua_language.py) matched 56 styled screens and 51 records of the method, parameters and input step. Two saves checked the edit and undo. The focused run passed 59 sanitizer checks and 120 process tests.
+
 ### Lua character counts and terminal cells
 
 At `fbfc761`, Lua character indices count Unicode scalars. The editor cursor counts graphemes, and its display column accounts for tab stops and the width of joined emoji. The [width calculation](../document/display-width.k1) uses Unicode 16 data exported offline. Helix now paints the cursor and secondary selections across the cells of a joined emoji.
@@ -29,6 +37,10 @@ The focused run passed 78 sanitizer checks and 133 process tests. The 12 rapid D
 **Frozen Mac export.** The separate `389ed22` build (digest prefix `9716bacc`) passed 388 ordinary tests, 388 optimized tests and 63 terminal replays. The 410 process tests included 407 passes, two skips and one failure. Long labels hid filenames in a plugin picker. At `7055e9d`, [pickers without a preview](../tests/plugin_test.py) use the full list width, keep the filename visible and rank filename matches ahead of shared directory names. The focused run passed 29 sanitizer checks and 54 process tests.
 
 The frozen Apple Silicon build at `7055e9d` passed 388 tests in each runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 163.748 seconds, with 409 passes and two skips. The desktop signature check passed. The benchmark took 3,050 ms for 100,000 movement and redraw events while a Linux guest was running.
+
+**Debian at `389ed22`.** The ordinary and optimized builds each passed 387 runtime tests and all 63 terminal replays passed. Of 410 process tests, 405 passed, one was skipped and four failed. The long-filename case failed here too. Three Agent startup tests timed out or stayed on “Loading agent”. All three passed six isolated retries each on the original guest binary (SHA-256 prefix `c9dc5aa9`). The full run still had four failures.
+
+**Windows at `389ed22`.** Wine 8 passed file, self-check, plugin worker, Lua file operation and authenticated session checks. Console and desktop input, undo and project tree capture also passed. Native Windows remains unverified.
 
 ### Reopening large sessions and preserving the last split
 
@@ -76,7 +88,7 @@ The frozen Apple Silicon build at `a161e47` passed 383 tests per runtime configu
 
 The frozen Debian x86-64 export at `a161e47` (SHA-256 prefix `0f3c8a8d`) passed 382 tests per runtime configuration and 22 keyboard cases. The process suite took 311.162 seconds, with 408 passes and one skip. Package checksum verification passed, and both the build and the installed terminal passed all 63 replays.
 
-At `a161e47`, the Windows x64 smoke test passed under Wine 8, including desktop undo and an inspected project tree capture. At `389ed22`, Windows verification covered the executable format only.
+At `a161e47`, the Windows x64 smoke test passed under Wine 8, including desktop undo and an inspected project tree capture.
 
 ### Keeping Document Symbols input out of the file
 
