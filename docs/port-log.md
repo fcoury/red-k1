@@ -20,6 +20,14 @@
 
 ## 22 December 2026
 
+### Returning Lua prompt replies to the plugin that opened them
+
+At `2d82cf3`, submitting or cancelling a composer sends the reply to the original Lua worker. A second listener did not receive the draft. In the [history check](../tests/parity/lua_composer.py), clearing the reserved picker ID `802` preserved the previous query for `301`. Numeric pickers and composers also matched Rust Red’s rejection behavior outside a live editor.
+
+None of 18 initial workflows matched completely. After the opening, rendering and ownership fixes, 19 matched. Three of six added ID cases then exposed routing differences. The final Mac development build matched all 25 workflows, 109 styled screens, 26 replies and 25 history checks. The [worker test](../tests/plugin-dialog.k1) repeated replacement 32 times.
+
+All 50 paired groups passed, including 219 picker screens with 4,454 callbacks, 163 dialog screens with 40 replies, 88 Agent draft screens and 77 Follow screens. The build check, self-check, 48 focused sanitizer checks and 90 process tests passed.
+
 ### Checking the full source before truncating Agent context
 
 At `3e79ea7`, a local Lua plugin can read filtered context with `ctx.agent.context()`. K1 checks the entire selected source for a NUL byte before applying the 40,000-scalar limit. A NUL beyond the limit still causes omission. In a block selection, only the selected columns count. For omitted content, local plugins retain the filename they can already see. The [provider payload](../services/agent-context.k1) uses a null file label.
