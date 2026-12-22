@@ -38,6 +38,14 @@ toolchain upgrades and remove requests once Red can use the replacement.
   }
   ```
 
+- **Give quoted strings a way to spell an invisible Unicode scalar.**
+  The [word-object test](../tests/editor.k1) and [line-break cases](../tests/text.k1)
+  construct strings at runtime to distinguish spaces and separators in
+  review. On v2026.12.02, `"\u{a0}".len()` is six. A scalar escape for
+  U+00A0 should produce the two UTF-8 bytes `c2 a0`. Reject surrogate
+  values and code points above U+10FFFF. Keep a way to spell the literal
+  sequence for regexes and source text.
+
 - **Track files read at compile time in submodule cache keys.** Let a module
   declare inputs or track reads automatically. With [asset loading](../services/assets.k1)
   in a submodule, check once, then add a missing path to `runtime/assets.txt`.
