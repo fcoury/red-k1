@@ -2,6 +2,13 @@
 // and keep the source register alive until every row has been copied.
 ns editor
 
+ns for register {
+  // Storage adds a sentinel LF even when the last block row is empty.
+  fn block-text(*self): string {
+    if self.value.ends-with("\n") self.value.drop-right(1) else self.value
+  }
+}
+
 type block-put = {
   edits: list[doc/patch],
   extra: string-builder,
@@ -44,8 +51,11 @@ ns for app {
     let tabs = self.indent-options().tabs()
     let replacing = self.mode is :block
     let shape = if replacing self.rectangle() else block-shape.0
-    let first = if replacing shape.first else t.row(self.view().cursor)
+    let character = self.mode is :visual
+    let selected = if character self.selection() else target.0
+    let first = if replacing shape.first else if character t.row(selected.from) else t.row(self.view().cursor)
     let at = if replacing shape.range(t, first, tabs).from
+             else if character selected.from
              else if after self.sideways(true, 1) else self.view().cursor
     let column = unicode/column(t.line(first), at - t.start(first), tabs)
     let limit = if self.prompt-buffer composer/LIMIT else disk/LIMIT
@@ -66,11 +76,7 @@ ns for app {
       if not after plan.edits.append(insertion)
     }
     let value = if reg.block or reg.lines "" else repeated(reg.value, count)
-    // A block register stores a final LF even when the last row is empty.
-    let rows: ?string = :none
-    if reg.block {
-      rows = :some(if reg.value.ends-with("\n") reg.value.drop-right(1) else reg.value)
-    }
+    let rows: ?string = if reg.block :some reg.block-text() else :none
     let row = first
     while row < end or rows.is-some() {
       let text = value
@@ -84,7 +90,13 @@ ns for app {
       } else {
         let r = block-row.0
         let pad: size = 0
-        if row < end {
+        if character and row == first {
+          // The first block row replaces the entire character range.
+          // The next one starts below the last line touched by it.
+          r.from = selected.from
+          r.to = selected.to
+          if after removed.write(t.slice(r.from, r.to))
+        } else if row < end {
           r = shape.range(t, row, tabs)
           // Vimlet's cursor uses the removed byte extents, before
           // adding back spaces for partially selected display cells.
@@ -104,7 +116,7 @@ ns for app {
         }
         if not plan.add(r, text, pad) { self.warn("Paste exceeds size limit"); return }
       }
-      row = row + 1
+      row = if character and row == first t.row(selected.to) + 1 else row + 1
     }
     if reg.lines and after plan.edits.append(insertion)
     plan.finish(t.len())
@@ -114,8 +126,8 @@ ns for app {
       let edit = plan.edits.[plan.edits.len - 1 - i]
       let _ = self.edit(edit.start, edit.stop, edit.text)
     }
-    if replacing {
-      if after self.remember(removed.build(), false, true, :remove)
+    if replacing or character {
+      if after self.remember(removed.build(), false, replacing, :remove)
       self.normal()
     }
     self.moved(at)

@@ -137,6 +137,61 @@
     }
   }
 
+  fn(test-runtime) visual-paste-exchanges-only-for-lowercase-p() {
+    for key in ["p", "P"]: span[string] {
+      let a = editor/new()
+      defer editor/destroy(a)
+      let source = "dog\nblue sky\n"
+      let b = a.install("", source, :none)
+      keys(a, ["y", "i", "w", "j", "3", "l", "v", "3", "h", key])
+      assert(b.data.text.matches("dog\ndog sky\n"))
+      assert-equals(a.view().cursor, 6)
+      let reg = a.vim.registers.[0]
+      assert-equals(reg.value, if (key == "p") "blue" else "dog")
+      assert(not reg.block)
+      assert(not reg.lines)
+      keys(a, ["u"])
+      assert(b.data.text.matches(source))
+      assert(not b.data.dirty)
+    }
+  }
+
+  fn(test-runtime) whole-line-replacements-preserve-crlf-and-unterminated-eof() {
+    for key in ["p", "P"]: span[string] {
+      let a = editor/new()
+      defer editor/destroy(a)
+      let source = "dog\r\nabra\r\ncadabra"
+      let b = a.install("", source, :none)
+      keys(a, ["v", "l", "y", "j", "V", key])
+      assert(b.data.text.matches("dog\r\ndo\r\ncadabra"))
+      assert-equals(a.vim.registers.[0].value, if (key == "p") "abra\r\n" else "do")
+      keys(a, ["u", "g", "g", "y", "y", "G", "V", key])
+      assert(b.data.text.matches("dog\r\nabra\r\ndog"))
+      assert-equals(a.vim.registers.[0].value, if (key == "p") "cadabra\n" else "dog\r\n")
+      keys(a, ["u"])
+      assert(b.data.text.matches(source))
+      assert(not b.data.dirty)
+    }
+  }
+
+  fn(test-runtime) block-over-character-selection-resumes-below-its-final-line() {
+    for key in ["p", "P"]: span[string] {
+      let a = editor/new()
+      defer editor/destroy(a)
+      let source = "dog\nfrog\nroses\nviolets\nblue\n"
+      let b = a.install("", source, :none)
+      keys(a, ["<C-v>", "j", "l", "y", "3", "G", "0", "l", "v", "j", "l", key])
+      assert(b.data.text.matches("dog\nfrog\nrdolets\nbfrlue\n"))
+      let reg = a.vim.registers.[0]
+      assert-equals(reg.value, if (key == "p") "oses\nvio" else "do\nfr\n")
+      assert-equals(reg.block, key == "P")
+      assert-equals(b.data.nodes.[b.data.current].changes.len, 2)
+      keys(a, ["u"])
+      assert(b.data.text.matches(source))
+      assert(not b.data.dirty)
+    }
+  }
+
   fn(test-runtime) paste-over-a-block-keeps-unselected-rows-and-groups-undo() {
     for key in ["p", "P"]: span[string] {
       let a = editor/new()

@@ -124,6 +124,44 @@ ns for app {
     self.commit-vim-edit()
   }
 
+  fn put-selection(*self, reg: *register, after: bool, count: size) {
+    let t = self.text()
+    let area = self.selection()
+    let text = repeated(if reg.block reg.block-text() else reg.value, count)
+    let cursor = area.from
+    if area.lines {
+      // A whole-line replacement inherits the destination's final
+      // line break. Never leave half a CRLF on an unterminated row.
+      let ended = area.to > area.from and t.byte-at(area.to - 1) == 10
+      if ended and not text.ends-with("\n") { text = text.concat(t.newline(t.row(area.to - 1))) }
+      else if (not ended) and area.to == t.len() and text.ends-with("\n") {
+        text = text.drop-right(if text.ends-with("\r\n") 2 else 1)
+      }
+      let body = text.drop-while(fn c. c == ' ' or c == '\t')
+      cursor = cursor + text.len() - body.len()
+    } else if reg.lines {
+      text = "\n".concat(text)
+      cursor = cursor + 1
+    } else if not text.contains('\n') {
+      cursor = cursor + unicode/previous(text, text.len())
+    }
+    let limit = if self.prompt-buffer composer/LIMIT else disk/LIMIT
+    let patch: doc/patch = .{ start = area.from, stop = area.to, text }
+    if t.check-patches([patch], limit) is :err reason { self.warn(reason); return }
+    // p replaces the register. P leaves it untouched. Keep the borrowed
+    // source alive until the document has staged its own copy.
+    let old = if after t.slice(area.from, area.to).copied() else ""
+    self.begin(:user)
+    let _ = self.edit(area.from, area.to, text)
+    if after {
+      let removed = if area.lines and not old.ends-with("\n") old.concat("\n") else old
+      self.remember(removed, area.lines, false, :remove)
+    }
+    self.normal()
+    self.moved(cursor)
+    self.commit-vim-edit()
+  }
+
   fn put-register(*self, after: bool, count: size) {
     let reg = self.vim.registers.[self.vim.target].&
     if reg.value.is-empty() and self.active().preview.is-some() return
@@ -133,11 +171,12 @@ ns for app {
       self.warn("Paste exceeds size limit")
       return
     }
-    if self.mode is :block or (reg.block and not self.visual()) {
+    if self.mode is :block or (reg.block and not self.mode is :lines) {
       self.put-block(reg, after, count)
       return
     }
-    if reg.lines and not self.visual() {
+    if self.visual() { self.put-selection(reg, after, count); return }
+    if reg.lines {
       let t = self.text()
       let row = t.row(self.view().cursor)
       require put-lines(t, row, reg.value, count, after) is :some lines else {
@@ -153,18 +192,9 @@ ns for app {
     let t = self.text()
     let at = if after self.sideways(true, 1) else w.cursor
     self.begin(:user)
-    if self.visual() {
-      let s = self.selection()
-      let value = repeated(reg.value, count).copied()
-      self.remember(t.slice(s.from, s.to), s.lines, false, :remove)
-      let _ = self.edit(s.from, s.to, value)
-      self.normal()
-      self.moved(s.from)
-    } else {
-      let text = repeated(reg.value, count)
-      if self.edit(at, at, text) {
-        self.moved(if text.contains('\n') at else prev-byte(t, at + text.len()))
-      }
+    let text = repeated(reg.value, count)
+    if self.edit(at, at, text) {
+      self.moved(if text.contains('\n') at else prev-byte(t, at + text.len()))
     }
     self.commit-vim-edit()
   }
