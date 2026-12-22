@@ -143,7 +143,9 @@ red.command {{name="Report", run=function(ctx) ctx.ui.message("Current {label}")
         ed = Editor(self.root, ["-c", "k1_plugin_commands=true", "sample.txt"])
         self.addCleanup(ed.close)
         ed.sees("NORMAL")
-        ed.pump_for(0.3)
+        # The initial frame can precede the plugin registration. Wait for
+        # the old generation to publish its activation, just as for fixed.
+        ed.sees("Starting old")
         ed.send(":Report\r", frame=False)
         ed.sees("Current old")
 
