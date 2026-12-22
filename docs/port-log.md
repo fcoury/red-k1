@@ -36,6 +36,14 @@
 
 ## 22 December 2026
 
+### Clicking picker results while the list changes
+
+At `0128141`, a second press accepts a result only if the same item is still selected. A refreshed list can put another item in the same row. Scrolling over the preview moves the preview within its visible bounds. The 26 focused sanitizer checks included [96 rounds of replacing an item between presses](../tests/picker-pointer.k1).
+
+The first comparison matched four of 11 pointer histories. An intermediate fix matched 79 screens and 38 callbacks across 19 cases. The broader Mac development run against the isolated Rust `8d4f5bb0` terminal passed 41 of 42 groups. The [74 Lua histories](../tests/parity/lua_picker.py) matched 265 styled screens and 4,474 callbacks. RPC pickers matched 66 replies, 198 styled screens and 43 events. Other comparisons matched 144 command screens, 54 Buffers screens and 43 Find Files screens.
+
+The theme group showed one mouse difference before a process ID mismatch interrupted attachment to Rust. All 26 isolated checks passed. At `a4b06c7`, only the [test driver](../tests/parity/welcome.py) changed. It waits for the fixture’s exact process ID before attaching. The 11 [theme groups](../tests/parity/theme_picker.py) then matched 300 screens and settings states, plus 18 writes.
+
 ### Navigating message history
 
 At `036f556`, `g` and Home select the first message, while `G` and End select the last. The development build also updated selection and severity colors. The [message comparison](../tests/parity/messages.py) matched 392 screens and three saves. The [RPC comparison](../tests/parity/rpc_messages.py) matched another 94 screens and 75 replies. All 73 focused sanitizer checks passed.
