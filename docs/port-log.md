@@ -39,6 +39,12 @@ The bundled utf8proc data differed from Rust’s Unicode 17 case tables on 143 m
 
 The Windows x64 build at `bae52e8` passed under Wine 8. The checks covered private files and state, workers, console input and saving, Lua file operations, authenticated sessions, desktop input, undo and a project tree capture.
 
+**Apple Silicon at `baaaaa1`.** The frozen archive passed 441 tests per build mode, 22 keyboard cases and 63 terminal replays. The process suite took 107.755 seconds, with 422 passes and two skips. The desktop build and benchmarks passed.
+
+**Debian at `bae52e8`.** The first process run had 422 passes, one skip and one guided-tour failure. The [test](../tests/first_run_test.py) accepted `work untouched` while waiting for `untouched`. At `5adf47e`, the driver waits for the exact restored row and checks that the modified marker is gone.
+
+Forcing a resize before undo reproduced the stale frame three times on Mac. The revised test passed 20 repeats and all 11 first-run checks. On the unchanged Debian binary (digest prefix `f855f480`), three failures showed the correct text one frame later. The new driver passed 12 trials including nine forced resizes, then eight more retries. The full Debian rerun was still pending.
+
 ### Reading text and selections from Lua
 
 At `66f926e`, `ctx.buffers.text` uses zero-based line numbers, includes the starting line, excludes the ending line and preserves line endings. For example, `ctx.buffers.text(1, 3)` reads the second and third lines. `ctx.editor.selection()` reports inclusive endpoints in grapheme columns or JSON `null` when there is no selection.
@@ -1342,6 +1348,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `6597bd8` | 6,172 | 2,287 | 3,881 | 4 |
 | `a13ba45` | 6,172 | 2,205 | 3,963 | 4 |
 | `5631549` | 6,172 | 2,161 | 4,007 | 4 |
 | `8637cbb` | 6,172 | 2,091 | 4,077 | 4 |
@@ -1378,6 +1385,8 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
+
+At `6597bd8`, 82 new partial records and an updated `GetBufferText` record left 1,754 earlier records unchanged. All 29 distinct test references resolved at the cited revisions.
 
 At `a13ba45`, the inventory added 44 partial records and refreshed four test references after the offline Lua helper moved. The other 1,707 records stayed unchanged. All 26 distinct test references resolved at their cited revisions.
 
