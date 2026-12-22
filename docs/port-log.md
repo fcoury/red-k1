@@ -52,6 +52,8 @@ At `ef8dc28`, a frozen Apple Silicon build passed all 33 [language comparison gr
 
 An earlier development build passed 71 sanitizer checks and matched 442 Helix completion screens with 79 requests and 65 saves, plus 117 Vim completion screens.
 
+The full Apple Silicon archive at `ef8dc28` passed 549 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 135.972 seconds, with 441 passes and two skips. The desktop build and benchmarks passed.
+
 ### Restoring inline annotations without repeating the edit
 
 At `2e60977`, pressing `p` or `s` in inline history restores a change summary or comment. The [Mac development comparison](../tests/parity/inline_recovery.py) opened the same recorded K1 transaction in both editors, using the isolated Rust `8d4f5bb0` terminal. It checked file bytes, transaction IDs, undo, resolution and session exports. Restoring the annotation made no new calls to the offline provider.
