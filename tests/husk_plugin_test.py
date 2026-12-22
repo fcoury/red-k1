@@ -11,7 +11,7 @@ from terminal_test import Editor, visible_columns
 def pick_buffer(root, source):
     (root / "one.txt").write_text("first buffer\n")
     (root / "two.txt").write_text("second buffer\n")
-    editor = Editor(root, ["one.txt", "two.txt"])
+    editor = Editor(root, ["-c", "k1_plugin_commands=true", "one.txt", "two.txt"])
     try:
         editor.sees("NORMAL")
         editor.send(f":PluginLoad {source}\r")
@@ -40,7 +40,7 @@ class HuskPluginTest(unittest.TestCase):
         (self.root / "test.txt").write_text("original\n")
 
     def start(self):
-        editor = Editor(self.root, ["test.txt"])
+        editor = Editor(self.root, ["-c", "k1_plugin_commands=true", "test.txt"])
         self.addCleanup(editor.close)
         editor.sees("NORMAL")
         return editor
@@ -127,7 +127,7 @@ class HuskPluginTest(unittest.TestCase):
         strict.send(":PluginLoad sample.hk\r")
         strict.sees("Stopped sample")
         strict.quit()
-        editor = Editor(self.root, ["--no-typecheck", "test.txt"])
+        editor = Editor(self.root, ["-c", "k1_plugin_commands=true", "--no-typecheck", "test.txt"])
         self.addCleanup(editor.close)
         editor.sees("NORMAL")
         editor.send(":PluginLoad sample.hk\r")

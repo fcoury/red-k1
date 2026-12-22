@@ -140,7 +140,7 @@ red.command {
     end,
 }
 """)
-            ed = Editor(root, ["source.txt"])
+            ed = Editor(root, ["-c", "k1_plugin_commands=true", "source.txt"])
             try:
                 ed.sees("NORMAL")
                 ed.send(":PluginLoad step.lua\r")

@@ -19,7 +19,7 @@ class AgentPromptTest(unittest.TestCase):
         helper.write_text("#!/bin/sh\ntouch unexpected\nexit 1\n")
         helper.chmod(0o700)
         self.ed = Editor(self.root, [
-            "-c", f'agent.command="{helper}"', "-c", "lsp.enabled=false",
+            "-c", "k1_plugin_commands=true", "-c", f'agent.command="{helper}"', "-c", "lsp.enabled=false",
             "-c", "updates.mode=off", "-c", "clipboard.enabled=false", "notes.txt",
         ])
         self.addCleanup(self.ed.close)

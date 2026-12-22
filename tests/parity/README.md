@@ -332,6 +332,8 @@ python3 tests/parity/settings.py .cache/reference/target/release/red --group the
 
 ## Compare plugin navigation and language actions
 
+Run `python3 tests/parity/plugin_commands.py .cache/reference/target/release/red` to check default command names, Lua overrides, warnings, redraw and Escape. The K1-only plugin loader and summary commands are enabled in their own tests with `k1_plugin_commands = true`. The lowercase `:plugins` catalog and `:plugin-status` remain available by default.
+
 ```fish
 python3 tests/parity/lua_navigation.py .cache/reference/target/release/red
 python3 tests/parity/lua_state.py .cache/reference/target/release/red

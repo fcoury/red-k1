@@ -83,7 +83,7 @@ class PanelLayoutTest(unittest.TestCase):
 
     def test_plugin_and_tree_can_be_reset_independently(self):
         shutil.copyfile(Path(__file__).with_name("panel.lua"), self.root / "panel.lua")
-        e = self.start()
+        e = self.start(["-c", "k1_plugin_commands=true", "main.txt"])
         self.open_tree(e)
         e.send("\x17>\x17l")
         e.send(":PluginLoad panel.lua\r")

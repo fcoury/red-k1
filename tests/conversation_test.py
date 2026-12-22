@@ -26,8 +26,9 @@ class ConversationTest(unittest.TestCase):
         prior = json.loads(self.prefs.read_text())
         self.prefs.write_text(json.dumps({**prior, "unrelated": "preserved"}))
 
-    def start(self, file="demo.txt", *, native=False):
+    def start(self, file="demo.txt", *, native=False, plugin_commands=False):
         ed = Editor(self.root, [
+            *(["-c", "k1_plugin_commands=true"] if plugin_commands else []),
             "-c", f'agent.command="{self.provider}"',
             "-c", f"agent.native_codex={str(native).lower()}",
             "-c", "lsp.enabled=false", "-c", "updates.mode=off",
@@ -251,7 +252,7 @@ red.command { name = "InjectPrompt", run = function()
     red.agent.submit("not from user", "")
 end }
 """)
-        ed = self.start()
+        ed = self.start(plugin_commands=True)
         ed.send(":PluginLoad other.lua\r")
         ed.sees("Loaded other")
         ed.send(":InjectPrompt\r", frame=False)

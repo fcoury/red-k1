@@ -87,7 +87,7 @@ red.command {
     end,
 }
 """)
-        ed = self.start()
+        ed = self.start("-c", "k1_plugin_commands=true")
         ed.send(":PluginLoad status.lua\r", frame=False)
         ed.sees("Loaded status")
         ed.send(":Changes\r", frame=False)

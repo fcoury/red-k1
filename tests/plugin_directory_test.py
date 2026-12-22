@@ -43,7 +43,7 @@ end)
         (self.root / "alias").symlink_to("tree", target_is_directory=True)
 
     def start(self):
-        ed = Editor(self.root, ["-c", "updates.mode=off", "example.txt"])
+        ed = Editor(self.root, ["-c", "k1_plugin_commands=true", "-c", "updates.mode=off", "example.txt"])
         self.addCleanup(ed.close)
         ed.sees("keep")
         ed.send(":PluginLoad view.lua\r", frame=False)

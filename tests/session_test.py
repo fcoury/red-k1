@@ -430,7 +430,7 @@ red.command {name="Draft", run=function(ctx)
     ctx.buffers.scratch("temporary.txt", "plugin draft", {})
 end}
 """)
-        e = Editor(self.root, [])
+        e = Editor(self.root, ["-c", "k1_plugin_commands=true"])
         self.addCleanup(e.close)
         e.sees("NORMAL")
         e.send("iuser draft")

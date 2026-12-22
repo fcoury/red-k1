@@ -179,6 +179,15 @@ class UtilityTest(unittest.TestCase):
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("vim_register_prefix must be true or false", bad.stderr)
 
+    def test_plugin_commands_are_opt_in(self):
+        self.assertNotIn("k1_plugin_commands", self.cli("--print-config").stdout)
+        for on in ("true", "false"):
+            valid = self.cli("--print-config", "-c", f"k1_plugin_commands={on}")
+            self.assertIn(f"k1_plugin_commands = {on}", valid.stdout)
+        invalid = self.cli("--check-config", "-c", "k1_plugin_commands=1", check=False)
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertIn("k1_plugin_commands must be true or false", invalid.stderr)
+
     def test_original_file_tree_is_opt_in(self):
         self.assertNotIn("k1_file_tree", self.cli("--print-config").stdout)
         enabled = self.cli("--print-config", "-c", "k1_file_tree=true")

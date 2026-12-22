@@ -137,7 +137,7 @@ red.command { name = "Claim", run = function()
     red.process.spawn { command = "git", args = {"--version"} }
 end }
 """)
-        ed = Editor(self.root, ["sample.txt"])
+        ed = Editor(self.root, ["-c", "k1_plugin_commands=true", "sample.txt"])
         self.addCleanup(ed.close)
         ed.sees("NORMAL")
         ed.send(":PluginLoad git.lua\r")

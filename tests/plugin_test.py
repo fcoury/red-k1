@@ -10,6 +10,25 @@ from terminal_test import Editor
 HERE = Path(__file__).resolve().parent
 
 
+class PluginCommandDefaultsTest(unittest.TestCase):
+    def test_command_does_not_start_an_unconfigured_worker_by_default(self):
+        with tempfile.TemporaryDirectory(prefix="red-k1-commands-") as tmp:
+            root = Path(tmp).resolve()
+            shutil.copyfile(HERE / "example.lua", root / "example.lua")
+            (root / "plain.txt").write_text("plain")
+            for options in ([], ["-c", "k1_plugin_commands=false"]):
+                ed = Editor(root, [*options, "plain.txt"])
+                try:
+                    ed.sees("NORMAL")
+                    ed.send(":PluginLoad example.lua\r")
+                    ed.sees('unknown command "PluginLoad example.lua"')
+                    ed.send(":ExampleCommand\r")
+                    ed.sees('unknown command "ExampleCommand"')
+                    ed.quit()
+                finally:
+                    ed.close()
+
+
 class PluginsTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="red-k1-plugins-")
@@ -19,7 +38,7 @@ class PluginsTest(unittest.TestCase):
         self.file = root / "one.txt"
         self.file.write_text("a👨‍👩‍👧‍👦b\n")
         (root / "two.txt").write_text("another")
-        self.e = Editor(root, ["one.txt", "two.txt"])
+        self.e = Editor(root, ["-c", "k1_plugin_commands=true", "one.txt", "two.txt"])
         self.addCleanup(self.e.close)
         self.e.sees("NORMAL")
 
@@ -149,6 +168,20 @@ red.command {
         e.sees("Choose a file")
         e.send("two\r")
         e.sees("chosen target")
+        e.quit()
+
+    def test_opt_in_summary_and_unload(self):
+        e = self.e
+        shutil.copyfile(HERE / "example.lua", self.root / "example.lua")
+        e.send(":PluginLoad example.lua\r")
+        e.sees("Loaded example")
+        e.send(":Plugins\r")
+        e.sees("BUILT-IN LUA")
+        e.send("\x1b")
+        e.send(":PluginUnload example\r")
+        e.sees("Unloaded example")
+        e.send(":ExampleCommand\r")
+        e.sees('unknown command "ExampleCommand"')
         e.quit()
 
     def test_example_commands_and_bad_reload(self):

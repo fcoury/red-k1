@@ -32,7 +32,8 @@ red.command {name="TryRestore", run=function() run("undo_trash", targets) end}
 red.command {name="TryDelete", run=function() run("delete", {"folder", "absent"}) end}
 """)
         self.data = self.root / "private-data"
-        self.ed = Editor(self.root, ["-c", "updates.mode=off", "demo.txt"], {"XDG_DATA_HOME": str(self.data)})
+        args = ["-c", "updates.mode=off", "-c", "k1_plugin_commands=true", "demo.txt"]
+        self.ed = Editor(self.root, args, {"XDG_DATA_HOME": str(self.data)})
         self.addCleanup(self.ed.close)
         self.ed.sees("keep")
         self.ed.send(":PluginLoad files.lua\r", frame=False)
