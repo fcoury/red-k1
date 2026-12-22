@@ -28,6 +28,12 @@ At `c203077`, `:messages` preserves the plugin name, failure stage, source and r
 
 The [macro comparison](../tests/parity/macro_plugins.py) now checks the recorded reason in both editors. It passed along with 34 process tests and 13 sanitizer checks. K1 still stops macro playback on denial or a busy command.
 
+The frozen Apple Silicon archive at `c203077` passed 485 tests in each of the ordinary, optimized and sanitized builds, 22 keyboard cases and 63 terminal replays. The process suite took 112.977 seconds, with 429 passes and two skips. The signed AppKit build and benchmarks passed.
+
+The hidden AppKit window test checked Save during Insert, Save All, directory double-clicks, Alt-click and multi-caret undo, late paste, committed text, literal input, accessibility bounds, command focus and frame capture.
+
+All 13 shared comparison groups passed under their existing criteria. Status line checks matched 42 replies and 50 lines. Message checks matched 75 replies and 94 screens. The [plugin failure comparison](../tests/parity/plugin_failures.py) still matched 42 of 46 screens exactly, with the same four host traceback differences.
+
 ### Docked text panels from RPC plugins
 
 At `82a36e6`, two plugins can use the same panel ID without sharing actions. Each connection can own up to 16 panels. Pressing `q` sends the owner a close request. The plugin decides when to dispose of the panel.
