@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Undoing prompt input and updating Lua text panels
+
+Typing `abc`, then pressing Escape, `u`, `x` and Enter used to submit `a` in K1 and `ab` in Rust. At `70ed8a3`, [prompt history](../tests/conversation.k1) restores the insertion point after the last character. Both editors now submit `ab`. Ten isolated runs matched 82 screens and the submitted text.
+
+At `56996ff`, the [Lua panel comparison](../tests/parity/lua_transcript.py) expanded from 14 matching workflows out of 40 to 85 histories. All 432 styled screens matched. The driver checked 146 reference events and exact local pastes while streaming text, replacing actions, hiding panels and restoring focus. These tests used no live provider or system clipboard.
+
+**Unsent drafts still differ in 32 snapshots.** Rust includes the text and cursor in the panel state available to Lua. K1 omits them. The comparison checks both representations separately. With `--strict`, a four-report sample matched only two reports despite matching all 19 screens.
+
+During development, five Agent shortcut checks failed. After those fixes, one of 53 lifecycle screens still differed until global shortcuts cleared a stale notice. The final focused run passed 15 Agent comparison groups, including 88 prompt and 53 lifecycle screens. It also passed 88 sanitizer checks, including [48 replacements](../tests/plugin-panels.k1) and a rejected action update. An earlier build passed 64 process tests and 69 RPC panel histories, excluding the five oversized layouts.
+
 ### Navigating and editing code by syntax in Vim
 
 At `cbade0f`, `]f` jumps to the next function, `dif` deletes its body and `vaf` selects the whole function. Press Space followed by `]a` to swap a parameter with the next one. These commands depend on the active grammar and its queries. They stop above 2 MiB and have time and capture limits. Verification covered 27 [query files and their licenses](../runtime/queries/textobjects/README.md). Queries compiled for 16 language IDs.
@@ -35,6 +45,8 @@ Each build ran five times in alternating order from fresh launches on a busy App
 The final 62 comparison groups at `cbade0f` included the 544 structural screens and 188 saves, 580 syntax screens and 183 paste screens with 54 saves. The 540 default per-key states matched again.
 
 The frozen Apple Silicon archive passed 516 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 112.297 seconds, with 431 passes and two skips. The signed AppKit build passed hidden-window checks for Insert, Save All, menus, double-clicks, undo, two carets, command focus, literal input and capture. Benchmarks and static checks of both Windows x64 builds passed.
+
+The `cbade0f` Debian x86-64 build under QEMU (digest prefix `c708cef9`) passed 515 tests per runtime configuration and 22 keyboard cases. The process suite took 301.227 seconds, with 432 passes and one skip. The package verified and all 63 replays passed before and after installation.
 
 ### Highlighting files without a final newline
 
