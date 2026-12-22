@@ -48,11 +48,11 @@ fn activate(name: string, unchecked: bool): result[empty, string] {
   let vm = lua/vm/create()
   if vm == ptr/null return :err "could not initialize Lua"
   defer lua/vm/close(vm)
-  let _ = lua/start(vm, "builtin:${file.drop-right(4)}", unchecked).try
+  let declarations = lua/start(vm, "builtin:${file.drop-right(4)}", unchecked).try
   // An activation hook can yield multiple requests. Drive each one with
   // the same editor snapshots and isolated host used by plugin tests.
   let input = std/json/to-value(.{ processes = ["git"]: span[string] })
-  let report = author/run-fixture(vm, name, input).try
+  let report = author/run-fixture(vm, name, input, value/field(declarations, "commands")).try
   // The driver's "finished" flag belongs to a user command. Here the
   // activation queue must have drained without waiting for a host reply.
   if value/field(report, "pending") is :object requests and requests.non-empty() {

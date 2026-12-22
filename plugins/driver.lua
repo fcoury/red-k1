@@ -54,46 +54,14 @@ local function event(name, payload)
     end
 end
 
-local function arguments(spec, args)
-    if spec.arguments and (not spec.args or not next(spec.args)) then
-        local tokens = array()
-        assert(args == nil or type(args) == "string", "expected raw command arguments")
-        for token in (args or ""):gmatch("%S+") do tokens[#tokens + 1] = token end
-        return {name=spec.name, raw_args=args or "", args=tokens}
-    end
-    local schema = spec.args or {}
-    local fields = args or {}
-    if type(fields) == "string" then
-        fields = {}
-        for token in args:gmatch("%S+") do
-            local k, v = token:match("^([^=]+)=(.*)$")
-            assert(k, "expected NAME=VALUE, got " .. token)
-            assert(fields[k] == nil, "duplicate argument " .. k)
-            if not (schema[k] or ""):match("^string") then
-                local valid, decoded = pcall(json.decode, v)
-                if valid then v = decoded end
-            end
-            fields[k] = v
-        end
-    end
-    for k in pairs(fields) do assert(schema[k], "unknown argument " .. k) end
-    for name, ty in pairs(schema) do
-        local v = fields[name]
-        if v == nil then assert(ty:sub(-1) == "?", "missing argument " .. name)
-        else
-            local required = ty:gsub("%?$", "")
-            assert(type(v) == required or (required == "integer" and math.type(v) == "integer")
-                or ((required == "object" or required == "array") and type(v) == "table"),
-                "invalid argument " .. name .. ", expected " .. ty)
-        end
-    end
-    return fields
-end
-
+-- K1 validates named and raw arguments against the declarations before
+-- dispatch, including calls from a fixture or an isolated Agent worker.
 local function launch(command, args)
-    local spec = assert(instance.commands[command], "Unknown plugin command: " .. command)
+    local spec = instance.commands[command]
+    if not spec then error("unknown command " .. command, 0) end
     done, value = false, null
-    enqueue(spec.run, instance.red, arguments(spec, args))
+    if args == nil then enqueue(spec.run, instance.red)
+    else enqueue(spec.run, instance.red, args) end
     tasks[#tasks].command = spec
 end
 

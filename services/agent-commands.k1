@@ -43,37 +43,12 @@ fn command-list(a: *app): result[json, failure] {
   :ok :array listed.as-span()
 }
 
-fn matches-type(kind: string, data: json): bool {
-  let required = if kind.ends-with("?") kind.drop-right(1) else kind
-  if required is {
-    "integer" -> data is :int _ or (data is :uint n and n.i() >= 0),
-    "number" -> data is :int _ or data is :uint _ or data is :float _,
-    "string" -> data is :str _,
-    "object" -> data is :object _,
-    "array" -> data is :array _,
-    "boolean" -> data is :bool _,
-    _ -> false
-  }
-}
-
 fn validate-arguments(command: string, schema: json, args: json): result[empty, failure] {
-  require args is :object fields else { return :err failed("expected a bounded argument object") }
-  let keys: list[string] = []
-  if schema is :object declared {
-    for item in declared { keys.append(item.key) }
-  }
-  keys.sort()
-  for key in keys {
-    let ty = value/prop(schema, key)
-    require args.get(key) is :some field else {
-      if ty.ends-with("?") continue
-      return :err invalid("$command requires $key ($ty)")
-    }
-    if not matches-type(ty, field) return :err invalid("$command.$key requires $ty")
-  }
-  for field in fields {
-    if not keys.as-span().contains(field.key) {
-      return :err failed("unknown argument ${field.key} for $command; accepted arguments: ${string/join(keys.as-span(), ", ")}")
+  if not args is :object _ return :err failed("expected a bounded argument object")
+  if plugins/validate-arguments(command, schema, args) is :err reason {
+    if reason is {
+      :invalid message -> { return :err invalid(message) },
+      :unexpected message -> { return :err failed(message) }
     }
   }
   :ok
@@ -139,7 +114,7 @@ fn invoke-lua(input: string): result[json, string] {
       if not value/yes(value/field(frame, "finished"), false) return :err "plugin command did not finish"
       let result = value/field(frame, "result")
       let expected = value/prop(spec, "result")
-      if not ((result is :null and expected.ends-with("?")) or matches-type(expected, result)) {
+      if not ((result is :null and expected.ends-with("?")) or plugins/matches-type(expected, result)) {
         return :err "$command must return $expected"
       }
       if std/json/to-string(result).len() > 65536 return :err "agent result exceeds 64 KiB"

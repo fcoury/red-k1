@@ -15,8 +15,10 @@ fn try-command(args: span[string]): result[json, string] {
       if i >= args.len() return :err "$token needs a value"
       let data = if token == "--args" args.[i] else disk/read(args.[i], LIMIT).try.content
       require std/json/parse[json](data) is :ok input else { return :err "Invalid JSON for $token" }
-      if not input is :object _ return :err "$token needs a JSON object"
-      if token == "--fixture" { job = input } else { typed = input }
+      if token == "--fixture" {
+        if not input is :object _ return :err "$token needs a JSON object"
+        job = input
+      } else { typed = input }
       i = i + 1
     } else positional.append(token)
   }
@@ -30,12 +32,12 @@ fn try-command(args: span[string]): result[json, string] {
   isolated("try", positional.[0], std/json/to-string(job))
 }
 
-fn run-tests(p: ptr, name: string): result[json, string] {
+fn run-tests(p: ptr, name: string, commands: json): result[json, string] {
   let more = lua/invoke(p, "start_tests", "").try
   loop {
     if more.get("result") is :some report return :ok report
     require more.get("fixture") is :some input else { return :err "Expected a fixture" }
-    let report = run-fixture(p, name, input).try
+    let report = run-fixture(p, name, input, commands).try
     more = lua/invoke(p, "next_test", std/json/to-string(report)).try
   }
 }
@@ -45,6 +47,7 @@ type process = { id: string, command: string, live: bool }
 type fixture = {
   p: ptr,
   a: *editor/app,
+  commands: json,
   w: *plugins/worker,
   deferred: list[string],
   allowed: span[json],
@@ -56,7 +59,7 @@ type fixture = {
   report: json
 }
 
-fn run-fixture(p: ptr, name: string, input: json): result[json, string] {
+fn run-fixture(p: ptr, name: string, input: json, commands: json): result[json, string] {
   let _ = value/validate-fields(input, ["buffers", "command", "args", "steps", "defer", "processes"]).try
   for key in ["buffers", "steps", "processes", "defer"]: span[string] {
     if input.get(key) is :some field and not field is :array _ return :err "Expected an array for $key"
@@ -90,7 +93,7 @@ fn run-fixture(p: ptr, name: string, input: json): result[json, string] {
   w.pending = 1
   a.workers.append-in(a.registry.space(), w)
   let f: fixture = .{
-    p, a, w,
+    p, a, w, commands,
     allowed   = value/elements(value/field(input, "processes")),
     deferred  = [],
     processes = [],
@@ -113,8 +116,7 @@ fn run-fixture(p: ptr, name: string, input: json): result[json, string] {
     pane     = .{ phase = "idle", queued = json:array [], backend = "codex" }
   })).try
   if input.get("command") is :some cmd and cmd is :str command {
-    let args = value/field(input, "args")
-    let _ = f.dispatch(std/json/to-string(.{ command, args })).try
+    let _ = f.invoke(command, value/field(input, "args")).try
   }
   for step in steps { let _ = f.step(step).try }
   let frame = editor/paint(a)
@@ -140,6 +142,12 @@ fn run-fixture(p: ptr, name: string, input: json): result[json, string] {
 }
 
 ns for fixture {
+  fn invoke(*self, command: string, input: json): result[empty, string] {
+    require plugins/command-spec(self.commands, command) is :some spec else { return :err "unknown command $command" }
+    let args = plugins/arguments(command, spec, input, live = false).try
+    self.dispatch(std/json/to-string(.{ command, args }))
+  }
+
   fn dispatch(*self, input: string): result[empty, string] {
     self.w.from-id = self.a.active().data.id
     self.w.from-revision = self.a.active().data.revision
@@ -283,8 +291,11 @@ ns for fixture {
       }
       return :ok
     }
-    if step.get("command").is-some() { let _ = value/validate-fields(step, ["command", "args"]).try }
-    else if step.get("event").is-some() { let _ = value/validate-fields(step, ["event", "payload"]).try }
+    if step.get("command").is-some() {
+      let _ = value/validate-fields(step, ["command", "args"]).try
+      return self.invoke(value/prop(step, "command"), value/field(step, "args"))
+    }
+    if step.get("event").is-some() { let _ = value/validate-fields(step, ["event", "payload"]).try }
     else if step.get("reply").is-some() { let _ = value/validate-fields(step, ["reply", "index", "value"]).try }
     else return :err "Unknown fixture step"
     self.dispatch(std/json/to-string(step))

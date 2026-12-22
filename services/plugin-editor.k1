@@ -135,13 +135,20 @@ ns for app {
 
   fn plugin-command(*self, w: *worker, cmd: string, arg: string, ticket: size) {
     if not self.playback-current(ticket) return
+    let params = if app/plugin-input(w, cmd, arg) is {
+      :ok data -> data,
+      :err reason -> {
+        self.cancel-playback(ticket)
+        self.routine-warning(reason)
+        return
+      }
+    }
     w.expect-picker(self, cmd)
     if w.path == workspace/TREE and cmd.starts-with("NeoTree") {
       self.session.sidebar.scoped = cmd != "NeoTree"
       self.session.sidebar.restoring = false
       if w.lookup(:panel, "neotree", 0).is-none() { w.opening = :tree }
     }
-    let params = app/plugin-input(w, cmd, arg)
     if w.opening is :document-symbols and cmd == "LspDocumentSymbols" {
       if not self.enqueue-step(w, params, :symbol-picker w.symbol-sequence, ticket, :none) {
         self.cancel-symbol-picker(w)
@@ -177,6 +184,11 @@ ns for app {
   fn run-plugin(*self, cmd: string, arg: string): bool {
     for w in self.workers {
       if w.ready and (not w.failed) and plugins/matches(w.commands, cmd) {
+        if arg.non-empty() and (not w.rpc) and plugins/command-spec(w.specifications, cmd) is :some spec and
+           not value/yes(value/field(spec, "arguments"), false) {
+          self.unknown-command("$cmd $arg")
+          return true
+        }
         self.plugin-command(w, cmd, arg, self.plugin-ticket())
         return true
       }

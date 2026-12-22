@@ -35,9 +35,15 @@ fn plugin-patches(t: *doc/text, params: json): result[list[lsp/patch], string] {
 }
 
 ns for app {
-  fn plugin-input(w: *worker, command: string, raw: string): string {
-    if not w.rpc return std/json/to-string(.{ command, args = raw })
-    std/json/to-string(.{
+  fn plugin-input(w: *worker, command: string, raw: string): result[string, string] {
+    if not w.rpc {
+      require plugins/command-spec(w.specifications, command) is :some spec else {
+        return :err "unknown command $command"
+      }
+      let args = plugins/arguments(command, spec, :str raw, live = true).try
+      return :ok std/json/to-string(.{ command, args })
+    }
+    :ok std/json/to-string(.{
       name     = command,
       raw_args = raw,
       args     = raw.split-by-ascii-space().as-span()

@@ -1,0 +1,106 @@
+// Command declarations are shared by Ex, the fixture runner and the Agent.
+// Validate before entering a plugin so a bad argument cannot stop its worker.
+ns plugins
+use std/json/json
+
+fn matches-type(kind: string, data: json): bool {
+  let required = if kind.ends-with("?") kind.drop-right(1) else kind
+  if required is {
+    "integer" -> data is :int _ or (data is :uint n and n.i() >= 0),
+    "number" -> data is :int _ or data is :uint _ or data is :float _,
+    "string" -> data is :str _,
+    "object" -> data is :object _,
+    "array" -> data is :array _,
+    "boolean" -> data is :bool _,
+    _ -> false
+  }
+}
+
+type argument-error = either(u8) { invalid(string), unexpected(string) }
+
+fn validate-arguments(command: string, schema: json, args: json): result[empty, argument-error] {
+  require args is :object fields else { return :err :unexpected "expected an argument object" }
+  let keys: list[string] = []
+  if schema is :object declared {
+    for item in declared { keys.append(item.key) }
+  }
+  // Red reports the first missing or mistyped key in declaration name order.
+  keys.sort()
+  for key in keys {
+    let ty = value/prop(schema, key)
+    require args.get(key) is :some field else {
+      if ty.ends-with("?") continue
+      return :err :invalid "$command requires $key ($ty)"
+    }
+    if not matches-type(ty, field) return :err :invalid "$command.$key requires $ty"
+  }
+  let extra: ?string = :none
+  for field in fields {
+    if keys.as-span().contains(field.key) continue
+    if extra is :some old and old.compare(field.key) is :less { continue }
+    extra = :some field.key
+  }
+  if extra is :some name {
+    return :err :unexpected "unknown argument $name for $command; accepted arguments: ${string/join(keys.as-span(), ", ")}"
+  }
+  :ok
+}
+
+fn command-words(raw: string): span[string] {
+  let words: list[string] = []
+  let from: size = 0
+  let i: size = 0
+  while i < raw.len() {
+    let cp = unicode/decode(raw, i)
+    if unicode/whitespace(cp.value) {
+      if from != i words.append(raw.slice(from, i))
+      from = cp.end
+    }
+    i = cp.end
+  }
+  if from < raw.len() words.append(raw.drop(from))
+  words.as-span()
+}
+
+fn named-arguments(schema: json, raw: string): result[json, string] {
+  let fields: list[{ key: string, value: json }] = []
+  for token in command-words(raw) {
+    let pair = token.split-once("=")
+    require pair.after is :some text else { return :err "expected NAME=VALUE, got $token" }
+    let key = pair.before
+    if fields.find-index(fn[key] field. field.key == key).is-some() return :err "duplicate argument $key"
+    let item: json = :str text
+    if not value/prop(schema, key).starts-with("string") {
+      if std/json/parse[json](text) is :ok parsed { item = parsed }
+    }
+    fields.append(.{ key, value = item })
+  }
+  :ok :object fields.as-span()
+}
+
+fn arguments(command: string, spec: json, input: json, live: bool): result[json, string] {
+  let schema = value/field(spec, "args")
+  let named = schema is :object fields and fields.non-empty()
+  let raw = if (input is :null) json:str "" else input
+  if not named {
+    if value/yes(value/field(spec, "arguments"), false) {
+      require raw is :str text else { return :err "expected raw command arguments" }
+      return :ok std/json/to-value(.{ name = command, raw_args = text, args = command-words(text) })
+    }
+    // A no-argument Ex command receives just ctx. A fixture always
+    // passes its explicit argument object, including an empty object.
+    if live return :ok :null
+  }
+  let args = if raw is :str text named-arguments(schema, text).try else raw
+  if validate-arguments(command, schema, args) is :err bad {
+    return :err(if bad is { :invalid reason -> reason, :unexpected reason -> reason })
+  }
+  :ok args
+}
+
+fn command-spec(commands: json, command: string): ?json {
+  for spec in value/elements(commands) {
+    if value/prop(spec, "name") == command return :some spec
+  }
+  :none
+}
