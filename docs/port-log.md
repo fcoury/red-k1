@@ -20,6 +20,18 @@
 
 ## 22 December 2026
 
+### Reviewing a generated Git commit message
+
+At `c1a234a`, press `c` in the bundled Git dashboard. **Write message** opens a local draft. **Generate message** sends the branch name, staged diff and up to 20 recent commit messages to the configured Codex provider by default. Review the staged diff for secrets first. Set `history_count = 0` under `[plugin_config.git.commit_generation]` to omit history.
+
+The provider uses a separate read-only thread with tools disabled. Review the returned draft, then use `:w` to commit or `:q` to cancel. The [comparison](../tests/parity/git_generation.py) used disposable local repositories and a simulated provider. Live accounts and third-party plugin access remained outside the trial.
+
+The first K1 attempt returned an error and a blank draft. A later run matched 95 of 96 screens. Both editors shared the Git plugin’s color state between staged and unstaged changes. Twelve trials controlling the order of the two replies matched.
+
+The final Apple Silicon development run matched 102 styled screens, 162 provider records and three local commit IDs in 23 cases. A separate 45-second timeout trial matched four screens and nine records. The driver fixed Git timestamps, ignored connection-local request IDs and verified each reported client version against its own executable.
+
+The rerun matched 119 manual commit screens and 273 Agent tool replies with 18 final screens. Startup policy, model and lifecycle checks passed, along with 45 sanitizer checks and 67 process tests. The [ownership checks](../tests/agent-commit.k1) exercised 32 concurrent draft cycles and interruption during a plugin reload.
+
 ### Returning Lua prompt replies to the plugin that opened them
 
 At `2d82cf3`, submitting or cancelling a composer sends the reply to the original Lua worker. A second listener did not receive the draft. In the [history check](../tests/parity/lua_composer.py), clearing the reserved picker ID `802` preserved the previous query for `301`. Numeric pickers and composers also matched Rust Red’s rejection behavior outside a live editor.
@@ -27,6 +39,8 @@ At `2d82cf3`, submitting or cancelling a composer sends the reply to the origina
 None of 18 initial workflows matched completely. After the opening, rendering and ownership fixes, 19 matched. Three of six added ID cases then exposed routing differences. The final Mac development build matched all 25 workflows, 109 styled screens, 26 replies and 25 history checks. The [worker test](../tests/plugin-dialog.k1) repeated replacement 32 times.
 
 All 50 paired groups passed, including 219 picker screens with 4,454 callbacks, 163 dialog screens with 40 replies, 88 Agent draft screens and 77 Follow screens. The build check, self-check, 48 focused sanitizer checks and 90 process tests passed.
+
+At `2d82cf3`, the frozen Apple Silicon archive passed 417 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 107.622 seconds, with 418 passes and two skips. Desktop signature verification and the 100,000-event benchmark passed.
 
 ### Checking the full source before truncating Agent context
 
