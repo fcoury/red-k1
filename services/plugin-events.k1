@@ -1,4 +1,5 @@
 ns editor
+use std/json/json
 
 // Capture points before an edit invalidates the old byte offsets. Editor
 // columns count graphemes. LSP positions count UTF-16 units.
@@ -15,6 +16,33 @@ ns for event-point {
 fn event-mode(m: mode): string {
   let index = m.enum-value().as-size()
   if index < bindings/MODES.len() bindings/MODES.[index] else "Normal"
+}
+
+// Record actions print the event supplied by Lua. The live cursor may
+// already have moved by the time the worker sends this request.
+fn event-position(event: json, key: string): string {
+  let point = value/field(event, key)
+  let x = value/number(value/field(point, "x"), 0).max(0)
+  let y = value/number(value/field(point, "y"), 0).max(0)
+  "$x,$y"
+}
+
+fn event-record(method: string, args: span[json]): result[string, string] {
+  if args.is-empty() return :err "host action expected a JSON event payload"
+  let event = args.[0]
+  let cause = value/prop(event, "cause")
+  let term = value/prop(event, "term")
+  if method is {
+    "RecordCursorMoved" -> {
+      let from = event-position(event, "from")
+      let to = event-position(event, "to")
+      :ok "cursor:$cause:$from->$to:${value/prop(event, "mode")}"
+    },
+    "RecordModeChanged" -> :ok "mode:$cause:${value/prop(event, "from")}->${value/prop(event, "to")}",
+    "RecordSearchHighlighted" -> :ok "search:${value/prop(event, "source")}:$term:${value/prop(event, "direction")}",
+    "RecordSearchCleared" -> :ok "cleared:$term",
+    _ -> :err "Unknown plugin event recorder $method"
+  }
 }
 
 ns for app {
