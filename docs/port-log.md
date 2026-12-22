@@ -36,6 +36,16 @@
 
 ## 22 December 2026
 
+### Copying or reusing a transcript turn
+
+At `d90c9a5`, press `m` in a transcript to open **Turn actions**. Copy the prompt or the answer’s source text, or load the prompt into the composer. If an unsent draft is present, Enter defaults to **Keep draft**. Pressing `y` replaces it in one undoable edit. Reusing a prompt does not submit it.
+
+The Mac development build was compared with the isolated Rust `8d4f5bb0` terminal. The 26 new [transcript workflows](../tests/parity/lua_transcript.py) matched 244 styled screens and 103 events, including focus and visibility in compact panels. All 48 comparison groups passed. Including the new cases, 111 Lua transcript histories matched 676 screens, 249 events, 111 reports and 50 owner drafts.
+
+Seven related suites matched 95 Lua panel records and 224 screens, 177 dialog screens and 42 replies, 63 activity screens including 50 style checks, 122 history screens, 88 Agent prompt screens, 53 lifecycle screens and 55 conversation screens.
+
+The 70 process tests included [editing and explicitly submitting a reused prompt](../tests/conversation_test.py) with an offline Agent fixture. The 18 sanitizer checks included [32 cycles](../tests/turn-actions.k1) that guarded against replacing a newer draft.
+
 ### Waiting for an RPC edit before the next Helix command
 
 [Upstream PR #554](https://github.com/codersauce/red/pull/554) advanced Rust Red to `5da5f2e1` by changing one test file. The editor and dependency inputs stayed at `8d4f5bb0`. The [K1 comparison](../tests/parity/rpc_helix.py) at `87efa34` now waits for the RPC command reply after the edit appears.
