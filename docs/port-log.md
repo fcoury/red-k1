@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Creating and watching documents from RPC plugins
+
+At `36f3762`, `DocumentCreate` creates an editable buffer without changing focus. `DocumentShow` opens it. The editor keeps the document, its syntax and the initial undo entry after the creating plugin disconnects. Plugins can request snapshots by ID or path, including selections.
+
+Each connection can watch two documents. Within a 50 ms window, the [watch](../services/rpc-document-editor.k1) keeps the latest revision and the first notification deadline. Closing the document replaces any pending change with a close event. `DocumentUnwatch` ends the subscription.
+
+All 19 initial workflows failed with 166 differences. The [expanded comparison](../tests/parity/rpc_documents.py) used two isolated local packages. Across 33 workflows it matched 238 document replies, 282 styled screens, 13 events and two exact saves. Cases included aliases, CRLF, splits, renames, invalid requests and separate event streams for each plugin.
+
+The 26 sanitizer checks included [tests](../tests/rpc-documents.k1) for 1,024 revisions on one watch and the 8 MiB response limit. The size includes the encoded request ID and string quotes. A response exactly at the limit succeeded and one extra byte produced an error. Another 73 process tests and 11 pinned Rust tests passed.
+
 ### JSON highlighting and built-in shortcuts
 
 At `791b76e`, JSON and JSONC share a Tree-sitter query verified against Rust Red’s locked dependency by the [highlight importer](../tools/highlights.py). The same seven cases went from zero matches to 87 of 87 styled screens. All 513 screens in the [full syntax comparison](../tests/parity/syntax_views.py) matched.
