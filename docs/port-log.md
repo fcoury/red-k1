@@ -9,7 +9,7 @@
 
 | Area | Jump to a workflow |
 | --- | --- |
-| Vim and Helix | [Key hints](#key-hints-and-helix-selections) · [Mouse input](#scrolling-a-selection-beyond-a-window) · [Clipboard](#helix-clipboard-transfers-and-prompt-history) · [Scrolling](#vim-scrolling-in-split-windows) · [Reloads](#keeping-helix-selections-on-the-right-words-after-a-reload) |
+| Vim and Helix | [Vim navigation](#vim-navigation-and-crlf-line-endings) · [Key hints](#key-hints-and-helix-selections) · [Mouse input](#scrolling-a-selection-beyond-a-window) · [Clipboard](#helix-clipboard-transfers-and-prompt-history) · [Scrolling](#vim-scrolling-in-split-windows) · [Reloads](#keeping-helix-selections-on-the-right-words-after-a-reload) |
 | Files and search | [Find Files](#finding-files-by-name-or-path) · [Find in Files](#typing-into-find-in-files) · [Buffers](#switching-buffers-and-reopening-a-split) · [NeoTree](#opening-the-bundled-neotree-sidebar) · [Git changes](#inspecting-and-staging-local-git-changes) |
 | Language servers | [Symbols](#keeping-document-symbols-input-out-of-the-file) · [References](#finding-references-while-the-language-server-is-busy) · [Diagnostics](#jumping-to-diagnostics-in-another-file) · [Completion](#typing-while-completion-results-arrive) · [Signature help](#signature-help-in-vim-and-helix) |
 | Agent and inline assistance | [Workspace trust](#agent-conversations-and-workspace-trust) · [Approval input](#waiting-for-approval-choices-to-appear) · [Drafts](#saving-an-inline-draft-without-sending-it) · [File edits](#agent-edits-and-unsaved-work) · [History](#reverting-one-edit-from-history) |
@@ -19,6 +19,16 @@
 </details>
 
 ## 22 December 2026
+
+### Vim navigation and CRLF line endings
+
+At `adb77c0`, counted paragraph and sentence motions preserve intermediate jumps. Word edits distinguish an empty line from a single character. The original 1,263 per-key checks still matched. Across [736 additional histories](../tests/parity/movement.py), 2,750 of 2,753 states matched, including recovery, pending keys, marks and the cursor.
+
+**Three states remain open.** In the `crlf-word` cases for `$w` and `$3w`, Rust’s line-end column can include the hidden carriage return. K1 puts the cursor on the last visible character.
+
+The [terminal comparison](../tests/parity/vim_navigation.py) matched 458 styled screens and 144 exact saves across 72 workflows, including undo. The focused runs passed 147 Rust movement tests and 70 K1 sanitizer checks.
+
+An earlier `76j` test at 54 × 12 differed in three frames. After adjusting the viewport margins, 41 groups passed on a development build before the last register message fix. These included 466 scrolling screens and 22 saves.
 
 ### Opening logs and checking language packs
 
