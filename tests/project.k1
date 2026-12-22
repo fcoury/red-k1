@@ -94,6 +94,31 @@
     }
   }
 
+  fn(test-runtime) changing-lone-cr-to-crlf-keeps-tree-points-current() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let first = "fn one() {}\r"
+    let b = a.install("source.rs", first.concat("fn second() {}\n"), :none)
+    let t = a.text()
+    b.syntax.sync(b.data.&)
+    a.begin(:user)
+    assert(a.edit(first.len(), first.len(), "\n"))
+    assert(a.commit())
+    for i in 0.until(12) {
+      if i > 0 a.undo(i % 2 == 0)
+      assert(not b.syntax.current-view(b.data.revision))
+      let frame = editor/paint(a)
+      let fresh = editor/new()
+      defer editor/destroy(fresh)
+      let _ = fresh.install("source.rs", t.contents(), :none)
+      let reference = editor/paint(fresh)
+      assert-equals(t.other-breaks, i % 2)
+      assert-equals(frame.encode(1), reference.encode(1))
+      let function = syntax/enclosing(b.syntax.&, t.start(1) + 4, "f").!
+      assert-equals(syntax/name-of(t, function), "second")
+    }
+  }
+
   fn(test-runtime) highlighting-a-prefix-does-not-truncate-the-document-tree() {
     let a = editor/new()
     defer editor/destroy(a)

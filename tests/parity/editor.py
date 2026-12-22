@@ -152,13 +152,14 @@ def compare(oracle, report):
     compare_cases(oracle, report, cases)
 
 
-def compare_cases(oracle, report, cases):
+def compare_cases(oracle, report, cases, *, correction=None):
     if len(set(case["id"] for case in cases)) != len(cases):
         raise ValueError("Duplicate editor scenario name")
     with tempfile.TemporaryDirectory(prefix="red-states-") as tmp:
         observations, reference_file = reference(oracle, cases, Path(tmp).resolve())
         found = port(cases, reference_file)
     failures = []
+    checked = []
     counts = collections.Counter()
     for case, expected in zip(cases, observations, strict=True):
         name = case["id"]
@@ -168,7 +169,9 @@ def compare_cases(oracle, report, cases):
                 {"path": path, "red": a, "k1": b}
                 for path, a, b in differences(normalize(wanted), normalize(got))
             ]
-            if gaps:
+            if correction and correction(name, i + 1, key, gaps):
+                checked.append(dict(case=name, step=i + 1, key=key, differences=gaps, correction=True))
+            elif gaps:
                 failures.append(dict(case=name, step=i + 1, key=key, differences=gaps))
                 counts.update(
                     {
@@ -178,8 +181,10 @@ def compare_cases(oracle, report, cases):
                 )
     if report:
         report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text(json.dumps(failures, ensure_ascii=False, indent=2) + "\n")
-    print(f"{len(found)-len(failures)}/{len(found)} complete key states matched")
+        report.write_text(json.dumps(failures + checked, ensure_ascii=False, indent=2) + "\n")
+    print(f"{len(found)-len(failures)-len(checked)}/{len(found)} complete key states matched")
+    if checked:
+        print(f"{len(checked)} intentional cursor corrections verified separately.")
     for field, count in counts.most_common():
         print(f"{count:4} {field}")
     if failures:

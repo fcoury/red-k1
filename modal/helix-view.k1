@@ -4,6 +4,38 @@ use doc/directed
 type goal = { row: size, column: size }
 type travel = { at: size, goal }
 
+// Felix navigation uses LF-delimited lines, even when the editor
+// displays more rows for standalone CR and Unicode separators.
+fn hx-first-row(t: *doc/text, row: size): size {
+  let first = row
+  if t.other-breaks == 0 return first
+  while first > 0 and t.byte-at(t.start(first) - 1) != 10 { first = first - 1 }
+  first
+}
+
+fn hx-last-row(t: *doc/text, row: size): size {
+  let last = row
+  if t.other-breaks == 0 return last
+  while last + 1 < t.starts.len and t.byte-at(t.after(last) - 1) != 10 { last = last + 1 }
+  last
+}
+
+fn hx-shift-row(t: *doc/text, start: size, delta: size): size {
+  if t.other-breaks == 0 return (start + delta).max(0).min(t.starts.len - 1)
+  let row = start
+  for 0.until(delta.abs()) {
+    if delta < 0 {
+      if row == 0 break
+      row = hx-first-row(t, row - 1)
+    } else {
+      let next = hx-last-row(t, row) + 1
+      if next >= t.starts.len break
+      row = next
+    }
+  }
+  row
+}
+
 ns for app {
   fn hx-height(*self): size {
     (self.view().area.height - 1).max(1)
@@ -12,7 +44,9 @@ ns for app {
   fn hx-rows(*self, row: size): source-rows {
     let area = self.view().area
     let gutter = self.gutter(area.width, self.active())
-    source-rows/new(self, self.view(), self.active(), row, (area.width - gutter).max(1))
+    let t = self.text()
+    let end = t.end(hx-last-row(t, row))
+    source-rows/through(self, self.view(), self.active(), row, (area.width - gutter).max(1), end)
   }
 
   // j/k advance by visible rows. gj/gk preserve the continuation row even
@@ -20,7 +54,7 @@ ns for app {
   fn hx-travel(*self, at: size, delta: size, goal-in: ?goal, logical: bool): travel {
     let t = self.text()
     let tabs = self.indent-options().tabs()
-    let row = t.row(at)
+    let row = hx-first-row(t, t.row(at))
     let parts = self.hx-rows(row)
     let index: size = 0
     let current = parts.next()
@@ -28,16 +62,20 @@ ns for app {
       current = parts.next()
       index = index + 1
     }
-    let target: goal = goal-in ? .{ row = index, column = hx-column(t, at, tabs) - current.left(0) }
+    let target: goal = goal-in ? {
+      let line = t.slice(parts.first, parts.end)
+      let col = unicode/source-column(line, (at - parts.first).min(line.len()), tabs, true)
+      .{ row = index, column = col - current.left(0) }
+    }
     let goal-row: size = 0
     if logical {
-      row = (row + delta).max(0).min(t.starts.len - 1)
+      row = hx-shift-row(t, row, delta)
       goal-row = index.max(target.row)
       index = goal-row
     } else {
       index = index + delta
       while index < 0 and row > 0 {
-        row = row - 1
+        row = hx-first-row(t, row - 1)
         parts = self.hx-rows(row)
         while not parts.done { let _ = parts.next(); index = index + 1 }
       }
@@ -47,17 +85,18 @@ ns for app {
     let part = parts.next()
     while index > 0 {
       if parts.done {
-        if logical return .{ at = t.end(row), goal = target | .{ row = goal-row } }
-        if row + 1 >= t.starts.len break
-        row = row + 1
+        if logical return .{ at = parts.end, goal = target | .{ row = goal-row } }
+        row = hx-last-row(t, row) + 1
+        if row >= t.starts.len break
         parts = self.hx-rows(row)
       }
       part = parts.next()
       index = index - 1
     }
     let edge = if parts.done part.end else prev-byte(t, part.end)
-    let pos = hx-offset(t, row, part.source-column(target.column, 0), tabs).min(edge).max(part.start)
-    .{ at = pos, goal = target | .{ row = goal-row } }
+    let line = t.slice(parts.first, parts.end)
+    let pos = parts.first + unicode/source-offset(line, part.source-column(target.column, 0), tabs, true)
+    .{ at = pos.min(edge).max(part.start), goal = target | .{ row = goal-row } }
   }
 
   fn hx-vertical(*self, delta: size, logical: bool) {
@@ -84,8 +123,12 @@ ns for app {
   fn hx-row-start(*self, at: size, delta: size): size {
     let t = self.text()
     if not (self.view().wrap ? self.options.wrap) {
-      let row = t.row(at) + delta
-      return if row >= t.starts.len t.len() else t.start(row.max(0))
+      let first = hx-first-row(t, t.row(at))
+      if delta > 0 {
+        let last = hx-shift-row(t, first, delta - 1)
+        return t.after(hx-last-row(t, last))
+      }
+      return t.start(hx-shift-row(t, first, delta))
     }
     self.hx-travel(at, delta, :some .0, false).at
   }

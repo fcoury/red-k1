@@ -22,7 +22,7 @@ flowchart TB
 |---|---|
 | [main.k1](../main.k1), [build.k1](../build.k1) | Entrypoints, module boundary, compiler settings and native linking |
 | [document/storage.k1](../document/storage.k1) | UTF-8 gap, byte and scalar line starts, lazy updates to the rest of the index |
-| [document/line-ranges.k1](../document/line-ranges.k1) | Read-only line ranges for Lua, including bare CR and Unicode line separators |
+| [document/line-ranges.k1](../document/line-ranges.k1) | Common line boundaries for editing and Lua reads, including bare CR and Unicode separators |
 | [document/history.k1](../document/history.k1) | Saved text, content revision, ordered changes and a branching undo tree |
 | [editor.k1](../editor.k1) | Stable buffer IDs, coordinated edits, mark and view updates, active window |
 | [modal](../modal/) | Key decoding into actions, Vim operators, macros, Helix selections, prompts |
@@ -80,7 +80,7 @@ The event loop owns the editor. A retained allocation belongs to the shortest li
 | Search | Pattern change or buffer edit | The app owns the compiled pattern. Each document caches byte ranges by pattern generation and revision. Navigation and painting borrow the same ranges across wraps, Markdown projections and split windows. |
 | [Syntax highlighting](../screen/query.k1) | One grammar on one buffer | The parser owns its full-document tree, queries and compiled predicates. A large Rust viewport can borrow the current tree or own a temporary tree for one paint. Its partial tree never serves editing commands. The theme owns the resolved colors and font styles. |
 | Document | Buffer installation through removal | Text and line capacity grow with the largest live edit. The saved baseline changes on successful writes. Selection storage belongs to its current holder. |
-| [Line reads](../document/line-ranges.k1) | One document revision | Ordinary LF and CRLF lines reuse the existing offsets. After the first other line break, a lazy index stores at most one extra checkpoint per 4 KiB. The next edit or document close releases it. |
+| [Line boundaries](../document/line-ranges.k1) | The document’s line index | Each start stores two signed 32-bit offsets, one for bytes and one for Unicode scalars. Editing and Lua reads share the table. Recheck a preceding CR when an edit can join or split CRLF. Helix counts LF for vertical motion. Tree-sitter reparses when the editor counts additional breaks. |
 | Pending edit | Transaction start through commit or cancellation | Grow a contiguous insertion geometrically so a capacity boundary never adds an undo step. Scratch for pending edits is released on commit. Transfer only finalized changes and selection snapshots. |
 | Undo tree | Until rollover or document close | Rollover preserves the newest complete transaction, including when that transaction exceeds the usual budget. |
 | [RPC activation](../services/rpc-activation.k1) | Resolve the package entry point once for worker lookup, status and command registration. Validate the negotiated command and event sets before publishing a worker. | Queue up to 64 declared events within 16 MiB while the worker starts. If a command started it, send that command first. Release queued storage after delivery or failure. |

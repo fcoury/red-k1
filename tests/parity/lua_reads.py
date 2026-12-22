@@ -20,6 +20,7 @@ LATER = "Z"
 STEPS = {
     "empty": "", "one": "a", "terminated": "a\n", "tail": "a\nb",
     "mixed": "α\r\nβ\n終", "crlf": "零\r\n🌊\r\n\r\nlast\r\n",
+    "controls": "a\vb\fc\u0085d\nlast",
     "carriage": "ab\rcd\ref", "separators": "a\u2028b\u2029c\nlast",
     "blank": "\n\ntwo\n\n", "unicode": "a🌊\né\n雪", "long": "a" * 8192 + "\nlast",
 }
@@ -148,22 +149,8 @@ def offline(exe, root, name):
     return json.loads(proc.stdout)["data"]["result"]
 
 
-# These eight screens are still open. Check the exact affected rows or
-# glyphs separately so a correct plugin reply never implies display parity.
-BREAK_ROWS = {
-    "carriage": (["  1 ab", "  2 cd", "  3 ef"], ["  1 ab·cd·ef", "", ""]),
-    "separators": (["  1 a·", "  2 b·", "  3 c", "  4 last"], ["  1 a·b·c", "  2 last", "", ""]),
-}
-
-
+# Check the six outstanding block highlights separately from the replies.
 def unresolved(name, index, a, b):
-    if name in BREAK_ROWS:
-        red, k1 = BREAK_ROWS[name]
-        n = len(red)
-        assert a[0][:n] == red and b[0][:n] == k1
-        assert a[0][n:] == b[0][n:] and a[1:3] == b[1:3]
-        assert [c for c in a[3] if c[0] > n] == [c for c in b[3] if c[0] > n]
-        return True
     if (name == "block" and index in (4, 5)) or (name == "block-back" and 2 <= index <= 5):
         assert a[:3] == b[:3]
         points = [(1, 9, "d")]

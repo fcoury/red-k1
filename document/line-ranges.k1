@@ -1,72 +1,85 @@
-// Read-only line ranges follow Ropey's Unicode boundaries. The editing
-// index already knows every LF offset. Once a different break appears,
-// keep sparse checkpoints so even a document of only CRs stays bounded.
+// Both editing and plugin ranges use Ropey's line boundaries. A line
+// starts after the final UTF-8 byte of a separator. Only CR depends on
+// the next byte, which may be outside the newly inserted span.
 ns doc
 
-type read-point = { row: size, byte: size }
-type read-index = { memory: lifetime/region, pages: list[read-point], through: read-point }
-let PAGE_BYTES: size = 4096
-
-ns for read-index {
-  fn clear(*self) {
-    self.memory.release()
-    self.* = .0
+fn ends-line(text: string, i: size, suffix-lf: bool): bool {
+  let b = text.[i].as-u8()
+  if b < 128 {
+    if b == 13 return if i + 1 < text.len() text.[i + 1] != '\n' else not suffix-lf
+    return b >= 10 and b <= 12
   }
-
-  fn remember(*self, point: read-point, ordinary: bool) {
-    if self.pages.is-empty() {
-      if ordinary return
-    } else if point.byte - self.pages.[self.pages.len - 1].byte < PAGE_BYTES return
-    self.pages.append-in(self.memory.space(), point)
-  }
-
-  fn offset(*self, t: *text, row: size): size {
-    if row <= 0 return 0
-    if row > t.len() return t.len()
-    if row > self.through.row {
-      self.through = self.through.advance(t, row, :some self)
-      return self.through.byte
-    }
-    if self.pages.is-empty() or row < self.pages.[0].row return t.start(row)
-    let lo: size = 0
-    let hi = self.pages.len
-    while lo + 1 < hi {
-      let mid = (lo + hi) / 2
-      if self.pages.[mid].row <= row { lo = mid } else { hi = mid }
-    }
-    self.pages.[lo].advance(t, row, :none).byte
-  }
+  if b == 0x85 return i > 0 and text.[i - 1].as-u8() == 0xc2
+  (b == 0xa8 or b == 0xa9) and i >= 2 and text.[i - 2].as-u8() == 0xe2 and text.[i - 1].as-u8() == 0x80
 }
 
-ns for read-point {
-  fn advance(self, t: *text, stop: size, index: ?*read-index): read-point {
-    let p = self
-    let n = t.len()
-    while p.byte < n and p.row < stop {
-      let i = p.byte
-      let b = t.byte-at(i)
-      p.byte = i + 1
-      // CRLF is one break, including when its two bytes straddle the gap.
-      if b == 13 {
-        if i + 1 < n and t.byte-at(i + 1) == 10 continue
-      } else if b == 0xc2 and i + 1 < n and t.byte-at(i + 1) == 0x85 {
-        p.byte = i + 2
-      } else if b == 0xe2 and i + 2 < n and t.byte-at(i + 1) == 0x80 and
-                (t.byte-at(i + 2) == 0xa8 or t.byte-at(i + 2) == 0xa9) {
-        p.byte = i + 3
-      } else if b < 10 or b > 12 continue
-      p.row = p.row + 1
-      if index is :some owner { owner.remember(p, b == 10) }
-    }
-    p
+// A full vector can cover bytes from several lines. Check adjacent bytes
+// only for CR and possible Unicode separators, including at vector edges.
+type line-block = { ends: u64, continuations: u64 }
+fn(inline) scan-block(text: string, at: size, suffix-lf: bool): line-block {
+  let bytes = vector/load-unchecked[u8, k1/simd-bytes](text.data-ptr().add-bytes(at))
+  let ends = bytes.sub(vector/splat[u8, k1/simd-bytes](10)).lt-lanes(vector/splat[u8, k1/simd-bytes](3)).to-mask()
+  let cr = bytes.eq-lanes(vector/splat[u8, k1/simd-bytes](13))
+  let nel = bytes.eq-lanes(vector/splat[u8, k1/simd-bytes](0x85))
+  let ls = bytes.bit-and(vector/splat[u8, k1/simd-bytes](0xfe)).eq-lanes(vector/splat[u8, k1/simd-bytes](0xa8))
+  let candidates = cr.bit-or(nel).bit-or(ls).to-mask()
+  while candidates != 0 {
+    let i = candidates.trailing-zeros()
+    if ends-line(text, at + i, suffix-lf) { ends = ends | (1u64 << i) }
+    candidates = candidates & (candidates - 1)
   }
+  let top = bytes.bit-and(vector/splat[u8, k1/simd-bytes](0xc0))
+  .{ ends, continuations = top.eq-lanes(vector/splat[u8, k1/simd-bytes](0x80)).to-mask() }
+}
+
+fn break-count(text: string, suffix-lf: bool): size {
+  let n: size = 0
+  let i: size = 0
+  while i + k1/simd-bytes <= text.len() {
+    n = n + scan-block(text, i, suffix-lf).ends.count-ones()
+    i = i + k1/simd-bytes
+  }
+  for at in i.until(text.len()) { if ends-line(text, at, suffix-lf) { n = n + 1 } }
+  n
 }
 
 ns for text {
+  fn note-break(*self, byte: size, scalar: size, lf: bool) {
+    if not lf { self.other-breaks = self.other-breaks + 1 }
+    self.starts.[self.pivot] = packed(byte, scalar)
+    self.pivot = self.pivot + 1
+  }
+
+  fn index-lines(*self, insert: string, byte: size, scalar: size, suffix-lf: bool): size {
+    let scalars: size = 0
+    let i: size = 0
+    while i + k1/simd-bytes <= insert.len() {
+      let block = scan-block(insert, i, suffix-lf)
+      let mask = block.ends
+      while mask != 0 {
+        let n = mask.trailing-zeros() + 1
+        let prefix = n - (block.continuations & u64/bitmask-low(n)).count-ones()
+        self.note-break(byte + i + n, scalar + scalars + prefix, insert.[i + n - 1] == '\n')
+        mask = mask & (mask - 1)
+      }
+      scalars = scalars + k1/simd-bytes - block.continuations.count-ones()
+      i = i + k1/simd-bytes
+    }
+    for at in i.until(insert.len()) {
+      if insert.[at].as-u8() & 0xc0 != 0x80 { scalars = scalars + 1 }
+      if ends-line(insert, at, suffix-lf) {
+        self.note-break(byte + at + 1, scalar + scalars, insert.[at] == '\n')
+      }
+    }
+    scalars
+  }
+
+  fn range-start(*self, row: size): size {
+    if row >= self.starts.len self.len() else self.start(row.max(0))
+  }
+
   fn line-range(*self, first: size, stop: size): string {
     if first >= stop return ""
-    let from = self.reads.offset(self, first)
-    let to = self.reads.offset(self, stop)
-    self.slice(from, to)
+    self.slice(self.range-start(first), self.range-start(stop))
   }
 }

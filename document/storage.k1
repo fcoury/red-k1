@@ -4,6 +4,13 @@ ns doc
 // Entries at and after pivot have a lazy shift. Typing repeatedly on one
 // line therefore costs no index updates for the rest of the document.
 type offset = { byte: size, scalar: size }
+
+// The 64 MiB document limit leaves room for signed differences on
+// either side of the pivot. Do arithmetic in size, pack only the table.
+type line-start = { byte: i32, scalar: i32 }
+fn packed(byte: size, scalar: size): line-start {
+  .{ byte = byte.low[i32], scalar = scalar.low[i32] }
+}
 type position = { row: size, scalar: size }
 type text-range = { start: position, end: position }
 type text = {
@@ -12,24 +19,23 @@ type text = {
   bytes: buffer[u8],
   left: size,
   right: size,
-  starts: list[offset],
+  starts: list[line-start],
   pivot: size,
   shift: offset,
   gap-scalar: size,
-  reads: read-index
+  other-breaks: size
 }
 
 ns for text {
   fn new(contents: string): text {
     let t: text = .0
-    t.starts.append-in(t.index.space(), offset.0)
+    t.starts.append-in(t.index.space(), line-start.0)
     t.pivot = 1
     t.replace-raw(0, 0, contents, 0, 0)
     t
   }
 
   fn destroy(*self) {
-    self.reads.clear()
     self.index.release()
     self.gap.release()
     self.* = .0
@@ -80,8 +86,8 @@ ns for text {
 
   fn line-offset(*self, row: size): offset {
     let at = self.starts.[row]
-    if row < self.pivot at
-    else .{ byte = at.byte + self.shift.byte, scalar = at.scalar + self.shift.scalar }
+    let delta = if row < self.pivot offset.0 else self.shift
+    .{ byte = at.byte.as-size() + delta.byte, scalar = at.scalar.as-size() + delta.scalar }
   }
 
   fn start(*self, row: size): size { self.line-offset(row).byte }
@@ -99,7 +105,13 @@ ns for text {
   fn end(*self, row: size): size {
     let n = self.after(row)
     if row + 1 == self.starts.len return n
-    if n - self.start(row) >= 2 and self.byte-at(n - 2) == 13 n - 2 else n - 1
+    // A non-final row always ends at a complete separator. Its last
+    // byte distinguishes NEL, the Unicode separators and single bytes.
+    let last = self.byte-at(n - 1)
+    if last == 10 and n - self.start(row) >= 2 and self.byte-at(n - 2) == 13 return n - 2
+    if last == 0x85 return n - 2
+    if last == 0xa8 or last == 0xa9 return n - 3
+    n - 1
   }
 
   fn line(*self, row: size): string { self.slice(self.start(row), self.end(row)) }
@@ -116,7 +128,10 @@ ns for text {
 
   fn newline(*self, row: size): string {
     let r = if row + 1 < self.starts.len row else (row - 1).max(0)
-    if self.after(r) - self.end(r) == 2 "\r\n" else "\n"
+    if r + 1 == self.starts.len return "\n"
+    let stop = self.after(r)
+    if self.byte-at(stop - 1) == 10 return if stop - self.end(r) == 2 "\r\n" else "\n"
+    self.slice(self.end(r), stop).copied()
   }
 
   fn scalar-offset(*self, byte: size): size {
@@ -172,34 +187,40 @@ ns for text {
 
   fn pivot-to(*self, target: size) {
     while self.pivot < target {
-      self.starts.[self.pivot] = self.line-offset(self.pivot)
+      let pos = self.line-offset(self.pivot)
+      self.starts.[self.pivot] = packed(pos.byte, pos.scalar)
       self.pivot = self.pivot + 1
     }
     while self.pivot > target {
       self.pivot = self.pivot - 1
       let pos = self.starts.[self.pivot]
-      self.starts.[self.pivot] = .{
-        byte   = pos.byte - self.shift.byte,
-        scalar = pos.scalar - self.shift.scalar
-      }
+      self.starts.[self.pivot] = packed(pos.byte.as-size() - self.shift.byte, pos.scalar.as-size() - self.shift.scalar)
     }
   }
 
   // History is the only production caller. The inserted text cannot alias
   // this buffer, because moving the gap invalidates any borrowed slices.
   fn replace-raw(*self, from: size, to: size, insert: string, scalar: size, removed-scalars: size) {
-    self.reads.clear()
-    let first = self.row(from)
+    // Reconsider the CR immediately before the edit. Inserting between
+    // CR and LF splits a pair, and deleting between them joins one.
+    let prefix-cr = from > 0 and self.byte-at(from - 1) == 13
+    let suffix-lf = to < self.len() and self.byte-at(to) == 10
+    let bare = prefix-cr and (if insert.is-empty() (not suffix-lf) else insert.[0] != '\n')
+    let first = self.row(if prefix-cr from - 1 else from)
     let last = self.row(to)
-    let added: size = 0
-    for c in insert { if c == '\n' { added = added + 1 } }
+    if self.other-breaks > 0 {
+      for row in (first + 1).until(last + 1) {
+        if self.byte-at(self.start(row) - 1) != 10 { self.other-breaks = self.other-breaks - 1 }
+      }
+    }
+    let added = break-count(insert, suffix-lf) + (if bare 1 else 0)
     self.pivot-to(first + 1)
     let count = self.starts.len + added - (last - first)
     self.index.reserve(self.starts.&, count)
     let tail = self.starts.len - last - 1
     if count != self.starts.len and tail > 0 {
       let base = self.starts.data-ptr()
-      let stride = types/stride[offset]
+      let stride = types/stride[line-start]
       mem/move(
         base.add-bytes((first + 1 + added) * stride),
         base.add-bytes((last + 1) * stride),
@@ -207,15 +228,8 @@ ns for text {
       )
     }
     self.starts.len = count
-    let scalars: size = 0
-    for i in 0.until(insert.len()) {
-      let b = insert.[i].as-u8()
-      if b & 0xC0 != 0x80 { scalars = scalars + 1 }
-      if b == 10 {
-        self.starts.[self.pivot] = .{ byte = from + i + 1, scalar = scalar + scalars }
-        self.pivot = self.pivot + 1
-      }
-    }
+    if bare self.note-break(from, scalar, false)
+    let scalars = self.index-lines(insert, from, scalar, suffix-lf)
     self.shift.byte = self.shift.byte + insert.len() - (to - from)
     self.shift.scalar = self.shift.scalar + scalars - removed-scalars
     self.move-gap(from)

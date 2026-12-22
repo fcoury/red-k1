@@ -179,11 +179,17 @@ fn draw-content(
     col = end
     at = g.end
   }
+  // LS and PS have a visible separator in Red. Keep it out of the
+  // editable line so a Vim end-of-line edit cannot join the rows.
+  let separator = t.other-breaks > 0 and part.end == t.end(part.row) and t.after(part.row) - part.end == 3
+  if separator and col >= left and col < left + l.width {
+    f.put(area.x + l.gutter + col - left, y, "·", 1, :text, paper, false)
+  }
   if focus and a.hx.enabled and part.end == t.end(part.row) and col >= left and col < left + l.width {
     let cell = hx-cell(ranges, part.end, t.after(part.row))
     if not cell is :none {
       let colors = helix-colors(cell, .{ fg = :text, bg = paper }, active)
-      f.put(area.x + l.gutter + col - left, y, " ", 1, colors.fg, colors.bg, false)
+      f.put(area.x + l.gutter + col - left, y, if separator "·" else " ", 1, colors.fg, colors.bg, false)
     }
   }
   if focus and (not a.hx.enabled) and a.mode is :visual and
@@ -191,7 +197,7 @@ fn draw-content(
     // Red paints the break cell across a blank line or CRLF, and when
     // either end of a drag lands immediately after the final glyph.
     let at-edge = w.cursor == part.end or w.anchor == part.end
-    let crossing = part.end == t.start(part.row) or t.after(part.row) - part.end == 2
+    let crossing = part.end == t.start(part.row) or (t.after(part.row) - part.end == 2 and t.byte-at(part.end) == 13)
     if at-edge or (crossing and selected(a, t, part.end, part.row, col)) {
       f.put(area.x + l.gutter + col - left, y, " ", 1, :hx-selection-ink, :hx-selection, false)
     }

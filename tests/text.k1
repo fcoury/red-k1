@@ -10,18 +10,29 @@
     assert(t.matches(flat))
     let row: size = 0
     let scalar: size = 0
-    for i in 0.until(flat.len()) {
-      if flat.[i].as-u8() & 0xC0 == 0x80 continue
-      assert-equals(t.row(i), row)
-      assert-equals(t.scalar-offset(i), scalar)
+    let at: size = 0
+    let special: size = 0
+    for cp in std/utf8/code-points(flat) {
+      assert-equals(t.row(at), row)
+      assert-equals(t.scalar-offset(at), scalar)
+      assert-equals(t.scalar-byte(scalar).!, at)
+      let start = at
+      at = unicode/decode(flat, at).end
       scalar = scalar + 1
-      if flat.[i] == '\n' {
+      if cp == 13 and at < flat.len() and flat.[at] == '\n' continue
+      if (cp >= 10 and cp <= 13) or cp == 0x85 or cp == 0x2028 or cp == 0x2029 {
+        let pair = cp == 10 and start > 0 and flat.[start - 1] == '\r'
+        assert-equals(t.end(row), if pair start - 1 else start)
+        if cp != 10 { special = special + 1 }
         row = row + 1
         let actual = t.line-offset(row)
-        assert-equals(actual.byte, i + 1)
+        assert-equals(actual.byte, at)
         assert-equals(actual.scalar, scalar)
       }
     }
+    assert-equals(t.starts.len, row + 1)
+    assert-equals(t.end(row), flat.len())
+    assert-equals(t.other-breaks, special)
     assert-equals(t.scalar-offset(flat.len()), scalar)
   }
 
@@ -33,7 +44,11 @@
     let retained = lifetime/bytes.0
     defer retained.release()
     let flat = initial
-    let examples: span[string] = #static ["", "x", "💡", "a\nb\n", "\r", "\n", "\r\n", "é", "🧑🏽‍💻"]
+    let examples: span[string] = [
+      "", "x", "💡", "a\nb\n", "\r", "\n", "\r\n", "é", "🧑🏽‍💻",
+      terminal/codepoint(11), terminal/codepoint(12), terminal/codepoint(0x85),
+      terminal/codepoint(0x2028), terminal/codepoint(0x2029)
+    ]
     for 0.until(4000) {
       let mark = mem/current-arena().mark()
       let from = random(state.&, flat.len() + 1)
@@ -112,7 +127,22 @@
     assert-equals(lifetime/census/live, live)
   }
 
-  fn(test-runtime) short-rows-need-at-most-one-extra-checkpoint-per-page() {
+  fn(test-runtime) every-vector-boundary-can-split-a-terminator-or-scalar() {
+    let sample = "A\r\nB\rπ\n🏔é${terminal/codepoint(11)}x${terminal/codepoint(12)}"
+    let unicode = "${terminal/codepoint(0x85)}雪${terminal/codepoint(0x2028)}${terminal/codepoint(0x2029)}"
+    for i in 0.until(2 * k1/simd-bytes + 1) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let prefix = editor/repeated("x", i)
+      let flat = "$prefix$sample$unicode${prefix}Åèé"
+      let t = doc/text/new(flat)
+      defer t.destroy()
+      verify(t.&, flat)
+      check-ranges(t.&, flat)
+    }
+  }
+
+  fn(test-runtime) short-rows-reuse-the-edit-index-for-read-ranges() {
     let live = lifetime/census/live
     let text = editor/repeated("\r", 65536).concat("end")
     let t = doc/text/new(text)
@@ -121,7 +151,9 @@
       let row = (i * 11987) % 65536
       assert-equals(t.line-range(row, row + 1), "\r")
     }
-    assert(t.reads.pages.len <= 1 + text.len() / doc/PAGE_BYTES)
+    assert-equals(t.starts.len, 65537)
+    assert-equals(lifetime/census/live, live + 2)
+    assert(t.index.reserved() < 600 * 1024)
     t.destroy()
     assert-equals(lifetime/census/live, live)
   }

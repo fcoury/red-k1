@@ -365,11 +365,27 @@ def cases():
     return rows
 
 
+def crlf_target(name, step, key, gaps):
+    # #549. On the one-letter line Red reports column 1 (the CR)
+    # until w runs. K1 must stay on column 0 even through the count.
+    keys = {"motion-crlf-word-$w": "$", "motion-crlf-word-$3w": "$3"}.get(name, "")
+    if step > len(keys):
+        return False
+    assert key == keys[step - 1]
+    assert {d["path"]: (d["red"], d["k1"]) for d in gaps} == {
+        ("state", "x"): (1, 0),
+        ("session", "buffers", 0, "cursor_x"): (1, 0),
+        ("session", "window_layout", "root", "cx"): (1, 0),
+    }, (name, step, gaps)
+    return True
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("oracle", type=Path)
     parser.add_argument("groups", nargs="*")
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--strict", action="store_true", help="Also require the raw CRLF positions from Red #549.")
     args = parser.parse_args()
     selected = [
         row
@@ -378,4 +394,4 @@ if __name__ == "__main__":
     ]
     if not selected:
         parser.error("no matching groups")
-    compare_cases(args.oracle.resolve(), args.report, selected)
+    compare_cases(args.oracle.resolve(), args.report, selected, correction=None if args.strict else crlf_target)
