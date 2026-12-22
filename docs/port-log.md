@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Plugin settings and storage across restarts
+
+At `130f479`, each RPC plugin reads its own configuration and stored values. Keys that differ only in case or Unicode spelling stay distinct. The [Lua comparison](../tests/parity/lua_storage.py) recovered all 16 keys after restart, including an empty string, path separators and embedded NULs. Four malformed calls were rejected both live and offline.
+
+The initial [RPC comparison](../tests/parity/rpc_storage.py) matched 37 of 122 replies. After adding rejected writes and testing purge separately, all 121 replies outside the purge case matched. The run passed 36 comparison groups outside that case. A [unit test](../tests/plugin-storage.k1) now expects a read with an extra value to be rejected.
+
+**Purge remains open.** Five of six replies matched when removing and reinstalling a plugin. Rust reported a successful purge and removed the plugin data directory, but after reinstall the plugin could still read its old value from preferences. K1 returned `null`. Two repeats with the key `count` reproduced the difference. The other plugin retained its value of `72`.
+
+The frozen Apple Silicon archive at `130f479` passed 469 tests per runtime configuration and 63 terminal replays. The process suite had 427 passes and two skips. The AppKit build, benchmarks and Windows x64 cross-build passed.
+
 ### Protecting active messages and keeping plugin issues separate
 
 Publishing a 1,025th Lua issue used to displace an active one. At `59adcff`, all 1,024 active entries survive. A new plugin issue appears briefly when history is full. Dismissing an entry frees its slot. The editor keeps its own latest error separately.
@@ -29,6 +39,8 @@ The [message comparison](../tests/parity/messages.py) matched 381 screens and th
 At `04d118a`, [two installed RPC plugins](../tests/parity/rpc_messages.py) both published an issue named `build`. Each could update or resolve only its own issue. An invalid update preserved the existing remedy. The editor advertises `red/MessageShow`, `red/IssuePublish` and `red/IssueResolve`.
 
 The first comparison found 117 differences, including the advertised methods. The final run matched 75 replies and 94 screens. Status line checks matched another 42 replies and 50 lines. The macro check, 79 sanitizer checks and 63 process tests passed. The [ownership test](../tests/rpc-messages.k1) verified that the issue stayed active through 64 attempts by the other plugin to resolve it.
+
+The frozen Apple Silicon archive at `04d118a` passed 467 tests per runtime configuration and 63 terminal replays. The process suite had 427 passes and two skips. The AppKit build and benchmarks passed. Both Windows builds passed the Wine 8 smoke test, including desktop capture.
 
 ### Resizing splits and releasing an interrupted drag
 
@@ -59,6 +71,8 @@ Wine 8 also checked the `370af60` Windows terminal and desktop binaries (digest 
 **Full Mac run.** At `370af60`, the archive stopped at 463 of 464 tests. Rejecting a shortcut after the picker changed added an unwanted history record. At `7b130dd`, warnings about a changed picker or prompt still appear but stay out of `:messages`. The [regression test](../tests/content-search.k1) checks both the visible notice and the empty history.
 
 Eighteen focused sanitizer checks and the paired job tests passed. The message comparison matched 354 screens and three saves again. Search matched 28 screens and 34 replies. The frozen Apple Silicon archive at `7b130dd` then passed 464 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two platform skips. The signed AppKit build and benchmarks passed.
+
+The Debian x86-64 guest at `7b130dd` passed 463 tests per runtime configuration. The process suite took 283.734 seconds, with 428 passes and one skip. The export and package verified, and all 63 terminal replays passed before and after installation.
 
 ### Ordering Lua requests across workers
 
