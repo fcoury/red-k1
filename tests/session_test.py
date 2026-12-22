@@ -728,7 +728,10 @@ class DetachTest(unittest.TestCase):
         second.send("\x1b")
         second.sees("Editing Dark")
         second.send("\x1b")
-        second.sees("NORMAL")
+        # The Normal status remains visible behind the compact picker.
+        # Wait for the document cursor before sending an Ex command.
+        second.wait(lambda: "Editing Dark" not in second.screen and "NORMAL" in second.screen
+                    and second.native_cursor is None and second.cursor is not None)
         second.quit()
         self.assertEqual(proc.wait(timeout=4), 0)
 
