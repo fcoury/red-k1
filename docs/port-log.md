@@ -16,11 +16,17 @@ Each document tracks [requested diagnostics](../services/lsp-pull.k1) separately
 
 The optimized Mac comparison used local fixtures. All 39 [navigation cases](../tests/parity/lua_navigation.py) matched across 126 grids, 39 data and history checks and five buffer-list replies. The 18 [language-server workflows](../tests/parity/lua_language.py) matched 56 styled screens and 51 records of the method, parameters and input step. Two saves checked the edit and undo. The focused run passed 59 sanitizer checks and 120 process tests.
 
+The frozen Apple Silicon build at `3ff61fa` passed 392 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 145.401 seconds, with 410 passes and two skips. Desktop signing and benchmarks passed. The Windows x64 executables passed format checks and Wine smoke tests for the console, Lua, session owner and desktop capture.
+
 ### Lua character counts and terminal cells
 
 At `fbfc761`, Lua character indices count Unicode scalars. The editor cursor counts graphemes, and its display column accounts for tab stops and the width of joined emoji. The [width calculation](../document/display-width.k1) uses Unicode 16 data exported offline. Helix now paints the cursor and secondary selections across the cells of a joined emoji.
 
 None of the first 215 new API calls matched. The expanded [comparison](../tests/parity/lua_coordinates.py) matched all 588 direct and callback replies and 35 styled screens. The focused runs covered 37 sanitizer checks, 48 process tests and 36 comparison groups before the last simplification of the width loop.
+
+**Debian retry at `fbfc761`.** On Debian x86-64, the ordinary and optimized builds each passed 390 runtime tests. All 22 keyboard cases and 63 terminal replays passed. The first process run had 409 passes, one skip and one timeout at “Loading agent” before the conversation reset ran. The same test passed eight isolated retries.
+
+The full retry used the original guest and unchanged binary (SHA-256 prefix `735bca41`). All 63 terminal replays passed again. The process suite took 307.521 seconds, with 410 passes and one skip. All 390 sanitizer checks, the package checksum, installed self-check and 63 installed replays passed.
 
 ### Switching buffers and reopening a split
 
