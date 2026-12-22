@@ -107,33 +107,9 @@ fn bundled(name: string): result[package, string] {
   :ok pkg
 }
 
-// The published APIs are all 0.N.0. A conjunction of semver comparators
-// selects a contiguous range, so checking the previous release rules out
-// manifests that also claim support for a pre-Lua host.
 fn accepts-api(requirement: string, minor: size): bool {
-  if requirement.is-empty() return false
-  for clause in requirement.split(",") {
-    let text = clause.trim-ascii-space()
-    let op = text.take-while(fn c. c == '<' or c == '>' or c == '=' or c == '^' or c == '~')
-    let rest = text.drop(op.len()).trim-ascii-space()
-    if rest == "*" or rest == "x" or rest == "X" continue
-    let parts = rest.split(".").to-list()
-    if parts.len == 0 or parts.len > 3 return false
-    let target: span[size] = [0, minor, 0]
-    let relation: size = 0
-    for part in parts {
-      if part == "x" or part == "X" or part == "*" break
-      let number = terminal/number(part, -1)
-      if number < 0 or (part.len() > 1 and part.starts-with("0")) return false
-      if relation == 0 { relation = target.[it-index] - number }
-    }
-    let matches = if op is {
-      ">" -> relation > 0, "<" -> relation < 0, ">=" -> relation >= 0, "<=" -> relation <= 0,
-      "=" or "^" or "~" or "" -> relation == 0, _ -> false
-    }
-    if not matches return false
-  }
-  true
+  require semver/read(requirement) is :ok rule else { return false }
+  rule.accepts(semver/host-api(minor))
 }
 
 type plan = { id: string, entry: string, commands: span[json] }

@@ -338,6 +338,17 @@ Run `python3 tests/parity/plugin_reload.py .cache/reference/target/release/red` 
 
 Run `python3 tests/parity/plugin_manifests.py .cache/reference/target/release/red` for TOML ownership, adjacent JSON, rejected reloads, recovery and activation on the first command or event. Compare the palette and Tab completion before and after activation. [Metadata ownership](../plugin-metadata.k1) also covers replacing the declaration list and retaining strings across a scratch reset.
 
+[Dependency version checks](../plugin-versions.k1) accept the output of the [offline SemVer probe](../../tools/semver-probe.rs). Use the `semver` 1.0.28 library from the locked Rust Red build with the same Rust toolchain. Check the corresponding `.d` file for the version when multiple builds are present.
+
+```fish
+set deps .cache/reference/target/release/deps
+set matched (grep -l '/semver-1.0.28/src/lib.rs' $deps/semver-*.d | head -n 1)
+set ref $deps/lib(path change-extension rlib (path basename $matched))
+rustc --edition 2021 -L dependency=$deps --extern semver=$ref tools/semver-probe.rs -o .cache/semver-probe
+.cache/semver-probe > .cache/semver.tsv
+env RED_K1_SEMVER_CASES=$PWD/.cache/semver.tsv ./tools/k1 test . --sanitize -- test-plugin-versions
+```
+
 Run `python3 tests/parity/plugin_failures.py .cache/reference/target/release/red` to follow diagnostics from the status picker to the source. The wide preview exposes the host's Lua stack frames. The comparison reports these differences separately and checks the source frames and surrounding styled cells. Add `--strict` to fail on any difference, including host frames.
 
 Run `python3 tests/parity/plugin_commands.py .cache/reference/target/release/red` to check default command names, Lua overrides, warnings, redraw and Escape. The K1 guide at `:help` and `:h` requires `k1_help_commands = true`. The K1-only plugin loader and summary commands are enabled in their own tests with `k1_plugin_commands = true`. The lowercase `:plugins` catalog and `:plugin-status` remain available by default.

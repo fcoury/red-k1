@@ -1,0 +1,172 @@
+// Dependencies and host API declarations use Cargo-style SemVer
+// requirements. A missing minor or patch is different from an explicit 0.
+ns semver
+
+type version = { numbers: array[u64, 3], count: size, pre: string }
+type operation = either(u8) { exact, wildcard, less, at-most, greater, at-least, tilde, caret }
+type comparator = { op: operation, bound: version }
+type requirement = { parts: list[comparator] }
+
+fn host-api(minor: size): version {
+  let api = version.0 | .{ count = 3 }
+  api.numbers.[1] = minor.u()
+  api
+}
+
+fn wildcard(text: string): bool { text == "*" or text == "x" or text == "X" }
+
+fn numeric(text: string): bool {
+  if text.is-empty() return false
+  for c in text { if not c.is-ascii-digit() return false }
+  true
+}
+
+fn identifiers(text: string, prerelease: bool): bool {
+  if text.is-empty() or text.ends-with(".") return false
+  for field in text.split(".") {
+    if field.is-empty() return false
+    if prerelease and field.len() > 1 and field.starts-with("0") and numeric(field) return false
+    for c in field {
+      if not (c.is-ascii-letter() or c.is-ascii-digit() or c == '-') return false
+    }
+  }
+  true
+}
+
+fn parse(text: string, partial: bool): result[version, string] {
+  let info = text.split-once("+")
+  let core = info.before.split-once("-")
+  let result = version.0
+  let trailing = false
+  let labels: span[string] = ["major", "minor", "patch"]
+  if core.before.ends-with(".") return :err "unexpected end of input while parsing version number"
+  for field in core.before.split(".") {
+    if it-index >= 3 return :err "unexpected character '.' after patch version number"
+    let part = labels.[it-index]
+    if partial and it-index > 0 and wildcard(field) { trailing = true; continue }
+    if trailing return :err "unexpected character after wildcard in version req"
+    if field.is-empty() return :err "unexpected end of input while parsing $part version number"
+    if not numeric(field) {
+      let at = field.take-while(fn c. c.is-ascii-digit()).len()
+      let ch = unicode/next(field, at, 0, 1)
+      return :err "unexpected character '${field.slice(at, ch.end)}' while parsing $part version number"
+    }
+    if field.len() > 1 and field.starts-with("0") return :err "invalid leading zero in $part version number"
+    require u64/from-string(field) is :ok n else { return :err "value of $part version number exceeds u64::MAX" }
+    result.numbers.[it-index] = n
+    result.count = result.count + 1
+  }
+  if result.count == 0 return :err "unexpected end of input while parsing major version number"
+  if result.count < 3 and ((not partial) or core.after.is-some() or info.after.is-some()) {
+    let part = labels.[result.count - 1]
+    return :err "unexpected end of input after $part version number"
+  }
+  if core.after is :some pre {
+    if not identifiers(pre, true) return :err "invalid pre-release identifier"
+    result.pre = pre
+  }
+  if info.after is :some build and not identifiers(build, false) return :err "invalid build metadata"
+  :ok result
+}
+
+// Numeric identifiers sort by magnitude, even when too long for u64.
+// A release follows every prerelease with the same three numbers.
+fn prerelease(a: string, b: string): ordering {
+  if a == b return :equal
+  if a.is-empty() return :greater
+  if b.is-empty() return :less
+  let left = a.split(".").to-list()
+  let right = b.split(".").to-list()
+  for i in 0.until(left.len.min(right.len)) {
+    let x = left.[i]
+    let y = right.[i]
+    if x == y continue
+    let xn = numeric(x)
+    let yn = numeric(y)
+    if xn != yn return if xn :less else :greater
+    if xn and x.len() != y.len() return x.len().compare(y.len())
+    return x.compare(y)
+  }
+  left.len.compare(right.len)
+}
+
+ns for comparator {
+  fn accepts(self, v: version): bool {
+    let bound = self.bound
+    let a = v.numbers
+    let b = bound.numbers
+    let relation: ordering = :equal
+    for i in 0.until(bound.count) {
+      if a.[i] == b.[i] continue
+      relation = a.[i].compare(b.[i])
+      break
+    }
+    let exact = relation is :equal and v.pre == bound.pre
+    if relation is :equal and bound.count == 3 {
+      relation = prerelease(v.pre, bound.pre)
+    }
+    if self.op is {
+      :exact or :wildcard -> exact,
+      :less -> relation is :less,
+      :at-most -> exact or relation is :less,
+      :greater -> relation is :greater,
+      :at-least -> exact or relation is :greater,
+      :tilde -> {
+        if a.[0] != b.[0] or (bound.count > 1 and a.[1] != b.[1]) return false
+        if bound.count == 3 and a.[2] > b.[2] return true
+        (not relation is :less) and not prerelease(v.pre, bound.pre) is :less
+      },
+      :caret -> {
+        // The first specified nonzero component sets the compatibility
+        // boundary. Below 1.0, ^0.2 and ^0.0.2 have different scopes.
+        if a.[0] != b.[0] return false
+        if bound.count == 1 return true
+        if b.[0] == 0 and a.[1] != b.[1] return false
+        if bound.count == 3 and b.[0] == 0 and b.[1] == 0 and a.[2] != b.[2] return false
+        not relation is :less
+      }
+    }
+  }
+}
+
+fn spaces(text: string): string {
+  text.drop-while(fn c. c == ' ').drop-right-while(fn c. c == ' ')
+}
+
+fn read(text: string): result[requirement, string] {
+  let req = requirement.0
+  let input = spaces(text)
+  if wildcard(input) return :ok req
+  if input.is-empty() or input.ends-with(",") return :err "unexpected end of input while parsing major version number"
+  for item in input.split(",") {
+    if req.parts.len >= 32 return :err "excessive number of version comparators"
+    let clause = spaces(item)
+    let prefix = clause.take-while(fn c. c == '<' or c == '>' or c == '=' or c == '^' or c == '~')
+    let digits = spaces(clause.drop(prefix.len()))
+    let op: operation = if prefix is {
+      "=" -> :exact, "<" -> :less, "<=" -> :at-most, ">" -> :greater, ">=" -> :at-least,
+      "~" -> :tilde, "^" -> :caret,
+      "" -> {
+        let last = digits.drop((digits.len() - 1).max(0))
+        if wildcard(last) and digits.ends-with(".$last") :wildcard else :caret
+      },
+      _ -> { return :err "invalid version comparator" }
+    }
+    req.parts.append(.{ op, bound = parse(digits, true).try })
+  }
+  :ok req
+}
+
+ns for requirement {
+  fn accepts(self, value: version): bool {
+    let allowed = value.pre.is-empty()
+    for part in self.parts {
+      if not part.accepts(value) return false
+      if part.bound.pre.non-empty() and part.bound.numbers.[0] == value.numbers.[0] and
+         part.bound.numbers.[1] == value.numbers.[1] and part.bound.numbers.[2] == value.numbers.[2] {
+        allowed = true
+      }
+    }
+    allowed
+  }
+}

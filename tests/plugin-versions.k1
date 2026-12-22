@@ -1,0 +1,41 @@
+#if k1/test ns test-plugin-versions {
+  fn check(rule: string, release: string): string {
+    require semver/read(rule) is :ok req else { return "bad-request" }
+    require semver/parse(release, false) is :ok version else { return "bad-version" }
+    if req.accepts(version) "match" else "miss"
+  }
+
+  fn(test-runtime) check-ranges-and-prereleases() {
+    assert-equals(check("1", "1.2.0"), "match")
+    assert-equals(check("^0.1.0", "0.2.1"), "miss")
+    assert-equals(check("~1.2", "1.3.0"), "miss")
+    assert-equals(check(">=1.0, <2.0", "1.8.3+mac"), "match")
+    assert-equals(check("~1.0.0-rc.2", "1.0.0-rc.10"), "match")
+    assert-equals(check("*", "1.0.0-rc"), "miss")
+    assert-equals(check("=1.0.x", "1.0.1"), "match")
+    assert-equals(check("1.*.0", "1.0.1"), "bad-request")
+    assert-equals(check("1.*", "1.0.01"), "bad-version")
+  }
+
+  fn(test-runtime) match-the-pinned-semver-library() {
+    require std/sys/env("RED_K1_SEMVER_CASES") is :some path else { return }
+    let rows = std/files/read-to-string(path).!
+    let count: size = 0
+    let errors: size = 0
+    for row in rows.split("\n") {
+      if row.is-empty() continue
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let first = row.split-once("\t")
+      let rest = first.after.!.split-once("\t")
+      let got = check(first.before, rest.before)
+      if got != rest.after.! {
+        if errors < 12 eprintln("$row -> $got")
+        errors = errors + 1
+      }
+      count = count + 1
+    }
+    assert-equals(count, 10788)
+    assert-equals(errors, 0)
+  }
+}
