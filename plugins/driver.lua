@@ -155,6 +155,8 @@ local function input(frame)
         else
             enqueue(previous[frame.dialog], frame.value)
         end
+    elseif frame.before_exit then
+        lifecycle("before_exit", frame.before_exit)
     elseif frame.deactivate then
         lifecycle("deactivate")
     end

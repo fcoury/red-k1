@@ -93,11 +93,20 @@ ns for app {
     :ok std/json/to-string(.{ revision = "${b.data.revision}", transaction_id = tx.id })
   }
 
+  // The configured key identifies stored values even if two scripts
+  // have the same basename. A manual load keeps its declared identifier.
+  fn storage-owner(*self, w: *worker): string {
+    if w.configured-lua() and self.source-watch(w.path) is :some entry and plugins/permitted(entry.name) {
+      return entry.name
+    }
+    w.name
+  }
+
   fn plugin-storage(*self, w: *worker, method: string, params: json): result[string, string] {
     let key = value/prop(params, "key")
     if not plugins/permitted(key) return :err "Invalid storage key"
     let _ = recovery/prepare(self.state-dir).try
-    let file = "${self.state-dir}/plugin-${w.name}.$key.json"
+    let file = "${self.state-dir}/plugin-${self.storage-owner(w)}.$key.json"
     // RPC bounds the serialized value. Lua can save a complete plugin
     // result, leaving space for the envelope when reading it back.
     let limit = if w.rpc 1024 * 1024 else plugins/FRAME_LIMIT - 1024

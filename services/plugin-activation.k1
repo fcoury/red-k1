@@ -34,14 +34,18 @@ ns for app {
       if not self.checked-source(w) return
     }
     for hook in value/elements(value/field(report, "hooks")) {
-      if value/str(hook, "") == "state_export" { w.reload.export-state = true }
-      if value/str(hook, "") == "deactivate" { w.reload.deactivate = true }
+      if value/str(hook, "") is {
+        "state_export" -> { w.hooks.export-state = true },
+        "deactivate" -> { w.hooks.deactivate = true },
+        "before_exit" -> { w.hooks.before-exit = true },
+        _ -> {}
+      }
     }
     if w.reload.candidate {
       for prior in self.workers {
         if prior.path != w.path or (not prior.ready) or prior.failed continue
         w.reload.peer = prior.generation
-        if prior.reload.export-state {
+        if prior.hooks.export-state {
           w.reload.phase = :need-state
           return
         }
@@ -60,7 +64,7 @@ ns for app {
       if w.reload.phase is :need-state {
         prior.reload.phase = :exporting
         self.send-step(prior, `{"export_state":true}`, false)
-      } else if prior.reload.deactivate {
+      } else if prior.hooks.deactivate {
         prior.reload.phase = :deactivating
         self.send-step(prior, `{"deactivate":true}`, false)
       } else self.publish-plugin(w)

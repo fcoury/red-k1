@@ -342,6 +342,8 @@ Run `python3 tests/parity/plugin_watches.py .cache/reference/target/release/red`
 
 Run `python3 tests/parity/plugin_streams.py .cache/reference/target/release/red` to compare explicitly granted local helpers. The plugin validates each process ID against its own stream before replacing that random UUID in the recorded event. The driver checks line and raw output, nonzero and cancelled exits, two stop requests, and a 300-line burst. The offline fixture uses a mock process.
 
+Run `python3 tests/parity/plugin_exit.py .cache/reference/target/release/red` to compare final Lua storage in isolated terminal editors and stopped sessions. The driver checks each snapshot timestamp against that run’s wall clock and compares the remaining fields. [The protocol test](../plugin-exit.k1) records shutdown calls and checks the stored result after a failing hook.
+
 Run `python3 tests/parity/plugin_reload.py .cache/reference/target/release/red` to change configured Lua scripts and their imports in two private workspaces. Check activation, export, import, teardown, command state, timers, file creation and picker callbacks after success and rejection. The [lifetime tests](../plugin-reload.k1) check saves and cursor changes that arrive during activation.
 
 Run `python3 tests/parity/plugin_manifests.py .cache/reference/target/release/red` for TOML ownership, adjacent JSON, rejected reloads, recovery and activation on the first command or event. Compare the palette and Tab completion before and after activation. [Metadata ownership](../plugin-metadata.k1) also covers replacing the declaration list and retaining strings across a scratch reset.

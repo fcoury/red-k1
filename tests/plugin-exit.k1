@@ -1,0 +1,48 @@
+#if k1/test ns test-plugin-exit {
+  use std/json/json
+
+  // Observe the two outgoing calls, independently of the worker's Lua
+  // bindings. The first hook fails after saving. Teardown tries to
+  // replace the saved value and must still receive both replies.
+  fn(test-runtime) a-failed-hook-preserves-earlier-storage-and-still-deactivates() {
+    let live = lifetime/census/live
+    let dir = disk/temporary-directory("red-k1-exit").!
+    defer { let _ = std/files/remove-dir(dir) }
+    defer {
+      for name in ["first", "last", "plugin-owner.result.json"]: span[string] {
+        let _ = std/files/remove("$dir/$name")
+      }
+    }
+    let a = editor/new()
+    let _ = a.install("saved.txt", "fixture\n", :none)
+    a.state-dir = dir
+    let w = plugins/new-worker("owner.lua", "owner")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    w.hooks.before-exit = true
+    w.hooks.deactivate = true
+    let script = `
+      head -n 1 > first
+      echo '{"jsonrpc":"2.0","id":1,"result":{"method":"SetStorage","args":["result","early"]}}'
+      head -n 1 > /dev/null
+      echo '{"jsonrpc":"2.0","id":2,"error":{"message":"failed hook"}}'
+      head -n 1 > last
+      echo '{"jsonrpc":"2.0","id":3,"result":{"method":"SetStorage","args":["result","late"]}}'
+      head -n 1 > /dev/null
+      echo '{"jsonrpc":"2.0","id":4,"result":{}}'
+    `
+    w.child = child/spawn(["/bin/sh", "-c", script], dir, :none).!
+    a.exit-hooks(before = true)
+    assert(w.stopping is :rejected)
+    let first = std/json/parse[json](std/files/read-to-string("$dir/first").!).!
+    let snapshot = value/nested(first, "params", "before_exit")
+    assert-equals(value/number(value/field(snapshot, "version"), 0), 2)
+    a.exit-hooks(before = false)
+    assert-equals(w.pending, 0)
+    let last = std/json/parse[json](std/files/read-to-string("$dir/last").!).!
+    assert(value/yes(value/nested(last, "params", "deactivate"), false))
+    assert-equals(std/files/read-to-string("$dir/plugin-owner.result.json").!, `"early"`)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+}

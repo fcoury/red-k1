@@ -1,0 +1,110 @@
+// After the terminal or desktop has returned, only final plugin storage
+// can be committed. Neither shutdown phase dispatches normal editor work.
+ns editor
+use plugins/worker
+use std/json/json
+
+let EXIT_BUDGET_MS: u64 = 750
+
+ns for app {
+  fn shutdown-reply(*self, w: *worker, message: json) {
+    if message.get("error").is-some() {
+      w.stopping = :rejected
+      w.pending = 0
+      return
+    }
+    let result = value/field(message, "result")
+    let method = value/prop(result, "method")
+    if method.is-empty() { w.pending = 0; return }
+    let args = value/elements(value/field(result, "args"))
+    if method == "SetStorage" and w.stopping is :storage {
+      if w.ready self.exit-storage(w, args)
+      else if w.reload.collect(method, args, 0, false, :none) is :err _ { w.failed = true; return }
+    }
+    // Calls with immediate results still return their normal types.
+    // No timer, dialog or watcher is actually installed during teardown.
+    if method == "MonotonicTime" or method == "watch_id" {
+      let data = self.live-action(w, method, args, 0).!
+      w.resume-step(std/json/to-string(.{ value = data }))
+      return
+    }
+    if method == "SetTimeout" {
+      w.resume-step(std/json/to-string(.{ value = doc/transaction-id() }))
+      return
+    }
+    if self.dialog-ids.reserve(method) is :some handle {
+      w.resume-step(std/json/to-string(.{ value = handle }))
+      return
+    }
+    // A nonblocking request returns an ID. Resume the hook so later
+    // storage calls still run, but never start the requested operation.
+    if value/prop(result, "kind") is {
+      "request" -> w.resume-step(`{"abandon":true}`),
+      "start" -> w.resume-step(`{"wait":true}`),
+      _ -> w.resume-step(`{"value":null}`)
+    }
+  }
+
+  fn exit-storage(*self, w: *worker, args: span[json]) {
+    let key = value/str(value/arg(args, 0), "")
+    if self.storage-owner(w) == "session_restore" and key == "latest" and self.session.project-lock <= 0 return
+    let data = value/record(.{ key, value = value/arg(args, 1) })
+    if self.plugin-storage(w, "red/StorageSet", data) is :err why {
+      eprintln("Could not finish saving ${w.name} plugin storage: $why")
+    }
+  }
+
+  // An immediate quit can overtake the initial handshake. Finish only
+  // configured startup workers. A failed replacement never owns an exit.
+  fn finish-startup(*self, w: *worker, start: u64) {
+    if (not w.configured-lua()) or w.reload.candidate or w.pending == 0 return
+    w.stopping = :storage
+    if not self.drain-exit(w, start) return
+    if (not w.activating) or not self.checked-source(w) return
+    w.activating = false
+    w.ready = true
+    for effect in w.reload.effects {
+      if effect.method != "SetStorage" continue
+      let args = std/json/parse[json](effect.args).!
+      self.exit-storage(w, value/elements(args))
+    }
+    w.reload.clear()
+  }
+
+  fn drain-exit(*self, w: *worker, start: u64): bool {
+    while w.pending != 0 {
+      if w.failed or w.child.ended or w.child.failed or std/time/elapsed-ms(start) >= EXIT_BUDGET_MS return false
+      let progress = self.drain-plugin(w)
+      if w.child.incoming.view().len() > plugins/FRAME_LIMIT return false
+      if (not progress) and w.child.outgoing.view().is-empty() std/thread/sleep-ms(1)
+    }
+    (not w.failed) and not w.stopping is :rejected
+  }
+
+  fn exit-hooks(*self, before: bool) {
+    // One deadline per phase, independent of how many plugins are active.
+    let start = std/time/read-cpu-counter()
+    let owners: list[*worker] = []
+    for w in self.workers {
+      if w.rpc or w.failed continue
+      if before and not w.ready self.finish-startup(w, start)
+      if w.ready and (if before w.hooks.before-exit else w.hooks.deactivate) owners.append(w)
+    }
+    if owners.is-empty() return
+    owners.sort-by(fn[self] w. self.storage-owner(w))
+    let data = if before std/json/to-string(.{ before_exit = workspace/editor-state(self) }) else `{"deactivate":true}`
+    for w in owners {
+      if std/time/elapsed-ms(start) >= EXIT_BUDGET_MS break
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      w.stopping = if before and not w.reload.running-hook() :storage else :discard
+      if not self.drain-exit(w, start) continue
+      w.stopping = if before :storage else :discard
+      if not w.request("runtime/step", data) continue
+      let ok = self.drain-exit(w, start)
+      // Rust stops the ordered before_exit sequence on a failed hook.
+      // Every active worker still gets a chance to release its resources.
+      if before and not ok break
+    }
+  }
+}
