@@ -22,25 +22,25 @@ fn history-geometry(cols: size, rows: size, selected: size): history-layout {
   .{ y, width, height, list-width = left, detail, page, wide, first = (selected + 1 - page).max(0) }
 }
 
-fn history-bar(width: size, browser: *inline-log/browser, action: string): string {
+fn history-bar(width: size, browser: *inline-log/browser, action: string): bar-layout {
   if browser.confirm {
-    return bar-label(width, "CONFIRM", [
+    return pack-bar(width, "CONFIRM", [
       bar-action("y forget conversation", 0), bar-action("Esc cancel", 0)
     ])
   }
   if browser.searching {
-    return bar-label(width, "SEARCH", [
+    return pack-bar(width, "SEARCH", [
       bar-action("Enter done", 0), bar-action("Esc clear", 0)
     ])
   }
-  bar-label(width, "HISTORY", [
+  pack-bar(width, "HISTORY", [
     bar-action("j/k browse", 1), bar-action("l/h turns", 1),
     bar-action("/ search", 1), bar-action("w workspace", 1),
     bar-action("v ${inline-log/VIEWS.[browser.view]}", 1),
     bar-action("Enter $action", 0), bar-action("r continue", 1),
     bar-action("R recheck", 2), bar-action("d resolve", 2),
     bar-action("D forget…", 2), bar-action("g jump", 1),
-    bar-action("Esc return", 0)
+    bar-action("Esc close", 0)
   ])
 }
 
@@ -119,25 +119,22 @@ fn draw-inline-history(a: *app, f: *frame) {
   let y = l.y
   let bottom = y + l.height + 1
   let box: rect = .{ x = 0, y, width = f.cols, height = l.height + 2 }
-  bordered-box(f, box, :text, :panel, :edge)
+  bordered-box(f, box, :dialog-text, :dialog, :dialog-edge)
   if l.wide {
-    for line in (y + 1).until(bottom - 1) { f.put(l.list-width + 1, line, "│", 1, :edge, :panel, false) }
+    for line in (y + 1).until(bottom - 1) { f.put(l.list-width + 1, line, "│", 1, :hint, :popup, false) }
   }
   let scope = if browser.workspace "workspace" else "current file"
   let title = if browser.searching "Inline history /${browser.query}"
     else if (not l.wide) and rows.non-empty() "Inline history · ${browser.index + 1}/${rows.len()}"
     else "Inline history · $scope · ${inline-log/VIEWS.[browser.view]}"
-  box-title(f, box, title, :cyan, :panel)
+  box-title(f, box, title, :dialog-text, :dialog)
   for i in l.first.until((l.first + l.page).min(rows.len())) {
     let selected = i == browser.index
     let line = y + 1 + (i - l.first) * (if l.wide 2 else 1)
-    let bg: role = if selected :selection else :panel
-    let marker = if selected "> " else "  "
-    f.fill(1, line, l.list-width, bg)
-    let _ = f.label(1, line, l.list-width, "$marker${rows.[i].title}", :bright, bg, selected)
+    let colors = dialog-row(f, 1, line, l.list-width, selected, true)
+    let _ = f.label(1 + ROW_PREFIX, line, l.list-width - ROW_PREFIX, rows.[i].title, colors.fg, colors.bg, false)
     if l.wide and line + 1 < bottom - 1 {
-      f.fill(1, line + 1, l.list-width, bg)
-      let _ = f.label(1, line + 1, l.list-width, "  ${rows.[i].detail}", :dim, bg, false)
+      dialog-detail(f, 1, line + 1, l.list-width, rows.[i].detail, selected)
     }
   }
   let detail = l.detail
@@ -146,9 +143,9 @@ fn draw-inline-history(a: *app, f: *frame) {
   browser.scroll = browser.scroll.min(browser.limit)
   for line in lines.drop(browser.scroll) {
     if it-index >= detail.height break
-    let _ = f.label(detail.x, detail.y + it-index, detail.width, line, :text, :panel, false)
+    let _ = f.label(detail.x, detail.y + it-index, detail.width, line, :dialog-text, :dialog, false)
   }
   let action = if rows.is-empty() "open" else inline-log/open-label(rows.[browser.index].turn)
   let footer = history-bar(l.width, browser, action)
-  let _ = f.label(1, bottom - 1, l.width, footer, :cyan, :panel, false)
+  draw-key-bar(f, 1, bottom - 1, l.width, footer, :dialog, [])
 }
