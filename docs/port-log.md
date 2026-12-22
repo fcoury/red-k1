@@ -20,6 +20,12 @@
 
 ## 22 December 2026
 
+### Lua highlighting across themes
+
+At `41fefe6`, the [highlight importer](../tools/highlights.py) uses the query from `tree-sitter-lua` 0.5.0. The renderer resolves nested scope names against the active theme, falls back when styles are missing and supports the query’s `any-of?` conditions.
+
+Initially five of 38 Lua screens matched. The final [source comparison](../tests/parity/syntax_views.py) matched all 426 styled screens, including all 38 Lua screens. They covered calls, keywords, table literals, incomplete code and overlapping captures across three themes. Nineteen focused sanitizer checks passed. The Apple Silicon development build also contained diagnostic changes in progress.
+
 ### Plugin status and startup
 
 At `6517dcf`, `:plugin-status` uses the same registrations as commands, key hints and completion. Persistent window features start immediately. Other workers start when a command or event needs them. An active command can therefore appear before its worker starts.
@@ -32,7 +38,7 @@ Before the last cleanup of the plugin state enum, 31 comparison groups passed. T
 
 **Full Mac run.** Two palette tests failed at `6517dcf`. An editor with no running workers listed only 109 of 145 commands. At `48e6f6e`, the [shared lookup](../services/plugin-editor.k1) reads the configured catalog even when no plugin is running. Both original tests passed unchanged.
 
-The fresh Apple Silicon archive at `48e6f6e` passed 445 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 104.514 seconds, with 425 passes and two skips. The desktop build, benchmarks and Windows x64 cross-build passed.
+The fresh Apple Silicon archive at `48e6f6e` passed 445 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 104.514 seconds, with 425 passes and two skips. The desktop build, benchmarks and Windows x64 cross-build passed. Wine checked private files and state, workers, console input and saves, Lua file operations, session ownership, desktop editing, undo and project tree capture.
 
 ### Lua timers and plugin command names
 
