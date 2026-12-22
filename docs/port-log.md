@@ -20,6 +20,12 @@
 
 ## 22 December 2026
 
+### Checking plugin prerelease versions
+
+At `b7cd4f2`, the [version check](../services/semver.k1) compares the major, minor and patch numbers together. A [small reproducer](../meta/k1_wishlist.md#language-gaps) shows why K1 first binds both arrays to local variables. On Apple Silicon, K1 v2026.12.02 accepted a comparison using spans taken directly from array parameters, then panicked during code generation.
+
+Using local variables worked in both optimized and sanitized builds. Each matched all 10,788 reference results from Rust Red’s `semver` library. All 179 plugin manifest screens and 256 dependency screens also matched.
+
 ### Which settings Lua plugins can read
 
 At `c442c48`, [Lua configuration reads](../services/plugin-config.k1) expose the same 14 public fields as Rust Red. A plugin must ask for `file_workspace` by name to get the active file’s workspace. An empty key and private settings such as `plugin_permissions`, `lsp` and `agent` return `null`.
@@ -29,6 +35,10 @@ The [configuration comparison](../tests/parity/plugin_config.py) matched replies
 Opening another file preserved the launch count. The reply reflected `:set rnu` and `:set nornu`, while previewing a theme left the saved theme unchanged. The tests disabled the bundled symbol listener to isolate callback order. Numbering across multiple workers remains open.
 
 Before the final whitespace change, the Mac development run passed 82 sanitizer checks and 94 process tests with two skips. Ten additional checks covered settings inspection. The 26 comparison groups included 256 dependency screens, 48 workspace screens with 12 replies and 26 shutdown records. The final compiler check passed.
+
+The frozen Apple Silicon archive at `c442c48` passed 459 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two platform skips. The signed AppKit build and benchmarks passed.
+
+The benchmark completed 100,000 moves and redraws in 2,100 ms, using 70,336 bytes of scratch space and retaining 3,641 bytes. With a guest running, a 64-key sample on a 10 MiB file measured median and 95th percentile times of 0.094 and 0.139 ms at 80 × 24, and 0.143 and 0.203 ms at 160 × 50. These measure time to terminal output and exclude physical display time.
 
 ### Saving Lua plugin state on exit
 
@@ -1589,10 +1599,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `3990594` took **0.31 seconds to check and 0.71 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `c442c48` took **0.18 seconds to check and 0.60 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `c442c48` | 0.18 s | 0.60 s | 3.31 s |
 | K1 `3990594` | 0.31 s | 0.71 s | 3.32 s |
 | K1 `608b9b9` | 0.17 s | 0.60 s | 3.12 s |
 | K1 `f564f53` | 0.17 s | 0.60 s | 3.23 s |
@@ -1609,7 +1620,7 @@ After a one-line version change, the K1 terminal at `3990594` took **0.31 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `3990594`, checking took 0.30 seconds, building took 0.68 seconds and an optimized build took 2.00 seconds. The three optimized version edits took 4.89, 3.32 and 3.31 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `c442c48`, checking took 0.18 seconds, building took 0.58 seconds and an optimized build took 2.01 seconds. The three optimized version edits took 5.13, 3.31 and 3.21 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
 **Paired follow-up.** A separate trial warmed both K1 builds and alternated which ran first in seven pairs of optimized edits. The medians were 4.98 seconds at `f0bd7d1` and 5.88 seconds at `44ec59e`. Subtracting the older time from the newer time within each pair gave a median difference of **+0.23 seconds**. The newer revision was slower in four of seven pairs. Machine load also varied, so these samples cannot isolate the cost of the code changes.
 
@@ -1617,6 +1628,7 @@ These are medians of three runs on the same Apple M5 Max with normal caching. Wi
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `c442c48` | 90,989 | 4,260 | 203 ms | 204 ms |
 | `3990594` | 89,646 | 4,260 | 201 ms | 208 ms |
 | `608b9b9` | 87,807 | 4,260 | 202 ms | 202 ms |
 | `f564f53` | 86,322 | 4,260 | 205 ms | 202 ms |
