@@ -1,0 +1,35 @@
+// A namespace publishes all its signs at once. Index the retained rows
+// there so repainting a split only looks up the lines on screen.
+ns plugins
+use std/json/json
+
+type sign-at = { buffer: size, line: size }
+type sign = { text: string, priority: size, style: json }
+type(alias) sign-index = std/map[sign-at, sign]
+
+impl std/hash for sign-at {
+  fn hash-to[h: std/hasher](self, *h) {
+    h.hash-u64(self.buffer.u())
+    h.hash-u64(self.line.u())
+  }
+}
+
+ns for model {
+  fn index-signs(*self) {
+    let rows = value/elements(self.data)
+    if rows.is-empty() return
+    let space = self.memory.!
+    let signs = space.new(sign-index.0)
+    for entry in rows {
+      let at: sign-at = .{
+        buffer = value/number(value/field(entry, "buffer_index"), -1),
+        line = value/number(value/field(entry, "line"), -1)
+      }
+      let priority = value/number(value/field(entry, "priority"), 10)
+      // Earlier rows win ties within one namespace.
+      if signs.get(at) is :some old and old.priority >= priority continue
+      signs.insert-in(space, at, .{ text = value/prop(entry, "text"), priority, style = value/field(entry, "style") })
+    }
+    self.signs = :some signs
+  }
+}

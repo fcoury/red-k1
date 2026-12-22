@@ -1,0 +1,51 @@
+#if k1/test ns sign-tests {
+  use std/json/json
+
+  fn row(index: size, line: size, priority: size, text: string): json {
+    std/json/to-value(.{ buffer_index = index, line, priority, text, style = .{ bold = true } })
+  }
+
+  fn(test-runtime) replacing-one-namespace-retains-only-the-current-index() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("a.txt", "first\nsecond\n", :none)
+    let w = plugins/new-worker("marks.lua", "marks")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    a.surface-size(60, 12)
+    let initial: json = :array [row(0, 1, 5, "B")]
+    let _ = sdk/host(a, w, "SetGutterSigns", [:str "base", initial], 1).!
+    let high: size = 0
+    for pass in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let rows: list[json] = []
+      for i in 0.until(400) {
+        rows.append(row(i / 200, i % 200, 10, if pass % 2 == 0 "A" else "雪"))
+      }
+      rows.append(row(0, 1, 10, "z"))
+      rows.append(row(1, 1, 15, "Y"))
+      let _ = sdk/host(a, w, "SetGutterSigns", [:str "extra", :array rows.as-span()], 2).!
+      mem/current-arena().pop-to-mark(mark)
+
+      let marks = w.lookup(:gutter, "extra", 0).!.content.signs.!
+      let expected = if pass % 2 == 0 "A" else "雪"
+      assert-equals(marks.len(), 400)
+      assert-equals(marks.get(plugins/sign-at.{ buffer = 1, line = 1 }).!.text, "Y")
+      let f = editor/paint(a)
+      assert(f.row-text(1).starts-with(expected))
+      assert(f.cells.[f.cols].bold)
+      let _ = sdk/host(a, w, "SetGutterSigns", [:str "extra", :array []], 3).!
+      assert(w.lookup(:gutter, "extra", 0).!.content.signs.is-none())
+      let base = editor/paint(a)
+      assert(base.row-text(1).starts-with("B"))
+      if pass == 0 { high = lifetime/census/live }
+      assert-equals(lifetime/census/live, high)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    let _ = sdk/host(a, w, "ClearGutterSigns", [:str "base"], 4).!
+    let cleared = editor/paint(a)
+    assert(cleared.row-text(1).starts-with(" "))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

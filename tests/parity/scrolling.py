@@ -19,6 +19,10 @@ BOUNDS = [SIZE, DOWN, "4" + DOWN, "3" + UP, "20" + UP, "31G", "60" + DOWN, "3" +
 SCREEN = [SIZE, "24G", "H", "3H", "L", "3L", "M", "\x0f", "\t"]
 WRAP = [(28, 12), DOWN, DOWN, "3" + DOWN, "2" + UP, "4" + UP, "6" + DOWN]
 CASES = {
+    "jump-wrap-top": [(46, 16), "j", "gj", "G", "gg"],
+    "jump-wrap-count": [(46, 16), "2gj", "G", "2gg"],
+    "jump-wrap-mapped": [(46, 16), "j", "gj", "G", "\x18"],
+    "jump-top-mapped": [(46, 16), "j", "4l", "\x18"],
     "short-middle": [(62, 8), "\x06", "\x06", "\x02", "\x02", "20G", "\x06", "\x02"],
     "short-wrapped": [(62, 8), "\x06", "\x02", "20G", (62, 6), "\x06", "\x02", "12G", (62, 12), "j"],
     "fit-height": [(62, 18), "32G", (62, 11), (62, 9), (62, 6), (62, 14), "j", "4k"],
@@ -93,6 +97,8 @@ CASES.update(EXTRA)
 def configuration(name):
     options = ["key_hints.enabled=false", "scrolloff=" + str(0 if name == "no-margin" else 3)]
     wrapped = name in ("wrap", "bounds-wrap", "bar", "soft", "tab", "view-wrap", "short-wrapped")
+    if name.startswith("jump-wrap-"):
+        wrapped = True
     if name.startswith("wheel") and name != "wheel-off":
         wrapped = True
     options.append("wrap=" + str(wrapped).lower())
@@ -117,6 +123,10 @@ def configuration(name):
         text = "first\n" + "".join(f"{i:02}abc" for i in range(32)) + "\n"
     if name.startswith("jump-"):
         text = "abcdefghijk\nπ🌊 and e\u0301\na\tbcd\nx\ne\u0301猫🐟abcd\n" + "12345678\n" * 15
+    if name.startswith("jump-wrap-"):
+        text = (("many words " * 13).rstrip() + "\n") * 4
+    if name.endswith("-mapped"):
+        options.append('keys.normal."Ctrl-x"="MoveToTop"')
     plugins = ("barbecue", "indent_guides") if name == "bar" else ()
     return options, text, plugins
 

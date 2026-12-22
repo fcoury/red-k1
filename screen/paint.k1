@@ -216,6 +216,7 @@ fn draw-pane(a: *app, f: *frame, id: size, site: *popup-site) {
   else if l.header draw-header(a, f, w, id)
   let highlights = if focus visible-hits(a, b, w.cursor) else search-highlights.0
   let notes = visible-diagnostics(a, b)
+  let gutter = visible-gutter(a, b, notes)
   if b.directory.is-none() {
     for i in l.lines.len().until(l.height) {
       f.fill-styled(area.x, l.y + i, l.gutter - l.lane, :gutter, :paper)
@@ -225,11 +226,13 @@ fn draw-pane(a: *app, f: *frame, id: size, site: *popup-site) {
     let y = l.y + it-index
     if part.card is :some row { draw-card(f, w.area.x, y, l, row); continue }
     let used = draw-source(a, f, w, b, l, part, y, focus, highlights.&)
-    if notes draw-diagnostic(a, b, f, w.area.x, l, part, y, used)
+    if l.gutter - l.lane > 1 gutter.draw(b, f, area.x, y, part)
+    if notes draw-diagnostic(b, f, area.x, l, part, y, used)
   }
   for worker in a.workers {
+    if worker.failed continue
     for layer in worker.views {
-      if layer.visible and (layer.kind is :decorations or layer.kind is :gutter) {
+      if layer.visible and layer.kind is :decorations {
         draw-decorations(a, f, b, w, l, layer)
       }
     }

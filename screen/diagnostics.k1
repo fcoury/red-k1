@@ -55,23 +55,14 @@ fn diagnostic-text(count: size, message: string, room: size): string {
   elide-right(out.build(), room)
 }
 
-// The sign belongs on the first screen row. The note follows the last
-// visible glyph of the logical line, including a wrapped continuation.
+// A note follows the final glyph even on a wrapped continuation.
 fn draw-diagnostic(
-  a: *app, b: *item, f: *frame, left: size, l: layout, part: segment, y: size, used: size
+  b: *item, f: *frame, left: size, l: layout, part: segment, y: size, used: size
 ) {
   if y < 0 or y >= f.rows return
   require b.language.by-line.get(part.row) is :some note else { return }
   let d = b.language.diagnostics.[note.primary]
   let tone = diagnostic-tone(d.severity)
-  if (not b.language.before-open) and l.gutter > 1 and part.column == 0 and not part.continuation {
-    let cfg = value/field(a.config, "diagnostics")
-    if value/yes(value/field(cfg, "gutter_signs"), true) {
-      let style = value/str(value/field(cfg, "icon_style"), "nerd_font")
-      let mark = diagnostic-mark(d.severity, style)
-      if mark.non-empty() f.put(left, y, mark, 1, tone, :paper, false)
-    }
-  }
   // Reuse the cells just painted. Rescanning the source here can traverse
   // a multi-megabyte line even when the right edge is already clipped.
   let start = used + 5

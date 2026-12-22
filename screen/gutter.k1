@@ -1,0 +1,59 @@
+ns editor
+use screen/frame
+
+// Gutter columns stay fixed as text scrolls. Only the first segment of
+// a source line gets a sign. Diagnostics compete with all Lua namespaces.
+type gutter = { buffer: size, layers: span[*plugins/view], icons: string }
+
+fn visible-gutter(a: *app, b: *item, notes: bool): gutter {
+  let layers: list[*plugins/view] = []
+  for w in a.workers {
+    if w.failed continue
+    for layer in w.views {
+      if layer.visible and layer.content.signs.is-some() layers.append(layer)
+    }
+  }
+  let icons = "none"
+  if notes and not b.language.before-open {
+    let cfg = value/field(a.config, "diagnostics")
+    if value/yes(value/field(cfg, "gutter_signs"), true) {
+      icons = value/str(value/field(cfg, "icon_style"), "nerd_font")
+    }
+  }
+  let buffer = if layers.is-empty() 0 else sdk/index-of(a, b.data.id)
+  .{ buffer, layers = layers.as-span(), icons }
+}
+
+fn diagnostic-priority(level: size): size {
+  if level is { 2 -> 30, 3 -> 20, 4 -> 15, _ -> 40 }
+}
+
+ns for gutter {
+  fn draw(self, b: *item, f: *frame, x: size, y: size, part: segment) {
+    if part.column > 0 or part.continuation or y < 0 or y >= f.rows return
+    let level: ?size = :none
+    let priority: size = -2147483648
+    let name = ""
+    if self.icons != "none" and b.language.by-line.get(part.row) is :some note {
+      let severity = b.language.diagnostics.[note.primary].severity
+      priority = diagnostic-priority(severity)
+      name = "diagnostics"
+      level = :some severity
+    }
+    let at = plugins/sign-at.{ buffer = self.buffer, line = part.row }
+    let chosen: ?plugins/sign = :none
+    for layer in self.layers {
+      require layer.content.signs.!.get(at) is :some mark else { continue }
+      if mark.priority < priority continue
+      if mark.priority == priority and name.non-empty() and not (layer.id.compare(name) is :less) continue
+      priority = mark.priority
+      name = layer.id
+      chosen = :some mark
+    }
+    if chosen is :some mark {
+      plugin-span(f, x, y, 2, mark.text, plugin-style(f, mark.style, .0))
+    } else if level is :some severity {
+      f.put(x, y, diagnostic-mark(severity, self.icons), 1, diagnostic-tone(severity), :paper, false)
+    }
+  }
+}
