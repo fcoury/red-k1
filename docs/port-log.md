@@ -48,6 +48,10 @@ The Apple Silicon development build used the [terminal reference at `8d4f5bb0`](
 
 Keyboard help and command picker differences remained. Drafts matched 86 of 88 screens, conversation matched 51 of 55 and launch policy matched eight of ten.
 
+**Apple Silicon archive.** The frozen K1 build at `4ba8231` passed its self-check, 22 keyboard cases, 541 ordinary tests, 541 optimized tests and 63 terminal replays. The process suite had 438 passes, two skips and one error. A synthetic catalog lacked the Rust revision field.
+
+At `f85857a`, only the [inventory tests](../tests/parity_scope_test.py) changed. They now provide the revision and check that repeated test names count separately when line numbers move. All three focused tests passed. The rerun used the original binary (SHA-256 prefix `604446f9a3f7` verified before and after) with just that test file replaced. Of 442 process tests, 440 passed and two were skipped in 119.313 seconds. All 541 sanitizer checks, the desktop build and benchmarks passed.
+
 ### Testing the updated Rust editor
 
 Rust Red advanced [ten commits](https://github.com/codersauce/red/compare/705bf1bd203f49d99aeedd9468bad19a1ffa54bd...8d4f5bb0a05c16494cd1f8001247fc011853cbb8) to [`8d4f5bb0`](https://github.com/codersauce/red/tree/8d4f5bb0a05c16494cd1f8001247fc011853cbb8). The [catalog comparison](../tests/parity/README.md#compare-the-updated-editor) at `ca7cf70` found 34 added editor names and three removed after ignoring line-number shifts. The new catalog has 6,203 editor entries, up from 6,172. The 482 excluded entries stayed outside the count. No earlier evidence carried over.
