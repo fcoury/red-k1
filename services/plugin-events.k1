@@ -172,7 +172,27 @@ ns for app {
     }))
   }
 
-  fn notify-views(*self) { self.publish-views(:tick) }
+  // A compact pane remains logically open when the editor occupies
+  // its screen space. Notify only its owner, once per transition.
+  fn notify-compact-panels(*self) {
+    for worker in self.workers {
+      if worker.failed or worker.rpc or not worker.ready continue
+      for layer in worker.views {
+        if not layer.dock.responsive continue
+        let hidden = layer.dock.compact.is-some() and layer.dock.box.width == 0
+        if hidden == layer.hidden-compact continue
+        layer.hidden-compact = hidden
+        if plugins/matches(worker.events, "panel:event:${layer.id}") {
+          self.send-panel-event(worker, layer, "view", if hidden "hidden" else "visible")
+        }
+      }
+    }
+  }
+
+  fn notify-views(*self) {
+    self.notify-compact-panels()
+    self.publish-views(:tick)
+  }
 
   fn publish-views(*self, origin: view-origin) {
     if (self.workers.is-empty() and self.plugin-sources.is-empty()) or self.buffers.is-empty() return

@@ -150,7 +150,11 @@ ns for app {
           help.add(.0 | .{ group = entry.group, key = entry.key, label = entry.label, here = true })
         }
       }
+    } else if self.mode is :picker and self.chooser.turn.confirming {
+      help.surface = REPLACE_TITLE
+      help.confirm-actions(REPLACE_LABELS, true)
     } else if self.mode is :picker and (self.chooser.bindings.non-empty() or self.chooser.files.enabled or
+               self.chooser.kind is :turns or
                self.chooser.rpc-instance.non-empty() or self.chooser.kind is :packs) {
       help.picker-actions(self.chooser.&, source is :picker-bar, self.hx.enabled)
     } else if self.visible-workspace() is :some target {
@@ -213,7 +217,7 @@ ns for app {
       group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true
     })
     if help.panel-id.non-empty() or help.picker-owner.non-empty() or (self.mode is :picker and
-       (self.chooser.files.enabled or self.chooser.kind is :themes or self.chooser.kind is :packs)) {
+       (self.chooser.files.enabled or self.chooser.kind is :themes or self.chooser.kind is :packs or self.chooser.kind is :turns)) {
       help.rows.sort-by(fn item. "${item.group}\0${item.label}\0${item.key}")
     }
     if self.rename.open {
@@ -355,20 +359,22 @@ ns for shortcut-browser {
     self.add(.0 | .{ group = "Editing", key = "← / → / Home / End", label = "Move the text cursor", here = true })
   }
 
+  fn confirm-actions(*self, labels: span[string], expanded: bool) {
+    let alloc = self.memory.space()
+    self.local("← / → / Tab / Shift+Tab", "Choose an option", "")
+    self.local("Enter", "Choose selected option", "<Enter>")
+    self.local("Esc", labels.[1].copied-in(alloc), "<Esc>")
+    self.local("y", labels.[0].copied-in(alloc), "y")
+    self.local("n", labels.[1].copied-in(alloc), "n")
+    if expanded self.local("↑ / ↓", "Scroll the message", "")
+  }
+
   fn plugin-actions(*self, w: *plugins/worker) {
     let alloc = self.memory.space()
     self.dialog-id = "${w.instance}/${w.dialog}".copied-in(alloc)
     self.surface = w.dialog-title.copied-in(alloc)
     if w.confirm {
-      let labels = w.choice.labels()
-      self.local("← / → / Tab / Shift+Tab", "Choose an option", "")
-      self.local("Enter", "Choose selected option", "<Enter>")
-      self.local("Esc", labels.[1].copied-in(alloc), "<Esc>")
-      self.local("y", labels.[0].copied-in(alloc), "y")
-      self.local("n", labels.[1].copied-in(alloc), "n")
-      if expanded-confirmation(w) {
-        self.local("↑ / ↓", "Scroll the message", "")
-      }
+      self.confirm-actions(w.choice.labels(), expanded-confirmation(w))
     } else {
       self.field-actions()
       self.local("Esc", "cancel", "<Esc>")

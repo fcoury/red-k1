@@ -180,14 +180,32 @@ ns for state {
     if self.index == 0 { self.original = self.scratch.store(a.text().contents()) }
     self.index = self.index + (if previous 1 else -1)
     let text = if self.index == 0 self.original else self.history.[self.index - 1]
+    let _ = self.replace-draft(a, text)
+    if (a.mode is :insert) a.begin(:user)
+  }
+
+  // Complete any pending typing before replacing the draft. One undo
+  // returns to the exact text and position the user confirmed.
+  fn replace-draft(*self, a: *editor/app, text: string): bool {
     let d = a.active().data.&
     let _ = d.commit(a.view().cursor)
     a.begin(:user)
-    let _ = a.edit(0, d.text.len(), text)
+    let changed = a.edit(0, d.text.len(), text)
     a.moved(text.len())
     let _ = d.commit(a.view().cursor)
-    if (a.mode is :insert) a.begin(:user)
     self.goal = :none
+    changed
+  }
+
+  fn reuse(*self, text: string): bool {
+    require self.area is :some a and text.len() <= LIMIT else { return false }
+    a.reset-keys()
+    a.mode = :insert
+    if (not a.text().matches(text)) and not self.replace-draft(a, text) return false
+    self.status = ""
+    self.index = 0
+    self.goal = :none
+    true
   }
 
   fn vertical(*self, a: *editor/app, delta: size, width: size) {

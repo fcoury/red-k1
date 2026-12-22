@@ -194,6 +194,32 @@ CASES = {
     "compose-redo-left": "Compose Prompt Word Esc Undo Redo Left Cut Submit Out",
     "compose-redo-type": "Compose Prompt Word Esc Undo Redo Insert Submit Out",
     "compose-undo-emoji": "Compose Prompt Emoji Esc Undo Cut Submit Out",
+    "turn-copy-answer": "Open Turns Focus TurnMenu ArrowDown Submit Out Paste",
+    "turn-copy-prompt": "Open Turns Focus TurnMenu Submit Out Paste",
+    "turn-copy-second": "Open Turns Focus Bottom TurnMenu Submit Out Paste",
+    "turn-copy-latest": "Compose Turns Focus Bottom TurnMenu ArrowDown Submit Out Paste",
+    "turn-none": "Open NoAnswer Focus Bottom TurnMenu Esc Out",
+    "turn-no-cursor": "Open Text Focus TurnMenu Out",
+    "turn-off": "Compose Turns Off Focus TurnMenu Esc Out",
+    "turn-close": "Open Turns Focus TurnMenu Esc Out",
+    "turn-filter": "Open Turns Focus TurnMenu NoMatch Back Back Back ArrowDown Submit Out Paste",
+    "turn-reuse": "Compose Turns Focus TurnMenu ReuseText Submit Out",
+    "turn-reuse-second": "Compose Turns Focus Bottom TurnMenu ReuseText Submit Out",
+    "turn-reuse-default": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Submit Out",
+    "turn-reuse-esc": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Esc Out",
+    "turn-reuse-reject": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Reject Out",
+    "turn-reuse-accept": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Confirm Out",
+    "turn-reuse-confirm": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Left Submit Out",
+    "turn-reuse-undo": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Confirm Esc Undo Out",
+    "turn-reuse-redo": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Confirm Esc Undo Redo Out",
+    "turn-reuse-submit": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Confirm Submit Out",
+    "turn-reuse-combined": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Confirm Word Esc Undo Out",
+    "turn-reuse-same": "Compose Turns Focus TurnMenu ReuseText Submit Tab TurnMenu ReuseText Submit Out",
+    "turn-reuse-version": "Compose Turns Focus TurnMenu ReuseText Submit Esc Undo Out",
+    "turn-menu-help": "Open Turns Focus TurnMenu Help Esc Esc Out",
+    "turn-confirm-help": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Help Esc Esc Out",
+    "turn-compact": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Reject Out",
+    "turn-overflow": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Confirm Out",
 }
 KEYS = {
     "Down": "j",
@@ -212,6 +238,14 @@ KEYS = {
     "Esc": "\x1b",
     "Tab": "\t",
     "Copy": "y",
+    "TurnMenu": "m",
+    "ArrowDown": "\x1b[B",
+    "ReuseText": "reu",
+    "Confirm": "y",
+    "Reject": "n",
+    "Help": "\x1bOP",
+    "NoMatch": "zzz",
+    "Back": "\x7f",
     "All": "Y",
     "Paste": "p",
     "Yank": "yw",
@@ -234,10 +268,10 @@ KEYS = {
 }
 
 
-def run(exe, reference, root, steps):
+def run(exe, reference, root, steps, size=(132, 25)):
     screens = []
     with with_plugin(exe, reference, root, PLUGIN, content="one\ntwo\n") as (ed, read):
-        ed.resize(132, 25)
+        ed.resize(*size)
         settle(ed, 0.2)
         for step in steps.split():
             ed.send(KEYS.get(step, ":Panel" + step + "\r"), frame=False)
@@ -251,7 +285,46 @@ def run(exe, reference, root, steps):
         return screens, result
 
 
+def check_turn(name, report):
+    events = report["events"]
+    prompts = [e["text"] for e in events if e["action"] == "submit"]
+    assert prompts == (["Question one"] if name == "turn-reuse-submit" else []), (name, events)
+    pasted = {
+        "turn-copy-prompt": "Question one",
+        "turn-copy-second": "Question two",
+        "turn-copy-answer": "one 👋\n\ncontinuation",
+        "turn-copy-latest": "two",
+        "turn-filter": "one 👋\n\ncontinuation",
+    }
+    text = "o" + pasted.get(name, "") + "ne\ntwo\n"
+    assert report["source"]["text"] == text, (name, report)
+    if name in ("turn-compact", "turn-overflow"):
+        views = [e["text"] for e in events if e["action"] == "view"]
+        assert views == ["hidden", "visible", "hidden"], views
+    draft = report["panels"]["panels"][0]["text"].get("composer")
+    if draft is None:
+        assert not CASES[name].startswith("Compose"), name
+        return False
+    expected = ""
+    if name in ("turn-reuse", "turn-reuse-accept", "turn-reuse-confirm", "turn-reuse-redo",
+                "turn-reuse-same", "turn-overflow"):
+        expected = "Question one"
+    if name == "turn-reuse-second":
+        expected = "Question two"
+    if name in ("turn-reuse-undo", "turn-reuse-default", "turn-reuse-esc", "turn-reuse-reject",
+                "turn-confirm-help", "turn-compact"):
+        expected = "local 👋"
+    if name == "turn-reuse-combined":
+        expected = "Question oneab"
+    assert draft == {"text": expected, "cursor": len(expected)}, (name, draft)
+    return True
+
+
 def check_draft(name, rust, k1):
+    if name.startswith("turn-"):
+        has_draft = check_turn(name, rust)
+        assert has_draft == check_turn(name, k1)
+        return has_draft
     if not (name.startswith("compose") or name == "plain-actions"):
         return False
     left = rust["panels"]["panels"][0]["text"]
@@ -291,9 +364,10 @@ def compare(red, names, show):
     for name in names:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-stream-") as tmp:
             root = Path(tmp).resolve() / "home"
-            expected, a = run(red, True, root, CASES[name])
+            size = {"turn-compact": (72, 18), "turn-overflow": (58, 18)}.get(name, (132, 25))
+            expected, a = run(red, True, root, CASES[name], size)
             root.rename(root.with_name("reference"))
-            actual, b = run(BINARY, False, root, CASES[name])
+            actual, b = run(BINARY, False, root, CASES[name], size)
             for (step, left), (_, right) in zip(expected, actual, strict=True):
                 frames += 1
                 if why := difference(left, right):

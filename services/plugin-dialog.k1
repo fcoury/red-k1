@@ -90,6 +90,11 @@ ns for prompt-choice {
   // Cancellation is the initial choice, including when the user just
   // presses Enter. The selected item sent to Lua has a stable accept ID.
   fn key(*self, a: *editor/app, w: *worker, token: string): ?bool {
+    let limit = if (token == "<Down>") editor/confirmation-layout(w, a.cols, a.rows).limit else 0
+    self.select(token, limit)
+  }
+
+  fn select(*self, token: string, limit: size): ?bool {
     if token is {
       "<Esc>" or "<C-c>" or "n" or "N" -> return :some false,
       "y" or "Y" -> return :some true,
@@ -97,10 +102,7 @@ ns for prompt-choice {
       "h" or "k" or "<Left>" or "<S-Tab>" -> { self.accept = true },
       "j" or "l" or "<Right>" or "<Tab>" -> { self.accept = false },
       "<Up>" -> { self.scroll = (self.scroll - 1).max(0) },
-      "<Down>" -> {
-        let layout = editor/confirmation-layout(w, a.cols, a.rows)
-        self.scroll = (self.scroll + 1).min(layout.limit)
-      },
+      "<Down>" -> { self.scroll = (self.scroll + 1).min(limit) },
       _ -> {}
     }
     :none

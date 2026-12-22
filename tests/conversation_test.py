@@ -117,6 +117,29 @@ enabled_codex_features = ["apps", "orchestrator_mcp"]
         self.assertIn("first\nsecond\nthird\n", call["input"][1]["text"])
         self.assertEqual(self.file.read_bytes(), b"first\nsecond\nthird\n")
 
+    def test_turn_reuse_is_an_undoable_draft_until_the_user_sends_it(self):
+        ed = self.start()
+        self.begin(ed, "test this prompt")
+        ed.sees("Fixture answer 1.")
+        ed.sees("Ask a follow-up")
+        ed.send("draft 👋")
+        ed.send("\tm")
+        ed.sees("Turn actions")
+        ed.send("reu\r")
+        ed.sees("Replace unsent draft?")
+        ed.send("y")
+        ed.sees("prompt loaded for editing")
+        ed.send("\x1b")
+        ed.send("u")
+        ed.sees("draft 👋")
+        self.assertEqual(len(self.calls()), 1)
+        ed.send("\x12")
+        ed.send("A again\r", frame=False)
+        ed.sees("Fixture answer 2.")
+        self.assertEqual([m["input"][0]["text"] for m in self.calls()],
+                         ["test this prompt", "test this prompt again"])
+        self.assertEqual(self.file.read_bytes(), b"first\nsecond\nthird\n")
+
     def test_queued_approval_cannot_outlast_the_delay_while_terminal_output_blocks(self):
         ed = self.start(native=True)
         self.begin(ed, "queued keys")

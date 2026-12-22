@@ -15,19 +15,23 @@ fn expanded-confirmation(w: *plugins/worker): bool {
 
 fn confirmation-layout(w: *plugins/worker, cols: size, rows: size): confirmation-layout {
   let details = value/elements(value/field(w.choice.options.data, "rows"))
-  let labels = w.choice.labels()
+  confirmation-content(w.input.text, details, w.choice.labels(), expanded-confirmation(w), cols, rows)
+}
+
+fn confirmation-content(
+  text: string, details: span[json], labels: span[string], expanded: bool, cols: size, rows: size
+): confirmation-layout {
   let buttons = display-cells(labels.[0]) + display-cells(labels.[1]) + 2
   let width = buttons
-  for line in w.input.text.split("\n") { width = width.max(display-cells(line)) }
+  for line in text.split("\n") { width = width.max(display-cells(line)) }
   for row in details { width = width.max(display-cells(sdk/lines(row, ""))) }
-  let expanded = expanded-confirmation(w)
   let cap: size = if expanded 76 else 60
   width = width.min(cap.max(buttons)).min(cols - 2).max(1)
   let lines: list[string] = []
   if expanded {
-    for line in w.input.text.split("\n") { lines.append-span(cell-rows(line, width)) }
+    for line in text.split("\n") { lines.append-span(cell-rows(line, width)) }
     if lines.len > 0 and display-cells(lines.[lines.len - 1]) == width lines.append("")
-  } else lines.append(w.input.text)
+  } else lines.append(text)
   let height = (lines.len + details.len() + 3).min(rows - 2).max(0)
   let box: rect = .{ x = ((cols - width - 2) / 2).max(0), y = ((rows - 2 - height) / 2).max(0),
                      width = width + 2, height }
@@ -48,14 +52,17 @@ fn draw-choices(f: *frame, area: rect, labels: span[string], buttons: size, inde
 }
 
 fn draw-confirmation(f: *frame, w: *plugins/worker) {
+  paint-confirmation(f, w.dialog-title, confirmation-layout(w, f.cols, f.rows), w.choice.&)
+}
+
+fn paint-confirmation(f: *frame, title: string, layout: confirmation-layout, choice: *plugins/prompt-choice) {
   f.hide = true
-  let layout = confirmation-layout(w, f.cols, f.rows)
   let box = layout.box
   if f.cols < 3 or box.height < 3 return
   let width = box.width - 2
   bordered-box(f, box, :dialog-text, :dialog, :dialog-edge)
-  box-title(f, box, w.dialog-title, :dialog-text, :dialog)
-  let first = w.choice.scroll.min(layout.limit)
+  box-title(f, box, title, :dialog-text, :dialog)
+  let first = choice.scroll.min(layout.limit)
   let ink: screen/override-color = .{ fg = f.rgb(:dialog-text), bg = f.rgb(:dialog) }
   for i in 0.until(box.height - 3) {
     let y = box.y + 1 + i
@@ -75,5 +82,5 @@ fn draw-confirmation(f: *frame, w: *plugins/worker) {
       }
     }
   }
-  draw-choices(f, box, layout.labels, layout.buttons, if w.choice.accept 0 else 1)
+  draw-choices(f, box, layout.labels, layout.buttons, if choice.accept 0 else 1)
 }

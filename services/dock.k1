@@ -13,6 +13,7 @@ type pane = {
   box: rect,
   border: rect,
   responsive: bool,
+  compact: ?rect,
   user-sized: bool,
   dragging: bool
 }
@@ -87,6 +88,11 @@ ns for pane {
   fn place(*self, available: *rect, visible: bool, zoomed: bool, focus: bool) {
     self.box = .0
     self.border = .0
+    // A hidden compact pane still needs its display size to project
+    // transcript rows and saved cursor offsets.
+    self.compact = if visible and self.responsive and self.position.edge.vertical() and available.width < 73 {
+      :some available.*
+    } else :none
     if (not visible) or (zoomed and not focus) return
     let edge = self.position.edge
     let span = if edge.vertical() available.width else available.height
@@ -102,7 +108,7 @@ ns for pane {
     if self.responsive and edge.vertical() {
       // Reserve forty editor columns plus the separator. Below that
       // threshold a focused composer covers the editor temporarily.
-      if span < 73 {
+      if self.compact.is-some() {
         if focus { self.box = available.*; available.width = 0 }
         return
       }

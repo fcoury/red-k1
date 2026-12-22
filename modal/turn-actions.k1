@@ -1,0 +1,107 @@
+ns editor
+
+let REPLACE_TITLE: string = "Replace unsent draft?"
+let REPLACE_LABELS: span[string] = ["[ Replace draft ]", "[ Keep draft ]"]
+let REPLACE_MESSAGE: string = "The composer already contains an unsent draft. Replacing it is one undoable edit; nothing will be sent."
+
+fn reuse-layout(cols: size, rows: size): confirmation-layout {
+  confirmation-content(REPLACE_MESSAGE, [], REPLACE_LABELS, true, cols, rows)
+}
+
+ns for app {
+  fn open-turn-actions(*self, layer: *plugins/view) {
+    let blocks = layer.rows()
+    let selected = selected-turn(layer, transcript-layout(layer).lines)
+    if selected == 0 or selected > blocks.len() {
+      self.notice("no user prompt selected")
+      return
+    }
+    let prompt = blocks.[selected - 1]
+    let number: size = 0
+    for block in blocks.take(selected) {
+      if value/prop(block, "kind") == "user" { number = number + 1 }
+    }
+    let line = value/prop(prompt, "text").split-once("\n").before.split-once("\r").before
+    let preview = line.take(unicode/at-column(line, 52, 1))
+    self.begin-picker(:turns, "")
+    let p = self.chooser.&
+    p.title = picker/title(:turns)
+    let a = p.results.space()
+    p.turn = .0 | .{
+      instance = layer.instance.copied-in(a), panel = layer.id.copied-in(a),
+      sequence = layer.layer-sequence, prompt = value/prop(prompt, "id").copied-in(a)
+    }
+    p.set-footer("Turn $number · $preview", "")
+    p.add(.0 | .{ title = "Copy prompt", payload = "copy-prompt" })
+    if transcript-text(blocks, selected, false).is-some() {
+      p.add(.0 | .{ title = "Copy answer", payload = "copy-answer" })
+    }
+    if layer.composer.area.is-some() and not layer.disabled {
+      p.add(.0 | .{ title = "Reuse prompt in composer", payload = "reuse-prompt" })
+    }
+    p.rank("", true)
+  }
+
+  fn turn-action(*self, action: string) {
+    let p = self.chooser.&
+    let target = p.turn.&
+    let reuse = action == "reuse-prompt"
+    require target.resolve(self) is :some layer and target.index(layer) is :some index else {
+      self.cancel-picker()
+      self.notice(if reuse "selected prompt is no longer available" else "selected turn text is no longer available")
+      return
+    }
+    let blocks = layer.rows()
+    let prompt = value/prop(blocks.[index], "text")
+    if not reuse {
+      let answer = action == "copy-answer"
+      let value = if answer transcript-text(blocks, index + 1, false) else :some prompt
+      self.cancel-picker()
+      require value is :some text else { self.notice("selected turn text is no longer available"); return }
+      self.default-register(text, false)
+      self.notice(if answer "answer copied" else "prompt copied")
+      return
+    }
+    let input = layer.composer.&
+    require input.area is :some draft and not layer.disabled else {
+      self.cancel-picker()
+      self.notice("conversation composer is unavailable")
+      return
+    }
+    let text = composer/normalize(prompt)
+    if text.len() > composer/LIMIT {
+      self.cancel-picker()
+      self.notice("selected prompt exceeds 128 KiB")
+      return
+    }
+    let doc = draft.active().data.&
+    if target.confirming {
+      if target.draft != input.identity or target.revision != doc.revision {
+        self.cancel-picker()
+        self.notice("composer draft changed; choose reuse again")
+        return
+      }
+    } else if doc.text.len() > 0 and not doc.text.matches(text) {
+      target.confirming = true
+      target.draft = input.identity.copied-in(p.results.space())
+      target.revision = doc.revision
+      return
+    }
+    self.cancel-picker()
+    if not input.reuse(text) { self.notice("could not load the selected prompt"); return }
+    layer.region = :prompt
+    layer.transcript-initialized = false
+    self.notice("prompt loaded for editing; nothing sent")
+  }
+
+  fn confirm-reuse(*self, key: string) {
+    let turn = self.chooser.turn.&
+    let limit = if (key == "<Down>") reuse-layout(self.cols, self.rows).limit else 0
+    require turn.choice.select(key, limit) is :some replace else { return }
+    if replace self.turn-action("reuse-prompt")
+    else {
+      self.cancel-picker()
+      self.notice("current draft kept")
+    }
+  }
+}

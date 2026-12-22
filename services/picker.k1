@@ -17,6 +17,7 @@ type kind = either(u8) {
   packs,
   inspect,
   annotations,
+  turns,
   changed,
   git
 }
@@ -70,6 +71,7 @@ type state = {
   doc-id: size,
   revision: size,
   actions: lsp/code-menu,
+  turn: turn-target,
   diagnostic-scope,
   insert: bool,
   kind,
@@ -110,7 +112,7 @@ fn title(k: kind): string {
   if k is {
     :changed -> "Changed files", :files -> "Find files", :buffers -> "Open buffers", :commands -> "Commands",
     :outline -> "Markdown outline", :copilot -> "GitHub Copilot", :themes -> "Themes", :recovery -> "Recover edits", :grep -> "Search project",
-    :annotations -> "Inline items here",
+    :annotations -> "Inline items here", :turns -> "Turn actions",
     :destinations -> "LSP destinations", :diagnostics -> "Diagnostics",
     :locations -> "Locations", :actions -> "Code actions", :plugin -> "Plugin", :packs -> "Language packs", :inspect -> "Inspect", :git -> "Git changes"
   }
@@ -154,7 +156,7 @@ ns for state {
   fn plugin-menu(*self): bool { self.kind is :plugin and not self.file-search }
 
   fn location-picker(*self): bool {
-    self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or
+    self.kind is :turns or self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or
       self.plugin-menu() or self.file-search or self.report-picker() or self.files.enabled
   }
 
@@ -174,6 +176,7 @@ ns for state {
     self.clicks.clear()
     self.job.destroy()
     self.options.clear()
+    self.turn.choice.clear()
     self.themes.preview.colors.clear()
     if self.location is :some doc doc.destroy()
     self.preview-memory.release()
@@ -234,6 +237,9 @@ ns for state {
           let filter = if (not self.report-picker()) c.payload else if (c.category == "cli override") "cli override ${c.title}"
                        else "${c.title} ${c.annotation} ${c.detail}"
           require diagnostic-score(filter, words) is :some n else { continue }
+          n
+        } else if self.kind is :turns {
+          require skim/score(c.title, query) is :some n else { continue }
           n
         } else if self.kind is :themes {
           if not self.themes.includes(c.id) continue

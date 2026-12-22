@@ -1,0 +1,106 @@
+#if k1/test ns turn-tests {
+  use std/json/json
+
+  fn open(a: *editor/app): *plugins/view {
+    a.config = config/BUILTIN
+    let _ = a.install("sample.txt", "source\n", :none)
+    a.surface-size(112, 25)
+    let w = plugins/new-worker("fixture.lua", "fixture")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    let layer = w.surface-for(:panel, "results", 0).!
+    a.order-layer(layer)
+    layer.text-panel = true
+    layer.region = :transcript
+    layer.focused = true
+    layer.dock.box = .{ x = 0, y = 0, width = 42, height = 23 }
+    layer.composer.begin(a.allocate-buffer-id(), "working draft", [])
+    let prompt = std/json/to-value(.{ id = "first", kind = "user", text = "try\r\nthis" })
+    let answer = std/json/to-value(.{ id = "answer", kind = "agent", text = "reply" })
+    let queued = std/json/to-value(.{ id = "next", kind = "queued", text = "waiting" })
+    let _ = layer.content.set(:array [prompt, answer, queued]).!
+    layer
+  }
+
+  fn ask(a: *editor/app) {
+    a.key("m")
+    assert(a.chooser.kind is :turns)
+    assert-equals(a.chooser.turn.prompt, "first")
+    a.key("r")
+    a.key("e")
+    a.key("u")
+    a.key("<Enter>")
+    assert(a.chooser.turn.confirming)
+    assert(not a.chooser.turn.choice.accept)
+  }
+
+  fn(test-runtime) reuse-after-new-input-or-a-new-draft-cannot-overwrite-it() {
+    let count = lifetime/census/live
+    let a = editor/new()
+    let panel = open(a)
+    let draft = panel.composer.area.!
+    let held: size = 0
+    for i in 0.until(32) {
+      let scratch = mem/current-arena().mark()
+      ask(a)
+      mem/current-arena().pop-to-mark(scratch)
+      let _ = panel.composer.key("x", false, 38)
+      a.key("y")
+      assert(a.msg.contains-string("draft changed"))
+      assert(draft.text().matches("working draft".concat(editor/repeated("x", i + 1))))
+      assert(a.text().matches("source\n"))
+      mem/current-arena().pop-to-mark(scratch)
+      if i == 0 { held = lifetime/census/live }
+      else assert-equals(lifetime/census/live, held)
+    }
+    ask(a)
+    panel.composer.clear()
+    a.key("y")
+    assert(panel.composer.area.!.text().len() == 0)
+    assert(a.msg.contains-string("draft changed"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, count)
+  }
+
+  fn(test-runtime) reuse-depends-on-the-owner-panel-and-prompt() {
+    for cause in ["hidden", "disabled", "recreated", "removed", "disconnect"]: span[string] {
+      let a = editor/new()
+      defer editor/destroy(a)
+      let panel = open(a)
+      let w = a.workers.[0]
+      ask(a)
+      if cause is {
+        "hidden" -> { panel.visible = false },
+        "disabled" -> { panel.disabled = true },
+        "recreated" -> a.order-layer(panel),
+        "removed" -> { let _ = panel.content.set(:array []).! },
+        _ -> { w.failed = true }
+      }
+      a.key("y")
+      assert(a.mode is :normal)
+      assert(panel.composer.area.!.text().matches("working draft"))
+      assert(a.text().matches("source\n"))
+    }
+  }
+
+  fn(test-runtime) reuse-is-one-edit-and-keeps-the-source-and-register() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let panel = open(a)
+    let draft = panel.composer.area.!
+    a.default-register("kept", false)
+    ask(a)
+    a.key("<Enter>")
+    assert(draft.text().matches("working draft"))
+    ask(a)
+    a.key("y")
+    assert(draft.text().matches("try\nthis"))
+    assert(draft.mode is :insert and panel.region is :prompt)
+    assert-equals(draft.view().cursor, "try\nthis".len())
+    a.key("<Esc>")
+    a.key("u")
+    assert(draft.text().matches("working draft"))
+    assert(a.text().matches("source\n"))
+    assert-equals(a.vim.registers.[0].value, "kept")
+  }
+}
