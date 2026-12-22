@@ -83,11 +83,11 @@ fn draw-location-picker(a: *app, f: *frame) {
   let actions = p.kind is :actions
   let files = p.files.enabled
   let labels = p.plugin-menu()
-  let config = p.config-picker()
+  let report = p.report-picker()
   let diagnostics = p.kind is :diagnostics
   let changed = p.kind is :changed
   let status = if (p.kind is :destinations) "${p.total}/${p.entries.len}" else ""
-  if labels or changed or p.file-search { status = p.status }
+  if labels or changed or p.file-search or report { status = p.status }
   if labels and p.current() is :some active {
     if active.category == "FilePath" and status.is-empty() { status = "${p.total}/${p.entries.len}" }
     if active.category == "Command" {
@@ -103,12 +103,14 @@ fn draw-location-picker(a: *app, f: *frame) {
     let label = if actions "Loading actions..." else status
     status = "${screen/SPINNER.[p.spinner]} $label"
   }
-  let label = if diagnostics or labels or files or p.file-search or config p.title else picker/title(p.kind)
+  let label = if diagnostics or labels or files or p.file-search or report p.title else picker/title(p.kind)
   let errors = p.diagnostic-scope is :errors
   let hint = if diagnostics { if errors "Filter errors" else "Filter diagnostics" } else ""
   if labels or p.file-search { hint = value/prop(p.options.data, "placeholder") }
-  if config {
-    hint = if a.startup.flags.is-empty() "Filter configuration problems" else "Filter configuration problems and CLI overrides"
+  if report {
+    hint = if (p.inspection is :plugins) "Filter plugins"
+           else if a.startup.flags.is-empty() "Filter configuration problems"
+           else "Filter configuration problems and CLI overrides"
   }
   let area = draw-filter(a, f, label, hint, status, p.compact())
   if files and p.hits.is-empty() {
@@ -166,7 +168,7 @@ fn draw-location-picker(a: *app, f: *frame) {
       annotation = annotation.max(display-cells(row.annotation))
     }
   }
-  let columns: ?symbol-columns = if p.label-first() or config :some symbol-widths(p, (list.width - 4).max(0)) else :none
+  let columns: ?symbol-columns = if p.label-first() or report :some symbol-widths(p, (list.width - 4).max(0)) else :none
   let style = picker-style(a)
   let query = if files file-picker/parse(a.prompt).path else a.prompt
   let icons = value/yes(value/field(value/nested(a.config, "picker", "icons"), "color"), true)
@@ -177,7 +179,7 @@ fn draw-location-picker(a: *app, f: *frame) {
     let colors = result-row(f, list, y, selected)
     let bg = colors.bg
     let fg = colors.fg
-    if labels or config {
+    if labels or report {
       draw-symbol-row(f, list, y, item, columns, style, icons, fg, bg, a.prompt)
       continue
     }

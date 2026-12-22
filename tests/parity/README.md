@@ -332,6 +332,8 @@ python3 tests/parity/settings.py .cache/reference/target/release/red --group the
 
 ## Compare plugin navigation and language actions
 
+Run `python3 tests/parity/plugin_status.py .cache/reference/target/release/red` to check `:plugin-status`, including file and command-line settings, filters, history, selected messages, icons and resizing in both editing models. An active bundled command is registered with the editor and can start its worker when invoked. The disabled rows are the paths removed by the last configuration layer. Earlier removals still prevent activation.
+
 Run `python3 tests/parity/plugin_commands.py .cache/reference/target/release/red` to check default command names, Lua overrides, warnings, redraw and Escape. The K1-only plugin loader and summary commands are enabled in their own tests with `k1_plugin_commands = true`. The lowercase `:plugins` catalog and `:plugin-status` remain available by default.
 
 ```fish

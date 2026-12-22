@@ -134,7 +134,9 @@ fn score(text: string, query: string): ?size {
 }
 
 ns for state {
-  fn config-picker(*self): bool { self.kind is :inspect and self.inspection is :config }
+  fn report-picker(*self): bool {
+    self.kind is :inspect and (self.inspection is :config or self.inspection is :plugins)
+  }
 
   fn label-first(*self): bool {
     self.symbols() or (self.kind is :plugin and value/prop(self.options.data, "item_layout") == "label_first")
@@ -144,7 +146,7 @@ ns for state {
 
   fn location-picker(*self): bool {
     self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or
-      self.plugin-menu() or self.file-search or self.config-picker() or self.files.enabled
+      self.plugin-menu() or self.file-search or self.report-picker() or self.files.enabled
   }
 
   fn compact(*self): bool {
@@ -211,15 +213,15 @@ ns for state {
     if self.kind is :outline { self.rank-headings(query); return }
     let paths = self.kind is :plugin or self.kind is :changed
     let locations = self.location-picker()
-    let words: span[string] = if self.config-picker() or self.kind is :diagnostics { query.split-by-ascii-space().as-span() } else []
+    let words: span[string] = if self.report-picker() or self.kind is :diagnostics { query.split-by-ascii-space().as-span() } else []
     for i in 0.until(self.entries.len) {
       let c = self.entries.[i]
       let s: size = if self.kind is :grep or self.external-filter { 0 }
         else if paths {
           require c.match-path(query) is :some matched else { continue }
           matched.score
-        } else if self.config-picker() or self.kind is :diagnostics {
-          let filter = if (not self.config-picker()) c.payload else if (c.category == "cli override") "cli override ${c.title}"
+        } else if self.report-picker() or self.kind is :diagnostics {
+          let filter = if (not self.report-picker()) c.payload else if (c.category == "cli override") "cli override ${c.title}"
                        else "${c.title} ${c.annotation} ${c.detail}"
           require diagnostic-score(filter, words) is :some n else { continue }
           n

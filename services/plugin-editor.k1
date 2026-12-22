@@ -20,6 +20,11 @@ ns for app {
           if w.path == workspace/TREE and launch.starts-with("NeoTree") { w.opening = :tree }
           w.expect-picker(self, launch.split-once(" ").before)
         }
+        if w.automatic {
+          for entry in self.bundled {
+            if entry.name == w.name { w.startup-events = entry.events; break }
+          }
+        }
         self.workers.append-in(self.registry.space(), w)
         w.announce = announce and not w.automatic
         if w.announce self.say("Loading ${w.name}…")
@@ -28,6 +33,27 @@ ns for app {
         self.failures.replace(name, disk/basename(name), reason)
         self.warn(reason)
       }
+    }
+  }
+
+  // Loading the catalog activates each configured built-in's commands
+  // and event routes. Its Lua process is needed only for handler code.
+  fn register-bundles(*self) {
+    require catalog/PLUGINS is :object entries else { return }
+    for item in entries {
+      require value/nested(self.config, "plugins", item.key) is :str file else { continue }
+      if file != "${item.key}.lua" continue
+      let trigger = if item.key is {
+        "lsp_symbols" or "fidget" -> "lsp:progress",
+        "cool_search" -> "search:highlighted",
+        _ -> ""
+      }
+      self.bundled.append-in(self.registry.space(), .{
+        name = item.key,
+        commands = value/elements(value/field(item.value, "commands")),
+        events = value/elements(value/field(item.value, "events")),
+        trigger
+      })
     }
   }
 
@@ -65,18 +91,13 @@ ns for app {
 
   fn start-plugins(*self) {
     self.plan-lua-order()
-    self.deferred-progress = true
+    self.register-bundles()
     if self.session.sidebar.restoring self.load-plugin(workspace/TREE, false, "", announce = false)
     // These plugins supply persistent window content before any command
     // runs. Explicit user replacements are loaded below.
     for name in ["barbecue", "git", "indent_guides", "inlay_hints"]: span[string] {
       if name == "git" and self.extra-git-commands() continue
       if self.plugin-path(name) is :some path and path == "builtin:$name" self.load-plugin(path, false, "", announce = false)
-    }
-    // This bundled plugin has no command to launch it. Defer its worker
-    // until a successful search, respecting overrides and disabled plugins.
-    if self.plugin-path("cool_search") is :some path {
-      self.deferred-search-plugin = path == "builtin:cool_search"
     }
     // A custom entry has no bundled command index. Load it at startup so
     // its declarations and editor:ready handler are available immediately.
@@ -101,23 +122,17 @@ ns for app {
     }
   }
 
-  // A command can start the worker before its first progress event.
-  // Queue that event on the same instance, even during activation.
-  fn start-progress-plugin(*self, name: string) {
-    require self.plugin-path(name) is :some path and path == "builtin:$name" else { return }
-    for w in self.workers { if w.path == path return }
-    self.load-plugin(path, false, "", announce = false)
-  }
-
   fn plugin-event(*self, name: string, payload: string) {
-    if self.deferred-progress and name == "lsp:progress" {
-      self.deferred-progress = false
-      self.start-progress-plugin("lsp_symbols")
-      self.start-progress-plugin("fidget")
-    }
-    if self.deferred-search-plugin and name == "search:highlighted" {
-      self.deferred-search-plugin = false
-      self.load-plugin("builtin:cool_search", false, "", announce = false)
+    // A command may already have started the worker. Start it only once
+    // and deliver the triggering event behind the startup handshake.
+    for i in 0.until(self.bundled.len) {
+      let entry = self.bundled.[i].&
+      if entry.trigger != name or entry.trigger.is-empty() continue
+      entry.trigger = ""
+      require self.plugin-path(entry.name) is :some path and path == "builtin:${entry.name}" else { continue }
+      if self.workers.find-index(fn[path] w. w.path == path).is-none() {
+        self.load-plugin(path, false, "", announce = false)
+      }
     }
     for w in self.workers {
       if w.subscribed(name) {
@@ -242,11 +257,10 @@ ns for app {
         return true
       }
     }
-    require catalog/PLUGINS is :object entries else { return false }
-    for plugin in entries {
-      for spec in value/elements(value/field(plugin.value, "commands")) {
+    for entry in self.bundled {
+      for spec in entry.commands {
         if value/prop(spec, "name") != command continue
-        require self.plugin-path(plugin.key) is :some path else { return false }
+        require self.plugin-path(entry.name) is :some path else { return false }
         self.start-command(path, false, command, arg)
         return true
       }

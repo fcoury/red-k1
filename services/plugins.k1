@@ -22,6 +22,15 @@ let METHODS: span[string] = [
   "red/TextPanelDispose"
 ]
 
+// Built-in command and event declarations are available before a worker
+// starts. The catalog owns their strings for the lifetime of the process.
+type registration = {
+  name: string,
+  commands: span[json],
+  events: span[json],
+  trigger: string
+}
+
 // Store UUID bytes inline. Cancelling or firing a timer frees its slot
 // without growing the worker arena on every periodic reschedule.
 type timer = { id: array[u8, 36], start: u64, delay: u64 }
@@ -137,6 +146,7 @@ type worker = {
   commands: list[string],
   specifications: json,
   events: list[string],
+  startup-events: span[json],
   declared: list[string],
   launch: string,
   applied: size,
@@ -234,7 +244,7 @@ ns for worker {
     // An event can start a bundled worker. Queue it behind initialization
     // using the same declarations that supply the command palette.
     if self.automatic {
-      for declared in value/elements(value/nested(catalog/PLUGINS, self.name, "events")) {
+      for declared in self.startup-events {
         if value/str(declared, "") == event return true
       }
     }

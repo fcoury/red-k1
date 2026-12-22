@@ -96,14 +96,33 @@ fn apply-defaults(cfg: json, explicit: json): json {
   result
 }
 
-fn disable-plugins(cfg: json): json {
-  let plugins = value/field(cfg, "plugins")
-  let disabled = value/elements(value/field(cfg, "disabled_plugins"))
-  let ai = value/yes(value/field(cfg, "disable_ai"), false)
-  if disabled.is-empty() and not ai return cfg
-  for name in disabled { plugins = without(plugins, value/str(name, "")) }
-  if ai { plugins = without(plugins, "agent") }
-  value/with-field(cfg, "plugins", plugins)
+ns for loaded {
+  // Each layer starts from the preceding effective table. Remember only
+  // the entries removed in this layer for the status picker. They must
+  // never re-enter the set of paths eligible for activation.
+  fn filter-plugins(*self, cfg: json) {
+    self.effective = cfg
+    self.disabled = []
+    let names = value/elements(value/field(cfg, "disabled_plugins"))
+    let ai = value/yes(value/field(cfg, "disable_ai"), false)
+    if names.is-empty() and not ai return
+    let plugins = value/field(cfg, "plugins")
+    require plugins is :object entries else { return }
+    let disabled: list[disabled-plugin] = []
+    for entry in entries {
+      let skip = ai and entry.key == "agent"
+      if not skip {
+        for name in names {
+          if value/str(name, "") == entry.key { skip = true; break }
+        }
+      }
+      if not skip continue
+      disabled.append(.{ name = entry.key, path = value/str(entry.value, "") })
+      plugins = without(plugins, entry.key)
+    }
+    self.disabled = disabled.as-span()
+    self.effective = value/with-field(cfg, "plugins", plugins)
+  }
 }
 
 fn apply-overrides(config: loaded, overrides: span[string]): result[loaded, string] {
@@ -115,7 +134,7 @@ fn apply-overrides(config: loaded, overrides: span[string]): result[loaded, stri
         return :err "invalid config override #${it-index + 1} (-c/--config ${quote-flag(opt)}): $why"
       }
     }
-    data.effective = disable-plugins(overlay(data.effective, patch))
+    data.filter-plugins(overlay(data.effective, patch))
     data.explicit = overlay(data.explicit, patch)
   }
   // Determine the editing model after the last override. An explicitly

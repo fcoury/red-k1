@@ -52,12 +52,9 @@ fn declarations(a: *app): span[json] {
   for w in a.workers {
     if w.ready and not w.failed result.append-span(value/elements(w.specifications))
   }
-  // Lazy activation still exposes a bundled plugin's declared commands.
-  if catalog/PLUGINS is :object plugins {
-    for plugin in plugins {
-      if value/nested(a.config, "plugins", plugin.key) is :null continue
-      if a.workers.find-index(fn[plugin] w. w.name == plugin.key and w.ready).is-some() continue
-      result.append-span(value/elements(value/field(plugin.value, "commands")))
+  for plugin in a.bundled {
+    if a.workers.find-index(fn[plugin] w. w.name == plugin.name and w.ready).is-none() {
+      result.append-span(plugin.commands)
     }
   }
   result.as-span()

@@ -1,0 +1,37 @@
+#if k1/test ns test-plugin-status {
+  fn(test-runtime) launch-flags-keep-disabled-paths-out-of-the-dispatch-table() {
+    let base = config/loaded.0 | .{ effective = config/BUILTIN }
+    let disabled = config/apply-overrides(base, ["disable_ai=true", "disabled_plugins=['git']"]).!
+    assert-equals(disabled.disabled.len(), 1)
+    assert-equals(disabled.disabled.[0].name, "git")
+    assert-equals(disabled.disabled.[0].path, "git.lua")
+    let later = config/apply-overrides(disabled, ["tabstop=3"]).!
+    assert(later.disabled.is-empty())
+    assert(value/nested(later.effective, "plugins", "git") is :null)
+    assert(value/nested(later.effective, "plugins", "agent") is :null)
+  }
+
+  fn(test-runtime) registered-commands-survive-scratch-before-the-first-worker() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("", "text", :none)
+    let base = config/loaded.0 | .{ effective = config/BUILTIN }
+    a.config = config/apply-overrides(base, ["disabled_plugins=['git']"]).!.effective
+    let mark = mem/current-arena().mark()
+    a.register-bundles()
+    mem/current-arena().pop-to-mark(mark)
+    assert(a.bundled.find-index(fn p. p.name == "git").is-none())
+    let i = a.bundled.find-index(fn p. p.name == "theme_browser").!
+    assert-equals(value/prop(a.bundled.[i].commands.[0], "name"), "ThemeBrowser")
+    let j = a.bundled.find-index(fn p. p.name == "cool_search").!
+    assert-equals(a.bundled.[j].trigger, "search:highlighted")
+    let active = plugins/describe(a, "theme_browser", "builtin:theme_browser", false)
+    assert-equals(active.state.label(), "active")
+    let lazy = plugins/describe(a, "example", "/unused/example.lua", false)
+    assert-equals(lazy.state.label(), "loads on first use")
+    a.failures.replace("builtin:theme_browser", "theme_browser", "failed to start")
+    let failed = plugins/describe(a, "theme_browser", "builtin:theme_browser", false)
+    assert(failed.state is :quarantined)
+    assert(a.workers.is-empty())
+  }
+}

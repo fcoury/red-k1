@@ -27,7 +27,7 @@ OFFLINE = [
 def first_launch(
     exe, reference, scratch=None, *, options=(), name="demo.txt",
     content="untouched\n", prepare=None, extra_env=None, enable_plugins=(), expect_welcome=True, owner_ready=None, home=None,
-    startup_args=None, workspace=None,
+    startup_args=None, workspace=None, defaults=OFFLINE,
 ):
     if home is not None:
         home.mkdir()
@@ -54,7 +54,7 @@ def first_launch(
         if prepare is not None:
             prepare(root, env)
         args = [exe, "--core-session", "tour"]
-        for option in (*OFFLINE, *options):
+        for option in (*defaults, *options):
             if enable_plugins and option.startswith("disabled_plugins="):
                 # Repeating an array override leaves disabled entries in Red.
                 disabled = json.loads(option.split("=", 1)[1])

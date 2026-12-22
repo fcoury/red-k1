@@ -3,7 +3,10 @@ use std/json/json
 
 // Launch settings are retained for the editor's entire lifetime. Picker
 // rows take their own copies, including the path of any diagnostic target.
-type startup-settings = { file: string, problems: span[config/issue], flags: span[string] }
+type startup-settings = {
+  file: string, problems: span[config/issue], flags: span[string],
+  disabled: span[config/disabled-plugin]
+}
 
 ns for app {
   fn inspect(*self, kind: picker/inspection, title: string, history: string): *picker/state {
@@ -19,7 +22,6 @@ ns for app {
     let kind = self.chooser.inspection
     let title = item.title.copied()
     let path = item.path.copied()
-    let detail = item.detail.copied()
     let row = item.row
     let message = item.payload.copied()
     self.cancel-picker()
@@ -31,7 +33,7 @@ ns for app {
           if not self.error self.moved(self.text().start((row - 1).min(self.text().rows() - 1)))
         } else self.notice(message)
       },
-      :plugins -> self.say("$title: $detail"),
+      :plugins -> self.notice(message),
       :view -> {}
     }
   }
@@ -92,14 +94,25 @@ ns for app {
     let p = self.inspect(:plugins, "Plugin status", "plugin-status")
     let problems: size = 0
     for row in entries {
-      let label = plugins/STATES.[row.rank]
+      let label = row.state.label()
       let preview = "Plugin: ${row.name}\nState: $label\nSource: ${row.path}"
+      let detail = row.path
+      let message = "${row.name}: $label"
       if row.reason.non-empty() {
         problems = problems + 1
-        preview = "$preview\n\n${row.reason}"
-        if row.rank == 1 { preview = "$preview\n\nThe previous version is still running." }
+        let stage = if (row.state is :rejected) "reload" else "load"
+        let first = row.reason.split-once("\n").before
+        detail = "$stage: $first"
+        message = "$message ($first)"
+        preview = "$preview\nStage: $stage\n\n${row.reason}"
+        if row.state is :rejected { preview = "$preview\n\nThe previous version is still running because the new one failed to load." }
       }
-      p.add(.0 | .{ title = row.name, detail = label, path = row.path, payload = preview })
+      if row.state is :starting { preview = "$preview\n\nRed is waiting for this plugin to finish its startup handshake." }
+      if row.state is :lazy { preview = "$preview\n\nThis plugin loads the first time one of its commands or events runs." }
+      p.add(.0 | .{
+        title = row.name, category = row.state.category(), annotation = label, detail,
+        inline-preview = plugins/status-preview(preview), payload = message
+      })
     }
     let status = "${entries.len()} plugins"
     if problems != 0 {
