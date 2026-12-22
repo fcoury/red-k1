@@ -156,6 +156,17 @@ class WorkspaceTest(unittest.TestCase):
         e.wait(lambda: " NORMAL " in e.lines.get(e.rows - 1, ""))
         e.quit()
 
+    def test_lexical_colors_without_a_grammar_are_opt_in(self):
+        (self.root / "demo.c").write_text("int total(void) {\n    return 42;\n}\n")
+        for extra, colored in (([], False), (["-c", "k1_lexical_highlighting=true"], True)):
+            with self.subTest(colored=colored):
+                e = self.start("-c", "lsp.enabled=false", *extra, "demo.c")
+                e.sees("return 42;")
+                row = next(y for y, text in e.lines.items() if "return 42;" in text)
+                self.assertEqual(b"230;185;113" in e.ansi_rows[row], colored)
+                self.assertIn(" c ", e.lines[e.rows - 1])
+                e.quit()
+
     def test_config_and_palette(self):
         cfg = self.root / "config/red-k1/config.toml"
         cfg.parent.mkdir(parents=True)

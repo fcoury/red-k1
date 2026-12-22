@@ -35,7 +35,7 @@ fn name-color(s: string, next: char): role {
 }
 
 // Tree-sitter reports absolute bytes. Tokens end at a byte within this line.
-fn classify(s: *syntax/state, text: string, base: size, start: size): token {
+fn classify(s: *syntax/state, text: string, base: size, start: size, extra-lexical: bool): token {
   let lang = s.lang
   let end = text.len()
   if lang.is-empty() or lang == "text" or lang == "gitignore" return .{ end, color = :text }
@@ -55,6 +55,9 @@ fn classify(s: *syntax/state, text: string, base: size, start: size): token {
     let color: role = if text.starts-with("#") :blue else if text.starts-with(">") :dim else :text
     return .{ end, color }
   }
+  // A filetype or a language server alone does not supply syntax colors.
+  // Keep the lexer for a temporarily unavailable tree and explicit opt-in.
+  if s.language == ptr/null and lang != "husk" and not extra-lexical return .{ end, color = :text }
   let ch = text.[start]
   if ch == ' ' or ch == '\t' {
     let i = start + 1

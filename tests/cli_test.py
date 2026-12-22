@@ -187,6 +187,14 @@ class UtilityTest(unittest.TestCase):
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("k1_file_tree must be true or false", bad.stderr)
 
+    def test_lexical_highlighting_requires_a_boolean(self):
+        key = "k1_lexical_highlighting"
+        self.assertNotIn(key, self.cli("--print-config").stdout)
+        self.assertIn(f"{key} = true", self.cli("--print-config", "-c", f"{key}=true").stdout)
+        bad = self.cli("--check-config", "-c", f"{key}=1", check=False)
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn(f"{key} must be true or false", bad.stderr)
+
     def test_extended_set_options_require_a_boolean(self):
         self.assertNotIn("k1_set_options", self.cli("--print-config").stdout)
         enabled = self.cli("--print-config", "-c", "k1_set_options=true")

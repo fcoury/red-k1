@@ -78,7 +78,21 @@ index 123abc..abc123 100644
 @single
 """
 GIT_EDITS = ["j", "j", "0x", "u", "G", "gg", "3j", "$", "A!", ESC, "u"]
+C_SOURCE = """// Local symbols
+int sum(int left, int right) {
+    return left + right;
+}
+static const char *name = "demo";
+"""
+C_STEPS = ["l", "j", "w", "j", "2w", "ciwtotal", ESC, "u", "G", "gg"]
 CASES = {
+    "c": ("sample.c", C_SOURCE, C_STEPS),
+    "c-light": ("sample.c", C_SOURCE, C_STEPS),
+    "cpp": ("sample.cpp", C_SOURCE, C_STEPS),
+    "header": ("sample.h", C_SOURCE, C_STEPS),
+    **{f"no-provider-{ext}": (f"sample.{ext}", C_SOURCE, ["l", "j", "w", "x", "u"])
+       for ext in ("go", "swift", "java", "kt", "cs", "php", "rb", "zig", "ml", "hs",
+                   "css", "scala", "dart", "sql", "proto", "hpp", "xml", "tf", "pl", "graphql")},
     **{"commit" + variant: ("COMMIT_EDITMSG", COMMIT, GIT_EDITS) for variant in ("", "-light", "-nord")},
     **{"patch" + variant: ("changes.diff", PATCH, GIT_EDITS) for variant in ("", "-light", "-nord")},
     "embedded-patch": ("COMMIT_EDITMSG", COMMIT + "".join("# " + line for line in PATCH.splitlines(True)), GIT_EDITS),
