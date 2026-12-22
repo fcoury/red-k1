@@ -181,13 +181,23 @@ ns for app {
     self.view().anchor = previous.anchor.min(self.text().len())
   }
 
+  // G and gg carry the grapheme index across lines. Vertical motion
+  // instead keeps a display column, which can span a tab or wide glyph.
+  fn jump-row(*self, row: size) {
+    let t = self.text()
+    let cursor = self.view().cursor
+    let from = t.row(cursor)
+    let column = unicode/grapheme-index(t.line(from), cursor - t.start(from))
+    self.jump(t.start(row) + unicode/grapheme-byte(t.line(row), column))
+  }
+
   // A counted G centers the requested line. A jump to or beyond
   // the final line instead reveals the last available page.
   fn jump-line(*self, number: size) {
     let t = self.text()
     let last = t.rows() - 1
-    if number == 0 or number > last { self.jump(self.at-row(last)); return }
-    self.jump(self.at-row(number - 1))
+    if number == 0 or number > last { self.jump-row(last); return }
+    self.jump-row(number - 1)
     self.center-destination()
   }
 

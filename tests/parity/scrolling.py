@@ -70,6 +70,13 @@ EXTRA = {
     "page-goal": [SIZE, "5l", "\x06", "\x06", "\x02", "\x02", "2\x06", "3\x02"],
     "remap-amount": [SIZE, "9j", "\x18", "3\x18", "\x18", "2\x19", DOWN],
     "huge": [SIZE, "802" + DOWN, "900" + UP, "125" + DOWN, "257" + UP],
+    "jump-emoji": [SIZE, "j", "2l", "G", "gg", "j", "3G", "k", "99G"],
+    "jump-tab": [SIZE, "2j", "2l", "gg", "j", "G", "3G", "gg"],
+    "jump-into-wide": [SIZE, "3l", "2G", "j", "G", "gg", "3G"],
+    "jump-through-short": [SIZE, "5l", "4G", "G", "gg", "k", "3j", "G"],
+    "jump-combining": [SIZE, "4j", "3l", "gg", "5G", "6G", "2G"],
+    "jump-gg": [SIZE, "j", "2l", "gg", "j", "2l", "gg", "\x0f", "\t"],
+    "jump-center": [(46, 7), "j", "2l", "12G", "3G", "gg", "G", "1G"],
     "goal-wide": [(34, 9), "9l", DOWN, "3" + DOWN, UP, "5" + DOWN, "4" + UP, UP],
     "wheel": WHEEL,
     "wheel-off": WHEEL,
@@ -108,6 +115,8 @@ def configuration(name):
         text = "one\n  two\n    three\nend\n"
     if name == "horizontal":
         text = "first\n" + "".join(f"{i:02}abc" for i in range(32)) + "\n"
+    if name.startswith("jump-"):
+        text = "abcdefghijk\nπ🌊 and e\u0301\na\tbcd\nx\ne\u0301猫🐟abcd\n" + "12345678\n" * 15
     plugins = ("barbecue", "indent_guides") if name == "bar" else ()
     return options, text, plugins
 
@@ -116,7 +125,7 @@ def run(exe, reference, name):
     options, text, plugins = configuration(name)
     with first_launch(exe, reference, options=options, name="rows.txt", content=text, enable_plugins=plugins) as (
         ed,
-        _,
+        cfg,
     ):
         ed.send("q")
         ed.wait(lambda: "Take the guided tour" not in ed.screen)
@@ -138,21 +147,35 @@ def run(exe, reference, name):
             assert "2:1" in frames[5][0][-2]
         if name == "wheel-zero":
             assert all(f == frames[1] for f in frames[2:7])
-        return frames
+        writes = []
+        if name.startswith("jump-"):
+            path = cfg.parent.parent / "rows.txt"
+            for edit in ("rQ", "u"):
+                ed.send(edit, frame=False)
+                settle(ed, 0.09)
+                ed.send(":w\r", frame=False)
+                ed.saved(path)
+                writes.append(path.read_bytes())
+            assert writes[0] != writes[-1] == text.encode(), (name, writes)
+        return frames, writes
 
 
 def compare(red, names):
-    total = failed = 0
+    total = failed = saves = mismatched_saves = 0
     for name in names:
-        before = run(red, True, name)
-        after = run(BINARY, False, name)
+        before, expected = run(red, True, name)
+        after, actual = run(BINARY, False, name)
+        if expected != actual:
+            print(name, "edited or restored bytes differ", expected, actual)
+            mismatched_saves += sum(a != b for a, b in zip(expected, actual, strict=True))
+        saves += len(expected)
         for step, a, b in zip(CASES[name], before, after, strict=True):
             total += 1
             if diff := difference(a, b):
                 failed += 1
                 print(f"{name} {step!r} {diff}")
-    print(f"{total-failed}/{total} styled scrolling screens matched.")
-    return not failed
+    print(f"{total-failed}/{total} styled scrolling screens, {saves-mismatched_saves}/{saves} saves matched.")
+    return not (failed or mismatched_saves)
 
 
 if __name__ == "__main__":
