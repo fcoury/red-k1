@@ -1,0 +1,81 @@
+#if k1/test ns workspace-row-tests {
+  use std/json/json
+
+  fn(test-runtime) paired-patches-keep-each-newline-notice-with-its-own-side() {
+    let newline = std/json/to-value(.{ kind = "meta", text = "\\ No newline at end of file" })
+    let lines: span[json] = [
+      std/json/to-value(.{ kind = "meta", text = "index abc..def" }),
+      std/json/to-value(.{ kind = "hunk", text = "@@ -1,2 +1,1 @@" }),
+      std/json/to-value(.{ kind = "removed", old_line = 1, text = "old" }),
+      std/json/to-value(.{ kind = "removed", old_line = 2, text = "extra" }),
+      newline,
+      std/json/to-value(.{ kind = "added", new_line = 1, text = "new" }),
+      newline,
+      std/json/to-value(.{ kind = "hunk", text = "@@ -6,1 +5,1 @@" }),
+      std/json/to-value(.{ kind = "context", old_line = 6, new_line = 5, text = "shared" }),
+      newline
+    ]
+    let state = plugins/workspace.0 | .{ diff-layout = :paired }
+    defer state.clear()
+    state.index-lines(std/json/to-value(.{ lines }))
+    assert-equals(state.pairs.len(), 7)
+    assert(state.pairs.[0] is :wide line and line == 1)
+    assert(state.pairs.[1] is :sides pair and pair.before.! == 2 and pair.after.! == 5)
+    assert(state.pairs.[2] is :sides pad and pad.before.! == 3 and pad.after.is-none())
+    assert(state.pairs.[3] is :sides notes and notes.before.! == 4 and notes.after.! == 6)
+    assert(state.pairs.[4] is :wide header and header == 7)
+    assert(state.pairs.[5] is :sides same and same.before.! == 8 and same.after.! == 8)
+    assert(state.pairs.[6] is :sides last and last.before.! == 9 and last.after.! == 9)
+    state.focus-pair(1)
+    assert-equals(state.line, 5)
+    state.focus-pair(2)
+    assert(state.before)
+    assert-equals(state.line, 3)
+    state.focus-pair(3)
+    assert-equals(state.line, 4)
+    state.before = false
+    state.focus-pair(3)
+    assert-equals(state.line, 6)
+    state.reveal-pair(lines, 100, 2)
+    assert-equals(state.pair-top(), 3)
+  }
+
+  fn(test-runtime) paired-view-reuses-its-index-and-reports-the-original-line-to-lua() {
+    let before = lifetime/census/live
+    let view = plugins/view.0 | .{ kind = :workspace }
+    let state = view.workspace.&
+    let size-once: size = 0
+    for i in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let prior = view.selected-key()
+      let model = value/with-field(diff-document(false), "paired_columns", :bool true)
+      let _ = view.content.set(model).!
+      view.workspace-updated(prior)
+      mem/current-arena().pop-to-mark(mark)
+      assert(state.split-diff(33))
+      assert(not state.split-diff(32))
+      state.metadata = false
+      state.show-lines(view.detail-lines())
+      state.before = true
+      state.focus-pair(1)
+      let old = view.workspace-payload("p", :null)
+      assert-equals(value/prop(old, "detail_side"), "before")
+      assert-equals(value/prop(value/field(old, "detail_line"), "id"), "minus")
+      assert-equals(value/number(value/field(old, "detail_index"), -1), 2)
+      state.metadata = true
+      state.show-lines(view.detail-lines())
+      assert-equals(state.pair-position(state.line), 2)
+      state.before = false
+      state.focus-pair(2)
+      let new = view.workspace-payload("p", :null)
+      assert-equals(value/prop(new, "detail_layout"), "paired")
+      assert-equals(value/prop(new, "detail_side"), "after")
+      assert-equals(value/number(value/field(new, "detail_index"), -1), 3)
+      if i == 0 { size-once = state.detail-table.reserved() }
+      assert-equals(state.detail-table.reserved(), size-once)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    view.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+}

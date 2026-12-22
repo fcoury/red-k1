@@ -152,15 +152,11 @@ fn draw-workspace-diff(f: *frame, layer: *view, box: rect) {
   let document = layer.detail-document()
   let rows = layer.detail-lines()
   let section = "diff"
-  let digits: size = 2
+  let digits = state.digits
   let hunks: size = 0
   let current: size = 0
   let header = ""
   for row in rows {
-    let old = value/number(value/field(row, "old_line"), 0)
-    let new = value/number(value/field(row, "new_line"), 0)
-    let maximum = old.max(new)
-    digits = digits.max("$maximum".len())
     if value/prop(row, "kind") == "hunk" {
       hunks = hunks + 1
       if it-index <= state.line { current = hunks; header = value/prop(row, "text") }
@@ -182,38 +178,100 @@ fn draw-workspace-diff(f: *frame, layer: *view, box: rect) {
   let wrap = if state.wrap "wrap" else "nowrap"
   let mode = if state.words "smart words" else "lines"
   f.fill-styled(box.x, box.y + 1, box.width, :surface-muted, :paper)
-  let _ = f.label(box.x, box.y + 1, box.width, " $heading · $wrap · $mode", :surface-muted, :paper, false)
+  let columns = if state.diff-layout is { :paired -> " · split", :unified -> " · unified", :regular -> "" }
+  let summary = if value/yes(value/field(document, "truncated"), false) {
+    let total = value/number(value/field(document, "total_lines"), 0)
+    " $heading · $mode · first ${rows.len()}/$total lines · L full patch$columns"
+  } else " $heading · $wrap · $mode$columns"
+  let _ = f.label(box.x, box.y + 1, box.width, summary, :surface-muted, :paper, false)
   let y = box.y + 2
   let end = box.y + box.height
-  let gutter = digits * 2 + 4
-  for index in state.detail-order.drop(state.top.min(state.detail-order.len())) {
-    if y >= end break
-    let line = rows.[index]
+  let frame = patch-frame.{ f, state, rows, digits }
+  if state.split-diff(box.width) {
+    let sides = plugins/pair-widths(box.width)
+    let before = sides.before
+    let after = sides.after
+    for pair in state.pairs.drop(state.pair-top()) {
+      if y >= end break
+      if pair is {
+        :wide line -> { y = frame.unified(line, box.x, box.width, y, end) },
+        :sides both -> {
+          let left = frame.cell(both.before, before, :before)
+          let right = frame.cell(both.after, after, :after)
+          let count = left.parts.len().max(right.parts.len()).max(1).min(end - y)
+          for part in 0.until(count) {
+            left.paint(f, box.x, y, part)
+            f.put(box.x + before, y, "│", 1, :surface-muted, :paper, false)
+            right.paint(f, box.x + before + 1, y, part)
+            y = y + 1
+          }
+        }
+      }
+    }
+  } else {
+    for index in state.detail-order.drop(state.top.min(state.detail-order.len())) {
+      if y >= end break
+      y = frame.unified(index, box.x, box.width, y, end)
+    }
+  }
+}
+
+type patch-column = either(u8) { both, before, after }
+type patch-frame = { f: *frame, state: *plugins/workspace, rows: span[json], digits: size }
+type patch-cell = {
+  width: size, room: size, prefix: string, parts: span[string], offset: size,
+  colors: plugins/line-highlights, ink: screen/patch-ink
+}
+
+ns for patch-frame {
+  fn unified(self, index: size, x: size, width: size, y: size, end: size): size {
+    let cell = self.cell(:some index, width, :both)
+    let count = cell.parts.len().max(1).min(end - y)
+    for part in 0.until(count) { cell.paint(self.f, x, y + part, part) }
+    y + count
+  }
+
+  // A full-width header and each half of a paired row share the same
+  // syntax offsets. Only the number column and available width differ.
+  fn cell(self, source: ?size, width: size, side: patch-column): patch-cell {
+    require source is :some index else { return .0 | .{ width } }
+    let state = self.state
+    let line = self.rows.[index]
     let kind = value/prop(line, "kind")
-    let sign = if kind is { "hunk" -> "@", "added" -> "+", "removed" -> "−", _ -> " " }
+    let sign = if kind is {
+      "hunk" -> "@", "added" -> "+", "removed" -> "−",
+      _ -> if plugins/newline-marker(line) and (not side is :both) "\\" else " "
+    }
     let selected = if state.anchor is :some anchor {
       index >= anchor.min(state.line) and index <= anchor.max(state.line)
     } else false
-    let ink = f.patch-ink-for(kind, selected, state.detail and index == state.line)
+    let current = state.detail and index == state.line and (side is :both or state.before == (side is :before))
+    let ink = self.f.patch-ink-for(kind, selected, current)
     let colors = if index < state.highlights.len() state.highlights.[index] else plugins/line-highlights.0
-    let old = numbered(line, "old_line", digits)
-    let new = numbered(line, "new_line", digits)
-    let left = "$old $new $sign "
-    let room = (box.width - gutter - 1).max(1)
+    let old = numbered(line, "old_line", self.digits)
+    let new = numbered(line, "new_line", self.digits)
+    let prefix = if side is { :both -> "$old $new $sign ", :before -> "$old $sign ", :after -> "$new $sign " }
+    let room = (width - display-cells(prefix) - (if (side is :both) 1 else 0)).max(1)
     let text = value/prop(line, "text")
     let offset = if state.wrap 0 else unicode/at-column(text, state.left, 1)
     let parts: span[string] = if state.wrap cell-rows(text, room) else [text.drop(offset)]
-    for part in parts {
-      if y >= end break
-      f.fill(box.x, y, box.width, :paper)
-      if it-index == 0 { let _ = f.label(box.x, y, box.width, left, :text, :paper, false) }
-      for i in 0.until(box.width) {
-        f.cells.[y * f.cols + box.x + i].ink = if i < gutter ink.gutter else ink.base
-      }
-      if box.width > gutter { diff-code(f, box.x + gutter, y, room, part, offset, colors, ink) }
-      offset = offset + part.len()
-      y = y + 1
+    .{ width, room, prefix, parts, offset, colors, ink }
+  }
+}
+
+ns for patch-cell {
+  fn paint(*self, f: *frame, x: size, y: size, part: size) {
+    f.fill(x, y, self.width, :paper)
+    if self.prefix.is-empty() return
+    let gutter = display-cells(self.prefix)
+    if part == 0 { let _ = f.label(x, y, self.width, self.prefix, :text, :paper, false) }
+    for i in 0.until(self.width) {
+      f.cells.[y * f.cols + x + i].ink = if part == 0 and i < gutter self.ink.gutter else self.ink.base
     }
+    if part >= self.parts.len() or gutter >= self.width return
+    let text = self.parts.[part]
+    diff-code(f, x + gutter, y, self.room, text, self.offset, self.colors, self.ink)
+    self.offset = self.offset + text.len()
   }
 }
 

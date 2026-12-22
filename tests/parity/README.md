@@ -132,6 +132,8 @@ Run `python3 tests/parity/changed_files.py .cache/reference/target/release/red` 
 
 Run `python3 tests/parity/git_hunks.py .cache/reference/target/release/red` to check editor hunk jumps, jump history, background sign refresh, exact saves after a delete and undo, and the index after staging or rejecting a change. Only the generated directory name in write confirmations is normalized.
 
+Run `python3 tests/parity/git_range.py .cache/reference/target/release/red` to review local revisions, staged files and working-tree changes. Each case compares the two sides, preview targets, selected lines and the result of returning to the dashboard. The driver checks the Git index and working files after each step, then verifies the commit ID. [Row tests](../workspace-pairs.k1) cover missing final newlines, uneven replacements and metadata updates.
+
 Run `python3 tests/parity/git_dashboard.py .cache/reference/target/release/red` to compare Git dashboard frames, cursors, exact index entries and working files in temporary repositories. The setup creates only local commits. No remotes are configured. The trials cover navigation, filtering, metadata, line and hunk staging, unstaging and deleted paths. Add case names to run a subset.
 
 Run `python3 tests/parity/rpc_status.py .cache/reference/target/release/red` to install two RPC fixtures in temporary homes and compare exact replies and styled status lines. The driver checks ordering, placement, narrow terminals, rejected updates, repeated clears and disconnects. It also checks that invalid request framing removes only the offending plugin's text.

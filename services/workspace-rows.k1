@@ -10,6 +10,8 @@ type workspace = {
   width: ?size, dragging: bool, filtering: bool,
   detail: bool, wrap: bool, words: bool, zoom: bool, hide-rows: bool,
   transaction-rows: bool, suspended: bool,
+  diff-layout, before: bool, digits: size,
+  pairs: span[patch-row], pair-storage: buffer[patch-row],
   line: size, top: size, left: size, anchor: ?size, pending: workspace-prefix,
   filter-memory: lifetime/bytes, query: string,
   table: lifetime/region, visible: span[size],
@@ -83,11 +85,21 @@ ns for workspace {
     self.detail-table.reset()
     self.highlights = []
     self.indices = .0
+    self.pair-storage = .0
+    self.pairs = []
     self.detail-order = []
+    self.digits = 2
+    let highest: size = 0
+    for line in lines {
+      highest = highest.max(value/number(value/field(line, "old_line"), 0))
+      highest = highest.max(value/number(value/field(line, "new_line"), 0))
+    }
+    if highest >= 100 { self.digits = "$highest".len() }
     if lines.is-empty() return
     let alloc = self.detail-table.space()
     self.highlights = diff-highlights(self.parser.&, alloc, value/prop(document, "path"), lines)
     self.indices = alloc.alloc-buffer[size](lines.len())
+    if not self.diff-layout is :regular { self.pair-storage = alloc.alloc-buffer[patch-row](lines.len()) }
     self.show-lines(lines)
   }
 
@@ -96,11 +108,12 @@ ns for workspace {
     let hunks = lines.find-index(fn line. value/prop(line, "kind") == "hunk").is-some()
     for line in lines {
       if hunks and (not self.metadata) and value/prop(line, "kind") == "meta" and
-         value/prop(line, "text") != "\\ No newline at end of file" continue
+         not newline-marker(line) continue
       self.indices.[count] = it-index
       count = count + 1
     }
     self.detail-order = self.indices.as-span().take(count)
+    if self.pair-storage.len > 0 { self.pairs = pair-rows(lines, self.detail-order, self.pair-storage) }
     self.top = self.top.min((count - 1).max(0))
   }
 
@@ -153,6 +166,12 @@ ns for view {
 
   fn workspace-updated(*self, prior: selection-key) {
     self.workspace.version = self.workspace.version + 1
+    if value/yes(value/field(self.content.data, "paired_columns"), false) {
+      if self.workspace.diff-layout is :regular {
+        self.workspace.diff-layout = :paired
+        self.workspace.anchor = :none
+      }
+    } else { self.workspace.diff-layout = :regular }
     let rows = self.rows()
     let id = rows.find-index(fn[prior] row. value/prop(row, "id") == prior.id)
     let selected = if prior.id.non-empty() id else :none
@@ -169,6 +188,7 @@ ns for view {
     }
     let lines = self.detail-lines()
     if not state.transaction-rows state.index-lines(self.detail-document())
+    defer { if state.diff-layout is :paired { state.snap-side() } }
     // A partial stage can reuse a row ID for a different piece of the
     // patch. Keep the cursor only if its content and one side still match.
     if state.anchor.is-some() and prior.selected != std/json/to-string(self.detail-document()) {
@@ -251,13 +271,16 @@ ns for view {
       let ordered: span[size] = [start.min(state.line), start.max(state.line)]
       selection = std/json/to-value(ordered)
     }
+    let selected = value/arg(self.detail-lines(), state.line)
+    let paired = state.diff-layout is :paired
+    let before = if paired state.before else value/prop(selected, "kind") == "removed"
     std/json/to-value(.{
       workspace_id = self.id, action, selected_index = self.index, row,
       focus = if state.detail "detail" else "rows",
-      detail_index = state.line, detail_line = value/arg(self.detail-lines(), state.line),
+      detail_index = state.line, detail_line = selected,
       detail_selection = selection, detail_wrap = state.wrap,
       detail_diff_highlights = if state.words "smart_words" else "lines",
-      detail_layout = "unified", detail_side = "after"
+      detail_layout = if paired "paired" else "unified", detail_side = if before "before" else "after"
     })
   }
 }

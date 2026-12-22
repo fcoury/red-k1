@@ -1,0 +1,183 @@
+// A plugin always addresses the original patch. Pair its visible indices
+// for rendering and navigation without changing the rows sent back to Lua.
+ns plugins
+use std/json/json
+
+type diff-layout = either(u8) { regular, unified, paired }
+type patch-row = either { wide(size), sides({ before: ?size, after: ?size }) }
+
+ns for patch-row {
+  fn contains(self, index: size): bool {
+    if self is {
+      :wide n -> n == index,
+      :sides pair -> (pair.before ? -1) == index or (pair.after ? -1) == index
+    }
+  }
+
+  fn first(self): size {
+    if self is {
+      :wide n -> n,
+      :sides pair -> pair.before ? pair.after.!
+    }
+  }
+}
+
+fn newline-marker(line: json): bool {
+  value/prop(line, "kind") == "meta" and value/prop(line, "text") == "\\ No newline at end of file"
+}
+
+type patch-run = { indices: span[size], marker: ?size }
+
+ns for patch-run {
+  fn at(self, n: size): ?size {
+    if n < self.indices.len() :some self.indices.[n] else :none
+  }
+}
+
+// The final-newline notice belongs to the preceding side. In a replacement
+// it can occur between removed and added lines without breaking the pair.
+fn take-run(lines: span[json], order: span[size], at: *size, kind: string): patch-run {
+  let first = at.*
+  while at.* < order.len() and value/prop(lines.[order.[at.*]], "kind") == kind {
+    at.* = at.* + 1
+  }
+  let indices = order.slice(first, at.*)
+  let marker: ?size = :none
+  if indices.non-empty() and at.* < order.len() and newline-marker(lines.[order.[at.*]]) {
+    marker = :some order.[at.*]
+    at.* = at.* + 1
+  }
+  .{ indices, marker }
+}
+
+fn pair-rows(lines: span[json], order: span[size], storage: buffer[patch-row]): span[patch-row] {
+  let in-hunk = false
+  let pos: size = 0
+  let count: size = 0
+  while pos < order.len() {
+    let index = order.[pos]
+    let line = lines.[index]
+    let kind = value/prop(line, "kind")
+    if in-hunk and (kind == "added" or kind == "removed") {
+      let before = take-run(lines, order, pos.&, "removed")
+      let after = take-run(lines, order, pos.&, "added")
+      for n in 0.until(before.indices.len().max(after.indices.len())) {
+        storage.[count] = :sides .{ before = before.at(n), after = after.at(n) }
+        count = count + 1
+      }
+      if before.marker.is-some() or after.marker.is-some() {
+        storage.[count] = :sides .{ before = before.marker, after = after.marker }
+        count = count + 1
+      }
+      continue
+    }
+    let shared = kind == "context" and
+                 (value/number(value/field(line, "old_line"), -1) >= 0 or value/number(value/field(line, "new_line"), -1) >= 0)
+    let notice = pos > 0 and newline-marker(line) and value/prop(lines.[order.[pos - 1]], "kind") == "context"
+    if in-hunk and (shared or notice) {
+      storage.[count] = :sides .{ before = :some index, after = :some index }
+    } else { storage.[count] = :wide index }
+    if kind == "hunk" { in-hunk = true }
+    count = count + 1
+    pos = pos + 1
+  }
+  storage.as-span().take(count)
+}
+
+ns for workspace {
+  // Leave one cell for the separator and at least 16 cells on either side.
+  fn split-diff(*self, width: size): bool { self.diff-layout is :paired and width >= 33 }
+
+  fn pair-position(*self, line: size): size {
+    self.pairs.find-index(fn[line] row. row.contains(line)) ? 0
+  }
+
+  fn pair-top(*self): size {
+    if self.top >= self.detail-order.len() return 0
+    self.pair-position(self.detail-order.[self.top])
+  }
+
+  fn snap-side(*self) {
+    if self.pairs.is-empty() return
+    if self.pairs.[self.pair-position(self.line)] is :sides pair {
+      if (pair.before ? -1) != self.line { self.before = false }
+      else if (pair.after ? -1) != self.line { self.before = true }
+    }
+  }
+
+  fn focus-pair(*self, position: size) {
+    if self.pairs.is-empty() return
+    let index = position.max(0).min(self.pairs.len() - 1)
+    if self.pairs.[index] is {
+      :wide line -> { self.line = line },
+      :sides pair -> {
+        if pair.before.is-none() { self.before = false }
+        if pair.after.is-none() { self.before = true }
+        self.line = if self.before pair.before.! else pair.after.!
+      }
+    }
+  }
+}
+
+fn pair-widths(width: size): { before: size, after: size } {
+  let before = (width - 1) / 2
+  .{ before, after = width - before - 1 }
+}
+
+fn occupied(lines: span[json], index: ?size, width: size): size {
+  require index is :some i else { return 1 }
+  editor/cell-rows(value/prop(lines.[i], "text"), width.max(1)).len()
+}
+
+ns for workspace {
+  fn code-width(*self, width: size): size {
+    let full = (width - 2 * self.digits - 5).max(1)
+    if (not self.split-diff(width)) or self.pairs.is-empty() return full
+    let row = self.pairs.[self.pair-position(self.line)]
+    if row is :wide _ return full
+    let sides = pair-widths(width)
+    let column = if self.before sides.before else sides.after
+    (column - self.digits - 3).max(1)
+  }
+
+  fn pair-height(*self, row: patch-row, lines: span[json], width: size): size {
+    if not self.wrap return 1
+    if row is {
+      :wide n -> occupied(lines, :some n, width - self.digits * 2 - 5),
+      :sides both -> {
+        let sides = pair-widths(width)
+        let gutter = self.digits + 3
+        let left = occupied(lines, both.before, sides.before - gutter)
+        left.max(occupied(lines, both.after, sides.after - gutter))
+      }
+    }
+  }
+
+  fn click-pair(*self, lines: span[json], width: size, offset: size) {
+    let row = self.pair-top()
+    let remaining = offset
+    while row < self.pairs.len() {
+      let height = self.pair-height(self.pairs.[row], lines, width)
+      if remaining < height break
+      remaining = remaining - height
+      row = row + 1
+    }
+    self.focus-pair(row)
+  }
+
+  fn reveal-pair(*self, lines: span[json], width: size, height: size) {
+    if self.pairs.is-empty() return
+    let pos = self.pair-position(self.line)
+    let start = self.pair-top()
+    if pos >= start and pos < start + height {
+      let required: size = 0
+      for i in start.until(pos + 1) {
+        required = required + self.pair-height(self.pairs.[i], lines, width)
+        if required > height break
+      }
+      if required <= height return
+    }
+    let first = self.pairs.[pos].first()
+    self.top = self.detail-order.find-index(fn[first] index. index == first) ? 0
+  }
+}

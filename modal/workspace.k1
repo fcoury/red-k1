@@ -7,7 +7,7 @@ type workspace-action = either(u8) {
   plugin, noop, rows, detail, toggle, zoom, hide, narrow, wide, close, quit,
   help, filter, accept-filter, clear-filter, metadata, collapse,
   first, last, up, down, page-up, page-down, half-up, half-down, previous-hunk, next-hunk,
-  select, deselect, wrap, words, left, right, start, end
+  select, deselect, columns, before, after, wrap, words, left, right, start, end
 }
 
 fn workspace-action-for(state: *plugins/workspace, key: string): workspace-action {
@@ -42,7 +42,7 @@ fn workspace-action-for(state: *plugins/workspace, key: string): workspace-actio
       "<Esc>" -> if state.anchor.is-some() :deselect else :plugin,
       _ -> if state.detail {
         if key is {
-          "v" -> :select, "W" -> :wrap, "H" -> :words, "M" -> :metadata,
+          "v" -> if (state.diff-layout is :regular) :select else :columns, "W" -> :wrap, "H" -> :words, "M" -> :metadata,
           "h" or "<Left>" -> :left, "l" or "<Right>" -> :right, "0" -> :start, "\$" -> :end,
           _ -> :plugin
         }
@@ -54,6 +54,12 @@ fn workspace-action-for(state: *plugins/workspace, key: string): workspace-actio
 ns for app {
   fn workspace-control(*self, target: view-target, key: string): bool {
     let action = workspace-action-for(target.layer.workspace.&, key)
+    if (action is :left or action is :right) and (key == "h" or key == "l") {
+      let bounds = workspace-bounds(target.layer, self.cols, self.rows)
+      if bounds.detail is :some pane and target.layer.workspace.split-diff(pane.width) {
+        action = if key == "h" :before else :after
+      }
+    }
     if action is :plugin and key == "<Enter>" {
       let row = value/arg(target.layer.rows(), target.layer.index)
       if value/prop(row, "id").starts-with("section:") { action = :collapse }
@@ -67,11 +73,15 @@ ns for app {
     let layout = workspace-bounds(layer, self.cols, self.rows)
     let document = layer.detail-document()
     let has-detail = document is :object _
+    let paired = layout.detail is :some pane and state.split-diff(pane.width)
     if action is {
       :noop -> return true,
       :close or :quit -> {
-        layer.focused = false
-        layer.visible = false
+        // A range's Back action updates this same workspace.
+        if state.diff-layout is :regular {
+          layer.focused = false
+          layer.visible = false
+        }
         self.view-action(target, if (action is :quit) "q" else "escape")
         return true
       },
@@ -109,6 +119,15 @@ ns for app {
         state.width = :some adjusted
         state.zoom = false
       },
+      :columns -> {
+        state.diff-layout = if (state.diff-layout is :paired) :unified else :paired
+        state.anchor = :none
+        state.snap-side()
+      },
+      :before or :after -> {
+        state.before = action is :before
+        state.focus-pair(state.pair-position(state.line))
+      },
       :select -> { state.anchor = :some state.line },
       :deselect -> { state.anchor = :none },
       :wrap -> { state.wrap = not state.wrap; state.left = 0 },
@@ -119,8 +138,9 @@ ns for app {
           :left -> (state.left - 4).max(0), :right -> state.left + 4,
           :end -> {
             let line = value/arg(layer.detail-lines(), state.line)
-            let room = if layout.detail is :some pane { pane.width - 9 } else 1
-            (display-cells(value/prop(line, "text")) - room.max(1)).max(0)
+            let width = if layout.detail is :some area area.width else 0
+            let room = state.code-width(width)
+            (display-cells(value/prop(line, "text")) - room).max(0)
           },
           _ -> 0
         }
@@ -138,8 +158,10 @@ ns for app {
           :half-up -> 0 - (height / 2).max(1), :half-down -> (height / 2).max(1),
           :up -> -1, _ -> 1
         }
-        if state.detail { state.select-position(state.line-position() + step) }
-        else {
+        if state.detail {
+          if paired { state.focus-pair(state.pair-position(state.line) + step) }
+          else state.select-position(state.line-position() + step)
+        } else {
           let old = layer.index
           layer.workspace-move(step)
           if old != layer.index {
@@ -162,6 +184,13 @@ ns for app {
     if not state.detail return
     require workspace-bounds(layer, self.cols, self.rows).detail is :some pane else { return }
     let height = (pane.height - 2).max(1)
+    if state.split-diff(pane.width) {
+      state.reveal-pair(layer.detail-lines(), pane.width, height)
+      return
+    }
+    if state.diff-layout is :paired {
+      state.before = value/prop(value/arg(layer.detail-lines(), state.line), "kind") == "removed"
+    }
     let row = state.line-position()
     state.top = state.top.min(row).max(row - height + 1)
   }

@@ -58,7 +58,10 @@ fn available-hints(layer: *view): list[workspace-hint] {
   }
   if hints.is-empty() return hints
   if state.detail {
-    if selected hints.append(workspace-hint("Esc", "clear selection", 0, :deselect))
+    if not state.diff-layout is :regular {
+      let label = if (state.diff-layout is :paired) "unified" else "split"
+      hints.append(workspace-hint("v", label, 0, :columns))
+    } else if selected hints.append(workspace-hint("Esc", "clear selection", 0, :deselect))
     else hints.append(workspace-hint("v", "select", 1, :select))
     hints.append(workspace-hint("[h", "previous hunk", 2, :previous-hunk))
     hints.append(workspace-hint("]h", "next hunk", 2, :next-hunk))
@@ -89,8 +92,12 @@ fn available-hints(layer: *view): list[workspace-hint] {
   ]: span[{ group: string, key: string, label: string }] {
     hints.append(workspace-hint(binding.key, binding.label, 3, :noop) | .{ group = binding.group })
   }
+  if state.detail and state.diff-layout is :paired {
+    hints.append(workspace-hint("h / l", "Focus the before / after column", 3, :noop) | .{ group = "Navigation" })
+  }
   if state.detail and not state.wrap {
-    hints.append(workspace-hint("h / l / ← / → / 0 / \$", "Scroll horizontally", 3, :noop) | .{ group = "Navigation" })
+    let keys = if (state.diff-layout is :paired) "← / → / 0 / \$" else "h / l / ← / → / 0 / \$"
+    hints.append(workspace-hint(keys, "Scroll horizontally", 3, :noop) | .{ group = "Navigation" })
   }
   hints
 }
