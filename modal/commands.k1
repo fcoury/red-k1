@@ -91,6 +91,8 @@ ns for app {
     let cmd = call.name
     let arg = call.args
     let force = call.force
+    let action = ""
+    defer { if action.non-empty() self.publish-views(:command action) }
     if batch and not ex/safe-in-bufdo(call) {
       self.warn("bufdo does not support commands outside its supported non-interactive subset: ${value/quote(input)}")
       return
@@ -119,11 +121,18 @@ ns for app {
           return
         }
       }
-      if names.is-empty() { let _ = self.split(false) }
+      if names.is-empty() {
+        action = "SplitHorizontal"
+        let _ = self.split(false)
+        return
+      }
+      action = "SplitHorizontalWithFile"
       for name in names {
-        if not self.split(false) break
-        self.open-path(name.text)
-        if self.error break
+        if it-index > 0 self.publish-views(:action action)
+        if self.open-in(name.text, :some false, allow-directory = true) is :err why {
+          self.warn("Failed to open file: $why")
+          break
+        }
       }
       return
     }
@@ -138,25 +147,32 @@ ns for app {
       },
       "w" or "write" or "wq" or "wqa" or "wqall" or "wa" or "wall" or "x" or "xa" ->
         self.write-command(cmd, arg, force),
-      "q" or "quit" or "close" -> { if not self.quit-preview() self.close-view(force) },
+      "q" or "quit" or "close" -> {
+        action = "CloseWindow"
+        if not self.quit-preview() self.close-view(force)
+      },
       "qa" or "qall" or "quitall" -> self.quit-all(force),
       "sp" or "split" or "vs" or "vsp" or "vsplit" or "new" or "vnew" -> {
         let vertical = cmd.starts-with("v")
+        action = if vertical "SplitVertical" else "SplitHorizontal"
         if arg.non-empty() {
+          action = action.concat("WithFile")
           if self.open-in(arg, :some vertical, allow-directory = true) is :err why self.warn("Failed to open file: $why")
         } else if cmd == "new" or cmd == "vnew" {
-          if self.split-window(vertical, false) { let _ = self.install("", "\n", :none) }
+          action = action.concat("NewBuffer")
+          self.split-blank(vertical)
         } else { let _ = self.split(vertical) }
       },
-      "only" -> self.window-command("o"),
+      "only" -> { action = "OnlyWindow"; self.only-window() },
       "enew" -> {
+        action = "NewBuffer"
         if arg.non-empty() self.warn("usage: enew")
         else if self.active().file.path.non-empty() or self.active().data.dirty or
                 (self.text().len() > 0 and not self.text().matches("\n")) {
           let _ = self.install("", "\n", :none)
         }
       },
-      "bd" or "bdelete" or "buffer-delete" or "bwipeout" -> self.delete-buffer(force),
+      "bd" or "bdelete" or "buffer-delete" or "bwipeout" -> { action = "DeleteBuffer"; self.delete-buffer(force) },
       "NeoTree" or "tree" -> {
         if not self.open-tree(cmd, arg) self.unknown-command(input)
       },
@@ -180,7 +196,7 @@ ns for app {
       "grep" -> self.begin-picker(:grep, arg),
       "commands" or "command-palette" -> self.begin-picker(:commands, arg),
       "e" or "edit" -> {
-        if arg.non-empty() self.open-path(arg)
+        if arg.non-empty() { action = "OpenFile"; self.open-path(arg) }
         else if self.active().directory is :some folder self.refresh-directory(folder)
         else if self.active().file.path.non-empty() {
           let b = self.active()
@@ -209,10 +225,10 @@ ns for app {
           }
         }
       },
-      "buffer-next" or "bn" or "bnext" -> self.switch-relative(1),
-      "buffer-prev" or "bp" or "bprev" or "bprevious" -> self.switch-relative(-1),
-      "b" or "buffer" -> self.show-buffer(arg),
-      "b#" -> self.alternate(),
+      "buffer-next" or "bn" or "bnext" -> { action = "NextBuffer"; self.switch-relative(1) },
+      "buffer-prev" or "bp" or "bprev" or "bprevious" -> { action = "PreviousBuffer"; self.switch-relative(-1) },
+      "b" or "buffer" -> { action = "OpenBuffer"; self.show-buffer(arg) },
+      "b#" -> { action = "AlternateBuffer"; self.alternate() },
       "db" or "dh" or "di" or "dc" or "dt" -> self.dump(cmd),
       "diffdisk" -> self.compare-disk(),
       "register" -> self.assign-register(arg),

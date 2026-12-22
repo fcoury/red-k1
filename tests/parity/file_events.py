@@ -8,11 +8,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lua_host import BINARY, difference, frame, settle, with_plugin
 
-PLUGIN = r'''
+PLUGIN = r"""
 local red = require("red")
 local list = red.array()
 for _,name in ipairs({
-    "editor:resize", "file:opened", "file:saved", "file:reloaded", "file:external_change",
+    "window:layout_changed", "viewport:changed", "editor:resize", "file:opened", "file:saved", "file:reloaded", "file:external_change",
     "buffer:changed", "window:focused", "window:focus_changed", "window:closed", "window:buffer_changed"
 }) do
     red.on(name, function(_,payload) table.insert(list,{name,payload}) end)
@@ -26,7 +26,7 @@ red.command {name="Events",args={key="string"},run=function(ctx,args)
     ctx.ui.message("Events "..args.key.." "..#list)
     list = red.array()
 end}
-'''
+"""
 ESC = "\x1b"
 REDO = "\x12"
 WRITE = ":w!\r"
@@ -35,7 +35,39 @@ ORIGINAL = "first\nsecond\n"
 UPDATED = "updated\nnext\nmore\n"
 DISTANT = "updated\nnex\nmore\n"
 SHORT = "hi\n"
+WIN = "\x17"
+WINDOWS = {
+    "focus": [":vs two.txt\r", WIN + "h", WIN + "w", WIN + "p", WIN + "l", WIN + "c"],
+    "close": [":split\r", WIN + "s", WIN + "k", ":only\r"],
+    "bnav": [":e two.txt\r", ":bn\r", ":bp\r", "  ", ":b 2\r", ":b#\r"],
+    "key-win": [WIN + "v", WIN + "w", WIN + "s", WIN + "W", WIN + "q", WIN + "o"],
+    "blank": [":enew\r", ":new\r", ":vnew\r", ":close\r", ":only\r"],
+    "small": [":vs\r", (122, 38), WIN + "w", ":e two.txt\r"],
+    "dir": [":e .\r", ":e sample.txt\r", ":e two.txt\r"],
+    "next": ["j", "gg", ":e two.txt\r", "j", ":buffer-next\r", ":buffer-prev\r", ":b#\r"],
+    "split": [":vs two.txt\r", WIN + "w", ":sp extra.txt\r", WIN + "w", WIN + "c"],
+    "delete": [":e two.txt\r", ":e extra.txt\r", ":bd\r", ":bd\r"],
+    "delete-split": [":vs two.txt\r", ":bd\r", WIN + "w", ":only\r"],
+    "shortcuts": [":e two.txt\r", " n", " p", "  ", WIN + "n", WIN + "o"],
+    "resize-keys": [WIN + "v", WIN + ">", WIN + "<", WIN + "=", WIN + "z", WIN + "z", WIN + "o"],
+    "switch-dir": [":e .\r", ":e other\r", ":e .\r", ":e sample.txt\r"],
+    "transpose": [":vs two.txt\r", WIN + "H", WIN + "J", WIN + "K", WIN + "L"],
+    "helix-switch": [":e two.txt\r", ":bn\r", ":bp\r", ":b#\r"],
+    "helix-split": [":vsplit two.txt\r", WIN + "w", ":split extra.txt\r", WIN + "w", WIN + "c"],
+    "helix-hsplit": [":hsplit two.txt\r", WIN + "w", WIN + "v", WIN + "w", WIN + "o"],
+    "helix-new": [":new\r", ":vnew\r", WIN + "w", WIN + "c"],
+    "helix-bare": [WIN + "v", WIN + "w", WIN + "s", WIN + "l", WIN + "c", WIN + "o"],
+    "helix-focus-new": [":hs two.txt extra.txt\r", WIN + "w", WIN + "q", WIN + "w", WIN + "o"],
+    "helix-hs-now": [":hs\r", WIN + "w", WIN + "q"],
+    "helix-jump": [":hs two.txt\r", "\x0f", WIN + "w"],
+}
 CASES = {
+    **WINDOWS,
+    "hidden": [":e two.txt\r", "update", ":b#\r", "u"],
+    "background": ["j3l", ":e two.txt\r", "update", ":b#\r"],
+    "helix-hidden": [":e two.txt\r", "update", ":b#\r", "u"],
+    "aliases": [":e two.txt\r", ":e extra.txt\r", ":e two.txt\r", ":b#\r", ":e sample.txt\r"],
+    "same-file": [RELOAD, ":e two.txt\r", ":e two.txt\r", ":e sample.txt\r"],
     "resize": [(113, 34), (89, 20), (93, 26)],
     "active": ["update", "u", REDO, WRITE],
     "auto": ["l", "update", "x", "u"],
@@ -73,10 +105,16 @@ def run(exe, reference, root, case):
 
     def setup(work, config):
         path.write_bytes(start.encode())
+        (work / "two.txt").write_bytes(b"two\n")
+        (work / "extra.txt").write_bytes(b"extra\n")
+        (work / "other").mkdir()
 
     frames, events, files = [], [], []
     options = ["editing_model=helix"] if case.startswith("helix") else []
-    with with_plugin(exe, reference, root, PLUGIN, setup=setup, content=final, options=options) as (ed, stored):
+    with with_plugin(exe, reference, root, PLUGIN, setup=setup, content=final, options=options) as (
+        ed,
+        stored,
+    ):
         ed.send(":ClearEvents\r", frame=False)
         ed.sees("Cleared")
         for i, key in enumerate(steps):
@@ -100,7 +138,7 @@ def run(exe, reference, root, case):
             settle(ed, 0.09)
             history = stored(f"v{i}")
             if case.endswith("burst") and i == 0:
-                assert [e[1]["revision"] for e in history] == list(range(1, len(key)-1))
+                assert [e[1]["revision"] for e in history] == list(range(1, len(key) - 1))
             if key == WRITE:
                 data = path.read_bytes()
                 if case == "vim-edit":
@@ -109,6 +147,8 @@ def run(exe, reference, root, case):
             frames.append(frame(ed))
             events.append(history)
         assert path.read_bytes() == final.encode()
+        assert (path.parent / "two.txt").read_bytes() == b"two\n"
+        assert (path.parent / "extra.txt").read_bytes() == b"extra\n"
     return frames, events, files
 
 
@@ -127,9 +167,9 @@ def compare(red, cases):
                 if left != right:
                     failures += 1
                     print(case, i, "events", str(left)[:400], str(right)[:400])
-            for i, (a,b) in enumerate(zip(expected, actual, strict=True)):
+            for i, (a, b) in enumerate(zip(expected, actual, strict=True)):
                 total += 1
-                if diff := difference(a,b):
+                if diff := difference(a, b):
                     failures += 1
                     print(case, i, diff)
     print(f"{total} file grids, {messages} callbacks, {saves} saves, {failures} differences.")

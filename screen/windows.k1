@@ -201,55 +201,48 @@ ns for app {
     self.restore-hx-cursor()
   }
 
+  fn split-blank(*self, vertical: bool) {
+    if self.split-window(vertical, false) { let _ = self.install("", "\n", :none) }
+  }
+
   fn window-command(*self, key: string) {
-    if key == "z" { self.toggle-zoom(); return }
-    if key == "x" { self.follow-link(true); return }
-    self.unzoom()
-    if key is {
-      "v" or "|" or "d" -> { let _ = self.split(true) },
-      "s" -> { let _ = self.split(false) },
-      "n" -> self.command("new"),
-      "w" or "<C-w>" -> self.cycle-focus(false),
-      "W" or "p" -> self.cycle-focus(true),
-      "H" or "J" or "K" or "L" -> self.to-edge(key),
-      ">" or "<" -> self.move-divider(true, if key == ">" 1 else -1, true),
-      "+" or "-" -> self.move-divider(false, if key == "+" 1 else -1, true),
-      "_" -> self.maximize(),
-      "=" -> self.balance(),
-      "r" -> { self.resize.active = true },
-      "q" or "c" -> self.close-view(false),
-      "o" -> {
-        // A plugin that owns a row panel also owns its subscriptions.
-        // Notify it before hiding the view so it can open again cleanly.
-        for worker in self.workers {
-          for layer in worker.views {
-            if layer.visible and layer.kind is :panel and layer.composer.area.is-none() {
-              self.view-action(.{ worker, layer }, "close")
-            }
-          }
-        }
-        for p in self.panels() { p.focused.* = false; p.visible.* = false }
-        let v = self.view().*
-        for id in self.windows() {
-          let other = self.panes.[id].view
-          if id != self.focus self.forget-hx-window(other.identity)
-          if other.buffer-id != v.buffer-id and self.lookup(other.buffer-id) is :some b {
-            b.remember-view(other.&)
-          }
-        }
-        let trail = self.hx.trails.[self.focus]
-        self.hx.trails.[self.focus] = .0
-        for i in 0.until(self.panes.len) { self.hx.trails.[i].clear() }
-        self.hx.trails.[0] = trail
-        self.panes.clear()
-        self.panes.append-in(self.registry.space(), pane.0 | .{ view = v, used = true, parent = -1 })
-        self.focus = 0
-        self.last-focus = 0
-        self.layout()
-      },
-      "h" or "j" or "k" or "l" -> self.direction(key),
-      _ -> {}
+    // Dispatch the same action as the palette and custom keymaps.
+    let table = value/field(value/nested(config/BUILTIN, "keys", "normal"), "Ctrl-w")
+    if table.get(setting-key(key)) is :some action {
+      if key != "z" and key != "x" self.unzoom()
+      self.mapped-action(action, 0)
     }
+  }
+
+  fn only-window(*self) {
+    self.unzoom()
+    // A plugin that owns a row panel also owns its subscriptions.
+    // Notify it before hiding the view so it can open again cleanly.
+    for worker in self.workers {
+      for layer in worker.views {
+        if layer.visible and layer.kind is :panel and layer.composer.area.is-none() {
+          self.view-action(.{ worker, layer }, "close")
+        }
+      }
+    }
+    for p in self.panels() { p.focused.* = false; p.visible.* = false }
+    let v = self.view().*
+    for id in self.windows() {
+      let other = self.panes.[id].view
+      if id != self.focus self.forget-hx-window(other.identity)
+      if other.buffer-id != v.buffer-id and self.lookup(other.buffer-id) is :some b {
+        b.remember-view(other.&)
+      }
+    }
+    let trail = self.hx.trails.[self.focus]
+    self.hx.trails.[self.focus] = .0
+    for i in 0.until(self.panes.len) { self.hx.trails.[i].clear() }
+    self.hx.trails.[0] = trail
+    self.panes.clear()
+    self.panes.append-in(self.registry.space(), pane.0 | .{ view = v, used = true, parent = -1 })
+    self.focus = 0
+    self.last-focus = 0
+    self.layout()
   }
 }
 

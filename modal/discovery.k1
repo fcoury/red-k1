@@ -117,18 +117,28 @@ ns for app {
       "FelixSymbolHighlights" -> self.request-language(:highlights, ""),
       "FelixFormatRange" -> self.request-language(:range-format, ""),
       "FelixCopyBetweenRegisters" -> { self.hx.register-prompt = "Copy from register" },
+      _ -> { return self.window-action(name, argument) }
+    }
+    true
+  }
+
+  fn window-action(*self, name: string, argument: json): bool {
+    if name is {
+      "NextBuffer" -> self.switch-relative(1),
+      "PreviousBuffer" -> self.switch-relative(-1),
+      "AlternateBuffer" -> self.alternate(),
       "FelixSplitAtFile" -> self.hx-open-paths(:some value/yes(argument, false)),
       "FelixTransposeWindow" -> self.transpose-window(),
       "FelixSwapWindow" -> self.swap-window(value/str(argument, "")),
-      "OnlyWindow" -> self.window-command("o"),
-      "NextWindow" -> self.window-command("w"),
-      "PreviousWindow" -> self.window-command("W"),
-      "MoveWindowLeft" -> self.window-command("h"),
-      "MoveWindowRight" -> self.window-command("l"),
-      "MoveWindowUp" -> self.window-command("k"),
-      "MoveWindowDown" -> self.window-command("j"),
-      "SplitHorizontalNewBuffer" -> self.command("new"),
-      "SplitVerticalNewBuffer" -> self.command("vnew"),
+      "OnlyWindow" -> self.only-window(),
+      "NextWindow" -> self.cycle-focus(false),
+      "PreviousWindow" -> self.cycle-focus(true),
+      "MoveWindowLeft" -> self.direction("h"),
+      "MoveWindowRight" -> self.direction("l"),
+      "MoveWindowUp" -> self.direction("k"),
+      "MoveWindowDown" -> self.direction("j"),
+      "SplitHorizontalNewBuffer" -> self.split-blank(false),
+      "SplitVerticalNewBuffer" -> self.split-blank(true),
       "CloseWindow" -> self.close-view(false),
       "SplitVertical" -> { let _ = self.split(true) },
       "SplitHorizontal" -> { let _ = self.split(false) },
@@ -138,7 +148,7 @@ ns for app {
       "MoveWindowToBottom" -> self.to-edge("J"),
       "MaximizeWindow" -> self.maximize(),
       "TogglePaneZoom" -> self.toggle-zoom(),
-      "EnterPaneResizeMode" -> self.window-command("r"),
+      "EnterPaneResizeMode" -> { self.resize.active = true },
       "ExitPaneResizeMode" -> { self.resize = .0 },
       "BalanceWindows" -> self.balance(),
       "ResizeWindowLeft" or "ResizeWindowRight" or "ResizeWindowUp" or "ResizeWindowDown" or
@@ -150,6 +160,7 @@ ns for app {
       },
       _ -> { return false }
     }
+    self.publish-views(:action name)
     true
   }
 }

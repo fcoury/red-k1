@@ -258,12 +258,18 @@ ns for app {
     self.reset-keys()
   }
 
-  // A routine Vim notice lasts until the next action. Unbound keys,
-  // counts and unfinished keymaps do not dispatch an action.
+  // A routine notice lasts until the next action. Unbound host keys,
+  // Vim counts and unfinished keymaps do not dispatch an action.
   fn keeps-notice(*self, key: string): bool {
-    if self.message-style is :ordinary or self.hx.enabled or not self.mode is :normal return false
+    if self.message-style is :ordinary or not self.mode is :normal return false
     if self.op.non-empty() return false
     let prefix = commands/key-prefix(self)
+    if self.hx.enabled and prefix.is-empty() {
+      if not self.hx-prefix(key) return false
+      let normal = value/nested(self.explicit, "keys", "normal")
+      require normal.get(setting-key(key)) is :some custom else { return true }
+      return custom is :object _ and not bindings/single(custom)
+    }
     if prefix.is-empty() and self.pending.non-empty() return false
     if key == "0" and self.count > 0 return true
     let map = if prefix.is-empty() value/field(commands/configured-keys(self), "normal")

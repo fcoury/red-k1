@@ -139,11 +139,12 @@ ns for app {
 // batch. Report the final identities at the tick boundary, including edits
 // that completed without a key (reloads, formatters and plugin replies).
 type window-sample = { id: size, area: rect }
+type view-origin = either(u8) { tick, action(string), command(string) }
 type observed-views = {
   motion: ?{ point: event-point, window: size, document: size, revision: size },
   count: size, windows: array[window-sample, 32],
   columns: size, rows: size,
-  focus: size, document: size, revision: size,
+  focus: size, document: size, revision: size, height: size,
   top: size, left: size, skip: size, wrap: bool
 }
 
@@ -164,14 +165,16 @@ ns for app {
     let pos = b.data.text.caret-at(cursor)
     let path = b.file.path
     let file: json = if path.is-empty() :null else :str path
-    let name = if path.is-empty() "[No Name]" else path
+    let name = buffer-name(b)
     self.plugin-event("buffer:changed", std/json/to-string(.{
       buffer_id = sdk/index-of(self, b.data.id), buffer_name = name, file_path = file,
       revision, line_count = b.data.text.starts.len - 1, cursor = .{ line = pos.y, column = pos.x }
     }))
   }
 
-  fn notify-views(*self) {
+  fn notify-views(*self) { self.publish-views(:tick) }
+
+  fn publish-views(*self, origin: view-origin) {
     if (self.workers.is-empty() and self.plugin-sources.is-empty()) or self.buffers.is-empty() return
     let previous = self.observed.&
     let v = self.view()
@@ -195,17 +198,19 @@ ns for app {
         }
       }
     }
-    let viewport = focused or switched or resized or v.top != previous.top or
+    let height = window-rows(self, b, self.focus, v.area, true).height
+    let layout = focused or resized or previous.height != height
+    let viewport = layout or switched or v.top != previous.top or
                    v.left != previous.left or v.skip != previous.skip or wrap != previous.wrap
     if not (first or viewport or changed) return
     if focused or switched or changed { previous.motion = :none }
-    let cause = if resized "Layout" else if focused "Focus" else if switched "Buffer" else "Update"
+    let closed: list[size] = []
     if resized {
       for i in 0.until(previous.count) {
         let number = previous.windows.[i].id
         if ids.as-span().find-index(fn[self, number] slot. self.panes.[slot].view.public-id() == number).is-some() continue
         for worker in self.workers { worker.close-window(number) }
-        self.plugin-event("window:closed", std/json/to-string(.{ window_id = number, cause }))
+        closed.append(number)
       }
       previous.count = ids.len
       for slot in ids {
@@ -213,6 +218,7 @@ ns for app {
         previous.windows.[it-index] = .{ id = view.public-id(), area = view.area }
       }
     }
+    previous.height = height
     previous.columns = self.cols
     previous.rows = self.rows
     previous.focus = id
@@ -230,20 +236,36 @@ ns for app {
       if not (focused or switched or changed) return
     }
 
+    // An Ex invocation dispatches its named action inside Command.
+    // Both observe the same transition. Close old resources only once.
+    let action = if origin is {
+      :command name -> name, :action name -> name,
+      :tick -> if resized "Layout" else if focused "Focus" else if switched "Buffer" else "Update"
+    }
     let index = sdk/index-of(self, b.data.id)
-    if focused or switched {
-      let event = if focused "window:focused" else "window:buffer_changed"
-      self.plugin-event(event, std/json/to-string(.{ window_id = id, buffer_index = index, cause }))
-    }
-    if resized {
-      self.plugin-event("window:layout_changed", std/json/to-string(value/with-field(sdk/windows(self), "cause", :str cause)))
-    }
-    if changed and not switched self.notify-buffer-change(b, false)
-    if viewport {
-      self.plugin-event("viewport:changed", std/json/to-string(.{
-        window_id = id, buffer_index = index, cause, wrap,
-        vtop = b.data.text.row(v.top), vleft = v.left, skipcol = v.skip, width = v.area.width, height = v.area.height
-      }))
+    let windows = if layout sdk/windows(self) else json:null
+    let passes = if (origin is :command _) 2 else 1
+    for pass in 0.until(passes) {
+      let cause = if pass == 0 action else "Command"
+      for number in closed {
+        self.plugin-event("window:closed", std/json/to-string(.{ window_id = number, cause }))
+      }
+      if focused {
+        self.plugin-event("window:focused", std/json/to-string(.{ window_id = id, buffer_index = index, cause }))
+      }
+      if layout {
+        self.plugin-event("window:layout_changed", std/json/to-string(value/with-field(windows, "cause", :str cause)))
+      }
+      if (not focused) and switched {
+        self.plugin-event("window:buffer_changed", std/json/to-string(.{ window_id = id, buffer_index = index, cause }))
+      }
+      if pass == 0 and changed and not switched self.notify-buffer-change(b, false)
+      if viewport {
+        self.plugin-event("viewport:changed", std/json/to-string(.{
+          window_id = id, buffer_index = index, cause, wrap,
+          vtop = b.data.text.row(v.top), vleft = v.left, skipcol = v.skip, width = v.area.width, height
+        }))
+      }
     }
   }
 }

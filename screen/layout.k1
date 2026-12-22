@@ -205,6 +205,23 @@ fn fit-margin(
   center
 }
 
+// Plugin viewport events describe the same usable rows as the grid.
+// A row can belong to a divider, a window bar or a directory heading.
+fn inner-height(area: rect): size { area.height - (if area.height >= 2 1 else 0) }
+
+type window-heights = { header: bool, status: bool, inset: size, height: size, explore: bool }
+
+fn window-rows(a: *app, b: *item, id: size, area: rect, bars: bool): window-heights {
+  let header = bars and b.directory.is-none() and area.height >= 3 and a.reserve-bar(id)
+  let status = area.height >= 2
+  let inner = inner-height(area)
+  let inset = if bars and b.directory.is-some() directory-height(inner) else if header 1 else 0
+  let explore = a.explore.enabled and id == a.focus
+  let bar: size = if explore and area.height >= 9 1 else 0
+  let height = inner - inset - bar
+  .{ header, status, inset, height, explore }
+}
+
 fn measure(a: *app, id: size): layout {
   measure-window(a, id, a.panes.[id].view.&, true)
 }
@@ -232,13 +249,12 @@ fn measure-view(a: *app, id: size, w: *window, bars: bool, fixed: bool): layout 
     else { column = last }
   }
   let area = w.area
-  let header = bars and b.directory.is-none() and area.height >= 3 and a.reserve-bar(id)
-  let status = area.height >= 2
-  let inner = area.height - (if status 1 else 0)
-  let inset = if bars and b.directory.is-some() directory-height(inner) else if header 1 else 0
-  let explore = a.explore.enabled and id == a.focus
-  let bar: size = if explore and area.height >= 9 1 else 0
-  let height = inner - inset - bar
+  let metrics = window-rows(a, b, id, area, bars)
+  let header = metrics.header
+  let status = metrics.status
+  let inset = metrics.inset
+  let height = metrics.height
+  let explore = metrics.explore
   let gutter = a.gutter(area.width, b)
   let side: size = if explore explore/sidebar-width(area.width) else 0
   let cards = inline-activity(a, b, w)
