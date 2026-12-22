@@ -38,6 +38,14 @@
 
 ## 22 December 2026
 
+### Helix movement across mixed line endings
+
+The frozen Apple Silicon run at `22f8403` stopped at 529 of 530 ordinary tests. In one Felix motion group, 123 of 137 cases passed. All 14 failures involved mixed line separators. Both Windows x64 builds passed static checks.
+
+At `d90c201`, Helix uses line feeds (LF) to determine logical lines for movements, copies and edits, even when other separators add rows on screen. Five [live workflows](../tests/parity/helix_views.py) checked selection across Unicode line and paragraph separators, copying, Home and End, joining with `J` and opening a line with `o`.
+
+The five workflows went from 15 matching screens out of 52 to 47 and then all 52. The 102 focused sanitizer checks included all 240 [Felix cases](../tests/felix.k1), covering 4,044 motion keys.
+
 ### Keeping a scrolled Helix split in place
 
 Editing in one pane pulled a selection on line 7 back into view in the other pane, which had been scrolled to line 10. The problem reproduced in three builds, including one before the half-page changes. It came from the inactive pane adjustment at `890665b`.
