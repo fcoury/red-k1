@@ -48,6 +48,8 @@ CASES = {
     ],
     "resize": [picker(choices(52)), DOWN, [43, 13], "3", DOWN, [102, 32], UP, ENTER],
     "help": [picker(), F1, ESC, "bet", ENTER],
+    "mouse-accept": [picker(), "\x1b[<0;45;6M\x1b[<0;45;6m" * 2],
+    "wheel": [picker(choices(30)), "\x1b[<65;45;6M", "\x1b[<65;3;6M", ENTER],
     "mouse": [picker(), "\x1b[<0;45;8M\x1b[<0;45;8m", ESC],
     "refresh": [picker(), "Al", ENTER, picker(), "Bet", ENTER],
     "same-id": [picker(), DOWN, ENTER, picker(owner=ZULU), ESC, picker(), ENTER],

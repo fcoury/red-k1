@@ -1,0 +1,22 @@
+// Rows can move or be replaced between clicks. Keep only the identity
+// of the last press, independent of the worker's or picker's result arena.
+ns editor
+
+type row-click = { memory: lifetime/bytes, id: string, when: u64 }
+
+ns for row-click {
+  fn clear(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn press(*self, id: string, selected: bool): bool {
+    if selected and self.when != 0 and self.id == id and std/time/elapsed-ms(self.when) <= 400 {
+      self.clear()
+      return true
+    }
+    self.id = self.memory.store(id)
+    self.when = std/time/read-cpu-counter()
+    false
+  }
+}

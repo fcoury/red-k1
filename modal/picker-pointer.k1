@@ -1,0 +1,51 @@
+ns editor
+
+// A click on a row uses the same action as Enter. Keep the first
+// press's ID, never a borrowed label from the replaceable result set.
+fn row-identity(row: picker/choice): string {
+  if row.plugin-id.non-empty() return row.plugin-id
+  if row.search-path.non-empty() return row.search-path
+  "${row.id}:${row.row}:${row.column}:${row.path}\0${row.title}"
+}
+
+ns for app {
+  fn picker-pointer(*self, m: terminal/mouse, wheel: size) {
+    let p = self.chooser.&
+    let theme = p.kind is :themes
+    if wheel != 0 p.clicks.clear()
+    if theme and (p.themes.settings or contains(p.themes.footer, m.x, m.y)) {
+      if wheel == 0 self.click-theme(m)
+      return
+    }
+    if wheel == 0 and contains(p.help-button, m.x, m.y) {
+      self.open-shortcuts-for(:picker-bar)
+      return
+    }
+    if wheel == 0 and contains(p.reset-button, m.x, m.y) {
+      self.picker-key("<F6>")
+      return
+    }
+    if wheel != 0 and contains(p.preview-box, m.x, m.y) {
+      p.scroll-preview(wheel)
+      return
+    }
+    if not contains(p.result-box, m.x, m.y) return
+    let delta = wheel
+    if wheel == 0 {
+      let index = p.first + m.y - p.result-box.y
+      if index >= p.hits.len return
+      let row = p.entries.[p.hits.[index].index]
+      if p.clicks.press(row-identity(row), index == p.index) {
+        self.picker-key("<Enter>")
+        return
+      }
+      delta = index - p.index
+    }
+    if delta == 0 return
+    if theme {
+      let start = p.index
+      let target = (start + delta).min(p.hits.len - 1).max(0)
+      if start != target { p.index = target; self.preview-theme() }
+    } else self.move-picker(delta)
+  }
+}

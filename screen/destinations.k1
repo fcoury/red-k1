@@ -116,24 +116,33 @@ fn draw-location-picker(a: *app, f: *frame) {
   let layout = if not p.visible-preview() .{ list = area, preview = rect.0 } else location-layout(a, f, area)
   p.preview-height = layout.preview.height
   let list = layout.list
+  p.result-box = list
+  p.preview-box = layout.preview
   p.row-start = list.y
   p.display-rows = list.height
   p.first = p.first.min(p.index).max(p.index + 1 - list.height).max(0)
   if p.preview-item() is :some entry {
     let marks: span[pattern/hit] = if entry.marked is :some hits hits.preview else []
     if entry.inline-preview.non-empty() {
-      draw-preview-text(f, layout.preview, entry.inline-preview, p.preview-offset)
+      let lines = draw-preview-text(f, layout.preview, entry.inline-preview, p.preview-offset)
+      p.preview-bounds = picker/preview-bounds/new(lines, 0, layout.preview.height)
     } else if (labels or p.file-search) and entry.id != 0 {
       if a.lookup(entry.id) is :some b {
+        p.preview-bounds = picker/preview-bounds/new(b.data.text.rows(), entry.row, layout.preview.height)
         draw-location-source(f, layout.preview, b.data.&, b.syntax.&, entry.row, marks, p.preview-offset)
       }
     } else if diagnostics and entry.id != 0 {
       if a.lookup(entry.id) is :some b and b.data.revision == entry.diagnostic.revision and
          b.generation == entry.diagnostic.generation {
         let range = pattern/hit.{ from = entry.diagnostic.from, to = entry.diagnostic.to }
+        p.preview-bounds = picker/preview-bounds/new(b.data.text.rows(), entry.row, layout.preview.height)
         draw-location-source(f, layout.preview, b.data.&, b.syntax.&, entry.row, [range], p.preview-offset)
       }
     } else if p.location is :some file {
+      if file.height > 0 {
+        let center = (entry.row - 1 - layout.preview.height / 2).max(0)
+        p.preview-bounds = :windowed center
+      } else { p.preview-bounds = picker/preview-bounds/new(file.data.text.rows(), entry.row, layout.preview.height) }
       draw-locations-file(f, layout.preview, file, entry.row, marks, p.preview-offset)
     }
     else if layout.preview.height > 0 and p.preview.non-empty() {
@@ -216,8 +225,8 @@ fn draw-location-picker(a: *app, f: *frame) {
 
 // Text previews wrap at grapheme boundaries and can be paged just like
 // source previews. Reflow on resize without changing the selected item.
-fn draw-preview-text(f: *frame, box: rect, text: string, scroll: size) {
-  if box.width <= 0 or box.height <= 0 return
+fn draw-preview-text(f: *frame, box: rect, text: string, scroll: size): size {
+  if box.width <= 0 or box.height <= 0 return 0
   let lines: list[string] = []
   for line in text.split("\n") { lines.append-span(cell-rows(line, box.width)) }
   let start = scroll.min(lines.len - box.height).max(0)
@@ -228,4 +237,5 @@ fn draw-preview-text(f: *frame, box: rect, text: string, scroll: size) {
       let _ = f.label(box.x, y, box.width, lines.[start + row], :choice, :popup, false)
     }
   }
+  lines.len
 }

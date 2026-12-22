@@ -4,6 +4,25 @@ ns picker
 // whole. A window from a larger file starts at a zero-based source line.
 type supplied-text = { text: string, language: string }
 
+// Offsets are relative to the focused line's centered viewport. A
+// windowed file has a known beginning but can extend beyond this page.
+type preview-bounds = either { full({ before: size, after: size }), windowed(size) }
+
+ns for preview-bounds {
+  fn new(lines: size, row: size, height: size): preview-bounds {
+    let last = (lines - height).max(0)
+    let center = (row - 1 - height / 2).max(0).min(last)
+    :full .{ before = center, after = last - center }
+  }
+
+  fn clamp(self, offset: size): size {
+    if self is {
+      :full limits -> offset.max(0 - limits.before).min(limits.after),
+      :windowed center -> offset.max(0 - center)
+    }
+  }
+}
+
 type location-preview = {
   source: ?*supplied-text,
   data: doc/document,
@@ -21,6 +40,11 @@ ns for location-preview {
 }
 
 ns for state {
+  fn scroll-preview(*self, amount: size) {
+    self.preview-offset = self.preview-bounds.clamp(self.preview-offset + amount)
+    self.preview-location()
+  }
+
   fn clear-preview(*self) {
     if self.location is :some old old.destroy()
     self.location = :none

@@ -12,7 +12,28 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lua_host import BINARY, check_live_only, difference, frame, settle, with_plugin
 
 OPEN, ENTER, ESC, DOWN, UP, ACTION = ":Choices\r", "\r", "\x1b", "\x0e", "\x10", "\x12"
+
+
+def click(x, y):
+    return f"{ESC}[<0;{x};{y}M{ESC}[<0;{x};{y}m"
+
+
+def wheel(x, y, down=True):
+    return f"{ESC}[<{65 if down else 64};{x};{y}M"
+
+
 CASES = {
+    "click-row": [OPEN, click(18, 6), ENTER],
+    "click-accept": [OPEN, click(18, 6) * 2],
+    "click-other": [OPEN, click(18, 6) + click(19, 7), ENTER],
+    "click-empty": [OPEN, click(18, 12) * 2, click(5, 6), ENTER],
+    "action-click-new": [OPEN, click(18, 5), ACTION, click(18, 5), ESC],
+    "wheel-results": [OPEN, wheel(22, 6), wheel(22, 6), wheel(22, 6, False), ENTER],
+    "wheel-cancels": [OPEN, click(18, 5) + wheel(18, 5, False) + click(18, 5), ESC],
+    "wheel-outside": [OPEN, wheel(4, 6), wheel(31, 21), wheel(17, 22), ENTER],
+    "wheel-preview": [OPEN, (132, 26), wheel(100, 8), wheel(100, 8), wheel(100, 8, False), ENTER],
+    "wheel-bounds": [OPEN, (132, 26), wheel(100, 8) * 9, wheel(100, 8, False), ENTER],
+    "wheel-above": [OPEN, wheel(24, 6, False), wheel(24, 6), wheel(24, 14), ENTER],
     "paths": [OPEN, "two", ENTER],
     "pick": [OPEN, DOWN, ENTER],
     "pick-cancel": [OPEN, ESC],
@@ -151,13 +172,13 @@ red.command { name="Choices", run=function(ctx)
         })
         return
     end
-    if name=="page" or name=="compact-page" or name=="beyond-500" then
+    if name=="page" or name=="compact-page" or name=="beyond-500" or name=="wheel-results" then
         for i=4,(name=="beyond-500" and 610 or 55) do
             rows[i]=item("id:"..i,"Choice "..i,"Action")
         end
         if name=="compact-page" then options.presentation="compact" end
         if name=="beyond-500" then options.initial_selection="id:601" end
-    elseif name=="preview-page" or name=="preview-wrap" then
+    elseif name=="preview-page" or name=="preview-wrap" or name=="wheel-preview" or name=="wheel-bounds" or name=="wheel-above" then
         local lines = {}
         for i=1,35 do lines[i]="line "..i end
         if name=="preview-wrap" then
@@ -266,7 +287,9 @@ red.command { name="Choices", run=function(ctx)
         end,
         action=function(evt)
             save("action",evt)
-            if name=="action-query" then
+            if name=="action-click-new" then
+                ctx.ui.update_picker_items(id,{item("fresh", "Replacement", "Action")})
+            elseif name=="action-query" then
                 ctx.ui.update_picker_query(id,"be")
             elseif name=="action-delete" then
                 ctx.ui.update_picker_items(id,{rows[1],rows[3]})
@@ -331,6 +354,12 @@ def run(exe, reference, root, name):
             settle(ed, 0.15)
             views.append(frame(ed))
         events = recorded("calls")
+        if name in ("click-row", "click-accept"):
+            assert [(item["kind"], item["value"]["id"]) for item in events] == [
+                ("changed", "b"), ("selected", "b")
+            ], events
+        if name in ("action-click-new", "wheel-cancels"):
+            assert events[-1]["kind"] == "cancelled" and all(item["kind"] != "selected" for item in events)
         if name in ("last-row", "large-filter", "rows-replaced"):
             selected = {"last-row": "52000", "large-filter": "20555", "rows-replaced": "21000"}[name]
             assert events[-1]["value"]["id"] == selected, (name, events)

@@ -67,6 +67,8 @@ CASES = {
     "fixed-tab": [OPEN, TAB, ESC + "[Z", ESC],
     "top-preferences": [OPEN, SETTINGS, " ", DOWN, ENTER, ESC, ESC, ESC],
     "mouse-row": [OPEN, click(65, 9), click(74, 11), ENTER],
+    "mouse-double": [OPEN, click(65, 9) * 2],
+    "mouse-wheel": [OPEN, WHEEL, WHEEL, ESC + "[<64;73;10M", ESC],
     "mouse-hover": [OPEN, click(66, 10), click(20, 9), WHEEL, ESC],
     "mouse-help": [OPEN, click(108, 17), ESC, ESC],
     "mouse-choose": [OPEN, click(74, 10), click(62, 17)],
