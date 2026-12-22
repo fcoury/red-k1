@@ -68,11 +68,15 @@ fn hx-fragment(t: *doc/text, r: directed): string {
 
 ns for app {
   fn hx-apply(*self, plan: *hx-plan, mode) {
-    if plan.edits.non-empty() and self.block-edit(self.active(), "Read-only buffer") return
+    let preview = self.hx.enabled and self.active().preview.is-some()
+    if (not preview) and plan.edits.non-empty() and self.block-edit(self.active(), "Read-only buffer") return
     let s = self.hx-set()
     let t = self.text()
     if lsp/validate(t, plan.edits.&) is :err reason { self.warn(reason); return }
     if plan.ranges.len == 0 plan.map(s.ranges.as-span())
+    // Felix still returns the requested mode and selections for a
+    // preview. Resolve them against the original bytes without an edit.
+    if preview { self.hx-place-plan(plan, mode); return }
     // A later edit can invalidate a slice obtained for an earlier replacement.
     for i in 0.until(plan.edits.len) {
       let e = plan.edits.[i].&
@@ -92,13 +96,18 @@ ns for app {
     }
     self.hx.applying = false
     self.map-hx-views(plan)
+    self.hx-place-plan(plan, mode)
+    if not (mode is :insert) self.hx-commit()
+  }
+
+  fn hx-place-plan(*self, plan: *hx-plan, mode) {
+    let t = self.text()
     for i in 0.until(plan.ranges.len) {
       plan.ranges.[i] = hx-aligned(t, plan.ranges.[i])
     }
-    s.set(plan.ranges.as-span(), plan.primary)
+    self.hx-set().set(plan.ranges.as-span(), plan.primary)
     self.mode = mode
     self.hx-cursor()
-    if not (mode is :insert) self.hx-commit()
   }
 
   fn hx-yank(*self): bool {

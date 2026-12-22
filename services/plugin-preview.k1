@@ -1,0 +1,125 @@
+// Read-only previews have a label but no disk path. A live split is the
+// lifetime boundary. A refresh replaces its document without recording an edit.
+ns editor
+use std/json/json
+use plugins/worker
+
+let PREVIEW_READONLY: string = "Preview is read-only"
+
+type preview-buffer = { owner: string, key: string, title: string, source: size, window: size }
+
+ns for app {
+  fn open-preview(*self, w: *worker, request: json): result[json, string] {
+    let key = value/prop(request, "key")
+    if key.is-empty() return :err "OpenReadonlySplit requires a nonempty key"
+    require value/field(request, "text") is :str text else { return :err "OpenReadonlySplit requires text" }
+    let title = value/prop(request, "name")
+    if title.is-empty() { title = "[preview]" }
+    let source = self.window-identity()
+    let active = self.find-preview(w, key)
+    let b = if active is :some existing {
+      let pane = self.find-window(existing.preview.!.window).!
+      self.select-window(pane)
+      self.replace-generated(existing, text)
+      existing
+    } else {
+      if not self.split-window(true, false) {
+        return :ok std/json/to-value(.{ error = "Cannot create a read-only preview split" })
+      }
+      let b = self.register-buffer(self.allocate-buffer-id(), "", text, :none)
+      let alloc = b.metadata.space()
+      b.preview = :some alloc.new(preview-buffer.{
+        owner = w.instance.copied-in(alloc), key = key.copied-in(alloc), title = "",
+        source, window = self.window-identity()
+      })
+      b.readonly = true
+      self.has-previews = true
+      self.switch-to(b)
+      b
+    }
+    // The title can change on every preview of a different revision.
+    // Reuse the otherwise empty filename store to bound its lifetime.
+    b.preview.!.title = b.filename.store(title)
+    let hint = value/prop(request, "syntax")
+    let lang = language/highlighter(hint)
+    let filename = if hint.non-empty() hint else title
+    let choice: language/choice = if lang.non-empty() .{ lang, label = lang }
+                                  else language/choice/automatic(filename, text, self.config)
+    let _ = self.apply-syntax(b, choice, hint.non-empty())
+    let line = workspace/num(request, "line").min(b.data.text.rows() - 1)
+    let at = b.data.text.start(line)
+    self.place-caret(at)
+    self.view().top = at
+    self.view().skip = 0
+    self.view().left = 0
+    if value/str(value/field(self.config, "markdown_link_split_focus"), "source") == "source" and
+       self.find-window(source) is :some previous {
+      self.select-window(previous)
+    }
+    if self.visible-workspace() is :some workspace { workspace.layer.workspace.suspended = true }
+    self.follow-document(w)
+    self.notice("read-only preview · :q returns to the diff")
+    let side = if value/field(request, "side") is :str name json:str name else json:null
+    :ok std/json/to-value(.{ buffer_index = sdk/index-of(self, b.data.id), reused = active.is-some(), side })
+  }
+
+  fn find-preview(*self, w: *worker, key: string): ?*item {
+    self.reconcile-previews()
+    if not self.has-previews return :none
+    for b in self.buffers {
+      if b.preview is :some info and info.owner == w.instance and info.key == key return :some b
+    }
+    :none
+  }
+
+  fn reconcile-previews(*self) {
+    if not self.has-previews return
+    let windows = self.windows()
+    let keep = false
+    let i = self.buffers.len
+    while i > 0 {
+      i = i - 1
+      let b = self.buffers.[i]
+      require b.preview is :some state else { continue }
+      let shown: size = 0
+      for slot in windows {
+        let view = self.panes.[slot].view.&
+        if view.buffer-id != b.data.id continue
+        shown = view.identity
+        if shown == state.window break
+      }
+      if shown != 0 { keep = true; state.window = shown; continue }
+      for slot in windows { self.panes.[slot].view.jumps.forget(b.data.id) }
+      self.retire-buffer(b)
+      self.buffers.remove(i)
+    }
+    self.has-previews = keep
+    if not keep {
+      for worker in self.workers { for layer in worker.views { layer.workspace.suspended = false } }
+    }
+  }
+
+  fn quit-preview(*self): bool {
+    if not self.has-previews return false
+    if self.active().preview.is-none() {
+      // A diff workspace can leave the cursor in its source file. In
+      // that case Quit closes the preview and returns to the workspace.
+      let suspended = false
+      for worker in self.workers {
+        for layer in worker.views { if layer.workspace.suspended { suspended = true } }
+      }
+      if not suspended return false
+      let source = self.view().identity
+      let i = self.buffers.len
+      while i > 0 {
+        i = i - 1
+        require self.buffers.[i].preview is :some state and state.source == source else { continue }
+        if self.find-window(state.window) is :some dest { self.select-window(dest); break }
+      }
+      if self.active().preview.is-none() return false
+    }
+    if self.focus == 0 self.delete-buffer(true) else self.close-view(true)
+    self.reconcile-previews()
+    true
+  }
+}

@@ -104,24 +104,7 @@ ns for app {
       :ok value -> value,
       :err error -> { self.notice("Cannot refresh directory: $error"); return }
     }
-    // Refresh is not an edit. Preserve the buffer ID and the line and
-    // grapheme of each window without adding an undo entry.
-    let next = doc/document/new(b.data.id, text)
-    next.revision = b.data.revision + 1
-    for id in self.windows() {
-      let w = self.panes.[id].view.&
-      if w.buffer-id != b.data.id continue
-      let pos = b.data.text.caret-at(w.cursor)
-      w.cursor = workspace/byte-for(next.text.&, pos.y, pos.x)
-      w.anchor = w.cursor
-      w.top = next.text.start(b.data.text.row(w.top).min(next.text.rows() - 1))
-      w.skip = 0
-      w.preferred = -1
-    }
-    b.selected.destroy()
-    b.clear-hx-views()
-    b.data.destroy()
-    b.data = next
+    self.replace-generated(b, text)
     b.directory = :some directory-buffer/new(page, disk/resolve(page.path) ? folder.resolved)
     folder.memory.release()
     self.normal()

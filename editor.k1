@@ -44,6 +44,7 @@ type item = {
   file: disk/backing,
   directory: ?*directory-buffer,
   scratch: ?*scratch-buffer,
+  preview: ?*preview-buffer,
   spelling: string,
   record: recovery/record,
   restored: string,
@@ -130,6 +131,7 @@ type app = {
   focus: size,
   last-focus: size,
   next-window: size,
+  has-previews: bool,
   zoomed: bool,
   resize: resizing,
   shell,
@@ -519,6 +521,7 @@ ns for app {
 
   fn block-edit(*self, b: *item, message: string): bool {
     if b.directory.is-some() { self.notice(DIRECTORY_READONLY); return true }
+    if b.preview.is-some() { self.notice(PREVIEW_READONLY); return true }
     if not b.readonly return false
     self.warn(message)
     true
@@ -645,6 +648,31 @@ ns for app {
     if metadata is :some info { b.file.present = true; b.file.info = info }
     self.buffers.append-in(self.registry.space(), b)
     b
+  }
+
+  // Directory listings and preview splits keep their identity across a
+  // refresh. Preserve the per-window grapheme positions and reset undo.
+  fn replace-generated(*self, b: *item, text: string) {
+    let next = doc/document/new(b.data.id, text)
+    next.revision = b.data.revision + 1
+    b.generation = b.generation + 1
+    b.selected.destroy()
+    b.clear-hx-views()
+    for slot in self.windows() {
+      let view = self.panes.[slot].view.&
+      if view.buffer-id != b.data.id continue
+      let pos = b.data.text.caret-at(view.cursor)
+      view.cursor = workspace/byte-for(next.text.&, pos.y, pos.x)
+      view.anchor = view.cursor
+      view.top = next.text.start(b.data.text.row(view.top).min(next.text.rows() - 1))
+      view.skip = 0
+      view.preferred = -1
+    }
+    b.data.destroy()
+    b.data = next
+    b.cursor = 0
+    b.top = 0
+    b.last-area = :none
   }
 
   fn switch-to(*self, b: *item) { self.switch-document(b, true) }

@@ -1,4 +1,4 @@
-"""Compare Lua scratch commands in actual editor windows."""
+"""Compare Lua scratch commands and read-only previews in actual editor windows."""
 
 import argparse
 from itertools import zip_longest
@@ -14,6 +14,18 @@ from lua_state import check_time
 
 TEXT = "first line\nsecond line\nthird line\n"
 DRAFT = "draft: π🌊\n\nsecond row\n"
+LONG = "".join(f"entry {line}\n" for line in range(1, 84))
+PREVIEWS = {
+    "Preview": dict(key="diff", name="[Side].txt", text="one\ntwo\nthree\n", line=1, side="left"),
+    "Refresh": dict(key="diff", name="[New].txt", text="changed\nhere\n", line=0, side="right"),
+    "Another": dict(key="second", name="Another", text="new page\n"),
+    "Default": dict(key="third", text="unnamed\n"),
+    "Source": dict(key="diff", name="source", text="fn main() {\n    test();\n}\n", syntax="rust", side="head"),
+    "Guess": dict(key="diff", name="test", syntax="src/test.rs", text="fn test() {}\n"),
+    "Empty": dict(key="diff", text=""),
+    "Last": dict(key="diff", name="Last", text="α\nβ\nend\n", line=9999),
+    "Far": dict(key="diff", name="Notes", text=LONG, line=45),
+}
 DRAFTS = {
     "Draft": ("[Notes].txt", DRAFT, ""),
     "Blank": ("[Blank]", "", ""),
@@ -49,6 +61,14 @@ red.command {name="ProbeClose", run=function(ctx)
     record(ctx, {kind="closed"})
 end}
 """
+for name, options in PREVIEWS.items():
+    fields = ",".join(key + "=" + json.dumps(value, ensure_ascii=False) for key, value in options.items())
+    PLUGIN += f"""
+red.command {{name="Probe{name}", run=function(ctx)
+    local value, err = ctx.buffers.readonly_split({{{fields}}})
+    record(ctx, value or err)
+end}}
+"""
 for name, (title, content, syntax) in DRAFTS.items():
     args = json.dumps(title) + "," + json.dumps(content, ensure_ascii=False)
     if syntax is not None:
@@ -61,7 +81,7 @@ red.command {{name="Probe{name}", run=function(ctx)
 end}}
 """
 
-ESC, NEXT = "\x1b", "\x17w"
+ESC, NEXT, ONE = "\x1b", "\x17w", "\x17o"
 SAVE, QUIT, INSPECT = ":w\r", ":q\r", "State"
 SUBMIT = [SAVE, ":w!\r", ":write\r", ":write!\r", ":wq\r", ":wq!\r"]
 CANCEL = [QUIT, ":q!\r", ":quit\r", ":quit!\r"]
@@ -78,11 +98,49 @@ CASES = {
     "helix-scratch": ["Draft", "ix", ESC, SAVE],
     **{f"send-{i}": ["Draft", "A!", ESC, key] for i, key in enumerate(SUBMIT)},
     **{f"cancel-{i}": ["Draft", "A!", ESC, key] for i, key in enumerate(CANCEL)},
+    "source": ["jl", "Preview", NEXT, INSPECT, QUIT, INSPECT],
+    "target": ["jl", "Preview", INSPECT, QUIT, INSPECT],
+    "reuse": ["Preview", "Refresh", NEXT, INSPECT, QUIT],
+    "target-reuse": ["Preview", "Refresh", INSPECT, QUIT],
+    "switch": ["Preview", NEXT, "Refresh", INSPECT, QUIT],
+    "source-write": ["Preview", "A!", ESC, SAVE, "u", SAVE, NEXT, QUIT],
+    "default": ["Default", NEXT, QUIT],
+    "large": ["Far", NEXT, "j", "k", QUIT],
+    "target-last": ["Last", INSPECT, QUIT],
+    "empty": ["Empty", NEXT, INSPECT, QUIT],
+    "syntax": ["Source", NEXT, INSPECT, QUIT],
+    "syntax-path": ["Guess", NEXT, INSPECT, QUIT],
+    "two": ["Preview", "Another", INSPECT, NEXT, QUIT, INSPECT],
+    "only": ["Preview", ONE, INSPECT],
+    "target-delete": ["Preview", ":bd\r", INSPECT],
+    "target-change": ["Preview", ":e other.txt\r", INSPECT],
+    "target-type": ["Preview", "i", ESC, INSPECT, QUIT],
+    "target-save": ["Preview", SAVE, ":w! should-not-exist.txt\r", INSPECT, QUIT],
+    "target-syntax": ["Preview", ":syntax rust\r", INSPECT, QUIT],
+    "target-edit": ["Preview", "x", "dd", "p", "u", INSPECT, QUIT],
+    "helix-preview": ["Preview", NEXT, "d", INSPECT, QUIT],
+    "helix-target": ["Preview", "j", "x", "d", INSPECT, QUIT],
+    "helix-preview-insert": ["Preview", NEXT, "i", ESC, INSPECT, QUIT],
+    "helix-target-type": ["Preview", "i", "Z", ESC, INSPECT, QUIT],
+    "helix-target-open": ["Preview", "o", "a", ESC, INSPECT, QUIT],
+    "helix-target-append": ["Preview", "a", "u", ESC, INSPECT, QUIT],
+    "helix-target-paste": ["Preview", "\x1b[200~draft\x1b[201~", INSPECT, QUIT],
+    "helix-preview-change": ["Preview", NEXT, "l", "c", ESC, INSPECT, QUIT],
+    "helix-preview-replace": ["Preview", NEXT, "rZ", INSPECT, QUIT],
+    "target-yank": ["yy", "Preview", "p", INSPECT, QUIT],
+    "target-delete-word": ["Preview", "dw", "D", "$", "x", INSPECT, QUIT],
+    "target-only": ["Preview", ONE, INSPECT, QUIT, INSPECT],
+    "target-two": ["Preview", "Another", INSPECT, QUIT, INSPECT, QUIT, INSPECT],
+    "target-twice": ["Preview", ":vs\r", INSPECT, QUIT, INSPECT, QUIT, INSPECT],
+    "target-plain": ["Preview", ":set nowrap\r", "Far", INSPECT, QUIT],
+    "target-paste": ["Preview", "\x1b[200~draft\x1b[201~", INSPECT, QUIT],
 }
 
 
 def run(exe, reference, home, name):
     options = []
+    if name.startswith("target") or name.startswith("helix-target"):
+        options.append("markdown_link_split_focus=target")
     if name.startswith("helix"):
         options.append("editing_model=helix")
     views, replies, saves = [], [], []
@@ -94,7 +152,7 @@ def run(exe, reference, home, name):
         settle(ed, 0.18)
         draft = False
         for step in CASES[name]:
-            host = step in DRAFTS or step in (INSPECT, "Close")
+            host = step in PREVIEWS or step in DRAFTS or step in (INSPECT, "Close")
             if step in DRAFTS:
                 draft = True
             done = draft and step in SUBMIT + CANCEL
@@ -108,7 +166,7 @@ def run(exe, reference, home, name):
                     raise AssertionError((name, step, data["result"]))
             if step == "Close" or done:
                 draft = False
-            if name == "open" and step == SAVE:
+            if name in ("source-write", "open") and step == SAVE:
                 ed.saved(root / "sample.txt")
                 saves.append((root / "sample.txt").read_bytes())
             settle(ed, 0.22 if host or step.startswith(":") else 0.14)
@@ -117,6 +175,8 @@ def run(exe, reference, home, name):
         assert (root / "other.txt").read_bytes() == b"other file\n"
         if name == "open":
             assert saves == [TEXT.replace("second", "seond").encode(), TEXT.encode()]
+        if name == "source-write":
+            assert saves == [TEXT.replace("first line", "first line!").encode(), TEXT.encode()]
         if name.startswith("send-"):
             assert replies[-1]["result"] == {"kind": "submitted", "text": DRAFT.replace("π🌊", "π🌊!")}
         if name.startswith("cancel-"):

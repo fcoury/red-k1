@@ -296,6 +296,8 @@ python3 tests/parity/lua_language.py .cache/reference/target/release/red
 
 [Temporary buffers](lua_buffers.py) compare the local submit and cancel commands, exact draft bytes, active document, window identities and syntax. The return from a Vim scratch buffer checks the two cursor cells separately for the [stale goal-column issue](https://github.com/codersauce/red/issues/535). The file must change from `second` to `seond` on `x`, then return to `second` after undo. Check staged diff lines, Git commit comments and ordinary files with [syntax comparisons](syntax_views.py).
 
+The same driver opens read-only splits with either source or target focus. It compares replies, the active text, both windows, cursor positions and styled grids before and after edits, refresh and close. The [lifetime tests](../plugin-previews.k1) check reuse by two workers, the last visible split and 48 replacement cycles without growth in retained metadata.
+
 ## Compare plugin coordinates
 
 ```fish

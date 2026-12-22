@@ -59,6 +59,7 @@ ns for app {
     let b = self.active()
     if cmd != "x" or b.data.dirty {
       if b.scratch.is-some() { self.notice(SCRATCH_WRITE); return }
+      if b.preview.is-some() { self.notice(PREVIEW_READONLY); return }
       if b.directory.is-some() { self.notice(DIRECTORY_READONLY); return }
       if self.schedule-save(path, cmd == "wq" or cmd == "x", force) return
       if self.save(b, path, force) is :err reason { self.warn(reason); return }
@@ -135,7 +136,7 @@ ns for app {
       },
       "w" or "write" or "wq" or "wqa" or "wqall" or "wa" or "wall" or "x" or "xa" ->
         self.write-command(cmd, arg, force),
-      "q" or "quit" or "close" -> self.close-view(force),
+      "q" or "quit" or "close" -> { if not self.quit-preview() self.close-view(force) },
       "qa" or "qall" or "quitall" -> self.quit-all(force),
       "sp" or "split" or "vs" or "vsp" or "vsplit" or "new" or "vnew" -> {
         let vertical = cmd.starts-with("v")

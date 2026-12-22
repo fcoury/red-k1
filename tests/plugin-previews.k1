@@ -1,0 +1,81 @@
+#if k1/test ns test-plugin-previews {
+  use std/json/json
+
+  fn(test-runtime) refresh-keeps-preview-identities-without-retaining-old-text-or-undo() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let source = a.install("example.rs", "source\n", :none)
+    let source-id = a.window-identity()
+    let w = test-plugin-buffers/worker(a)
+    let page = w.surface-for(:workspace, "example", 0).!
+    let window: size = 0
+    let document: size = 0
+    let capacity: size = 0
+    let live: size = 0
+    for pass in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let data = std/json/to-value(.{
+        key = "revisions", text = "title\nversion $pass\n", name = "[example-$pass].txt", line = 1
+      })
+      let result = a.open-preview(w, data).!
+      assert-equals(workspace/num(result, "buffer_index"), 1)
+      assert-equals(value/yes(value/field(result, "reused"), false), pass > 0)
+      mem/current-arena().pop-to-mark(mark)
+      let b = a.buffers.[1]
+      if pass == 0 {
+        document = b.data.id
+        window = b.preview.!.window
+        capacity = b.metadata.reserved() + b.filename.owner.reserved() + a.registry.reserved()
+        live = lifetime/census/live
+      }
+      assert(page.workspace.suspended)
+      assert-equals(a.window-identity(), source-id)
+      assert-equals(b.data.id, document)
+      assert-equals(b.preview.!.window, window)
+      assert-equals(b.data.revision, pass)
+      assert-equals(b.data.nodes.len, 1)
+      assert(b.data.text.matches("title\nversion $pass\n"))
+      assert-equals(editor/buffer-name(b), "[example-$pass].txt")
+      assert(b.readonly and b.file.path.is-empty() and not b.data.dirty)
+      assert(a.save(b, "", true) is :err why and why == editor/PREVIEW_READONLY)
+      assert-equals(b.metadata.reserved() + b.filename.owner.reserved() + a.registry.reserved(), capacity)
+      assert-equals(lifetime/census/live, live)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    assert(a.quit-preview())
+    assert(not page.workspace.suspended)
+    assert-equals(a.windows().len, 1)
+    assert-equals(a.buffers.len, 1)
+    assert-equals(a.active().data.id, source.data.id)
+    assert(source.data.text.matches("source\n"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) different-workers-can-use-the-same-key-and-preview-closes-with-its-last-view() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("ordinary.txt", "keep", :none)
+    let first = test-plugin-buffers/worker(a)
+    let second = test-plugin-buffers/worker(a)
+    let data = std/json/to-value(.{ key = "same", text = "preview" })
+    let _ = a.open-preview(first, data).!
+    let _ = a.open-preview(second, data).!
+    assert-equals(a.windows().len, 3)
+    let b = a.buffers.[1]
+    let id = b.data.id
+    let pane = b.preview.!.window
+    a.select-window(a.find-window(pane).!)
+    assert(a.split(false))
+    let another = a.window-identity()
+    a.select-window(a.find-window(pane).!)
+    assert(a.quit-preview())
+    assert-equals(a.buffers.len, 3)
+    assert-equals(a.lookup(id).!.preview.!.window, another)
+    a.select-window(a.find-window(another).!)
+    assert(a.quit-preview())
+    assert(a.lookup(id).is-none())
+    assert-equals(a.buffers.len, 2)
+    assert(a.has-previews)
+  }
+}
