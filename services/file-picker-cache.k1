@@ -16,16 +16,55 @@ type slot = {
   used: u64,
   finished: u64,
   busy: bool,
+  sent: u64,
+  generation: size,
   stale: bool
 }
 
 type cache = { slots: array[slot, 4] }
 
 ns for slot {
+  fn start(*self, root: string, filters): result[empty, string] {
+    let args: span[string] = [std/sys/exe-path(), "--file-picker-worker", std/json/to-string(filters)]
+    self.proc = child/spawn(args, root, :none).try
+    self.root = root.copied-in(self.memory.space())
+    self.filters = filters
+    self.used = time/read-cpu-counter()
+    :ok .0
+  }
+
   fn destroy(*self) {
     self.proc.destroy()
     self.memory.release()
     self.* = .0
+  }
+
+  fn send(*self, req: request): bool {
+    if not self.proc.send(std/json/to-string(req).concat("\n")) return false
+    self.sent = time/read-cpu-counter()
+    self.generation = req.generation
+    self.busy = true
+    self.proc.pump()
+    true
+  }
+
+  fn read(*self): result[?page, string] {
+    if not self.busy return :ok :none
+    self.proc.pump()
+    if self.proc.incoming.take-line("\n") is :some line {
+      self.busy = false
+      require std/json/parse[page](line) is :ok page else { return :err "Invalid file list" }
+      if page.error.non-empty() return :err page.error
+      if page.done and self.finished == 0 {
+        self.finished = time/read-cpu-counter()
+        self.bytes = page.bytes
+      }
+      return :ok :some page
+    }
+    if self.proc.failed or self.proc.done() or time/elapsed-ms(self.sent) > 30000 {
+      return :err self.proc.stderr()
+    }
+    :ok :none
   }
 
   fn fresh(*self): bool {
@@ -33,8 +72,10 @@ ns for slot {
   }
 
   fn release(*self) {
-    // A cancelled traversal cannot publish into a future picker.
-    if self.busy or not self.fresh() self.destroy()
+    // Retain a finished index even when dirty. A subsequent picker can
+    // query it until its replacement is complete. Invalidate any reply
+    // still in the pipe by starting the next view at a new generation.
+    if self.finished == 0 or self.bytes > CACHE_BYTES self.destroy()
   }
 }
 
@@ -82,8 +123,10 @@ ns for cache {
     for i in 0.until(self.slots.len()) {
       let entry = self.slots.[i].&
       if entry.root == root and entry.filters.hidden == filters.hidden and entry.filters.ignored == filters.ignored {
-        if (not refresh) and entry.fresh() {
+        if entry.finished != 0 {
+          entry.stale = refresh or not entry.fresh()
           entry.used = time/read-cpu-counter()
+          if entry.busy { entry.sent = entry.used }
           return :ok entry
         }
         entry.destroy()
@@ -91,11 +134,7 @@ ns for cache {
       if entry.used < next.used { next = entry }
     }
     next.destroy()
-    let args: span[string] = [std/sys/exe-path(), "--file-picker-worker", std/json/to-string(filters)]
-    next.proc = child/spawn(args, root, :none).try
-    next.root = root.copied-in(next.memory.space())
-    next.filters = filters
-    next.used = time/read-cpu-counter()
+    let _ = next.start(root, filters).try
     :ok next
   }
 }
@@ -144,17 +183,24 @@ type view = {
   selected: size,
   total: size,
   moved: bool,
-  refreshing: bool,
-  sent: u64
+  replacement: slot,
+  discovered: size,
+  failure: lifetime/bytes,
+  error: string
 }
 
 ns for view {
   fn close(*self) {
+    self.replacement.destroy()
+    self.failure.release()
     if self.source is :some entry entry.release()
     self.* = .0
   }
 
+  fn refreshing(*self): bool { self.replacement.proc.pid > 0 }
+
   fn active-pipe(*self): bool {
+    if self.replacement.proc.active-pipe() return true
     if self.source is :some entry entry.proc.active-pipe() else false
   }
 }

@@ -7,7 +7,7 @@ ns for state {
   fn start-files(*self, cache: *file-picker/cache, root: string, filters: file-picker/filters, refresh: bool) {
     let v = self.files.&
     v.close()
-    v.* = .0 | .{ enabled = true, filters, cache = :some cache, refreshing = refresh, generation = 1 }
+    v.* = .0 | .{ enabled = true, filters, cache = :some cache }
     self.history-key = "find_files"
     self.title = "Find Files"
     self.pending = true
@@ -15,17 +15,20 @@ ns for state {
     self.touched = time/read-cpu-counter()
     self.set-footer("Scanning...", filters.badges())
     if cache.acquire(root, filters, refresh) is {
-      :ok entry -> { v.source = :some entry },
+      :ok entry -> {
+        v.source = :some entry
+        v.generation = entry.generation + 1
+        if entry.stale and v.replacement.start(root, filters) is :err error {
+          self.fail-refresh(error)
+        }
+      },
       :err error -> self.fail-files(error)
     }
   }
 
   fn fail-files(*self, error: string) {
-    let message = if error.is-empty() "File discovery failed" else error
-    self.set-footer("Incomplete: $message", self.files.filters.badges())
-    self.issue = self.status
-    self.busy = false
     self.pending = false
+    self.fail-refresh(error)
     if self.files.source is :some entry entry.destroy()
     self.files.source = :none
   }
@@ -56,19 +59,33 @@ ns for state {
     }
     v.moved = true
     self.index = target - v.offset
-    if v.source is :some slot and slot.busy { v.generation = v.generation + 1 }
+    if v.source is :some slot {
+      if slot.busy or v.replacement.busy { v.generation = v.generation + 1 }
+    }
     self.preview-location()
   }
 
-  fn request-files(*self, query: string, slot: *file-picker/slot): bool {
+  fn file-request(*self, query: string): file-picker/request {
     let v = self.files.&
     let keep = if v.moved and self.current() is :some item item.search-path else ""
-    let request = file-picker/request.{ generation = v.generation, query, selected = v.selected, keep }
-    if not slot.proc.send(std/json/to-string(request).concat("\n")) return false
-    v.sent = time/read-cpu-counter()
-    slot.busy = true
-    slot.proc.pump()
-    true
+    .{ generation = v.generation, query, selected = v.selected, keep, replacing = v.refreshing() }
+  }
+
+  fn file-progress(*self) {
+    let v = self.files.&
+    let status = if v.error.non-empty() "Incomplete: ${v.error}"
+                 else if v.refreshing() "Refreshing... ${v.discovered} files"
+                 else if self.busy "Scanning... ${v.discovered} files"
+                 else ""
+    self.set-footer(status, v.filters.badges())
+  }
+
+  fn fail-refresh(*self, error: string) {
+    let v = self.files.&
+    v.error = v.failure.store(if error.is-empty() "File discovery failed" else error)
+    v.replacement.destroy()
+    self.busy = self.pending
+    self.file-progress()
   }
 
   // A terminal read can end with the last few filter keys and Enter.
@@ -76,8 +93,9 @@ ns for state {
   // candidate for a longer prefix. Use the worker's ranking code to
   // resolve that prefix now. A partial or broader query still has to wait.
   fn accept-file(*self, query: string): bool {
-    if not self.pending return true
     let v = self.files.&
+    if v.source.is-none() return false
+    if not self.pending return true
     require v.complete-query is :some previous and v.source is :some slot else { return false }
     let pattern = file-picker/parse(query).path
     if slot.stale or (not pattern.starts-with(previous)) or v.moved or v.selected != 0 return false
@@ -106,9 +124,8 @@ ns for state {
     self.results.reset()
     self.entries = .0
     self.hits = .0
-    self.issue = ""
     self.pending = false
-    self.busy = not page.done
+    self.busy = (not page.done) or v.refreshing()
     self.total = page.matches
     self.index = page.selected - page.offset
     self.first = (top - page.offset).max(0)
@@ -127,47 +144,64 @@ ns for state {
       })
       self.hits.append-in(self.results.space(), .{ index = it-index, score = 0 })
     }
-    if page.error.non-empty() { self.fail-files(page.error); return }
-    let label = if v.refreshing "Refreshing..." else "Scanning..."
-    self.set-footer(if page.done "" else "$label ${page.total} files", v.filters.badges())
+    if not v.refreshing() { v.discovered = page.total }
+    self.file-progress()
     self.preview-location()
+  }
+
+  fn apply-file-page(*self, page: file-picker/page, slot: *file-picker/slot, query: string) {
+    let v = self.files.&
+    if page.done v.cache.!.trim(slot)
+    if page.generation == v.generation {
+      self.install-page(page, slot, query)
+    } else {
+      // The last page can race a selection or a new picker. Request
+      // the current path even if the index has just finished scanning.
+      self.pending = true
+    }
+  }
+
+  // The picker owns the unfinished replacement. Keep serving queries
+  // from the previous complete index until the new worker can take over.
+  fn refresh-files(*self, query: string, slot: *file-picker/slot): bool {
+    let v = self.files.&
+    let next = v.replacement.&
+    let changed = false
+    if next.read() is {
+      :err error -> { self.fail-refresh(error); return true },
+      :ok answer -> if answer is :some page {
+        if page.done {
+          slot.destroy()
+          slot.* = next.*
+          next.* = .0
+          self.apply-file-page(page, slot, query)
+          return true
+        }
+        v.discovered = page.total
+        self.file-progress()
+        changed = true
+      }
+    }
+    if (not next.busy) and not next.send(self.file-request(query)) {
+      self.fail-refresh("Cannot refresh the file list")
+      return true
+    }
+    changed
   }
 
   fn poll-files(*self, query: string): bool {
     let v = self.files.&
     require v.source is :some slot else { return false }
-    let changed = false
-    let proc = slot.proc.&
-    if slot.busy {
-      proc.pump()
-      if proc.incoming.take-line("\n") is :some line {
-        slot.busy = false
-        require std/json/parse[file-picker/page](line) is :ok page else {
-          self.fail-files("Invalid file list")
-          return true
-        }
-        if page.done and slot.finished == 0 {
-          slot.finished = time/read-cpu-counter()
-          slot.bytes = page.bytes
-          v.cache.!.trim(slot)
-        }
-        if page.generation == v.generation {
-          self.install-page(page, slot, query)
-          if v.source.is-none() return true
-          changed = true
-        } else {
-          // The final scan page can race a selection made in a partial
-          // result. Request the chosen path even if the index is now warm.
-          self.pending = true
-        }
-      }
-      if proc.failed or proc.done() or (slot.busy and time/elapsed-ms(v.sent) > 30000) {
-        self.fail-files(proc.stderr())
-        return true
+    let changed = v.refreshing() and self.refresh-files(query, slot)
+    if slot.read() is {
+      :err error -> { self.fail-files(error); return true },
+      :ok answer -> if answer is :some page {
+        self.apply-file-page(page, slot, query)
+        changed = true
       }
     }
     if (not slot.busy) and (self.pending or slot.finished == 0) {
-      if not self.request-files(query, slot) { self.fail-files("Cannot request a file list"); return true }
+      if not slot.send(self.file-request(query)) { self.fail-files("Cannot request a file list"); return true }
     }
     changed or (self.busy and self.advance-spinner())
   }

@@ -5,7 +5,7 @@ ns file-picker
 let PAGE: size = 256
 type filters = { hidden: bool, ignored: bool }
 type query = { path: string, line: ?size }
-type request = { generation: size, query: string, selected: size, keep: string }
+type request = { generation: size, query: string, selected: size, keep: string, replacing: bool }
 type page = {
   generation: size,
   paths: span[string],
@@ -35,27 +35,29 @@ fn parent(path: string, name: string): string { path.take((path.len() - name.len
 type hit = { path: string, score: size }
 type index = {
   names: lifetime/region,
+  items: lifetime/region,
   paths: list[string],
   ranking: lifetime/region,
   hits: list[hit],
   prior: lifetime/bytes,
   query: string,
   scanned: size,
-  bytes: size
+  path-bytes: size
 }
 
 ns for index {
   fn release(*self) {
     self.ranking.release()
     self.prior.release()
+    self.items.release()
     self.names.release()
     self.* = .0
   }
 
   fn add(*self, path: string) {
-    let alloc = self.names.space()
-    self.paths.append-in(alloc, path.copied-in(alloc))
-    self.bytes = self.bytes + path.len() + types/stride[string] + types/stride[hit]
+    self.items.reserve(self.paths.&, self.paths.len + 1)
+    self.paths.append-in(self.items.space(), path.copied-in(self.names.space()))
+    self.path-bytes = self.path-bytes + path.len()
   }
 
   fn rank(*self, text: string) {
@@ -100,6 +102,11 @@ ns for index {
   }
 
   fn results(*self, req: request, done: bool, error: string): page {
+    // While another worker serves the last complete list, report only
+    // progress. Avoid ranking and serializing pages the UI cannot use.
+    if req.replacing and (not done) {
+      return .0 | .{ generation = req.generation, total = self.paths.len }
+    }
     self.rank(parse(req.query).path)
     let selected = req.selected.min(self.hits.len - 1).max(0)
     if req.keep.non-empty() {
@@ -110,9 +117,10 @@ ns for index {
     let offset = (selected - PAGE / 2).min(self.hits.len - PAGE).max(0)
     let paths: list[string] = []
     for hit in self.hits.as-span().drop(offset).take(PAGE) { paths.append(hit.path) }
+    let bytes = self.path-bytes + self.paths.cap() * types/stride[string] + self.hits.cap() * types/stride[hit]
     .{
       generation = req.generation, paths = paths.as-span(), offset, selected,
-      total = self.paths.len, matches = self.hits.len, bytes = self.bytes, done, error
+      total = self.paths.len, matches = self.hits.len, bytes, done, error
     }
   }
 }

@@ -86,6 +86,143 @@
     assert-equals(lifetime/census/live, before)
   }
 
+  fn(test-runtime) completed-cache-evicts-by-age-and-invalidation-is-local() {
+    let before = lifetime/census/live
+    let cache = file-picker/cache.0
+    let now = std/time/read-cpu-counter()
+    let stamp = 1u64
+    for dir in ["/work", "/work/sub", "/work-other", "/project"]: span[string] {
+      let slot = cache.slots.[it-index].&
+      slot.root = dir.copied-in(slot.memory.space())
+      slot.used = stamp
+      stamp = stamp + 1
+      slot.finished = now
+      slot.bytes = file-picker/CACHE_BYTES / 4
+    }
+    let active = cache.slots.[3].&
+    cache.saved("/work/sub/existing", false)
+    for entry in cache.slots { assert(not entry.stale) }
+    cache.saved("/work/sub/created", true)
+    assert(cache.slots.[0].stale and cache.slots.[1].stale)
+    assert(not cache.slots.[2].stale)
+    cache.saved("/work-other/.ignore", false)
+    assert(cache.slots.[2].stale)
+    assert(active.fresh())
+    let warm = cache.acquire("/project", .0, false).!
+    assert-equals(warm.as[ptr], active.as[ptr])
+    active.bytes = active.bytes + 1
+    cache.trim(active)
+    assert(cache.slots.[0].root.is-empty())
+    assert-equals(cache.slots.[1].root, "/work/sub")
+    active.bytes = file-picker/CACHE_BYTES + 1
+    cache.trim(active)
+    assert-equals(active.root, "/project")
+    active.release()
+    assert(active.root.is-empty())
+    cache.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) cancel-refresh-keeps-the-complete-index-and-rejects-its-old-reply() {
+    let before = lifetime/census/live
+    let cache = file-picker/cache.0
+    let slot = cache.slots.[0].&
+    slot.proc = child/start(["cat"]).!
+    slot.root = "/work".copied-in(slot.memory.space())
+    slot.finished = std/time/read-cpu-counter()
+    slot.busy = true
+    slot.generation = 2
+    let pid = slot.proc.pid
+    let p = picker/state.0
+    p.begin(:files)
+    p.files = .0 | .{ enabled = true, source = :some slot, cache = :some cache.& }
+    p.files.replacement.proc = child/start(["cat"]).!
+    slot.stale = true
+    let old = file-picker/page.0 | .{ generation = 2, paths = ["old"], matches = 1, total = 1, done = true }
+    assert(slot.proc.incoming.append(std/json/to-string(old).concat("\n")))
+    p.close()
+    assert-equals(slot.proc.pid, pid)
+    assert(slot.stale and slot.busy)
+    let retained = cache.acquire("/work", .0, false).!
+    assert-equals(retained.proc.pid, pid)
+    p.begin(:files)
+    p.preview-hidden = true
+    p.files = .0 | .{ enabled = true, source = :some retained, cache = :some cache.&, generation = retained.generation + 1 }
+    let _ = p.poll-files("new")
+    assert(p.current().is-none())
+    assert(p.pending and retained.busy)
+    p.close()
+    cache.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) only-publish-a-refresh-when-its-final-page-arrives() {
+    let before = lifetime/census/live
+    let cache = file-picker/cache.0
+    let slot = cache.slots.[0].&
+    slot.proc = child/start(["cat"]).!
+    slot.finished = std/time/read-cpu-counter()
+    slot.stale = true
+    let p = picker/state.0
+    p.begin(:files)
+    p.preview-hidden = true
+    p.files = .0 | .{ enabled = true, source = :some slot, cache = :some cache.&, generation = 9 }
+    let next = p.files.replacement.&
+    next.proc = child/start(["cat"]).!
+    let pid = next.proc.pid
+    let old = file-picker/page.0 | .{ paths = ["old"], matches = 1, total = 1, done = true, generation = 9 }
+    p.install-page(old, slot, "")
+    let incoming = old | .{ paths = ["new"], done = false }
+    next.busy = true
+    assert(next.proc.incoming.append(std/json/to-string(incoming).concat("\n")))
+    let _ = p.poll-files("")
+    assert-equals(p.current().!.title, "old")
+    assert(p.busy and p.status.contains-string("Refreshing... 1 files"))
+    let done = incoming | .{ done = true }
+    assert(next.proc.incoming.append(std/json/to-string(done).concat("\n")))
+    assert(p.poll-files(""))
+    assert-equals(p.current().!.title, "new")
+    assert-equals(slot.proc.pid, pid)
+    assert(slot.fresh() and not p.busy)
+    p.close()
+    cache.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) failed-refresh-retains-the-previous-worker-and-shows-the-error() {
+    let before = lifetime/census/live
+    let cache = file-picker/cache.0
+    let slot = cache.slots.[0].&
+    slot.proc = child/start(["cat"]).!
+    slot.finished = std/time/read-cpu-counter()
+    slot.stale = true
+    let pid = slot.proc.pid
+    let p = picker/state.0
+    p.begin(:files)
+    p.preview-hidden = true
+    p.files = .0 | .{ enabled = true, source = :some slot, cache = :some cache.& }
+    p.files.replacement.proc = child/start(["cat"]).!
+    let mark = mem/current-arena().mark()
+    let old = file-picker/page.0 | .{ paths = ["old"], matches = 1, total = 1, done = true }
+    p.install-page(old, slot, "")
+    let failed = file-picker/page.0 | .{ done = true, error = "missing folder" }
+    p.files.replacement.busy = true
+    assert(p.files.replacement.proc.incoming.append(std/json/to-string(failed).concat("\n")))
+    assert(p.poll-files(""))
+    mem/current-arena().pop-to-mark(mark)
+    assert-equals(slot.proc.pid, pid)
+    assert-equals(p.current().!.title, "old")
+    assert-equals(p.status, "Incomplete: missing folder")
+    assert-equals(p.files.error, "missing folder")
+    assert(not p.busy)
+    p.fail-files("worker stopped")
+    assert(not p.accept-file(""))
+    assert-equals(slot.proc.pid, 0)
+    p.close()
+    cache.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+
   fn(test-runtime) keep-selection-when-the-final-page-was-already-in-flight() {
     let before = lifetime/census/live
     let cache = file-picker/cache.0
