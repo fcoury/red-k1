@@ -57,6 +57,9 @@ CASES = {
     "right": [OPEN, (55, 16), DOWN, ENTER],
     "label-first": [OPEN, DOWN, ENTER],
     "compact": [OPEN, DOWN, ENTER],
+    "git-icons": [OPEN, DOWN, DOWN, DOWN, DOWN, DOWN, DOWN, ESC],
+    "git-icons-light": [OPEN, DOWN, DOWN, DOWN, DOWN, DOWN, DOWN, ESC],
+    "status-icons": [OPEN, DOWN, DOWN, DOWN, DOWN, DOWN, ESC],
     "icons": [OPEN, DOWN, ENTER],
     "ascii": [OPEN, DOWN, ENTER],
     "unicode": [OPEN, DOWN, ENTER],
@@ -243,6 +246,13 @@ red.command { name="Choices", run=function(ctx)
             rows[2].data.compact_annotation="short"
         elseif name=="label-first" then options.item_layout="label_first"
         elseif name=="compact" then options.presentation="compact" end
+    elseif name=="git-icons" or name=="git-icons-light" or name=="status-icons" then
+        local kinds = {"GitCommit", "GitBranch", "GitRemote", "GitTag", "GitStash", "GitWorktree", "Destructive"}
+        if name=="status-icons" then
+            kinds = {"Hint", "Error", "Success", "Warning", "Info", "Diagnostic"}
+        end
+        rows = red.array()
+        for i,kind in ipairs(kinds) do rows[i] = item(tostring(i), kind, kind) end
     elseif name=="icons" or name=="ascii" or name=="unicode" or name=="none" then
         rows[1].icon={text="*",role="Error"}
         rows[2].icon={kind="Function",role="Warning"}
@@ -333,7 +343,7 @@ def send_burst(ed, text):
 
 def run(exe, reference, root, name):
     settings = f'[picker.icons]\nstyle="{name}"\ncolor=true' if name in ("ascii", "unicode", "none") else ""
-    options = ["theme=red-light.json"] if name == "light" else []
+    options = ["theme=red-light.json"] if name in ("light", "git-icons-light") else []
     views = []
     plugin = PLUGIN.replace("CASE_NAME", json.dumps(name))
     with with_plugin(exe, reference, root, plugin, settings=settings, options=options) as (ed, recorded):
