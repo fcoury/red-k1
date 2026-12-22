@@ -1,7 +1,7 @@
 ns lsp
 use std/json/json
 
-type patch = { start: size, stop: size, text: string }
+type(alias) patch = doc/patch
 
 // The only change allowed while filtering a completion is replacing its
 // prefix. A secondary edit must be wholly before it or wholly after it.
@@ -71,16 +71,7 @@ fn validate(t: *doc/text, changes: *list[patch]): result[empty, string] {
     }
     changes.[j] = v
   }
-  let limit = t.len()
-  let prev: size = -1
-  for v in changes.* {
-    if v.start < prev return :err "Overlapping edits"
-    if (not t.is-boundary(v.start)) or (not t.is-boundary(v.stop)) or v.stop < v.start return :err "Invalid range"
-    limit = limit + (v.text.len() - v.stop + v.start).max(0)
-    if limit > disk/LIMIT return :err "Document size limit exceeded"
-    prev = v.stop
-  }
-  :ok
+  t.check-patches(changes.as-span(), disk/LIMIT)
 }
 
 fn edits(t: *doc/text, items: json, patches: *list[patch]): result[empty, string] {

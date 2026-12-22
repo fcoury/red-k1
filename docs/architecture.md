@@ -54,6 +54,7 @@ For another migration, check both native implementations and test the failure pa
 
 - The key dispatcher reports each resolved action to plugin subscribers. [Event snapshots](../services/plugin-events.k1) contain coordinates and IDs, so they survive an edit without borrowing document text. A sequence number prevents a second notification for the outer key of a mapping or macro.
 - The document is a separate K1 submodule. It cannot import the editor, the renderer or services.
+- A [document patch](../document/history.k1) describes a replacement in original byte offsets. The document checks ordering, UTF-8 boundaries and the byte budget before a batch starts. [Language servers](../services/lsp-edits.k1) supply unsorted edits with a separate count limit. [Visual transformations](../modal/visual-transform.k1) already visit rows in order.
 - Every text change crosses `document.replace` in an active transaction. It records absolute byte and scalar offsets and owns the old and new bytes. Undo reverses the changes. Redo traverses the selected branch.
 - Content revisions increase even on undo. Dirty state means the current bytes differ from the saved baseline. Several windows can share the same document and history.
 - Cursor movement uses graphemes. Terminal geometry uses display cells. Language servers use UTF-16 units. Plugin edit ranges use scalar positions. Lua selections report grapheme columns and inclusive endpoints. Each boundary has a conversion with explicit units.

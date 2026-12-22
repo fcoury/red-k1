@@ -1,0 +1,63 @@
+#if k1/test ns test-casing {
+  fn(test-runtime) scalar-changes-include-expansions-and-use-no-context() {
+    let input = "straße İSTANBUL ΟΣ ﬁlm"
+    assert-equals(casing/convert(input, :upper), "STRASSE İSTANBUL ΟΣ FILM")
+    assert-equals(casing/convert(input, :lower), "straße i̇stanbul οσ ﬁlm")
+    assert-equals(casing/convert(input, :toggle), "STRASSE i̇stanbul οσ FILM")
+    assert-equals(casing/lowercase(input), "straße i̇stanbul ος ﬁlm")
+    // The offline exporter can supply the full Rust scalar stream.
+    require std/sys/env("RED_K1_CASE_DATA") is :some root else { return }
+    let all = std/files/read-to-string("$root/input").!
+    assert-equals(all.len(), 5494656)
+    for name in ["upper", "lower", "toggle"]: span[string] {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let how: casing/change = if name is { "upper" -> :upper, "lower" -> :lower, _ -> :toggle }
+      let expected = std/files/read-to-string("$root/$name").!
+      assert(casing/convert(all, how) == expected)
+    }
+  }
+
+  fn(test-runtime) visual-replace-keeps-crlf-and-replaces-each-grapheme-once() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let original = "a🌊éc\r\nABC\r\n"
+    let b = a.install("", original, :none)
+    test-editor/keys(a, ["l", "v", "j", "r", "Z"])
+    assert-equals(b.data.text.contents(), "aZZZ\r\nZZC\r\n")
+    assert-equals(a.view().cursor, 1)
+    a.key("u")
+    assert(b.data.text.matches(original))
+  }
+
+  fn(test-runtime) block-case-expansion-stays-within-selected-rows-and-undo() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let original = "xßz\nabc\nyﬁa"
+    let b = a.install("", original, :none)
+    test-editor/keys(a, ["l", "<C-v>", "2", "j", "U"])
+    assert-equals(b.data.text.contents(), "xSSz\naBc\nyFIa")
+    assert-equals(a.view().cursor, 1)
+    a.key("u")
+    assert(b.data.text.matches(original))
+    a.key("<C-r>")
+    assert(b.data.text.matches("xSSz\naBc\nyFIa"))
+  }
+}
+
+#if k1/test ns test-casing {
+  fn(test-runtime) ordered-local-edits-keep-the-document-guards-without-the-server-cap() {
+    let t = doc/text/new("α")
+    defer t.destroy()
+    let edits: list[doc/patch] = []
+    for 0.until(10001) { edits.append(.{ start = 0, stop = 0, text = "a" }) }
+    assert(t.check-patches(edits.as-span(), 10003) is :ok)
+    assert(t.check-patches(edits.as-span(), 10002) is :err size-error and size-error == "Document size limit exceeded")
+    assert(lsp/validate(t.&, edits.&) is :err reason and reason == "Too many edits")
+    let invalid = t.check-patches([.{ start = 0, stop = 1, text = "A" }], 10)
+    assert(invalid is :err message and message == "Invalid range")
+    let overlap = t.check-patches([.{ start = 0, stop = 2, text = "b" }, .{ start = 0, stop = 2, text = "c" }], 10)
+    assert(overlap is :err message and message == "Overlapping edits")
+    assert(t.matches("α"))
+  }
+}

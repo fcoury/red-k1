@@ -112,6 +112,19 @@ Run `python3 tests/parity/vim_objects.py .cache/reference/target/release/red` to
 
 Run `python3 tests/parity/vim_blocks.py .cache/reference/target/release/red` to compare rectangular edits across unequal line lengths, including rows ending at either edge of the rectangle. Insert and Change skip rows that stop before the left edge. Append pads them. Copy and paste preserve virtual spaces. The suite checks emoji insertion and files without a trailing newline. Rectangles crossing tabs and wide source characters remain open.
 
+Run `python3 tests/parity/vim_transform.py .cache/reference/target/release/red` for Vim case operators, character, line and block replacement, and Unicode case changes across Helix selections. The tests compare styled screens, written bytes and undo. They also check the expected output of the matching examples in Rust Red’s `tests/editing.rs`.
+
+The editor uses [K1 case mappings](../../services/case-data.k1) for the scalars where Rust’s Unicode 17 tables differ from the bundled utf8proc. To verify the table and compare upper, lower and toggle output for every Unicode scalar, run these commands in fish. Use a Rust compiler with Unicode 17, such as Rust 1.99.1. The exporter runs separately from the editor.
+
+```fish
+make check
+set cases (mktemp -d)
+rustc -O --edition=2021 -L native=libs tools/case-probe.rs -o "$cases/probe"
+"$cases/probe" "$cases/reference" > "$cases/mappings.k1"
+cmp services/case-data.k1 "$cases/mappings.k1"
+env RED_K1_CASE_DATA="$cases/reference" ./tools/k1 test . --sanitize -- test-casing
+```
+
 Run `python3 tests/parity/scrolling.py .cache/reference/target/release/red` to compare Vim paging, line scrolling, jumps and the mouse wheel. Tests include custom scroll distances, zero wheel movement, wrapping, wide characters, scroll margins and split focus. A pending count must survive physical Page keys that have no default Vim binding.
 
 Run `python3 tests/parity/helix_wheel.py .cache/reference/target/release/red` for Helix wheel input before and after a selection exists. Compare the viewport, clicks, multiple ranges, Insert, replacement, saves and undo. For [Rust #536](https://github.com/codersauce/red/issues/536), the test takes the true selection and status from the preceding Rust frame. It checks the corrected cells separately while requiring the same file bytes for every edit.

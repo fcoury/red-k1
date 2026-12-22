@@ -1,6 +1,9 @@
 ns doc
 
 type origin = either(u8) { user, disk, restore, lsp, plugin, agent, formatter, copilot }
+// A plan borrows replacement text until it is applied. The transaction
+// owns the resulting changes, including the old bytes needed for undo.
+type patch = { start: size, stop: size, text: string }
 type change = { at: size, scalar: size, range: text-range, old: string, replacement: string }
 type delta = { at: size, removed: size, inserted: size }
 type transaction = {
@@ -48,6 +51,23 @@ type document = {
 
 let MAX_HISTORY_BYTES: size = 64 * 1024 * 1024
 let MAX_NODES: size = 10000
+
+ns for text {
+  // Edits refer to the same source revision, ordered by start byte.
+  // Reserve all positive growth before applying them back to front.
+  fn check-patches(*self, changes: span[patch], limit: size): result[empty, string] {
+    let bytes = self.len()
+    let prev: size = -1
+    for v in changes {
+      if v.start < prev return :err "Overlapping edits"
+      if (not self.is-boundary(v.start)) or (not self.is-boundary(v.stop)) or v.stop < v.start return :err "Invalid range"
+      bytes = bytes + (v.text.len() - (v.stop - v.start)).max(0)
+      if bytes > limit return :err "Document size limit exceeded"
+      prev = v.stop
+    }
+    :ok
+  }
+}
 
 fn map-anchor(pos: size, d: delta): size {
   if pos < d.at pos

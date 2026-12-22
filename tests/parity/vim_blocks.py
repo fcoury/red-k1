@@ -28,7 +28,12 @@ for label, source, steps in (
     for action, keys in OPERATIONS.items():
         CASES[f"{label}-{action}"] = source, [*steps, *keys]
 
+NUMBERED = "\n".join(f"abcd-{row:02d}" for row in range(40))
 CASES.update({
+    "scrolled-change": (NUMBERED, ["31G", BLOCK, "jl", "cX", ESC],
+                        NUMBERED.replace("abcd-30", "Xcd-30").replace("abcd-31", "Xcd-31")),
+    "block-insert-undo": ("impl\nfn\nColor\n}\n}", [BLOCK, "4j", "I ", ESC], " impl\n fn\n Color\n }\n }"),
+    "block-change-all": ("abcd\nefgh\nijkl", [BLOCK, "jjl", "cX", ESC], "Xcd\nXgh\nXkl"),
     "yank-tail": (SHORT, ["2l", BLOCK, "2l", "3j", "y", "G", "p"]),
     "yank-twice": (SHORT, ["2l", BLOCK, "2l", "3j", "y", "2P"]),
     "edge-register": (EDGES, ["2l", BLOCK, "2l", "4j", "y", "G", "p"]),

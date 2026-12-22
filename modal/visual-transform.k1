@@ -1,0 +1,66 @@
+ns editor
+
+type visual-transform = either { change(casing/change), replace(string) }
+
+ns for visual-transform {
+  fn apply(self, text: string, block: bool, tabs: unicode/stops): string {
+    let key = if self is {
+      :change how -> { return casing/convert(text, how) },
+      :replace key -> key
+    }
+    if block {
+      // Block r fills a fixed number of display cells. A wide replacement
+      // can leave one unpaired cell at the right edge.
+      let cells = unicode/column(text, text.len(), tabs)
+      let width = unicode/next(key, 0, 0, tabs).cells.max(1)
+      if cells < width return spaces(cells)
+      return repeated(key, cells / width).concat(spaces(cells % width))
+    }
+    let out = string-builder/with-capacity(text.len())
+    let at: size = 0
+    while at < text.len() {
+      let end = unicode/next(text, at, 0, tabs).end
+      if text.[at] == '\n' or text.[at] == '\r' out.write(text.slice(at, end))
+      else out.write(key)
+      at = end
+    }
+    out.build()
+  }
+}
+
+ns for app {
+  fn transform-selection(*self, op: visual-transform) {
+    if self.block-edit(self.active(), "Buffer is read-only") { self.normal(); return }
+    let t = self.text()
+    let tabs = self.indent-options().tabs()
+    let edits: list[doc/patch] = []
+    let caret: size = 0
+    if self.mode is :block {
+      let shape = self.rectangle()
+      for row in shape.first.until(shape.last + 1) {
+        let r = shape.range(t, row, tabs)
+        if row == shape.first { caret = r.from }
+        if r.to == r.from continue
+        let text = op.apply(t.slice(r.from, r.to), true, tabs)
+        edits.append(.{ start = r.from, stop = r.to, text })
+      }
+    } else {
+      let r = self.selection()
+      let text = op.apply(t.slice(r.from, r.to), false, tabs)
+      edits.append(.{ start = r.from, stop = r.to, text })
+      caret = if r.lines and op is :change _ first-text(t, t.row(r.from)) else r.from
+    }
+    // Check the entire selection before the first replacement. A case
+    // change can expand a single scalar into several output characters.
+    let limit = if self.prompt-buffer composer/LIMIT else disk/LIMIT
+    if t.check-patches(edits.as-span(), limit) is :err reason { self.warn(reason); return }
+    self.begin(:user)
+    for i in 0.until(edits.len) {
+      let edit = edits.[edits.len - 1 - i]
+      let _ = self.edit(edit.start, edit.stop, edit.text)
+    }
+    self.normal()
+    self.moved(caret)
+    let _ = self.commit()
+  }
+}

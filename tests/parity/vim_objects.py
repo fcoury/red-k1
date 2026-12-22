@@ -16,6 +16,14 @@ WORDS = "before\n  second line  \n\n next.name_2(value);\nfinal line\n"
 TOKENS = "a🌊écde\nhello,world!  next\n  βeta  雪.終\ntabs\t\there\nlast\n"
 GOALS = "ab\nlonger line\n\nx\n\tother\n🌊\nécho\nlast\n"
 CASES = {
+    "visual-change": ("alpha beta", ["v", "w", "c", "REPLACED", ESC], "REPLACEDeta"),
+    "visual-change-lines": ("one\ntwo\nthree", ["V", "j", "c", "X", ESC], "X\nthree"),
+    "family-word": ("👨‍👩‍👧‍👦 abc def", ["l", "w", "w", "b", "dw"], "👨‍👩‍👧‍👦 def"),
+    "word-delete": ("alpha beta gamma", ["w", "diw"], "alpha  gamma"),
+    "word-around": ("alpha beta gamma", ["w", "daw"], "alpha gamma"),
+    "word-change": ("alpha beta gamma", ["w", "ciwBETA", ESC], "alpha BETA gamma"),
+    "macro-bang": ('println!("hi");', ["diw"], '!("hi");'),
+    "macro-visual": ('println!("hi");', ["viw", "x"], '!("hi");'),
     "indent": (TEXT, ["j", "diw"]),
     "indent-change": (TEXT, ["j", "ciwX", ESC]),
     "indent-select": (TEXT, ["j", "viw", "d"]),
@@ -66,14 +74,16 @@ CASES = {
 }
 
 
-def run(exe, reference, home, name, case):
-    source, steps = case
+def run(exe, reference, home, name, case, changed=True, helix=False):
+    source, steps, *expected = case
     options = ["key_hints.enabled=false", "completion.auto_trigger=false", "formatting.on_save=false"]
+    if helix:
+        options.append("editing_model=helix")
     views, writes = [], []
     with first_launch(exe, reference, name="file.txt", home=home, options=options, content=source) as (ed, _):
         path = home / "file.txt"
         ed.send("q")
-        ed.sees("NORMAL")
+        ed.sees("NOR" if helix else "NORMAL")
         for key in [*steps, ":w!\r", "u", ":w!\r"]:
             ed.send(key, frame=False)
             if key.startswith(":w"):
@@ -81,18 +91,22 @@ def run(exe, reference, home, name, case):
                 writes.append(path.read_bytes())
             settle(ed, 0.13)
             views.append(saved_grid(ed, path))
-        assert writes[0] != writes[1] == source.encode(), (name, writes)
+        assert writes[1] == source.encode(), (name, writes)
+        if expected:
+            assert writes[0] == expected[0].encode(), (name, writes)
+        if reference:
+            assert (writes[0] != writes[1]) == changed, (name, writes)
     return views, writes
 
 
-def compare(red, names, cases=CASES):
+def compare(red, names, cases=CASES, unchanged=(), helix=()):
     total = saved = mismatches = different = 0
     for name in names:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-word-") as tmp:
             home = Path(tmp).resolve() / "work"
-            original, wanted = run(red, True, home, name, cases[name])
+            original, wanted = run(red, True, home, name, cases[name], name not in unchanged, name in helix)
             home.rename(home.with_name("red"))
-            actual, results = run(BINARY, False, home, name, cases[name])
+            actual, results = run(BINARY, False, home, name, cases[name], helix=name in helix)
             for i, (a, b) in enumerate(zip(original, actual, strict=True)):
                 total += 1
                 if diff := difference(a, b):
@@ -102,7 +116,7 @@ def compare(red, names, cases=CASES):
             if wanted != results:
                 print(name, "saves", wanted, results)
                 different += sum(a != b for a, b in zip(wanted, results, strict=True))
-    print(f"{total-mismatches}/{total} Vim object grids and {saved-different}/{saved} exact saves matched.")
+    print(f"{total-mismatches}/{total} editing grids and {saved-different}/{saved} exact saves matched.")
     if mismatches or different:
         raise SystemExit(1)
 

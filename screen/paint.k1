@@ -184,9 +184,15 @@ fn draw-content(
       f.put(area.x + l.gutter + col - left, y, " ", 1, colors.fg, colors.bg, false)
     }
   }
-  if focus and (not a.hx.enabled) and a.mode is :visual and w.cursor == part.end and
+  if focus and (not a.hx.enabled) and a.mode is :visual and
      part.end == t.end(part.row) and col >= left and col < left + l.width {
-    f.put(area.x + l.gutter + col - left, y, " ", 1, :hx-selection-ink, :hx-selection, false)
+    // Red paints the break cell across a blank line or CRLF, and when
+    // either end of a drag lands immediately after the final glyph.
+    let at-edge = w.cursor == part.end or w.anchor == part.end
+    let crossing = part.end == t.start(part.row) or t.after(part.row) - part.end == 2
+    if at-edge or (crossing and selected(a, t, part.end, part.row, col)) {
+      f.put(area.x + l.gutter + col - left, y, " ", 1, :hx-selection-ink, :hx-selection, false)
+    }
   }
   if focus and a.hx.labels.len > 0 draw-labels(a, f, part, area.x + l.gutter, y, left, l.width)
   if focus and (a.mode is :lines or a.mode is :block) and part.start == part.end and selected(a, t, part.end, part.row, col) {

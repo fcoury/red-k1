@@ -12,19 +12,37 @@ type block-insert = {
   append: bool
 }
 
+type block-shape = { first: size, last: size, left: size, right: size }
+
+ns for block-shape {
+  fn range(self, t: *doc/text, row: size, tabs: unicode/stops): target {
+    let line = t.line(row)
+    let l = unicode/at-column(line, self.left, tabs)
+    let r = unicode/at-column(line, self.right, tabs)
+    let end = unicode/next(line, r, self.right, tabs).end
+    let base = t.start(row)
+    between(base + l, base + end)
+  }
+}
+
 ns for app {
-  fn block-operate(*self, op: string) {
+  fn rectangle(*self): block-shape {
     let t = self.text()
     let w = self.view()
     let a = t.row(w.anchor)
     let b = t.row(w.cursor)
-    let first = a.min(b)
-    let last = a.max(b)
     let tabs = self.indent-options().tabs()
     let ca = unicode/column(t.line(a), w.anchor - t.start(a), tabs)
     let cb = unicode/column(t.line(b), w.cursor - t.start(b), tabs)
-    let lo = ca.min(cb)
-    let hi = ca.max(cb)
+    .{ first = a.min(b), last = a.max(b), left = ca.min(cb), right = ca.max(cb) }
+  }
+
+  fn block-operate(*self, op: string) {
+    let t = self.text()
+    let shape = self.rectangle()
+    let first = shape.first
+    let last = shape.last
+    let tabs = self.indent-options().tabs()
     if op == ">" or op == "<" {
       self.indent(first, last, op == ">", self.count.max(1))
       return
@@ -35,24 +53,21 @@ ns for app {
     let ranges: list[target] = []
     let insert-at: size = 0
     for row in first.until(last + 1) {
-      let base = t.start(row)
-      let line = t.line(row)
-      let l = unicode/at-column(line, lo, tabs)
-      let r = unicode/at-column(line, hi, tabs)
-      let end = unicode/next(line, r, hi, tabs).end
-      if row == first { insert-at = base + (if op == "A" end else l) }
+      let r = shape.range(t, row, tabs)
+      if row == first { insert-at = if op == "A" r.to else r.from }
       if inserting break
 
       // A row ending exactly on the left edge contributes an empty
       // string. A shorter row yanks a full row of virtual spaces.
-      let short = l == line.len() and unicode/column(line, l, tabs) < lo
-      let bytes = if short hi - lo + 1 else end - l
+      let line = t.line(row)
+      let short = r.from == r.to and unicode/column(line, line.len(), tabs) < shape.left
+      let bytes = if short shape.right - shape.left + 1 else r.to - r.from
       if out.peek().len() + bytes + 1 > disk/LIMIT {
         self.warn("Block exceeds the 64 MiB register limit")
         return
       }
-      out.writeln(if short spaces(bytes) else line.slice(l, end))
-      if op != "y" and end > l ranges.append(between(base + l, base + end))
+      out.writeln(if short spaces(bytes) else t.slice(r.from, r.to))
+      if op != "y" and r.to > r.from ranges.append(r)
     }
     // Retain top-to-bottom register order. Apply the batch from the last
     // row so every offset still refers to the original document.
@@ -66,12 +81,12 @@ ns for app {
     if inserting or op == "c" {
       self.start-insert(insert-at)
       self.vim.block = :some .{
-        document = w.buffer-id,
+        document = self.view().buffer-id,
         first,
         last,
-        origin   = t.start(first) + unicode/at-column(t.line(first), lo, tabs),
+        origin   = t.start(first) + unicode/at-column(t.line(first), shape.left, tabs),
         at       = insert-at,
-        column   = if op == "A" hi + 1 else lo,
+        column   = if op == "A" shape.right + 1 else shape.left,
         append   = op == "A"
       }
     } else {

@@ -1,6 +1,39 @@
-// File ordering and Lua use Unicode lowercase mappings. A modal edit
-// can instead change just one scalar with the same native case tables.
+// Modal commands convert individual scalars. Lowercasing a string for
+// paths or plugins also considers surrounding letters, as in Greek sigma.
 ns casing
+
+type mapping = { cp: i32, lower: string, upper: string }
+type change = either(u8) { lower, upper, toggle }
+
+fn special(cp: i32): ?mapping {
+  if cp < SPECIAL.[0].cp or cp > SPECIAL.[SPECIAL.len() - 1].cp return :none
+  let lo: size = 0
+  let hi = SPECIAL.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let item = SPECIAL.[mid]
+    if cp == item.cp return :some item
+    if cp < item.cp { hi = mid } else { lo = mid + 1 }
+  }
+  :none
+}
+
+fn write-change(out: *string-builder, cp: i32, how: change) {
+  let lower = unicode/proc/lower(cp)
+  let upper = how is :upper or (how is :toggle and lower == cp)
+  if special(cp) is :some item {
+    out.write(if upper item.upper else item.lower)
+    return
+  }
+  let changed = if upper unicode/proc/upper(cp) else lower
+  std/utf8/write-codepoint(out, changed.u())
+}
+
+fn convert(text: string, how: change): string {
+  let out = string-builder/with-capacity(text.len())
+  for cp in std/utf8/code-points(text) { write-change(out.&, cp.i(), how) }
+  out.build()
+}
 
 // Final sigma looks past case-ignorable marks on either side. Use the
 // same Unicode property tables as searches and release them with this call.
@@ -23,16 +56,14 @@ fn lowercase(text: string): string {
   let at: size = 0
   while at < text.len() {
     let ch = unicode/decode(text, at)
-    if ch.value == 0x130 {
-      out.write("i̇")
-    } else if ch.value == 0x3A3 {
+    if ch.value == 0x3A3 {
       if properties.code == ptr/null {
         properties = pattern/compile("(\\p{Case_Ignorable})|\\p{Cased}", false).!
       }
       let final = adjacent-cased(properties.&, text, at, false) and
                   not adjacent-cased(properties.&, text, ch.end, true)
       out.write(if final "ς" else "σ")
-    } else std/utf8/write-codepoint(out.&, unicode/proc/lower(ch.value).u())
+    } else write-change(out.&, ch.value, :lower)
     at = ch.end
   }
   out.build()
