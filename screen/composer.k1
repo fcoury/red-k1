@@ -62,7 +62,7 @@ fn tips(width: size, room: size): span[string] {
 }
 
 ns for state {
-  fn footer(*self, width: size): string {
+  fn footer(*self, width: size): editor/bar-layout {
     let a = self.area.!
     let normal = a.mode is :normal
     let mode = if normal "NORMAL" else if a.visual() "VISUAL" else "INSERT"
@@ -75,7 +75,7 @@ ns for state {
       items.append(.{ label = "Ctrl+P/N history", compact = "^P/N history", priority = 2 })
     }
     for binding in references(mode) { items.append(editor/bar-action(binding.key, 3)) }
-    editor/status-bar(width, mode, mode.take(1), items.as-span(), self.status).text
+    editor/status-bar(width, mode, mode.take(1), items.as-span(), self.status)
   }
 
   fn draw(*self, f: *frame, title: string) {
@@ -83,7 +83,8 @@ ns for state {
     let area = box(f.cols, (f.rows - 2).max(1))
     f.hide = true
     if area.width < 3 or area.height < 3 return
-    editor/picker-box(f, area, title)
+    editor/bordered-box(f, area, :choice, :popup-frame, :popup-edge, :square)
+    editor/box-title(f, area, title, :choice, :popup-frame)
     let x = area.x + 1
     let y = area.y + 1
     let width = area.width - 2
@@ -92,18 +93,18 @@ ns for state {
     let l = wrap(a, width)
     let scroll = (l.row + 1 - body).max(0)
     if a.text().len() == 0 {
-      let _ = f.label(x, y, width, "What should the agent do?", :hint, :active, false)
+      let _ = f.label(x, y, width, "What should the agent do?", :hint, :popup, false)
       let hints = tips(width, (body - 3).max(0))
       for hint in hints {
         let row = y + body - hints.len() - 1 + it-index
-        let _ = f.label(x, row, width, hint, :hint, :active, false)
+        let _ = f.label(x, row, width, hint, :hint, :popup, false)
       }
     } else {
       for line in l.lines.drop(scroll).take(body) {
-        let _ = f.label(x, y + it-index, width, line.text, :choice, :active, false)
+        let _ = f.label(x, y + it-index, width, line.text, :choice, :popup, false)
       }
     }
-    if height > body { let _ = f.label(x, y + body, width, self.footer(width), :dim, :active, false) }
+    if height > body { editor/draw-key-bar(f, x, y + body, width, self.footer(width), :picker-bar, []) }
     f.cursor-x = (x + l.col).min(f.cols - 1)
     f.cursor-y = y + l.row - scroll
     f.bar = a.mode is :insert

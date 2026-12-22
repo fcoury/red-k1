@@ -45,6 +45,23 @@ fn publish(dir: string, data: json): result[empty, string] {
   :ok
 }
 
+fn writer-lock(dir: string): result[i32, string] {
+  let fd = session/os/lock("$dir/.preferences.lock".to-c())
+  if fd < 0 :err "Preferences are busy or unavailable" else :ok fd
+}
+
+// Only the old Agent picker used this reserved prompt history. Remove
+// that entry when opening its replacement, preserving other pickers.
+fn remove-legacy-prompt(): result[empty, string] {
+  let dir = directory().try
+  let lock = writer-lock(dir).try
+  defer { let _ = disk/os/close(lock) }
+  let current = read(dir).try
+  let history = value/field(current, "picker_history")
+  if history.get("picker:802").is-none() return :ok
+  publish(dir, value/with-field(current, "picker_history", config/without(history, "picker:802")))
+}
+
 fn save(patch: json): result[empty, string] { update(patch, "") }
 
 fn update(patch: json, lesson: string): result[empty, string] {
@@ -58,8 +75,7 @@ fn append-history(name: string, key: string, line: string): result[empty, string
 
 fn store(patch: json, lesson: string, history: string, key: string, text: string): result[empty, string] {
   let dir = directory().try
-  let lock = session/os/lock("$dir/.preferences.lock".to-c())
-  if lock < 0 return :err "Preferences are busy or unavailable"
+  let lock = writer-lock(dir).try
   defer { let _ = disk/os/close(lock) }
   let current = read(dir).try
   let next = defaults().merge(current).merge(patch)
@@ -115,8 +131,7 @@ fn(test-runtime) starter-is-an-empty-override() {
 // update different panels or workspaces without losing the other change.
 fn panel-layout(root: string, id: string, choice: ?dock/layout): result[bool, string] {
   let dir = directory().try
-  let lock = session/os/lock("$dir/.preferences.lock".to-c())
-  if lock < 0 return :err "Preferences are busy or unavailable"
+  let lock = writer-lock(dir).try
   defer { let _ = disk/os/close(lock) }
   let current = read(dir).try
   let layouts = value/field(current, "panel_layouts")
@@ -155,8 +170,7 @@ fn trusts-native(root: string): bool {
 fn trust-native(root: string): result[empty, string] {
   if disk/canonical(root).try != root return :err "Workspace path changed"
   let dir = directory().try
-  let lock = session/os/lock("$dir/.preferences.lock".to-c())
-  if lock < 0 return :err "Preferences are busy or unavailable"
+  let lock = writer-lock(dir).try
   defer { let _ = disk/os/close(lock) }
   let current = read(dir).try
   let field = value/field(current, "native_codex_workspaces")

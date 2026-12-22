@@ -2,12 +2,11 @@
 
 import argparse
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lua_host import BINARY, difference, frame, settle, with_plugin
+from lua_host import BINARY, check_live_only, difference, frame, settle, with_plugin
 
 SOURCE = "A🌊ébc\nneedle 雪 here\nlast\n"
 RUN = ":Record\r"
@@ -66,23 +65,12 @@ def run(exe, reference, home, name):
     return results
 
 
-def offline(exe, name, root):
-    plugin = root / "record.lua"
-    plugin.write_text(script(name))
-    result = subprocess.run(
-        [exe, "plugin", "try", plugin, "Record", "--json"], text=True, capture_output=True,
-        cwd=root, env={"HOME": str(root), "XDG_CONFIG_HOME": str(root), "PATH": "/usr/bin:/bin"}, timeout=10,
-    )
-    assert result.returncode and "requires a live service" in result.stderr, result
-    return result.returncode, result.stdout, result.stderr
-
-
 def compare(red, cases):
     checks = failures = rejected = 0
     for name in cases:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-record-") as tmp:
             if name in CALLS:
-                assert offline(red, name, Path(tmp)) == offline(BINARY, name, Path(tmp)), name
+                check_live_only(red, Path(tmp), script(name), "Record")
                 rejected += 1
             root = Path(tmp).resolve() / "editor"
             expected = run(red, True, root, name)

@@ -112,6 +112,40 @@ fn file-workspace(a: *app): json {
   std/json/to-value(.{ file, root, cwd = a.root })
 }
 
+fn open-picker(a: *app, w: *worker, title: string, args: span[json], event: ?size): size {
+  let handle = event ? w.next-dialog(true)
+  let items = value/arg(args, 0)
+  let options = value/arg(args, 1)
+  let handlers = value/arg(args, 2)
+  a.plugin-picker(w, std/json/to-value(.{ id = "picker-$handle", title, items, options }))
+  a.chooser.listeners = .{
+    query   = event.is-some() or value/yes(value/field(handlers, "query"), false),
+    changed = event.is-some() or value/yes(value/field(handlers, "changed"), false),
+    event
+  }
+  handle
+}
+
+fn open-composer(
+  a: *app, w: *worker, title: string, args: span[json], id: size, event: ?size
+): result[empty, string] {
+  let query = value/str(value/arg(args, 0), "")
+  let history = value/elements(value/arg(args, 1))
+  for item in history {
+    if not item is :str _ return :err "Expected a string in composer history"
+  }
+  let legacy = if event is :some number number == 802 else w.path == "builtin:agent"
+  if legacy { let _ = preferences/remove-legacy-prompt() }
+  w.choice.clear()
+  w.confirm = false
+  w.set-text(w.dialog.&, "input-$id")
+  w.set-text(w.dialog-title.&, title)
+  w.composer.begin(a.allocate-buffer-id(), query, history)
+  w.composer.event-id = event
+  a.say("")
+  :ok
+}
+
 fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result[json, string] {
   let first = value/arg(args, 0)
   let second = value/arg(args, 1)
@@ -215,28 +249,18 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       p.tag = "picker-$handle".copied-in(p.results.space())
       return :ok :int handle
     },
-    "OpenPicker" or "OpenDynamicPicker" -> {
-      let legacy = method == "OpenDynamicPicker"
-      let handle = if legacy value/number(second, 1) else w.next-dialog(true)
-      let items = if legacy third else second
-      let options = if legacy value/arg(args, 3) else third
-      for item in value/elements(items) {
-        let path = value/str(value/nested(item, "preview", "path"), "")
-        if path.non-empty() and w.path.starts-with("fixture:") {
+    "OpenPicker" -> {
+      if w.path.starts-with("fixture:") {
+        for item in value/elements(second) {
+          let path = value/str(value/nested(item, "preview", "path"), "")
           if path.starts-with("/") or path.starts-with("~") return :err "Preview is outside the fixture workspace"
           for part in path.split("/") {
             if part == ".." return :err "Preview is outside the fixture workspace"
           }
         }
       }
-      a.plugin-picker(w, std/json/to-value(.{ id = "picker-$handle", title = text, items, options }))
-      let events = value/arg(args, 3)
-      a.chooser.listeners = .{
-        query   = legacy or value/yes(value/field(events, "query"), false),
-        changed = legacy or value/yes(value/field(events, "changed"), false),
-        event   = if legacy :some handle else :none
-      }
-      if not legacy return :ok :int handle
+      let handle = open-picker(a, w, text, args.drop(1), :none)
+      return :ok :int handle
     },
     "ClosePicker" -> {
       if a.mode is :picker and a.chooser.tag == picker-tag(first) and a.chooser.owner == w.instance {
@@ -288,20 +312,20 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
         }
       }
     },
-    "OpenInput" or "OpenConfirm" or "OpenComposer" -> {
+    "OpenComposer" -> {
+      let _ = open-composer(a, w, text, args.drop(1), id, :none).try
+      return :ok :int w.next-dialog(false)
+    },
+    "OpenInput" or "OpenConfirm" -> {
       w.choice.clear()
       if method == "OpenConfirm" { let _ = w.choice.open(third).try }
       w.set-text(w.dialog.&, "input-$id")
       w.set-text(w.dialog-title.&, text)
       w.confirm = method == "OpenConfirm"
-      if method == "OpenComposer" {
-        w.composer.begin(a.allocate-buffer-id(), value/str(second, ""), value/elements(third))
-      } else {
-        w.composer.close()
-        let initial = value/str(second, "")
-        if w.confirm w.set-text(w.input.text.&, initial)
-        else w.update-field(editor/text-field/new(initial))
-      }
+      w.composer.close()
+      let initial = value/str(second, "")
+      if w.confirm w.set-text(w.input.text.&, initial)
+      else w.update-field(editor/text-field/new(initial))
       a.say("")
       return :ok :int w.next-dialog(w.confirm)
     },
@@ -508,7 +532,11 @@ fn finish-input(w: *worker, cancel: bool, text: string): string {
   let result: json = if cancel :null else if w.confirm {
     std/json/to-value(.{ id = "accept", label = "Accept", kind = "Proceed", data = json:null })
   } else :str text
-  let reply = std/json/to-string(.{ dialog, id = w.dialog, value = result })
+  // A numeric composer also replies directly to the worker that opened
+  // it. Other plugins may have subscribed to the same event name.
+  let reply = if w.composer.event-id is :some id {
+    std/json/to-string(.{ event = "composer:$dialog:$id", payload = result })
+  } else std/json/to-string(.{ dialog, id = w.dialog, value = result })
   w.composer.close()
   w.set-text(w.dialog.&, "")
   w.set-text(w.dialog-title.&, "")

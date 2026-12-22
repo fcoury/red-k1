@@ -3,6 +3,7 @@
 import json
 from contextlib import contextmanager
 from pathlib import Path
+import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -56,3 +57,19 @@ def with_plugin(exe, reference, home, plugin, *, options=(), settings="", conten
 
 def frame(ed):
     return (*grid(ed), styled_cells(ed))
+
+
+def offline_rejection(exe, root, source, command):
+    plugin = root / "offline.lua"
+    plugin.write_text(source)
+    result = subprocess.run(
+        [exe, "plugin", "try", plugin, command, "--json"], text=True, capture_output=True,
+        cwd=root, env={"HOME": str(root), "XDG_CONFIG_HOME": str(root), "PATH": "/usr/bin:/bin"}, timeout=10,
+    )
+    assert result.returncode and "requires a live service" in result.stderr, result
+    return result.returncode, result.stdout, result.stderr
+
+
+def check_live_only(red, root, source, command):
+    expected = offline_rejection(red, root, source, command)
+    assert offline_rejection(BINARY, root, source, command) == expected, command

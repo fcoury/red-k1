@@ -132,6 +132,51 @@
     assert-equals(lifetime/census/live, before)
   }
 
+  fn(test-runtime) a-reloaded-composer-replies-only-to-its-own-worker() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("test.txt", "separate", :none)
+    let old = plugins/new-worker("same.lua", "sample")
+    let current = plugins/new-worker("same.lua", "sample")
+    for w in [old, current]: span[*plugins/worker] {
+      w.ready = true
+      w.pending = 1
+      a.workers.append-in(a.registry.space(), w)
+    }
+    let args: span[json] = [:str "Review", :int 301, :str "private", :array []]
+    let _ = a.live-action(old, "OpenAgentComposer", args, 1).!
+    assert-equals(a.dialog-worker().!.instance, old.instance)
+    old.failed = true
+    assert(a.dialog-worker().is-none())
+    let high: size = 0
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let form: span[json] = [:str "Review", :int 301, :str "draft-$i", :array []]
+      let _ = a.live-action(current, "OpenAgentComposer", form, 1).!
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(a.dialog-worker().!.instance, current.instance)
+      a.key(if i % 2 == 0 "<Enter>" else "<C-c>")
+      assert(a.dialog-worker().is-none() and old.inbox.is-empty())
+      assert-equals(current.inbox.len, 1)
+      let message = std/json/parse[json](current.inbox.[0].data).!
+      if i % 2 == 0 {
+        assert-equals(value/prop(message, "event"), "composer:submitted:301")
+        assert-equals(value/prop(message, "payload"), "draft-$i")
+      } else {
+        assert-equals(value/prop(message, "event"), "composer:cancelled:301")
+        assert(value/field(message, "payload") is :null)
+      }
+      current.inbox.[0].storage.release()
+      current.inbox.clear()
+      if i == 0 { high = lifetime/census/live }
+      assert-equals(lifetime/census/live, high)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    assert-equals(a.text().contents(), "separate")
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
   fn(test-runtime) a-new-picker-owner-cannot-use-an-old-handle-at-the-same-path() {
     let before = lifetime/census/live
     let a = editor/new()

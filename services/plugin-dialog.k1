@@ -3,6 +3,22 @@ use std/json/json
 
 type prompt-choice = { options: model, accept: bool, scroll: size }
 
+// Legacy pickers and composers use a signed 32-bit event ID. Lua can
+// pass a computed value even when the source checker validates literals.
+fn event-id(arg: json): size {
+  let id = if arg is {
+    :int n -> n,
+    :uint n -> if n <= 2147483647 n.i() else 1,
+    :float f -> if f >= 0.0 and f <= 2147483647.0 f.trunc[size] else 1,
+    :str s -> {
+      let text = if s.starts-with("+") and not s.starts-with("+-") s.drop(1) else s
+      if i64/from-string(text) is :ok n n else 1
+    },
+    _ -> 1
+  }
+  if id >= -2147483648 and id <= 2147483647 id else 1
+}
+
 ns for worker {
   // Confirmations share the picker's callback space. Single-line fields
   // and composers have an independent sequence in this plugin instance.

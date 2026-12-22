@@ -9,7 +9,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lua_host import BINARY, difference, frame, settle, with_plugin
+from lua_host import BINARY, check_live_only, difference, frame, settle, with_plugin
 
 OPEN, ENTER, ESC, DOWN, UP, ACTION = ":Choices\r", "\r", "\x1b", "\x0e", "\x10", "\x12"
 CASES = {
@@ -342,6 +342,8 @@ def compare(red, cases):
     count = failures = calls = mismatches = 0
     for name in cases:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-menu-") as tmp:
+            if name == "legacy":
+                check_live_only(red, Path(tmp), PLUGIN.replace("CASE_NAME", json.dumps(name)), "Choices")
             root = Path(tmp).resolve() / "home"
             original, expected = run(red, True, root, name)
             root.rename(root.with_name("rust"))
