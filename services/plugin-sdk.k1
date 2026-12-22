@@ -457,7 +457,13 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
           layer.visible = true
           if layer.text-panel { editor/focus-transcript(layer, true) }
         } else if method == "SelectPanelRow" {
-          if layer.position(value/str(second, "")) is :some at { layer.index = at }
+          if layer.position(value/str(second, "")) is :some at {
+            // A plugin can select a row and capture state in the same call.
+            // Commit its position now, even before the first frame.
+            if layer.dock.box.height == 0 a.layout()
+            layer.index = at
+            layer.top = layer.visible-top()
+          }
         } else if method == "SetPanelVisible" {
           let show = value/yes(second, false)
           if show and (not layer.visible) a.restack(layer.dock.&, :none)

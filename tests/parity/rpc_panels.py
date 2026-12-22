@@ -5,7 +5,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rpc_status import ALPHA, ZULU
-from rpc_ui import check
+from rpc_ui import check, run
 
 ESC, F1 = "\x1b", "\x1bOP"
 CREATE, CONTENT, UPDATE, FOCUS, DISPOSE = (
@@ -578,5 +578,38 @@ CASES = {
 }
 
 
+# #553. A single oversized panel can cover the active document in Red.
+# Render the same history with explicit sizes leaving ten columns or
+# five rows for the file. The original RPC replies and events still match.
+SIZES = {
+    "overwide": (0, [(85, range(4))]),
+    "overhigh": (0, [(18, range(4))]),
+    "oversize": (0, [(85, range(3)), (31, [3]), (110, [4, 5])]),
+    "opposite": (1, [(21, [1, 2])]),
+    "limit": (17, [(10, [17]), (15, [18])]),
+}
+
+
+def safe_layouts(red, name, steps, root):
+    if name not in SIZES:
+        return {}
+    index, checks = SIZES[name]
+    owner, method, params = steps[index]
+    targets = {}
+    for width, frames in checks:
+        sample = steps[:max(frames) + 1]
+        sample[index] = owner, method, {**params, "width": width}
+        _, views, _, _ = run(red, True, root / f"width-{width}", sample, "panel")
+        for i in frames:
+            view = views[i]
+            assert any("  1 untouc" in row for row in view[0]), (name, i)
+            targets[i] = view
+    if name == "limit":
+        # The last creation succeeds but there is no room to draw the
+        # additional dock without taking the reserved editor columns.
+        targets[19] = targets[18]
+    return targets
+
+
 if __name__ == "__main__":
-    check(__doc__, "panel", CASES)
+    check(__doc__, "panel", CASES, corrections=safe_layouts)

@@ -13,9 +13,16 @@ ns for view {
 
   fn page-size(*self): size { self.row-space().max(1) }
 
+  // A short dock may temporarily clip the rows above the selection.
+  // Only an action in this panel commits the new scroll position.
+  fn visible-top(*self): size {
+    self.top.min(self.index).max(self.index + 1 - self.page-size()).max(0)
+  }
+
   fn move-row(*self, amount: size) {
+    self.top = self.visible-top()
     self.index = (self.index + amount).min(self.row-count() - 1).max(0)
-    self.top = self.top.min(self.index).max(self.index + 1 - self.page-size()).max(0)
+    self.top = self.visible-top()
   }
 
   // Paging and wheel input scroll the viewport. Keep the current row
@@ -23,8 +30,9 @@ ns for view {
   fn scroll-rows(*self, lines: size, margin: size) {
     let height = self.page-size()
     let count = self.row-count()
-    let next = (self.top + lines).min(count - height).max(0)
-    if next == self.top return
+    let first = self.visible-top()
+    let next = (first + lines).min(count - height).max(0)
+    if next == first return
     self.top = next
     let edge = margin.min((height - 1) / 2)
     self.index = self.index.max(next + edge).min(next + height - edge - 1)
@@ -32,6 +40,7 @@ ns for view {
 
   fn click-row(*self, index: size): string {
     if index < 0 or index >= self.row-count() return ""
+    self.top = self.visible-top()
     self.index = index
     // The plugin can replace or reorder rows between two clicks.
     let id = self.current-id()

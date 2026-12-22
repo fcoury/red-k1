@@ -241,6 +241,10 @@ def run(exe, reference, case, home):
                         )
 
                     ed.wait(revealed, timeout=8)
+            if case == "search-nav" and step == "a":
+                # The query appears before its results. Arrow keys here should
+                # exercise the filtered list even when the scan takes longer.
+                ed.wait(lambda: "a.txt" in ed.lines.get(2, "")[:30] and "/a" in ed.screen, timeout=8)
             if case == "search-jump" and step == "read":
                 # Enter opens the selected result. Wait for the filtered tree,
                 # even if the debounce and scan span several redraws.

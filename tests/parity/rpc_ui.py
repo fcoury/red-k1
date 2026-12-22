@@ -51,8 +51,8 @@ def run(exe, reference, home, steps, kind):
     return replies, screens, notifications, advertised
 
 
-def compare(red, names, show, kind, cases):
-    failures = count = grids = events = 0
+def compare(red, names, show, kind, cases, corrections=None):
+    failures = count = grids = events = checked = 0
     for name in names:
         steps = cases[name]
         with tempfile.TemporaryDirectory(prefix=f"rk-{kind}s-", dir="/tmp") as folder:
@@ -70,7 +70,13 @@ def compare(red, names, show, kind, cases):
                 failures += left != right
                 if show or left != right:
                     print(name, left[0], "Rust", left[1], "K1", right[1])
+            targets = corrections(red, name, steps, home.parent) if corrections else {}
             for i, (a, b) in enumerate(zip(expected, actual, strict=True)):
+                if i in targets:
+                    assert a != b, (name, i, "expected an oversized layout")
+                    assert b == targets[i], (name, i, difference(targets[i], b))
+                    checked += 1
+                    continue
                 grids += 1
                 if diff := difference(a, b):
                     failures += 1
@@ -79,15 +85,20 @@ def compare(red, names, show, kind, cases):
                 print(name, "events", calls, delivered)
             failures += calls != delivered
             events += sum(map(len, calls.values()))
+    if checked:
+        print(f"Verified {checked} separately sized panel screens (#553).")
     print(f"{count} {kind} replies, {grids} styled screens, {events} events, {failures} differences.")
     if failures:
         raise SystemExit(1)
 
 
-def check(description, kind, cases):
+def check(description, kind, cases, *, corrections=None):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("red", type=Path)
     parser.add_argument("cases", nargs="*")
     parser.add_argument("--show", action="store_true")
+    if corrections:
+        parser.add_argument("--strict", action="store_true", help="Require raw oversized layouts too.")
     args = parser.parse_args()
-    compare(args.red.resolve(), args.cases or cases, args.show, kind, cases)
+    compare(args.red.resolve(), args.cases or cases, args.show, kind, cases,
+            None if corrections and args.strict else corrections)
