@@ -46,6 +46,12 @@ The [#547 comparison](../tests/parity/unavailable_picker.py) reproduced unintend
 
 The first run passed 34 of 35 groups and exposed a hidden plugin error. After the fix, all 38 groups passed, including 293 theme screens and configuration states with 18 updates, 379 buffer screens with 69 histories and eight saves, and 12 Document Symbols histories. The focused run passed 26 sanitizer checks.
 
+**Archive checks.** Both Windows x64 builds at `f082b91` passed static checks. The frozen Apple Silicon run stopped at 518 of 519 ordinary tests. A [scrollback test](../tests/agent-activity.k1) expected a selection without giving the panel focus. At `6ab8526`, the test checks both focused and unfocused states.
+
+The next Mac run passed all 519 ordinary and optimized tests and 63 replays. The process suite took 136.801 seconds, with 430 passes, two skips and one failure. A [plugin test](../tests/plugin_test.py) still expected an unknown command. At `952aac6`, it checks the Escape prompt, sends `dd`, verifies the document stays unmodified and presses Escape before quitting. The updated test passed in isolation on the same binary.
+
+Both changes affected tests only. The frozen Apple Silicon archive at `952aac6` passed 519 tests per runtime configuration and 63 terminal replays. The process suite took 117.982 seconds, with 431 passes and two skips. The desktop build and benchmarks passed.
+
 ### Undoing prompt input and updating Lua text panels
 
 Typing `abc`, then pressing Escape, `u`, `x` and Enter used to submit `a` in K1 and `ab` in Rust. At `70ed8a3`, [prompt history](../tests/conversation.k1) restores the insertion point after the last character. Both editors now submit `ab`. Ten isolated runs matched 82 screens and the submitted text.
