@@ -38,6 +38,14 @@
 
 ## 22 December 2026
 
+### Moving after a Vim half-page scroll
+
+At `df24310`, Ctrl-D and Ctrl-U keep the cursor’s screen row during the scroll. The next action restores the usual margin. The [undo record](../tests/scroll.k1) keeps the previous viewport.
+
+Initially 39 of 54 key states matched. The expanded check matched all 121 across 32 histories. An intermediate build still differed on nine short screens. The final [scrolling comparison](../tests/parity/scrolling.py) matched 466 styled screens and 22 saves. The [Lua state comparison](../tests/parity/lua_state.py) matched 104 replies, 102 screens and eight saves.
+
+All 1,263 original key states matched. The expanded [movement comparison](../tests/parity/movement.py) matched 3,520 of 3,523 states across 936 histories. The three [CRLF cases](https://github.com/codersauce/red/issues/549) remained open at this revision. The focused run passed 88 sanitizer checks.
+
 ### Protecting the file when a picker is unavailable
 
 At `f082b91`, if the theme or buffer picker cannot open, K1 blocks input until the user presses Escape. A stopped plugin’s error stays visible until the next input, when K1 shows `Esc to resume`. The editor leaves the settings unchanged.
@@ -51,6 +59,8 @@ The first run passed 34 of 35 groups and exposed a hidden plugin error. After th
 The next Mac run passed all 519 ordinary and optimized tests and 63 replays. The process suite took 136.801 seconds, with 430 passes, two skips and one failure. A [plugin test](../tests/plugin_test.py) still expected an unknown command. At `952aac6`, it checks the Escape prompt, sends `dd`, verifies the document stays unmodified and presses Escape before quitting. The updated test passed in isolation on the same binary.
 
 Both changes affected tests only. The frozen Apple Silicon archive at `952aac6` passed 519 tests per runtime configuration and 63 terminal replays. The process suite took 117.982 seconds, with 431 passes and two skips. The desktop build and benchmarks passed.
+
+The Debian run at `f082b91` stopped at 517 of 518 ordinary tests on the same unfocused scrollback assertion. In the first Wine 8 run, file and plugin checks passed before the console helper exited with status 1 in console mode 152. The same binaries and test driver passed on retry, including console I/O, private state, Lua file operations, session ownership, desktop input and capture. The initial console failure remains unexplained.
 
 ### Undoing prompt input and updating Lua text panels
 
@@ -1983,10 +1993,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `cc18d5c` took **0.18 seconds to check and 0.62 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `56996ff` took **0.19 seconds to check and 0.62 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `56996ff` | 0.19 s | 0.62 s | 5.21 s |
 | K1 `cc18d5c` | 0.18 s | 0.62 s | 3.54 s |
 | K1 `b129ec7` | 0.18 s | 0.61 s | 3.35 s |
 | K1 `c442c48` | 0.18 s | 0.60 s | 3.31 s |
@@ -2006,7 +2017,7 @@ After a one-line version change, the K1 terminal at `cc18d5c` took **0.18 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `cc18d5c`, checking took 0.18 seconds, building took 0.59 seconds and an optimized build took 2.08 seconds. The three optimized version edits took 5.21, 3.40 and 3.54 seconds with the guests idle. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `56996ff`, checking took 0.19 seconds, building took 0.61 seconds and an optimized build took 3.08 seconds. The three optimized version edits took 6.66, 5.21 and 3.91 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
 **Paired follow-up.** A separate trial warmed both K1 builds and alternated which ran first in seven pairs of optimized edits. The medians were 4.98 seconds at `f0bd7d1` and 5.88 seconds at `44ec59e`. Subtracting the older time from the newer time within each pair gave a median difference of **+0.23 seconds**. The newer revision was slower in four of seven pairs. Machine load also varied, so these samples cannot isolate the cost of the code changes.
 
@@ -2016,6 +2027,7 @@ With test code included, desktop checks at `b129ec7` took 215, 322, 414, 349 and
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `56996ff` | 96,698 | 4,260 | 230 ms | 236 ms |
 | `cc18d5c` | 95,180 | 4,260 | 212 ms | 211 ms |
 | `b129ec7` | 92,745 | 4,260 | 206 ms | 212 ms |
 | `c442c48` | 90,989 | 4,260 | 203 ms | 204 ms |
