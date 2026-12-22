@@ -9,21 +9,7 @@ type file-target = { absolute: string, relative: string, exists: bool, directory
 fn normalize(root: string, path: string): result[string, failure] {
   if path.is-empty() return :err failed("editor tool path cannot be empty")
   if path.contains-string("\0") or path.len() > 4096 return :err invalid("invalid file path")
-  let joined = if path.starts-with("/") path else "$root/$path"
-  #if params.windows {
-    joined = value/replace(joined, "\\", "/")
-    if path.len() >= 2 and path.[1] == ':' { joined = value/replace(path, "\\", "/") }
-  }
-  let parts: list[string] = []
-  for part in joined.split("/") {
-    if part.is-empty() or part == "." continue
-    if part == ".." {
-      if parts.is-empty() return :err failed("agent path escapes filesystem root")
-      parts.len = parts.len - 1
-    } else parts.append(part)
-  }
-  let normalized = string/join(parts.as-span(), "/")
-  if root.starts-with("/") { normalized = "/$normalized" }
+  require disk/lexical(root, path) is :some normalized else { return :err failed("agent path escapes filesystem root") }
   if normalized != root and provider-path/relative(root, normalized).is-none() {
     return :err .{ code = "outside_workspace", message = "agent path $normalized is outside workspace $root" }
   }

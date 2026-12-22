@@ -43,3 +43,23 @@ fn single-line(method: string, field: string, text: string, limit: size): result
               else { return :ok }
   :err .{ code = -32602, message = "$method $field $issue" }
 }
+
+fn response-too-large(method: string): rpc-error {
+  .{ code = -32006, message = "$method response exceeds the ${FRAME_LIMIT}-byte RPC frame limit" }
+}
+
+// Document text can fit the limit before escaping, yet overflow the
+// actual frame. Count the ID and envelope and leave the connection usable.
+fn response(method: string, id: json, reply: result[string, rpc-error]): string {
+  let header = `{"jsonrpc":"2.0","id":${std/json/to-string(id)},`
+  let failure = if reply is {
+    :ok data -> {
+      if header.len() + `"result":`.len() + data.len() + 1 <= FRAME_LIMIT {
+        return `${header}"result":${data}}`
+      }
+      response-too-large(method)
+    },
+    :err why -> why
+  }
+  `${header}"error":${std/json/to-string(failure)}}`
+}

@@ -8,6 +8,15 @@ fn buffer-snapshot(b: *item, include-id: bool): string {
   "{${id}\"path\":$path,\"revision\":\"${b.data.revision}\",\"text\":${value/quote(b.data.text.contents())}}"
 }
 
+fn attribute-plugin-edit(b: *item, owner: string, label: string): string {
+  let tx = b.data.nodes.[b.data.current].&
+  let history = b.data.history.space()
+  tx.author = owner.copied-in(history)
+  tx.label = label.take(unicode/floor(label, label.len().min(512))).copied-in(history)
+  b.data.history-bytes = b.data.history-bytes + tx.author.len() + tx.label.len()
+  tx.id
+}
+
 fn scalar-offset(t: *doc/text, j: json): ?size {
   let row = value/number(value/field(j, "line"), -1)
   let scalar = value/number(value/field(j, "character"), -1)
@@ -84,18 +93,17 @@ ns for app {
     self.follow-plugin-edit(w.ticket, b.data.&)
     w.target-id = b.data.id
     w.applied = b.data.revision
-    let tx = b.data.nodes.[b.data.current].&
-    let history = b.data.history.space()
-    tx.author = w.name.copied-in(history)
-    let label = value/prop(params, "label")
-    tx.label = label.take(unicode/floor(label, label.len().min(512))).copied-in(history)
-    b.data.history-bytes = b.data.history-bytes + tx.author.len() + tx.label.len()
-    :ok std/json/to-string(.{ revision = "${b.data.revision}", transaction_id = tx.id })
+    let transaction = attribute-plugin-edit(b, w.name, value/prop(params, "label"))
+    :ok std/json/to-string(.{ revision = "${b.data.revision}", transaction_id = transaction })
   }
 
   fn rpc-host(*self, w: *worker, method: string, params: json): result[string, plugins/rpc-error] {
     if w.ready {
       if method is {
+        "red/DocumentCreate" -> { return self.rpc-create(w, params) },
+        "red/DocumentShow" -> { return self.rpc-show(params) },
+        "red/DocumentWatch" or "red/DocumentUnwatch" -> { return self.rpc-watch(w, method, params) },
+        "red/DocumentSnapshot" -> { return self.rpc-snapshot(params) },
         "red/ConfigGet" -> { return rpc-config(self.config, w.name, params) },
         "red/StorageGet" or "red/StorageSet" or "red/StorageDelete" -> {
           return self.plugin-storage(w, method, params)

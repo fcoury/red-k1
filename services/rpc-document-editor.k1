@@ -1,0 +1,169 @@
+// RPC documents are ordinary buffers. The connection has no ownership
+// over their lifetime and creation alone does not select a view.
+ns editor
+use std/json/json
+use plugins/rpc-error
+use rpc-documents/fields
+use rpc-documents/required
+
+fn rpc-syntax(cfg: json, raw: string): result[language/choice, rpc-error] {
+  if raw.is-empty() or raw.len() > 128 return :err .{
+    code = -32602, message = "red/DocumentCreate syntax must contain 1 to 128 UTF-8 bytes"
+  }
+  require language/explicit-syntax(cfg, raw) is :some choice else {
+    return :err .{ code = -32602, message = "red/DocumentCreate unknown syntax ${value/quote(raw)}" }
+  }
+  :ok choice
+}
+
+fn rpc-point(t: *doc/text, byte: size): json {
+  let p = t.position(byte)
+  std/json/to-value(.{ line = p.row, character = p.scalar })
+}
+
+ns for app {
+  fn rpc-create(*self, w: *plugins/worker, params: json): result[string, rpc-error] {
+    let method = "red/DocumentCreate"
+    let _ = fields(method, params, ["text", "syntax"]).try
+    let text = required(method, params, "text").try
+    if text.len() > RPC_VALUE_LIMIT return :err .{
+      code = -32602, message = "$method text may not exceed $RPC_VALUE_LIMIT UTF-8 bytes"
+    }
+    let selected: ?language/choice = :none
+    if params.get("syntax") is :some :str raw { selected = :some rpc-syntax(self.config, raw).try }
+    let b = self.register-buffer(self.allocate-buffer-id(), "", "\n", :none)
+    if selected is :some choice and self.apply-syntax(b, choice, true) is :err why {
+      self.buffers.len = self.buffers.len - 1
+      destroy-item(b)
+      return :err .{ code = -32602, message = why }
+    }
+    // Use the same blank baseline as :enew, including the final newline.
+    b.data.begin(0, :plugin)
+    let _ = self.change(b, b.data.revision, 0, b.data.text.len(), text)
+    if b.data.commit(0) { let _ = attribute-plugin-edit(b, w.name, "create plugin document") }
+    b.cursor = 0
+    :ok std/json/to-string(.{ document_id = "${b.data.id}" })
+  }
+
+  fn rpc-document(*self, params: json): result[*item, rpc-error] {
+    let found: ?*item = :none
+    if params.get("document_id") is :some :str input {
+      let id = rpc-documents/id(input).try
+      for b in self.buffers { if b.data.id.u() == id { found = :some b; break } }
+      if found.is-none() return :err .{ code = -32001, message = "document_id is no longer open" }
+    }
+    if params.get("path") is :some :str path {
+      // Red matches logical paths, including explicit names that do not
+      // yet exist. A snapshot never loads a closed file from disk.
+      if disk/lexical(self.root, path) is :some full {
+        for b in self.buffers {
+          if b.file.path.is-empty() or (b.file.path != full and b.file.path != path) continue
+          if found is :some other and b.data.id != other.data.id return :err .{
+            code = -32602, message = "path and document_id refer to different documents"
+          }
+          return :ok b
+        }
+      }
+      return :err .{ code = -32001, message = "document is not open in Red: $path" }
+    }
+    :ok(found ? self.active())
+  }
+
+  fn rpc-show(*self, params: json): result[string, rpc-error] {
+    let method = "red/DocumentShow"
+    let _ = fields(method, params, ["document_id", "target"]).try
+    let _ = required(method, params, "document_id").try
+    let b = self.rpc-document(params).try
+    let target = if params.get("target") is :some data plugins/variant-name(data, rpc-documents/TARGETS).!
+                 else "current"
+    let same = b.data.id == self.view().buffer-id
+    if target != "current" and not self.split-window(target == "vertical", same) return :err .{
+      code = -32003, message = "unable to show document in requested target"
+    }
+    self.switch-to(b)
+    :ok "null"
+  }
+
+  fn rpc-selection(*self, b: *item): result[json, rpc-error] {
+    if self.view().buffer-id != b.data.id return :ok :null
+    if b.selected.ranges.len > 1 return :err .{
+      code = -32003, message = "red/DocumentSnapshot does not support multiple selections"
+    }
+    let mode = self.mode
+    let t = b.data.text.&
+    let first = self.view().anchor
+    let last = self.view().cursor
+    if not self.visual() {
+      require b.last-area is :some area else { return :ok :null }
+      mode = area.mode
+      first = area.anchor
+      last = area.cursor
+    }
+    if mode is :block return :err .{
+      code = -32003, message = "red/DocumentSnapshot does not support block selections"
+    }
+    let from = first.min(last).min(t.len())
+    let high = first.max(last).min(t.len())
+    let range = if (mode is :lines) line-target(t, t.row(from), t.row(high)) else between(from, next-byte(t, high))
+    let extent = .{ start = rpc-point(t, range.from), end = rpc-point(t, range.to) }
+    :ok std/json/to-value(.{ range = extent, text = t.slice(range.from, range.to) })
+  }
+
+  fn rpc-snapshot(*self, params: json): result[string, rpc-error] {
+    let method = "red/DocumentSnapshot"
+    let _ = fields(method, params, rpc-documents/SNAPSHOT).try
+    let b = self.rpc-document(params).try
+    if b.data.text.len() >= plugins/FRAME_LIMIT return :err plugins/response-too-large(method)
+    let selection = value/yes(value/field(params, "include_selection"), false)
+    let include-id = selection or value/yes(value/field(params, "include_document_id"), false)
+    let snapshot = buffer-snapshot(b, include-id)
+    if not selection return :ok snapshot
+    let range = self.rpc-selection(b).try
+    :ok `${snapshot.drop-right(1)},"selection":${std/json/to-string(range)}}`
+  }
+}
+
+ns for app {
+  fn rpc-watch(*self, w: *plugins/worker, method: string, params: json): result[string, rpc-error] {
+    let _ = fields(method, params, ["document_id"]).try
+    let input = required(method, params, "document_id").try
+    let slots = w.document-watches.&
+    if method == "red/DocumentUnwatch" {
+      let id = rpc-documents/id(input).try
+      for i in 0.until(slots.len()) { if slots.[i].document.u() == id { slots.[i] = .0 } }
+      return :ok "null"
+    }
+    let b = self.rpc-document(params).try
+    let reply = std/json/to-string(.{ revision = "${b.data.revision}" })
+    let available: ?size = :none
+    for i in 0.until(slots.len()) {
+      if slots.[i].document == b.data.id return :ok reply
+      if slots.[i].document == 0 { available = :some i }
+    }
+    require available is :some slot else {
+      return :err .{ code = -32004, message = "RPC plugin may watch at most 2 documents" }
+    }
+    slots.[slot] = .{ document = b.data.id, revision = b.data.revision, pending = :none }
+    :ok reply
+  }
+
+  fn poll-document-watches(*self, w: *plugins/worker) {
+    let slots = w.document-watches.&
+    for i in 0.until(slots.len()) {
+      let watch = slots.[i].&
+      if watch.document == 0 continue
+      require self.lookup(watch.document) is :some b else {
+        // A close supersedes the pending change and releases the slot.
+        w.notify("document/event", std/json/to-string(.{ document_id = "${watch.document}", event = "closed" }))
+        watch.* = .0
+        continue
+      }
+      if b.data.revision != watch.revision watch.changed(b.data.revision, std/time/read-cpu-counter())
+      require watch.pending is :some start and std/time/elapsed-ms(start) >= 50 else { continue }
+      watch.pending = :none
+      w.notify("document/event", std/json/to-string(.{
+        document_id = "${watch.document}", event = "changed", revision = "${watch.revision}"
+      }))
+    }
+  }
+}

@@ -69,6 +69,27 @@ fn workspace-file(root: string, path: string): ?string {
   :some file
 }
 
+// Collapse relative components without opening a file or following links.
+// Access policies belong to callers. RPC uses this only to match open names.
+fn lexical(root: string, path: string): ?string {
+  let joined = if path.starts-with("/") path else "$root/$path"
+  #if params.windows {
+    joined = value/replace(joined, "\\", "/")
+    if path.len() >= 2 and path.[1] == ':' { joined = value/replace(path, "\\", "/") }
+  }
+  let parts: list[string] = []
+  for part in joined.split("/") {
+    if part.is-empty() or part == "." continue
+    if part == ".." {
+      if parts.is-empty() return :none
+      parts.len = parts.len - 1
+    } else parts.append(part)
+  }
+  let normalized = string/join(parts.as-span(), "/")
+  if root.starts-with("/") { normalized = "/$normalized" }
+  :some normalized
+}
+
 fn canonical(path: string): result[string, string] {
   if path.is-empty() or path.contains-string("\0") return :err "No valid file name"
   let expanded = if path.starts-with("~/") "${std/sys/env("HOME") ? "."}/${path.drop(2)}" else path

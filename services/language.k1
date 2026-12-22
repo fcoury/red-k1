@@ -45,17 +45,54 @@ fn highlighter(id: string): string {
   if id is {
     "typescriptreact" -> "tsx",
     "javascriptreact" -> "jsx",
-    "sh" or "bash" or "zsh" or "ksh" or "shell" -> "bash",
+    "ksh" -> "bash",
+    _ -> named-syntax(id)
+  }
+}
+
+fn named-syntax(id: string): string {
+  if id is {
+    "sh" or "bash" or "zsh" or "shell" -> "bash",
     "ps1" or "pwsh" -> "powershell",
     "commit" or "git-commit" -> "gitcommit",
     "py3" or "python3" -> "python",
     "cfg" or "gitconfig" or "gitcommit" or "conf" or "confini" -> id,
-    "dosini" or "husk" or "jsonc" or "diff" or "jsx" -> id,
+    "dosini" or "husk" or "jsonc" or "diff" or "jsx" or "markdown_inline" -> id,
     _ -> {
       for lang in syntax/LANGUAGES { if lang == id return lang }
       bundled-extension(id)
     }
   }
+}
+
+// Explicit syntax names use the highlighter registry, not the filetype
+// detector. The first word can be a canonical name, alias or extension.
+fn explicit-syntax(cfg: json, raw: string): ?choice {
+  let input = unicode/trim-text(raw)
+  let end: size = 0
+  while end < input.len() {
+    let ch = unicode/decode(input, end)
+    if unicode/whitespace(ch.value) break
+    end = ch.end
+  }
+  if end == 0 return :none
+  let name = input.take(end).to-ascii-lower()
+  let ext = name.drop-while(fn c. c == '.')
+  let id = ""
+  if value/field(cfg, "languages") is :object languages {
+    for item in languages {
+      if item.key == name return :some .{ lang = item.key, label = item.key }
+      for alias in value/elements(value/field(item.value, "aliases")) {
+        if value/str(alias, "").to-ascii-lower() == name return :some .{ lang = item.key, label = item.key }
+      }
+      for suffix in value/elements(value/field(item.value, "extensions")) {
+        if value/str(suffix, "").to-ascii-lower() == ext { id = item.key }
+      }
+    }
+  }
+  if id.is-empty() { id = if name == ext named-syntax(name) else bundled-extension(ext) }
+  if id.is-empty() return :none
+  :some .{ lang = id, label = id }
 }
 
 fn resolve(path: string, text: string, cfg: json, local: bool): filetype/detection {

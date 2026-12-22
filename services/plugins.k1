@@ -8,6 +8,10 @@ let METHODS: span[string] = [
   "red/MessageShow",
   "red/IssuePublish",
   "red/IssueResolve",
+  "red/DocumentCreate",
+  "red/DocumentShow",
+  "red/DocumentWatch",
+  "red/DocumentUnwatch",
   "red/DocumentSnapshot",
   "red/DocumentApply",
   "red/DocumentUndo",
@@ -122,6 +126,7 @@ type worker = {
   generation: size,
   agent-source: string,
   rpc: bool,
+  document-watches: array[rpc-documents/watch, 2],
   child: child/process,
   ready: bool,
   activating: bool,
@@ -358,16 +363,8 @@ ns for worker {
     if not ok { self.failed = true }
   }
 
-  fn respond(*self, id: json, r: result[string, rpc-error]) {
-    let key = std/json/to-string(id)
-    let body = if r is {
-      :ok v -> "\"result\":$v",
-      :err fault -> "\"error\":{\"code\":${fault.code},\"message\":${value/quote(fault.message)}}"
-    }
-    if body.len() + key.len() > FRAME_LIMIT - 128 {
-      body = "\"error\":{\"code\":-32006,\"message\":\"Reply too large\"}"
-    }
-    if not self.send("{\"jsonrpc\":\"2.0\",\"id\":$key,$body}") { self.failed = true }
+  fn respond(*self, method: string, id: json, r: result[string, rpc-error]) {
+    if not self.send(response(method, id, r)) { self.failed = true }
   }
 
   fn handshake(*self, response: json): bool {

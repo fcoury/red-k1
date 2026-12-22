@@ -1,0 +1,63 @@
+#if k1/test ns test-rpc-documents {
+  use std/json/json
+
+  fn(test-runtime) the-response-limit-includes-the-encoded-id-and-string-quotes() {
+    let id = json:str "answer \"一\""
+    let method = "red/DocumentSnapshot"
+    let overhead = plugins/response(method, id, :ok `""`).len()
+    let body = editor/spaces(plugins/FRAME_LIMIT - overhead)
+    let at = plugins/response(method, id, :ok value/quote(body))
+    assert-equals(at.len(), plugins/FRAME_LIMIT)
+    let past = plugins/response(method, id, :ok value/quote(body.concat("x")))
+    let reply = std/json/parse[json](past).!
+    assert-equals(value/number(value/nested(reply, "error", "code"), 0), -32006)
+    assert-equals(value/prop(reply, "id"), "answer \"一\"")
+    assert(value/str(value/nested(reply, "error", "message"), "").starts-with(method))
+  }
+
+  fn(test-runtime) the-editor-retains-a-generated-document-when-its-connection-stops() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let original = a.install("draft", "old\n", :none)
+    let w = plugins/new-worker("/fixture/producer", "producer")
+    w.ready = true
+    w.rpc = true
+    let scratch = mem/current-arena().mark()
+    let input = std/json/parse[json](`{"text":"abc\\r\\n","syntax":"rs"}`).!
+    let result = std/json/parse[json](a.rpc-create(w, input).!).!
+    let id = value/prop(result, "document_id").copied-in(a.registry.space())
+    assert-equals(a.active().data.id, original.data.id)
+    w.destroy()
+    mem/current-arena().pop-to-mark(scratch)
+    let _ = a.rpc-show(std/json/to-value(.{ document_id = id })).!
+    let b = a.active()
+    assert(b.file.path.is-empty())
+    assert(b.data.dirty)
+    assert(b.data.text.matches("abc\r\n"))
+    assert-equals(b.syntax.lang, "rust")
+    let change = b.data.nodes.[b.data.current]
+    assert(change.origin is :plugin)
+    assert-equals(change.author, "producer")
+    assert-equals(change.label, "create plugin document")
+    a.undo(false)
+    assert(b.data.text.matches("\n"))
+    assert(not b.data.dirty)
+    a.undo(true)
+    assert(b.data.text.matches("abc\r\n"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) an-edit-burst-does-not-postpone-the-first-notification() {
+    let watch = rpc-documents/watch.0 | .{ document = 7 }
+    watch.changed(1, 50)
+    for i in 2.until(1025) { watch.changed(i, (i + 50).u()) }
+    assert-equals(watch.revision, 1024)
+    assert-equals(watch.pending.!, 50)
+    watch.pending = :none
+    watch.changed(1024, 2048)
+    assert(watch.pending.is-none())
+    watch.changed(1025, 2050)
+    assert-equals(watch.pending.!, 2050)
+  }
+}

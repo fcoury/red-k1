@@ -14,8 +14,31 @@ def send(**fields):
     print(json.dumps({"jsonrpc": "2.0", **fields}), flush=True)
 
 
-for line in sys.stdin:
-    msg = json.loads(line)
+def receive():
+    while True:
+        raw = sys.stdin.readline()
+        if not raw:
+            return None
+        message = json.loads(raw)
+        if message.get("method") != "document/event":
+            return message
+        with (root / f"{command}-document-events.jsonl").open("a") as output:
+            print(json.dumps(message), file=output)
+
+
+def resolve(value):
+    if isinstance(value, list):
+        return [resolve(v) for v in value]
+    if isinstance(value, dict):
+        if list(value) == ["$response"]:
+            step, key = value["$response"]
+            response = json.loads((root / f"status-{step}.json").read_bytes())
+            return (response.get("result") or {}).get(key, "missing")
+        return {key: resolve(item) for key, item in value.items()}
+    return value
+
+
+while (msg := receive()) is not None:
     method = msg.get("method")
     if method == "initialize":
         (root / f"{command}-methods.json").write_text(json.dumps(msg["params"]["host_methods"]))
@@ -32,8 +55,10 @@ for line in sys.stdin:
         owner, method, params = cases[i]
         assert command == owner
         request = f"status-{i}"
+        if method.startswith("red/Document"):
+            params = resolve(params)
         send(id=request, method=method, params=params)
-        response = json.loads(next(sys.stdin))
+        response = receive()
         assert response["id"] == request
         temp = root / (request + ".tmp")
         temp.write_text(json.dumps(response))

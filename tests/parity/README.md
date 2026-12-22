@@ -195,6 +195,8 @@ Run `python3 tests/parity/git_generation.py .cache/reference/target/release/red`
 
 Run `python3 tests/parity/git_dashboard.py .cache/reference/target/release/red` to compare Git dashboard frames, cursors, exact index entries and working files in temporary repositories. The setup creates only local commits. No remotes are configured. The trials cover navigation, filtering, metadata, line and hunk staging, unstaging and deleted paths. Add case names to run a subset.
 
+Run `python3 tests/parity/rpc_documents.py .cache/reference/target/release/red` for two locally installed RPC packages. Follow actual document IDs across creation, splits, selection, rename, reindexing and close. Compare snapshots, exact saves, styled screens and each owner's event stream. [Host tests](../rpc-documents.k1) check document lifetime after disconnect, coalescing and the 8 MiB response limit including the request ID.
+
 Run `python3 tests/parity/rpc_storage.py .cache/reference/target/release/red` for configuration and storage replies across two locally installed RPC packages, normal removal, reinstall and purge. The strict comparison reports an open difference for `purge`. Rust says saved data was purged, but after reinstall the removed plugin can still read its old value from preferences. K1 clears that plugin's stored values. The test uses disposable homes and keys.
 
 Run `python3 tests/parity/storage_scope.py .cache/reference/target/release/red` to check the same keys across independent launches. Separate Agent history by provider and workspace, sessions by workspace and content filters by checkout. The Agent test uses a local script and disables both provider executables. Include an unrelated plugin, malformed filters and a symlink whose target must remain untouched.

@@ -1,0 +1,65 @@
+// Decode wire fields before selecting a document. A malformed explicit
+// selector must never turn into a request for the current buffer.
+ns rpc-documents
+use plugins/rpc-error
+use plugins/invalid-params
+use std/json/json
+
+let SNAPSHOT: span[string] = ["path", "document_id", "include_document_id", "include_selection"]
+let TARGETS: span[string] = ["current", "horizontal", "vertical"]
+
+fn fields(method: string, params: json, keys: span[string]): result[empty, rpc-error] {
+  require params is :object entries else {
+    let schema = if (method == "red/DocumentUnwatch") "DocumentWatch" else method.drop(4)
+    let expected = "struct Rpc${schema}Params"
+    return :err invalid-params(method, plugins/wrong-type(params, expected))
+  }
+  for field in entries {
+    let key = field.key
+    if keys.find-index(fn[key] name. name == key).is-none() {
+      let expected = if keys.len() == 1 "`${keys.[0]}`" else value/expected(keys)
+      return :err invalid-params(method, "unknown field `$key`, expected $expected")
+    }
+    let data = field.value
+    let kind = if key is {
+      "include_selection" or "include_document_id" or "allow_inactive" -> {
+        if data is :bool _ continue
+        "a boolean"
+      },
+      "target" -> {
+        if plugins/variant-name(data, TARGETS) is :err why return :err invalid-params(method, why)
+        continue
+      },
+      _ -> {
+        if data is :str _ continue
+        if data is :null and (key == "path" or key == "syntax" or
+           (key == "document_id" and method == "red/DocumentSnapshot")) continue
+        "a string"
+      }
+    }
+    return :err invalid-params(method, plugins/wrong-type(data, kind))
+  }
+  :ok
+}
+
+fn required(method: string, params: json, key: string): result[string, rpc-error] {
+  require params.get(key) is :some :str s else { return :err invalid-params(method, "missing field `$key`") }
+  :ok s
+}
+
+fn id(text: string): result[u64, rpc-error] {
+  if sdk/unsigned(:str text) is :some n return :ok n
+  :err .{ code = -32602, message = "document_id must be a decimal u64 string" }
+}
+
+// A watch belongs to one active connection. Keep only a stable document
+// ID and the most recent revision. New input never pushes back the deadline.
+type watch = { document: size, revision: size, pending: ?u64 }
+
+ns for watch {
+  fn changed(*self, revision: size, now: u64) {
+    if self.revision == revision return
+    self.revision = revision
+    if self.pending.is-none() { self.pending = :some now }
+  }
+}
