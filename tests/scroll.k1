@@ -155,6 +155,32 @@
     assert-equals(lifetime/census/live, before)
   }
 
+  fn(test-runtime) editing-the-other-split-keeps-a-scrolled-selection-offscreen() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let t = a.install("lines.txt", source(80), :none).data.text.&
+    a.surface-size(80, 12)
+    let _ = editor/paint(a)
+    test-editor/keys(a, ["6", "j", "<C-w>", "v"])
+    let _ = editor/paint(a)
+    let wheel = terminal/mouse.{ button = 65, x = 12, y = 4, release = false }
+    for 0.until(3) { a.event(:mouse wheel) }
+    let _ = editor/paint(a)
+    let left = a.focus
+    assert-equals(t.row(a.view().top), 9)
+    assert-equals(t.row(a.view().cursor), 6)
+    test-editor/keys(a, ["<C-w>", "w", "r", "Z"])
+    assert(a.focus != left)
+    let _ = editor/paint(a)
+    assert-equals(t.line(6), "Zine 6")
+    assert-equals(t.row(a.panes.[left].view.top), 9)
+    a.key("u")
+    let _ = editor/paint(a)
+    assert-equals(t.line(6), "line 6")
+    assert-equals(t.row(a.panes.[left].view.top), 9)
+  }
+
   fn(test-runtime) helix-first-scroll-does-not-create-a-selection() {
     let a = editor/new()
     defer editor/destroy(a)
