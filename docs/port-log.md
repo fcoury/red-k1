@@ -36,6 +36,31 @@
 
 ## 22 December 2026
 
+### Reopening NeoTree help and filtering symbols
+
+At `cc1401a`, K1 imported NeoTree, Fidget and LSP Symbols from Rust Red `8d4f5bb0`. The [upstream NeoTree fix](https://github.com/codersauce/red/pull/539) keeps the plugin running when the user presses `?`. The [help test](../tests/parity/neotree.py) selects an entry, cancels a second search, moves in the tree and opens help a third time.
+
+Three of five early histories failed. Icon differences remained in three of seven groups, followed by one filter difference for `/`. The shared matcher now searches the full label as a fallback. Loading and empty results no longer reserve a blank preview.
+
+The final Mac development run against the isolated `8d4f5bb0` terminal passed all 50 groups. These included 815 styled NeoTree screens with 118 unchanged Git indexes, 126 Lua navigation screens, 171 reference screens with 75 protocol messages, and 235 symbol screens with two saves and 147 messages. The run also passed 12 symbol input workflows, 17 discovery checks, 85 process tests and 35 focused sanitizer checks.
+
+An offline catalog check caught two outdated ellipses. After comparing the rendered rows against Rust, `850209f` updated only the [Fidget and NeoTree expectations](../tests/parity/plugins.json). Both executables passed 13 offline scenarios and 39 plugin tests.
+
+### Paging through Find Files with the updated footer
+
+At `6cd00b4`, a failed buffer lookup uses neutral text and still stops the command sequence. At `2cc6787`, Find Files follows the updated progress labels and footer. At 119 × 28, each page moves 16 results. The [comparison](../tests/parity/find_files.py) now checks the exact file after 31 pages (`piece496.txt`) and 32 pages (`piece512.txt`). The tall layout reached `piece559.txt`.
+
+The Mac development comparison against the isolated `8d4f5bb0` terminal matched 412 screens and 66 preference states, including a rerun of 127 screens and eight states. An additional check matched 20 filter screens across 14 launches. All 12 rapid Enter trials reached the same final state. Rust needed a second Enter in 11 trials and K1 needed none.
+
+The [large directory test](../tests/parity/file_picker_large.py) matched six settled screens with 50,001 entries plus two files. One run with other work active measured these times to settled terminal output.
+
+| Build | Scan | Query | Reopen | Refresh |
+| --- | ---: | ---: | ---: | ---: |
+| Rust `8d4f5bb0` | 141.1 ms | 109.7 ms | 111 ms | 208.7 ms |
+| K1 development | 495.8 ms | 8.7 ms | 23 ms | 310.8 ms |
+
+The [refresh test](../tests/parity/file_picker_refresh.py) with 100,001 files matched four settled screens and the query during refresh. Rust had finished when the picker reopened. K1 was still refreshing. Both reached the final row.
+
 ### Clicking picker results while the list changes
 
 At `0128141`, a second press accepts a result only if the same item is still selected. A refreshed list can put another item in the same row. Scrolling over the preview moves the preview within its visible bounds. The 26 focused sanitizer checks included [96 rounds of replacing an item between presses](../tests/picker-pointer.k1).
@@ -43,6 +68,8 @@ At `0128141`, a second press accepts a result only if the same item is still sel
 The first comparison matched four of 11 pointer histories. An intermediate fix matched 79 screens and 38 callbacks across 19 cases. The broader Mac development run against the isolated Rust `8d4f5bb0` terminal passed 41 of 42 groups. The [74 Lua histories](../tests/parity/lua_picker.py) matched 265 styled screens and 4,474 callbacks. RPC pickers matched 66 replies, 198 styled screens and 43 events. Other comparisons matched 144 command screens, 54 Buffers screens and 43 Find Files screens.
 
 The theme group showed one mouse difference before a process ID mismatch interrupted attachment to Rust. All 26 isolated checks passed. At `a4b06c7`, only the [test driver](../tests/parity/welcome.py) changed. It waits for the fixture’s exact process ID before attaching. The 11 [theme groups](../tests/parity/theme_picker.py) then matched 300 screens and settings states, plus 18 writes.
+
+The frozen Apple Silicon archive at `0128141` passed 544 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 136.792 seconds, with 440 passes and two skips. The desktop build, benchmarks and static checks of both Windows x64 executables passed.
 
 ### Navigating message history
 
@@ -1400,7 +1427,7 @@ At `9c51c6b`, ten isolated repeats on the Debian binary (SHA-256 prefix `484ead0
 
 All 39 comparison groups passed. The 76 [NeoTree cases](../tests/parity/neotree.py) matched 498 styled screens and checked the Git index and both source files. Seven [custom Lua tree cases](../tests/parity/tree_panel.py) matched 36 screens and 29 complete events. The run also covered 16 panel checks, 75 JSON cases, 25 directory cases with 26 replies, 115 syntax screens and 18 pinned Rust tree tests.
 
-**Limits at this revision.** The bundled help picker failed on `?` in both editors. K1 isolated the failure to the plugin. Tree search and file operations still needed separate checks.
+**Limits at this revision.** The bundled help picker failed on `?` in both editors. K1 isolated the failure to the plugin. The [updated NeoTree comparison](#reopening-neotree-help-and-filtering-symbols) verified the later help fix. Tree search and file operations still needed separate checks at this revision.
 
 **Apple Silicon.** A frozen build passed 335 runtime tests per configuration, 22 keyboard cases and 63 terminal replays. Of 399 process tests, 398 passed and the Linux-only invalid filename case was skipped. The AppKit smoke test covered input, undo, accessibility and frame capture. Its tree check used the native toggle. The Lua tree comparisons ran in the terminal.
 
