@@ -150,7 +150,10 @@ class WorkspaceTest(unittest.TestCase):
         e.send(f"\x1b[<32;{x+3};3M\x1b[<0;{x+3};3m")
         e.sees("VISUAL")
         e.sees("2:9")
-        e.send("\x1b")
+        # An unrelated redraw can still show the selection. Wait until
+        # Escape is decoded before sending the colon that starts :qa!.
+        e.send("\x1b", frame=False)
+        e.wait(lambda: " NORMAL " in e.lines.get(e.rows - 1, ""))
         e.quit()
 
     def test_config_and_palette(self):
