@@ -67,7 +67,11 @@ def first_launch(
         editor = None
         try:
             deadline = time.monotonic() + 12
-            while not (endpoint / "tour.pid").is_file() or (owner_ready and not owner_ready(root)):
+            # Rust creates the file before writing its contents. Wait for
+            # this fixture's owner before asking either client to attach.
+            owner = endpoint / "tour.pid"
+            while (not owner.is_file() or owner.read_bytes().strip() != str(proc.pid).encode()
+                   or (owner_ready and not owner_ready(root))):
                 if proc.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError(f"Session startup failed in {exe}")
                 time.sleep(0.02)
