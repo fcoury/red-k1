@@ -20,13 +20,23 @@
 
 ## 22 December 2026
 
+### Refreshing a read-only Lua preview
+
+At `b8134da`, a Lua plugin can open a read-only split and keep focus on either the source or the preview. Refreshing the preview reuses its document. Two workers can use the same preview key independently. Closing the last view returns to the previous workspace.
+
+The first [preview comparison](../tests/parity/lua_buffers.py) matched seven of 21 cases. One screen still differed after expansion. The final Apple Silicon development run matched all 183 styled screens, 83 Lua replies and two source saves across 36 preview cases. The [lifetime checks](../tests/plugin-previews.k1) exercised 48 replacements without retaining earlier text.
+
+The focused run passed 82 sanitizer checks and 90 process tests. All 57 paired regression groups passed, including directory buffers, scrolling, Helix and Lua state.
+
 ### Submitting and cancelling Lua scratch buffers
 
 At `1cf7888`, a scratch buffer routes its local commands to the plugin instance that opened it. With submit and cancel callbacks configured, `:w` sends the draft to the plugin and `:q` cancels. The [comparison](../tests/parity/lua_buffers.py) exercised six submit and four cancel spellings across 20 workflows. It matched 46 Lua replies and 91 styled screens.
 
 **One cursor correction.** On returning to line 2, column 3, Rust Red placed the block over the `s` in `second`. K1 placed it on the `c` that `x` actually deleted. Both editors saved `seond` and restored `second` on undo. This display difference was checked separately, following the [Rust #535 decision](https://github.com/codersauce/red/issues/535).
 
-The new Git syntax cases improved from zero to 77 matches. The final [syntax suite](../tests/parity/syntax_views.py) included those cases in 248 matching screens. Across 29 comparison groups, the rerun also matched 102 Lua state screens and 126 navigation screens. The focused run passed 70 sanitizer checks, 99 process tests, 32 [ownership cycles](../tests/plugin-buffers.k1) and a [clean restart](../tests/session_test.py) with a plugin draft. Read-only previews and the full Git interface remained outside this run.
+The new Git syntax cases improved from zero to 77 matches. The final [syntax suite](../tests/parity/syntax_views.py) included those cases in 248 matching screens. Across 29 comparison groups, the rerun also matched 102 Lua state screens and 126 navigation screens. The focused run passed 70 sanitizer checks, 99 process tests, 32 [ownership cycles](../tests/plugin-buffers.k1) and a [clean restart](../tests/session_test.py) with a plugin draft. The [read-only preview comparison](#refreshing-a-read-only-lua-preview) followed separately.
+
+The Apple Silicon archive at `1cf7888` passed 401 tests per runtime configuration, 22 keyboard protocol cases and 63 terminal replays. Of 420 process tests, 418 passed and two were skipped. Desktop signature verification and benchmarks passed.
 
 ## 21 December 2026
 
