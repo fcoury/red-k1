@@ -1,0 +1,74 @@
+#if k1/test ns test-rpc-exit {
+  use std/json/json
+
+  fn(test-runtime) reloading-transfers-only-the-retired-pipe-and-ignores-its-late-command() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("demo", "untouched\n", :none)
+    let dir = disk/temporary-directory("red-rpc-exit").!
+    defer { let _ = std/files/remove-dir(dir) }
+    defer {
+      let _ = std/files/remove("$dir/first")
+      let _ = std/files/remove("$dir/last")
+    }
+    let prior = test-rpc-ui/connect(a, "probe")
+    let script = `
+      head -n 1 > first
+      echo '{"jsonrpc":"2.0","id":"1","result":{"message":"late"}}'
+      echo '{"jsonrpc":"2.0","id":"write","method":"red/DocumentCreate","params":{"text":"late"}}'
+      echo '{"jsonrpc":"2.0","id":"2","result":null}'
+      head -n 1 > last
+    `
+    prior.child = child/spawn(["/bin/sh", "-c", script], dir, :none).!
+    prior.serial = 1
+    prior.pending = 1
+    let current = test-rpc-ui/connect(a, "probe")
+    current.ready = false
+    a.publish-plugin(current)
+    assert(prior.failed and current.ready)
+    assert-equals(a.retiring.len, 1)
+    assert-equals(prior.child.pid, 0)
+    let start = std/time/read-cpu-counter()
+    while a.retiring.non-empty() and std/time/elapsed-ms(start) < 4000 {
+      let mark = mem/current-arena().mark()
+      let _ = a.poll-plugins()
+      mem/current-arena().pop-to-mark(mark)
+      if a.retiring.non-empty() std/thread/sleep-ms(1)
+    }
+    assert(a.retiring.is-empty())
+    assert-equals(a.workers.len, 1)
+    assert(a.workers.[0].instance == current.instance)
+    assert(a.msg != "late" and a.text().matches("untouched\n"))
+    assert-equals(a.buffers.len, 1)
+    let shutdown = std/json/parse[json](std/files/read-to-string("$dir/first").!).!
+    let exit = std/json/parse[json](std/files/read-to-string("$dir/last").!).!
+    assert-equals(value/prop(shutdown, "method"), "shutdown")
+    assert-equals(value/prop(shutdown, "id"), "2")
+    assert-equals(value/prop(exit, "method"), "exit")
+    assert(exit.get("id").is-none())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) successive-replacements-bound-the-number-of-retiring-children() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "safe", :none)
+    let w = test-rpc-ui/connect(a, "same")
+    let held: size = 0
+    for pass in 0.until(16) {
+      let mark = mem/current-arena().mark()
+      w.child = child/start(["cat"]).!
+      a.retire-rpc(w)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(a.retiring.len, 1)
+      let job = a.retiring.[0].&
+      assert-equals(job.name, "same")
+      assert-equals(job.id, "${pass + 1}")
+      if pass == 0 { held = lifetime/census/live }
+      assert-equals(lifetime/census/live, held)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+}

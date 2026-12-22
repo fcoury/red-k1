@@ -1,0 +1,102 @@
+// A retired connection keeps its pipe and shutdown ID, never its views,
+// editor callbacks or command continuation. Poll every child concurrently
+// during replacement and let normal exit drain the same bounded set.
+ns editor
+use std/json/json
+use std/time
+
+let RPC_GRACE_MS: u64 = 2000
+type retiring-plugin = {
+  owner: lifetime/region,
+  name: string,
+  child: child/process,
+  id: string,
+  started: u64,
+  exiting: bool
+}
+
+ns for retiring-plugin {
+  fn destroy(*self) {
+    self.child.destroy()
+    self.owner.release()
+    self.* = .0
+  }
+
+  fn finished(*self): bool {
+    let job = self.child.&
+    job.pump()
+    if job.ended or job.failed or time/elapsed-ms(self.started) >= RPC_GRACE_MS return true
+    if self.exiting return false
+    for 0.until(32) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      require job.incoming.take-line("\n") is :some line else {
+        return job.incoming.view().len() > plugins/FRAME_LIMIT
+      }
+      if line.len() >= plugins/FRAME_LIMIT or not std/utf8/is-valid(line.span-bytes()) return true
+      require std/json/parse[json](line) is :ok msg and plugins/read-envelope(msg) is :ok frame else { return true }
+      // A previous command may still be running. Ignore its eventual
+      // response and never perform host requests during retirement.
+      if frame is :response key and value/str(key, "") == self.id {
+        if msg.get("error").is-some() return true
+        if not job.send("{\"jsonrpc\":\"2.0\",\"method\":\"exit\",\"params\":null}\n") return true
+        self.exiting = true
+        self.started = time/read-cpu-counter()
+        return false
+      }
+    }
+    false
+  }
+}
+
+ns for app {
+  fn retire-rpc(*self, w: *plugins/worker) {
+    if (not w.rpc) or (not w.ready) or w.failed or w.child.pid <= 0 return
+    // Stop waiting for the active command. Its ID cannot equal the one
+    // allocated for shutdown, and no other command may use this pipe.
+    w.pending = 0
+    if not w.request("shutdown", "null") return
+    let jobs = self.retiring.&
+    for i in 0.until(jobs.len) {
+      if jobs.[i].name != w.name continue
+      jobs.[i].&.destroy()
+      jobs.remove(i)
+      break
+    }
+    if jobs.len >= plugins/MAX_WORKERS {
+      jobs.[0].&.destroy()
+      jobs.remove(0)
+    }
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    jobs.append-in(self.registry.space(), .{
+      owner = memory,
+      name = w.name.copied-in(alloc),
+      child = w.child,
+      id = "${w.pending}".copied-in(alloc),
+      started = w.started,
+      exiting = false
+    })
+    w.child = .0
+  }
+
+  fn poll-retirements(*self) {
+    let i = self.retiring.len
+    while i > 0 {
+      i = i - 1
+      let job = self.retiring.[i].&
+      if job.finished() {
+        job.destroy()
+        self.retiring.remove(i)
+      }
+    }
+  }
+
+  fn shutdown-rpc(*self) {
+    for w in self.workers { self.retire-rpc(w) }
+    while self.retiring.non-empty() {
+      self.poll-retirements()
+      if self.retiring.non-empty() std/thread/sleep-ms(1)
+    }
+  }
+}
