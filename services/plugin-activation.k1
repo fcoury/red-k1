@@ -133,13 +133,19 @@ ns for app {
     if self.source-watch(path).is-some() return
     let alloc = self.registry.space()
     let entry = plugins/input/read(path.copied-in(alloc))
-    self.plugin-sources.append-in(alloc, .0 | .{ entry })
+    let dir = std/files/dir-of(entry.path)
+    let paths: list[plugins/input] = []
+    for file in lua/manifest-paths(dir) {
+      paths.append-in(alloc, plugins/input/read(file.copied-in(alloc)))
+    }
+    let package-file = plugins/input/read(directory/join(dir, "package.json").copied-in(alloc))
+    self.plugin-sources.append-in(alloc, .0 | .{ entry, manifests = paths, package-file })
   }
 
   fn stop-monitoring(*self, path: string) {
     for inputs in self.plugin-sources {
       if inputs.entry.path != path continue
-      self.plugin-sources.[it-index].memory.release()
+      self.plugin-sources.[it-index].&.release()
       self.plugin-sources.remove(it-index)
       return
     }
@@ -160,7 +166,73 @@ ns for app {
         self.failures.replace(path, disk/basename(path), "Configured Lua file is unavailable")
         continue
       }
-      self.load-plugin(path, false, "", announce = false)
+      self.inspect-script(inputs)
+    }
+  }
+}
+
+ns for app {
+  fn configure-lua(*self, name: string, path: string) {
+    require disk/canonical(path) is :ok file else {
+      self.failures.replace(path, name, "Configured Lua file is unavailable")
+      return
+    }
+    self.monitor-source(file)
+    let source = self.source-watch(file).!
+    source.name = name.copied-in(self.registry.space())
+    self.inspect-script(source)
+    source.started = true
+  }
+
+  fn reject-script(*self, source: *plugins/sources, stage: plugins/failure-stage, reason: string) {
+    let path = source.entry.path
+    if self.workers.find-index(fn[path] w. w.path == path and w.ready and not w.failed).is-some() {
+      self.failures.replace(path, source.name, reason)
+      return
+    }
+    source.pending = false
+    self.failures.record(path, source.name, stage, reason, [])
+    let brief = reason.split-once("\n").before
+    self.messages.publish-issue(path, source.name, "quarantine", "stopped for this session: $brief", reason)
+    self.say("")
+  }
+
+  fn inspect-script(*self, source: *plugins/sources) {
+    let info = if source.inspect() is {
+      :err reason -> {
+        self.reject-script(source, :metadata, "failed to load plugin metadata: $reason")
+        return
+      },
+      :ok data -> data
+    }
+    if info.api.non-empty() and not packages/supports(info.api, 0) {
+      self.reject-script(source, :version, packages/api-error(info.api))
+      return
+    }
+    source.remember(info)
+    if ((not source.started) or source.pending) and info.lazy() and not plugins/matches(info.events, "editor:ready") {
+      source.pending = true
+      return
+    }
+    self.start-script(source, "")
+  }
+
+  fn start-script(*self, source: *plugins/sources, launch: string) {
+    let waiting = source.pending
+    source.pending = false
+    let count = self.workers.len
+    self.load-plugin(source.entry.path, false, launch, announce = false)
+    if waiting and self.workers.len > count {
+      let w = self.workers.[count]
+      let events = std/json/to-value(source.info.events.as-span())
+      w.startup-events = value/elements(value/retained(events, w.memory.space()))
+    }
+  }
+
+  fn start-listeners(*self, event: string) {
+    for i in 0.until(self.plugin-sources.len) {
+      let source = self.plugin-sources.[i].&
+      if source.pending and plugins/matches(source.info.events, event) self.start-script(source, "")
     }
   }
 }

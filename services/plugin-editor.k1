@@ -28,8 +28,10 @@ ns for app {
         self.workers.append-in(self.registry.space(), w)
         w.announce = announce and not w.automatic
         if w.configured-lua() {
-          w.reload.candidate = self.source-watch(w.path).is-some()
           self.monitor-source(w.path)
+          let source = self.source-watch(w.path).!
+          w.reload.candidate = source.started
+          source.started = true
         }
         if w.announce self.say("Loading ${w.name}…")
       },
@@ -112,13 +114,14 @@ ns for app {
       if name == "git" and self.extra-git-commands() continue
       if self.plugin-path(name) is :some path and path == "builtin:$name" self.load-plugin(path, false, "", announce = false)
     }
-    // A custom entry has no bundled command index. Load it at startup so
-    // its declarations and editor:ready handler are available immediately.
+    // Standalone scripts start eagerly. A manifest can reserve commands
+    // and events without starting a Lua worker.
     if value/field(self.explicit, "plugins") is :object entries {
       for item in entries {
         require self.plugin-path(item.key) is :some path else { continue }
         if path.starts-with("builtin:") continue
-        self.load-plugin(path, false, "", announce = not path.ends-with(".lua"))
+        if path.ends-with(".lua") self.configure-lua(item.key, path)
+        else self.load-plugin(path, false, "", announce = true)
       }
     }
     for pkg in self.packages {
@@ -147,6 +150,7 @@ ns for app {
         self.load-plugin(path, false, "", announce = false)
       }
     }
+    self.start-listeners(name)
     for w in self.workers {
       if w.subscribed(name) {
         if w.rpc w.notify("event/notify", "{\"name\":${value/quote(name)},\"payload\":$payload}")
@@ -254,12 +258,23 @@ ns for app {
     self.load-plugin(path, rpc, launch, announce = true)
   }
 
+  fn stopped-command(*self, command: string, name: string, reason: string) {
+    self.routine-warning("`$command` is unavailable because plugin `$name` was stopped: $reason")
+  }
+
   fn invoke-plugin(*self, command: string, arg: string): bool {
     if self.run-plugin(command, arg) return true
+    for i in 0.until(self.plugin-sources.len) {
+      let source = self.plugin-sources.[i].&
+      if (not source.pending) or not plugins/matches(source.info.commands, command) continue
+      let launch = if arg.is-empty() command else "$command $arg"
+      self.start-script(source, launch)
+      return true
+    }
     for problem in self.failures.entries {
       if problem.commands.contains(command) {
         let reason = problem.reason.split-once("\n").before
-        self.routine-warning("`$command` is unavailable because plugin `${problem.name}` was stopped: $reason")
+        self.stopped-command(command, problem.name, reason)
         return true
       }
     }
@@ -681,9 +696,13 @@ ns for app {
           if w.activating and not err.starts-with("runtime error:") { err = "runtime error: $err" }
           let reason = err.split-once("\n").before.trim-ascii-space()
           let commands: span[string] = if w.ready w.commands.as-span() else []
+          if (not w.ready) and self.source-watch(w.path) is :some source {
+            commands = source.info.commands.as-span()
+          }
           self.failures.record(w.path, w.name, stage, err, commands)
           self.messages.publish-issue(w.path, w.name, "quarantine", "stopped for this session: $reason", err)
-          self.say("")
+          if w.launch.non-empty() self.stopped-command(w.launch.split-once(" ").before, w.name, reason)
+          else self.say("")
           w.failed = true
           self.layout()
         } else {

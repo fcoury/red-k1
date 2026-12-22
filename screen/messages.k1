@@ -86,7 +86,9 @@ fn draw-messages(a: *app, f: *frame) {
   }
 }
 
-fn draw-issue(store: *messages/store, f: *frame, y: size, message: string, error: bool, room: size): bool {
+fn draw-issue(
+  store: *messages/store, f: *frame, y: size, message: string, style: message-style, error: bool, room: size
+): bool {
   let latest: ?*messages/record = :none
   let count: size = 0
   let missed: size = 0
@@ -121,14 +123,17 @@ fn draw-issue(store: *messages/store, f: *frame, y: size, message: string, error
     return true
   }
   require latest is :some issue else { return false }
-  if message.non-empty() and issue.issue != "config" and not message.starts-with("! ") return false
+  // A foreground command result takes the text slot. The badge still
+  // belongs to the unresolved issue until its owner clears it.
+  if message.non-empty() and style is :ordinary and issue.issue != "config" and not message.starts-with("! ") return false
   let suffix = "[$count needs attention · :messages]"
   let width = display-cells(suffix)
   if width + 9 >= room { suffix = ""; width = 0 }
   let label = if message.non-empty() message
               else if (issue.severity is :warning) "! ${issue.summary}" else "× ${issue.source}: ${issue.summary}"
   let available = if width > 0 room - width - 1 else room
-  let _ = f.label(0, y, available, elide-right(label, available), :text, :paper, false)
+  let ink: role = if (style is :success) :added else :text
+  let _ = f.label(0, y, available, elide-right(label, available), ink, :paper, false)
   let _ = f.label(room - width, y, width, suffix, :hint, :paper, false)
   true
 }

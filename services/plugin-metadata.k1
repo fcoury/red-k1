@@ -1,0 +1,108 @@
+// A configured script may have a TOML owner or adjacent package.json
+// metadata. Discovery reads declarations only. It never runs the script.
+ns plugins
+use std/json/json
+
+type metadata = {
+  version: string,
+  api: string,
+  commands: list[string],
+  events: list[string],
+  dependencies: json
+}
+
+ns for metadata {
+  fn lazy(self): bool { self.commands.non-empty() or self.events.non-empty() }
+
+  fn retain(self, alloc: *arena): metadata {
+    let result = metadata.0 | .{
+      version = self.version.copied-in(alloc),
+      api = self.api.copied-in(alloc),
+      dependencies = value/retained(self.dependencies, alloc)
+    }
+    for name in self.commands { result.commands.append-in(alloc, name.copied-in(alloc)) }
+    for name in self.events { result.events.append-in(alloc, name.copied-in(alloc)) }
+    result
+  }
+
+  fn listen(*self, event: string) {
+    if event.starts-with("onCommand:") self.commands.append(event.drop(10))
+    else self.events.append(if event.starts-with("onEvent:") event.drop(8) else event)
+  }
+}
+
+fn script-metadata(path: string): result[metadata, string] {
+  let info = metadata.0 | .{ version = "0.1.0", dependencies = json:null }
+  if disk/os/kind(path.to-c()) != 0 return :ok info
+  let text = disk/read(path, 1048576).try.content
+  require std/json/parse[json](text) is :ok data else {
+    let part = text.trim-ascii-space()
+    if part == "{" or part.ends-with(",") {
+      let lines = text.split("\n").to-list()
+      let column = lines.[lines.len - 1].len()
+      return :err "EOF while parsing an object at line ${lines.len} column $column"
+    }
+    return :err "Invalid JSON in $path"
+  }
+  require data.get("name") is :some :str _ else { return :err "missing field `name`" }
+  if data.get("version") is :some v {
+    require v is :str version else { return :err "Expected a version string" }
+    info.version = version
+  }
+  if data.get("red_api_version") is :some v and not v is :null {
+    require v is :str api else { return :err "Expected a Red API version string" }
+    info.api = api
+  }
+  if data.get("activation_events") is :some items {
+    require items is :array events else { return :err "Expected an array of activation events" }
+    for item in events {
+      require item is :str event else { return :err "Expected an activation event name" }
+      info.listen(event)
+    }
+  }
+  if data.get("dependencies") is :some deps {
+    require deps is :object items else { return :err "Expected a map of dependencies" }
+    for item in items {
+      if not item.value is :str _ return :err "Expected a version for dependency ${item.key}"
+    }
+    info.dependencies = deps
+  }
+  :ok info
+}
+
+ns for sources {
+  fn inspect(*self): result[metadata, string] {
+    self.watch-json = false
+    require lua/owning-manifest(self.entry.path).try is :some owner else {
+      self.watch-json = true
+      self.package-file = input/read(self.package-file.path)
+      return script-metadata(self.package-file.path)
+    }
+    let plan = lua/manifest-plan(owner.data).try
+    let info = metadata.0 | .{
+      version = value/str(value/nested(owner.data, "plugin", "version"), ""),
+      dependencies = json:null
+    }
+    for item in plan.commands {
+      require item is :str name else { return :err "Expected an activation command name" }
+      info.commands.append(name)
+    }
+    for item in value/elements(value/nested(owner.data, "activation", "events")) {
+      require item is :str event else { return :err "Expected an activation event name" }
+      info.listen(event)
+    }
+    :ok info
+  }
+
+  fn remember(*self, info: metadata) {
+    let storage = lifetime/region.0
+    self.info = info.retain(storage.space())
+    self.declarations.release()
+    self.declarations = storage
+  }
+
+  fn release(*self) {
+    self.memory.release()
+    self.declarations.release()
+  }
+}

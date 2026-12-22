@@ -83,14 +83,22 @@ fn bindings-for(keys: json): span[binding] {
   entries.as-span()
 }
 
+// The palette supplies a sentence-style title only when the plugin
+// leaves it out. Keep an acronym together at the start of a name.
 fn humanize(name: string): string {
+  if name.is-empty() return ""
   let out = string-builder/new()
-  let previous: char = '\0'
-  for c in name {
-    if c == '_' or c == '-' { out.write(" "); previous = ' '; continue }
-    if c.is-ascii-upper() and previous.is-ascii-lower() out.write(" ")
-    out.write-char(c)
-    previous = c
+  let start: size = 0
+  for at in 1.until(name.len() + 1) {
+    if at < name.len() {
+      let next = at + 1 < name.len() and name.[at + 1].is-ascii-lower()
+      if (not name.[at].is-ascii-upper()) or not (name.[at - 1].is-ascii-lower() or next) continue
+    }
+    let word = name.slice(start, at)
+    if start > 0 out.write(" ")
+    if word == "Lsp" or word == "LSP" out.write("LSP")
+    else out.write(if start == 0 word else word.to-ascii-lower())
+    start = at
   }
   out.build()
 }

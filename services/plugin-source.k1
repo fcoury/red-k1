@@ -145,7 +145,8 @@ fn manifest-plan(data: json): result[plan, string] {
   if value/prop(info, "name").trim-ascii-space().is-empty() return :err "Plugin name is empty"
   if value/prop(info, "version").is-empty() return :err "Expected a plugin version"
   let api = value/prop(info, "red_api").trim-ascii-space()
-  if (not accepts-api(api, 23)) or accepts-api(api, 22) {
+  if not packages/supports(api, 0) return :err packages/api-error(api)
+  if not packages/supports(api, 23) {
     return :err "Lua packages require red_api = \"^0.23.0\" or later"
   }
   if info.get("husk_manifest").is-some() return :err "Choose one script entrypoint"
@@ -158,14 +159,45 @@ fn manifest-plan(data: json): result[plan, string] {
   :ok .{ id, entry, commands = declared }
 }
 
-fn package-root(dir: string): ?string {
+type manifest = { path: string, dir: string, data: json }
+
+// A directory may contain several independent scripts. Only a manifest
+// naming this entry can change the root used by require() and diagnostics.
+fn manifest-paths(dir: string): span[string] {
+  let names: list[string] = []
   let root = dir
-  while disk/os/kind("$root/red-plugin.toml".to-c()) != 0 {
+  while root.non-empty() {
+    names.append(directory/join(root, "red-plugin.toml"))
     let parent = std/files/dir-of(root)
-    if root == parent or parent.is-empty() return :none
+    if root == parent break
     root = parent
   }
-  :some root
+  names.as-span()
+}
+
+fn owning-manifest(entry: string): result[?manifest, string] {
+  let folder = disk/os/kind(entry.to-c()) == 1
+  let base = if folder entry else std/files/dir-of(entry)
+  let found: ?manifest = :none
+  for path in manifest-paths(base) {
+    if disk/os/kind(path.to-c()) != 0 continue
+    let dir = std/files/dir-of(path)
+    let source = disk/read(path, 1048576).try.content
+    require config/parse(source) is :ok data else {
+      if found.is-some() continue
+      return :err "failed to parse plugin manifest $path"
+    }
+    let target = value/str(value/nested(data, "plugin", "entry"), "")
+    if entry != path and entry != dir and directory/join(dir, target) != entry continue
+    if found.is-some() return :err "competing plugin manifests for $entry"
+    found = :some .{ path, dir, data }
+  }
+  :ok found
+}
+
+fn module-root(file: string): string {
+  if owning-manifest(file) is :ok :some owner return owner.dir
+  if disk/basename(file) == "init.lua" std/files/dir-of(file) else file.drop-right(4)
 }
 
 fn package-at(input: string): result[package, string] {
@@ -174,11 +206,9 @@ fn package-at(input: string): result[package, string] {
   let dir = if disk/os/kind(path.to-c()) == 1 path else std/files/dir-of(path)
   let declared: span[json] = []
   let id = ""
-  if package-root(dir) is :some root {
-    dir = root
-    let manifest = "$root/red-plugin.toml"
-    let data = config/parse(disk/read(manifest, 1048576).try.content).try
-    let plan = manifest-plan(data).try
+  if owning-manifest(path).try is :some owner {
+    dir = owner.dir
+    let plan = manifest-plan(owner.data).try
     id = plan.id
     declared = plan.commands
     let entry = plan.entry
@@ -188,7 +218,7 @@ fn package-at(input: string): result[package, string] {
       if disk/os/kind(parent.to-c()) == 2 return :err "Invalid Lua source path"
     }
     let file = "$dir/$entry"
-    if path != file and path != manifest and path != dir return :err "Expected the declared plugin entry"
+    if path != file and path != owner.path and path != dir return :err "Expected the declared plugin entry"
     path = file
   } else {
     if path == dir {

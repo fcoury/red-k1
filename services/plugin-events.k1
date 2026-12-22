@@ -59,6 +59,12 @@ ns for app {
   }
 
   fn observe-input(*self): ?event-state {
+    for source in self.plugin-sources {
+      if not source.pending continue
+      if plugins/matches(source.info.events, "mode:changed") or plugins/matches(source.info.events, "cursor:moved") {
+        return :some self.input-state()
+      }
+    }
     for w in self.workers {
       if self.search.hidden and w.path == "builtin:cool_search" continue
       if w.subscribed("mode:changed") or w.subscribed("cursor:moved") return :some self.input-state()
@@ -147,7 +153,7 @@ fn same-bounds(a: rect, b: rect): bool {
 
 ns for app {
   fn notify-views(*self) {
-    if self.workers.is-empty() or self.buffers.is-empty() return
+    if (self.workers.is-empty() and self.plugin-sources.is-empty()) or self.buffers.is-empty() return
     let previous = self.observed.&
     let v = self.view()
     let b = self.active()

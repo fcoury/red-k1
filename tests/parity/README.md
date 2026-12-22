@@ -336,9 +336,11 @@ Run `python3 tests/parity/plugin_status.py .cache/reference/target/release/red` 
 
 Run `python3 tests/parity/plugin_reload.py .cache/reference/target/release/red` to change configured Lua scripts and their imports in two private workspaces. Check activation, export, import, teardown, command state, timers, file creation and picker callbacks after success and rejection. The [lifetime tests](../plugin-reload.k1) check saves and cursor changes that arrive during activation.
 
+Run `python3 tests/parity/plugin_manifests.py .cache/reference/target/release/red` for TOML ownership, adjacent JSON, rejected reloads, recovery and activation on the first command or event. Compare the palette and Tab completion before and after activation. [Metadata ownership](../plugin-metadata.k1) also covers replacing the declaration list and retaining strings across a scratch reset.
+
 Run `python3 tests/parity/plugin_failures.py .cache/reference/target/release/red` to follow diagnostics from the status picker to the source. The wide preview exposes the host's Lua stack frames. The comparison reports these differences separately and checks the source frames and surrounding styled cells. Add `--strict` to fail on any difference, including host frames.
 
-Run `python3 tests/parity/plugin_commands.py .cache/reference/target/release/red` to check default command names, Lua overrides, warnings, redraw and Escape. The K1-only plugin loader and summary commands are enabled in their own tests with `k1_plugin_commands = true`. The lowercase `:plugins` catalog and `:plugin-status` remain available by default.
+Run `python3 tests/parity/plugin_commands.py .cache/reference/target/release/red` to check default command names, Lua overrides, warnings, redraw and Escape. The K1 guide at `:help` and `:h` requires `k1_help_commands = true`. The K1-only plugin loader and summary commands are enabled in their own tests with `k1_plugin_commands = true`. The lowercase `:plugins` catalog and `:plugin-status` remain available by default.
 
 ```fish
 python3 tests/parity/lua_navigation.py .cache/reference/target/release/red

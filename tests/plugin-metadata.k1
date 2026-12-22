@@ -1,0 +1,55 @@
+#if k1/test ns test-plugin-metadata {
+  fn(test-runtime) replacing-the-plugin-plan-releases-commands-and-event-names() {
+    let live = lifetime/census/live
+    let temp = disk/temporary-directory("red-k1-metadata").!
+    defer { let _ = std/files/remove-dir(temp) }
+    let dir = disk/resolve(temp).!
+    let script = "$dir/demo.lua"
+    let metadata = "$dir/package.json"
+    let manifest = "$dir/red-plugin.toml"
+    let _ = std/files/write-entire-file(script, "-- entry").!
+    defer {
+      let _ = std/files/remove(metadata)
+      let _ = std/files/remove(manifest)
+      let _ = std/files/remove(script)
+    }
+    let a = editor/new()
+    a.monitor-source(script)
+    let watch = a.source-watch(script).!
+    assert(watch.inspect().!.commands.is-empty())
+    let peak: size = 0
+    for i in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let value = `{"name":"demo","version":"1.0.$i","activation_events":["onCommand:Run$i","onEvent:cursor:moved"]}`
+      let _ = std/files/write-entire-file(metadata, value.concat(editor/repeated(" ", i))).!
+      assert(watch.changed())
+      watch.remember(watch.inspect().!)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(watch.info.version, "1.0.$i")
+      assert-equals(watch.info.commands.[0], "Run$i")
+      assert-equals(watch.info.events.[0], "cursor:moved")
+      if i == 0 { peak = watch.declarations.reserved() }
+      assert-equals(watch.declarations.reserved(), peak)
+    }
+    let file = `
+      schema_version = 1
+      [plugin]
+      name = "Demo"
+      id = "demo"
+      version = "2.0.0"
+      red_api = "^0.23.0"
+      entry = "demo.lua"
+      [activation]
+      commands = ["Launch"]
+    `
+    let _ = std/files/write-entire-file(manifest, file).!
+    assert(watch.changed())
+    watch.remember(watch.inspect().!)
+    assert-equals(watch.info.commands.[0], "Launch")
+    assert(watch.info.events.is-empty())
+    let _ = std/files/write-entire-file(metadata, "{").!
+    assert(not watch.changed())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+}

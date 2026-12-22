@@ -3,7 +3,7 @@
 ns plugins
 use std/json/json
 
-type failure-stage = either(u8) { load, compile, activation, runtime }
+type failure-stage = either(u8) { load, metadata, version, dependency, compile, activation, runtime }
 type problem = { path: string, name: string, stage: failure-stage, reason: string, commands: span[string] }
 type failures = { memory: lifetime/region, entries: span[problem], revision: size }
 // Declaration order also determines the groups in the status picker.
@@ -145,8 +145,7 @@ fn source-location(entry: string, diagnostic: string): ?{ path: string, row: siz
   if (not entry.ends-with(".lua")) or entry.starts-with("builtin:") or entry.contains-string("\0") return :none
   require disk/resolve(entry) is :ok file else { return :none }
   if file != entry or disk/os/kind(file.to-c()) != 0 return :none
-  let parent = std/files/dir-of(file)
-  let root = lua/package-root(parent) ? (if disk/basename(file) == "init.lua" parent else file.drop-right(4))
+  let root = lua/module-root(file)
   let pattern = pattern/compile(`([^\r\n]+?\.lua):([0-9]+):`, false).!
   defer pattern.destroy()
   let at: size = 0

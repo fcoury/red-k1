@@ -4,7 +4,19 @@ ns plugins
 use std/json/json
 
 type input = { path: string, stat: result[disk/stamp, i32] }
-type sources = { entry: input, memory: lifetime/region, modules: list[input] }
+type sources = {
+  entry: input,
+  name: string,
+  manifests: list[input],
+  package-file: input,
+  watch-json: bool,
+  started: bool,
+  pending: bool,
+  info: metadata,
+  declarations: lifetime/region,
+  memory: lifetime/region,
+  modules: list[input]
+}
 
 ns for input {
   fn read(path: string): input {
@@ -34,6 +46,10 @@ ns for sources {
   fn current(*self): bool {
     let path = self.entry.path
     if (not self.entry.matches(input/read(path))) or not (disk/resolve(path) is :ok name and path == name) return false
+    if self.watch-json and not self.package-file.matches(input/read(self.package-file.path)) return false
+    for item in self.manifests {
+      if not item.matches(input/read(item.path)) return false
+    }
     for item in self.modules {
       if not item.matches(input/read(item.path)) return false
     }
@@ -42,6 +58,10 @@ ns for sources {
 
   fn changed(*self): bool {
     let different = self.entry.changed()
+    if self.watch-json and self.package-file.changed() { different = true }
+    for i in 0.until(self.manifests.len) {
+      if self.manifests.[i].&.changed() { different = true }
+    }
     for i in 0.until(self.modules.len) {
       if self.modules.[i].&.changed() { different = true }
     }
@@ -51,8 +71,7 @@ ns for sources {
   fn observe(*self, data: json) {
     require data is :object paths else { return }
     let file = self.entry.path
-    let parent = std/files/dir-of(file)
-    let root = lua/package-root(parent) ? (if disk/basename(file) == "init.lua" parent else file.drop-right(4))
+    let root = lua/module-root(file)
     self.memory.release()
     self.modules = []
     for field in paths {
