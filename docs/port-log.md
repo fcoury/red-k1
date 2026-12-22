@@ -6,7 +6,7 @@
 
 ## Rust Red bugs
 
-**K1 decisions for #547–#553 still need integrated verification.**
+**K1 decisions for #548–#553 still need integrated verification.**
 
 | Upstream issue | What happens in Rust Red at `705bf1bd` | K1 behavior or decision |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 | [#535](https://github.com/codersauce/red/issues/535) | Following a type link from hover can put Vim’s cursor on the wrong character. | The cursor marks [the character that `x` deletes](#hover-help-and-the-vim-edit-position). |
 | [#536](https://github.com/codersauce/red/issues/536) | After wheel scrolling in Helix, the cursor can show line 10 while edits land on line 7. | K1 [keeps the selection](#where-helix-edits-after-wheel-scrolling) and hides the cursor when the target scrolls offscreen. |
 | [#546](https://github.com/codersauce/red/issues/546) | Typing `dd` just after Ctrl-T can delete a line before Document Symbols opens. | K1 [queues the filter for the picker](#keeping-document-symbols-input-out-of-the-file). Escape cancels the request. |
-| [#547](https://github.com/codersauce/red/issues/547) | Filter keys can edit the file when the theme or buffer picker is disabled. | Block input until Escape. Keep the picker disabled. |
+| [#547](https://github.com/codersauce/red/issues/547) | Filter keys can edit the file when the theme or buffer picker is disabled. | K1 [blocks typing and paste until Escape](#protecting-the-file-when-a-picker-is-unavailable). The picker stays disabled. |
 | [#548](https://github.com/codersauce/red/issues/548) | Vim hides a NUL byte, so two edit targets can share a cursor cell. | Show control characters as dots in Vim and Helix. |
 | [#549](https://github.com/codersauce/red/issues/549) | Vim’s `$x` can target an invisible CR or CRLF line ending. | Delete the last visible character and preserve the line ending. |
 | [#550](https://github.com/codersauce/red/issues/550) | A leading tab can make Visual Block delete text outside the highlight. | Use the full display width for both highlighting and editing. |
@@ -37,6 +37,14 @@
 </details>
 
 ## 22 December 2026
+
+### Protecting the file when a picker is unavailable
+
+At `f082b91`, if the theme or buffer picker cannot open, K1 blocks input until the user presses Escape. A stopped plugin’s error stays visible until the next input, when K1 shows `Esc to resume`. The editor leaves the settings unchanged.
+
+The [#547 comparison](../tests/parity/unavailable_picker.py) reproduced unintended edits, saves and undo in four Rust cases. Twelve K1 workflows checked disabled plugins, malformed settings, Vim, Helix, remapped keys and paste. Each verified the saved bytes before and after Escape, the first intentional edit and undo. A [separate check](../tests/buffer-picker.k1) confirmed that Escape from a macro or repeated key cannot resume editing.
+
+The first run passed 34 of 35 groups and exposed a hidden plugin error. After the fix, all 38 groups passed, including 293 theme screens and configuration states with 18 updates, 379 buffer screens with 69 histories and eight saves, and 12 Document Symbols histories. The focused run passed 26 sanitizer checks.
 
 ### Undoing prompt input and updating Lua text panels
 
