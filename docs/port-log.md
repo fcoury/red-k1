@@ -38,6 +38,14 @@
 
 ## 22 December 2026
 
+### Keeping a scrolled Helix split in place
+
+Editing in one pane pulled a selection on line 7 back into view in the other pane, which had been scrolled to line 10. The problem reproduced in three builds, including one before the half-page changes. It came from the inactive pane adjustment at `890665b`.
+
+At `22f8403`, the [regression test](../tests/scroll.k1) keeps line 10 at the top of the inactive pane after `rZ` and undo in the active pane. Line 7 remains selected offscreen. The first run had reported line 7 at the top.
+
+The focused run passed 74 sanitizer checks and 24 comparison groups. The 31 [Helix wheel histories](../tests/parity/helix_wheel.py) matched 209 screens and 64 saves, with 61 cursor corrections for [Rust #536](https://github.com/codersauce/red/issues/536). The 38 [editor view histories](../tests/parity/editor_views.py) matched 287 styled screens and three saves. Five [Rust #535](https://github.com/codersauce/red/issues/535) cursor checks and two variable startup frames were assessed separately.
+
 ### Editing the last visible character
 
 At `ee55d4c`, editing and Lua reads share a [line index](../document/line-ranges.k1). Each line start uses eight bytes for the byte and Unicode scalar offsets. In Vim, `$x` deletes the last visible character and leaves the line break intact.
@@ -55,6 +63,8 @@ The development run passed 48 comparison groups. Lua reads matched 184 screens, 
 | `853189d` | 22.03 ms | 0.154 ms | 0.686 ms |
 | Intermediate | 37.75 ms | 0.157 ms | 0.351 ms |
 | `ee55d4c` | 16.45 ms | 0.144 ms | 0.261 ms |
+
+The [field log](../meta/k1_fieldlog) at `7ccc4eb` explains how the scanner finds candidate line breaks in parallel and handles the final bytes individually. Two signed 32-bit offsets per line allow positions on either side of the editing gap. The [boundary tests](../tests/text.k1) move CRLF and multibyte separators through every position in a vector. The [storage test](../tests/lifetimes.k1) checks capacity reuse while repeatedly inserting and removing 16,384 lines.
 
 ### Seeing which control byte an edit will change
 
