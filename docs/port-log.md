@@ -4,6 +4,20 @@
 
 [Port plan](port-plan.md) · [Current limits](compatibility.md) · [Comparison inventory](#what-the-comparison-inventory-counts) · [Typing latency](#typing-in-a-10-mib-text-file) · [Build times](#checking-and-rebuilding-after-an-edit) · [How to run the comparisons](../tests/parity/README.md)
 
+<details>
+<summary>Browse milestones by topic</summary>
+
+| Area | Jump to a workflow |
+| --- | --- |
+| Vim and Helix | [Key hints](#key-hints-and-helix-selections) · [Mouse input](#scrolling-a-selection-beyond-a-window) · [Clipboard](#helix-clipboard-transfers-and-prompt-history) · [Scrolling](#vim-scrolling-in-split-windows) · [Reloads](#keeping-helix-selections-on-the-right-words-after-a-reload) |
+| Files and search | [Find Files](#finding-files-by-name-or-path) · [Find in Files](#typing-into-find-in-files) · [Buffers](#switching-buffers-and-reopening-a-split) · [NeoTree](#opening-the-bundled-neotree-sidebar) · [Git changes](#inspecting-and-staging-local-git-changes) |
+| Language servers | [Symbols](#keeping-document-symbols-input-out-of-the-file) · [References](#finding-references-while-the-language-server-is-busy) · [Diagnostics](#jumping-to-diagnostics-in-another-file) · [Completion](#typing-while-completion-results-arrive) · [Signature help](#signature-help-in-vim-and-helix) |
+| Agent and inline assistance | [Workspace trust](#agent-conversations-and-workspace-trust) · [Approval input](#waiting-for-approval-choices-to-appear) · [Drafts](#saving-an-inline-draft-without-sending-it) · [File edits](#agent-edits-and-unsaved-work) · [History](#reverting-one-edit-from-history) |
+| Plugins and sessions | [Lua helpers](#lua-text-helpers-and-overlays) · [Panel restore](#restoring-lua-panels-after-their-rows-arrive) · [Large sessions](#reopening-large-sessions-and-preserving-the-last-split) · [Reconnect](#reconnecting-after-a-client-drops) |
+| Appearance and platforms | [Themes](#theme-previews-and-saved-preferences) · [Status line](#status-line-colors-and-labels) · [Markdown](#markdown-in-split-windows) · [Desktop accessibility](#desktop-text-input-and-accessibility) · [Windows builds](#how-the-windows-build-works) |
+
+</details>
+
 ## 21 December 2026
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
@@ -17,6 +31,10 @@ At `c7ff8db`, the [approval delay](architecture.md#memory-ownership) starts afte
 The three focused checks passed 24 rounds each. Reattachment passed four times. Eight of 65 process tests had failed while clients blocked output. After the clients resumed reading frames normally, all 15 affected tests passed twice. A separate [blocked-output test](../tests/conversation_test.py) still verifies that queued input cannot grant workspace trust.
 
 Five paired groups passed, including 53 approval screens with 35 styled dialogs and 49 replies. The write checks matched 58 screens, 103 replies and 15 sets of file bytes and permissions. The Windows x64 build completed.
+
+**Platform follow-up at `c7ff8db`.** A fresh Apple Silicon archive passed 399 tests in each runtime configuration, 22 keyboard cases and 63 terminal replays. Of 419 process tests, 417 passed and two were skipped. Desktop signing and benchmarks passed. Under Xvfb on Debian, the GTK 3 smoke and package checks passed. The extracted binary matched the tested build (digest prefix `f10bccbb`).
+
+The Windows build passed file, Lua, private console, worker, session owner and desktop input checks under Wine 8, including undo and an inspected tree capture. These results cover the emulated Windows build and the GTK app. The Debian terminal run was still pending.
 
 ### Restoring Lua panels after their rows arrive
 
