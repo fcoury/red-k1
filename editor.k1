@@ -50,7 +50,8 @@ type item = {
   conflict: bool,
   missing: bool,
   readonly: bool,
-  cursor: size
+  cursor: size,
+  top: size
 }
 
 type rect = { x: size, y: size, width: size, height: size }
@@ -75,6 +76,15 @@ type window = {
   skip: size,
   left: size,
   area: rect
+}
+
+ns for item {
+  // Hidden buffers keep the last viewport in document bytes. Resolve
+  // its line number only when capturing a session.
+  fn remember-view(*self, view: *window) {
+    self.cursor = view.cursor
+    self.top = view.top
+  }
 }
 
 type pane = {
@@ -454,6 +464,7 @@ ns for app {
     self.inline-history.track(id, d)
     for draft in self.drafts { let _ = draft.at.track(id, d) }
     b.cursor = doc/map-anchor(b.cursor, d)
+    b.top = doc/map-anchor(b.top, d)
     if b.last-area is :some area {
       b.last-area = :some(area | .{
         anchor = doc/map-mark(area.anchor, d, not area.forward),
@@ -645,7 +656,7 @@ ns for app {
     self.clock.view-changed = true
     if self.lookup(previous) is :some old {
       if self.hx.enabled self.hx-depart(old, record)
-      old.cursor = w.cursor
+      old.remember-view(w)
     }
     if previous > 0 self.keep-visual()
     self.mouse-selection = .0

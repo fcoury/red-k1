@@ -1,0 +1,34 @@
+#if k1/test ns test-plugin-state {
+  fn(test-runtime) editor-state-keeps-registry-indices-and-only-exposes-file-metadata() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let first = a.install("file.txt", "private text\nother\né🌊x\n", :none)
+    a.view().cursor = a.text().start(2) + "é🌊".len()
+    a.view().top = a.text().start(1)
+    let _ = a.install("", "draft\n", :none)
+    let _ = a.install("second.txt", "another\n", :none)
+    let capacity = a.registry.reserved()
+    for _ in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let data = workspace/editor-state(a)
+      let files = value/elements(value/field(data, "buffers"))
+      assert-equals(files.len(), 2)
+      assert-equals(workspace/num(files.[1], "index"), 2)
+      assert-equals(workspace/num(data, "current_buffer_index"), 2)
+      assert-equals(workspace/num(files.[0], "viewport_top"), 1)
+      let cursor = value/field(files.[0], "cursor")
+      assert-equals(workspace/num(cursor, "x"), 2)
+      assert-equals(workspace/num(cursor, "y"), 2)
+      assert(files.[0].get("undo_history").is-none())
+      assert(files.[0].get("contents").is-none())
+      let body = std/json/to-string(data)
+      assert(not body.contains-string("private text"))
+      assert(not body.contains-string("draft"))
+      assert-equals(a.registry.reserved(), capacity)
+      assert-equals(first.data.revision, 0)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

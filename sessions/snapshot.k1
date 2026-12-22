@@ -151,7 +151,7 @@ fn split(a: *editor/app, id: size): json {
   let top = t.row(w.top).min(cursor.y)
   let first = t.line(top)
   let skipped = unicode/column(first, w.skip.min(first.len()), b.indentation.tabs())
-  std/json/to-value(.{
+  let leaf = std/json/to-value(.{
     kind         = "window",
     buffer_index = sdk/index-of(a, w.buffer-id),
     vtop         = top,
@@ -160,10 +160,33 @@ fn split(a: *editor/app, id: size): json {
     wrap         = w.wrap ? a.options.wrap,
     cx           = cursor.x,
     cy           = cursor.y - top,
-    vx           = a.gutter-width(b),
-    scroll_lines  = w.scroll-lines,
-    scroll_height = w.scroll-height
+    vx           = a.gutter-width(b)
   })
+  if w.scroll-lines is :some lines { leaf = value/with-field(leaf, "scroll_lines", :int lines) }
+  if w.scroll-height > 0 { leaf = value/with-field(leaf, "scroll_height", :int w.scroll-height) }
+  leaf
+}
+
+fn window-layout(a: *editor/app, windows: span[size]): json {
+  let focused = windows.find-index(fn[a] id. id == a.focus) ? 0
+  std/json/to-value(.{ active_window_id = focused, root = split(a, 0) })
+}
+
+// For a document shown in several windows Red chooses the last visible
+// view, except that the active window always wins.
+fn buffer-position(a: *editor/app, b: *editor/item, windows: span[size]): { at: size, cursor: doc/caret } {
+  let at = b.cursor
+  let top = b.top
+  for id in windows {
+    let view = a.panes.[id].view.&
+    if view.buffer-id != b.data.id continue
+    at = view.cursor
+    top = view.top
+    if id == a.focus break
+  }
+  let cursor = b.data.text.caret-at(at)
+  cursor.vtop = b.data.text.row(top.min(at))
+  .{ at, cursor }
 }
 
 fn capture(a: *editor/app, generation: size): result[string, string] {
@@ -173,18 +196,8 @@ fn capture(a: *editor/app, generation: size): result[string, string] {
   let windows = a.windows()
   for b in a.buffers {
     let d = b.data.&
-    // Each visible split owns its cursor. Prefer the active one when
-    // several show this buffer. A hidden document keeps its last visit.
-    let at = b.cursor
-    let top: size = 0
-    for id in windows {
-      let view = a.panes.[id].view.&
-      if view.buffer-id != d.id continue
-      at = view.cursor
-      top = d.text.row(view.top)
-      if id == a.focus break
-    }
-    let pos = d.text.caret-at(at)
+    let location = buffer-position(a, b, windows.as-span())
+    let pos = location.cursor
     let path: json = if b.file.path.is-empty() :null else :str b.file.path
     let disk: json = if b.file.present and d.saved.len() <= 8388608 :str d.saved else :null
     bytes = bytes + d.text.len() + d.saved.len() + d.history-bytes
@@ -198,8 +211,8 @@ fn capture(a: *editor/app, generation: size): result[string, string] {
       revision       = d.revision,
       cursor_x       = pos.x,
       cursor_y       = pos.y,
-      viewport_top   = top,
-      undo_history   = undo-tree(d, at),
+      viewport_top   = pos.vtop,
+      undo_history   = undo-tree(d, location.at),
       disk_contents  = disk,
       existed        = b.file.present,
       readonly       = b.readonly
@@ -207,8 +220,6 @@ fn capture(a: *editor/app, generation: size): result[string, string] {
     if b.directory is :some folder { record = value/with-field(record, "directory", :str folder.path) }
     buffers.append(record)
   }
-  let focused: size = 0
-  for id in windows { if id == a.focus { focused = it-index } }
   let current = std/json/to-value(.{
     version              = 2,
     inline_history       = if inline-log/enabled(a.config) a.inline-history.current(a) else inline-log/EMPTY,
@@ -217,7 +228,7 @@ fn capture(a: *editor/app, generation: size): result[string, string] {
     saved_at_ms          = (std/time/unix-nanos() / 1000000).i(),
     buffers              = buffers.as-span(),
     current_buffer_index = sdk/index-of(a, a.view().buffer-id),
-    window_layout        = .{ active_window_id = focused, root = split(a, 0) }
+    window_layout        = window-layout(a, windows.as-span())
   })
   let base = a.session.fields()
   let data = base.merge(current).merge(navigation(a, base)).merge(panels(a, base))

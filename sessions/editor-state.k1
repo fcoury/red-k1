@@ -1,0 +1,35 @@
+// Lua receives a description of the open files, never a serialized
+// checkpoint. In particular a plugin cannot recover text or undo history
+// by asking for the window layout.
+ns workspace
+use editor/app
+use std/json/json
+
+fn editor-state(a: *app): json {
+  let windows = a.windows()
+  let buffers: list[json] = []
+  for b in a.buffers {
+    if b.file.path.is-empty() continue
+    let cursor = buffer-position(a, b, windows.as-span()).cursor
+    buffers.append(std/json/to-value(.{
+      index        = it-index,
+      path         = b.path(),
+      dirty        = b.data.dirty,
+      cursor       = .{ x = cursor.x, y = cursor.y },
+      viewport_top = cursor.vtop
+    }))
+  }
+  let controls = value/field(panels(a, :object []), "panels")
+  if controls is :null {
+    controls = std/json/to-value(.{ panels = json:array [], focused = json:null })
+  }
+  std/json/to-value(.{
+    version              = 2,
+    cwd                  = a.root,
+    saved_at             = (std/time/unix-nanos() / 1000000000).i(),
+    buffers              = buffers.as-span(),
+    current_buffer_index = sdk/index-of(a, a.view().buffer-id),
+    window_layout        = window-layout(a, windows.as-span()),
+    panels               = controls
+  })
+}

@@ -279,11 +279,14 @@ python3 tests/parity/settings.py .cache/reference/target/release/red --group the
 
 ```fish
 python3 tests/parity/lua_navigation.py .cache/reference/target/release/red
+python3 tests/parity/lua_state.py .cache/reference/target/release/red
 python3 tests/parity/lua_language.py .cache/reference/target/release/red
 ./tools/k1 test . --sanitize -- language-tool-tests
 ```
 
 [Navigation](lua_navigation.py) loads a local Lua plugin in each session. It checks file and buffer selection, aliases, jumps, missing targets, the command-line names, picker history and the reported buffer records. [Language actions](lua_language.py) run a local server and compare method names, parameters, timing relative to input, and terminal cells. They cover push and pull reports, unchanged reports, cancelled requests, explicit refreshes, repeated requests, server-initiated refresh, saving and undo. [The runtime checks](../diagnostic-refresh.k1) hold requests across edits, a change of server and document closure.
+
+[Session snapshots](lua_state.py) compare the live Lua response and the styled terminal grid. Each run checks the capture time against its own clock. The two editors use the same absolute paths. The cases include multiple views of a document, an unnamed draft between two files, a hidden viewport and a visible tree. [The ownership test](../plugin-state.k1) checks that repeated snapshots omit file contents and undo history and leave the registry allocation unchanged.
 
 ## Compare plugin coordinates
 
