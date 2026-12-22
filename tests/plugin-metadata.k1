@@ -53,3 +53,34 @@
     assert-equals(lifetime/census/live, live)
   }
 }
+
+#if k1/test ns test-plugin-metadata {
+  fn(test-runtime) dependencies-return-to-the-last-accepted-generation() {
+    let before = lifetime/census/live
+    let script = plugins/sources.0
+    let base = plugins/metadata.0 | .{ version = "1.0.0" }
+    base.dependencies.append(.{ name = "first", constraint = "^1" })
+    script.remember(base)
+    let peak = script.declarations.reserved()
+    let accepted: size = 0
+    for i in 1.until(65) {
+      let mark = mem/current-arena().mark()
+      let info = plugins/metadata.0 | .{ version = "1.$i.0" }
+      info.dependencies.append(.{ name = "library-$i", constraint = "~1.$i" })
+      script.prepare(info, true)
+      mem/current-arena().pop-to-mark(mark)
+      assert(script.backup.is-some())
+      assert(script.info.needs("library-$i"))
+      script.finish(i % 2 == 0)
+      if i % 2 == 0 { accepted = i }
+      assert-equals(script.info.version, "1.$accepted.0")
+      if accepted == 0 assert(script.info.needs("first"))
+      else assert(script.info.needs("library-$accepted"))
+      assert(script.backup.is-none())
+      assert-equals(script.declarations.reserved(), peak)
+    }
+    script.prepare(base, true)
+    script.release()
+    assert-equals(lifetime/census/live, before)
+  }
+}

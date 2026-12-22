@@ -338,6 +338,8 @@ Run `python3 tests/parity/plugin_reload.py .cache/reference/target/release/red` 
 
 Run `python3 tests/parity/plugin_manifests.py .cache/reference/target/release/red` for TOML ownership, adjacent JSON, rejected reloads, recovery and activation on the first command or event. Compare the palette and Tab completion before and after activation. [Metadata ownership](../plugin-metadata.k1) also covers replacing the declaration list and retaining strings across a scratch reset.
 
+Run `python3 tests/parity/plugin_dependencies.py .cache/reference/target/release/red` to check a three-plugin chain in reverse registration order. The status panel and command results show which generations survived a failed edit, which dependents restarted, and whether an unrelated plugin still works. The driver also checks the exact scripts and package files after every step.
+
 [Dependency version checks](../plugin-versions.k1) accept the output of the [offline SemVer probe](../../tools/semver-probe.rs). Use the `semver` 1.0.28 library from the locked Rust Red build with the same Rust toolchain. Check the corresponding `.d` file for the version when multiple builds are present.
 
 ```fish

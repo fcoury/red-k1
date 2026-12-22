@@ -124,6 +124,8 @@ ns for app {
         else self.load-plugin(path, false, "", announce = true)
       }
     }
+    self.plugin-sources.sort-by(fn source. source.name)
+    self.prepare-scripts()
     for pkg in self.packages {
       if not (pkg.rpc or pkg.lua or pkg.husk) continue
       let events = value/elements(value/nested(pkg.manifest, "activation", "events"))
@@ -679,6 +681,9 @@ ns for app {
         let replacing = w.configured-lua() and (not w.ready) and self.workers.find-index(
           fn[w] prior. prior.ready and (not prior.failed) and prior.path == w.path
         ).is-some()
+        if (not w.ready) and w.configured-lua() and self.source-watch(w.path) is :some source {
+          source.finish(false)
+        }
         if replacing {
           for prior in self.workers {
             if prior.path == w.path and prior.generation == w.reload.peer prior.reload.clear()
@@ -704,6 +709,7 @@ ns for app {
           if w.launch.non-empty() self.stopped-command(w.launch.split-once(" ").before, w.name, reason)
           else self.say("")
           w.failed = true
+          if w.ready and w.configured-lua() self.stop-dependents(w.path)
           self.layout()
         } else {
           self.failures.replace(w.path, w.name, err)
@@ -724,7 +730,7 @@ ns for app {
       } else { self.workers.[keep] = w; keep = keep + 1 }
     }
     self.workers.len = keep
-    changed
+    self.activate-scripts() or changed
   }
 
   fn plugin-summary(*self) {

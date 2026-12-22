@@ -1,0 +1,212 @@
+// Resolve configured Lua plugins in dependency order without blocking the
+// editor. A worker remains in :loading until it publishes or rolls back.
+ns editor
+use plugins/sources
+
+type dependency = either(u8) { missing, inactive, active(string) }
+
+ns for app {
+  fn named-script(*self, name: string): ?*sources {
+    for i in 0.until(self.plugin-sources.len) {
+      if self.plugin-sources.[i].name == name return :some self.plugin-sources.[i].&
+    }
+    :none
+  }
+
+  fn active-script(*self, path: string): bool {
+    self.workers.find-index(fn[path] w. w.path == path and w.ready and not w.failed).is-some()
+  }
+
+  fn dependency-state(*self, name: string): dependency {
+    if self.named-script(name) is :some script {
+      if self.active-script(script.entry.path) return :active script.info.version
+      return :inactive
+    }
+    for row in self.bundled {
+      if row.name != name continue
+      if self.failures.get("builtin:$name").is-some() return :inactive
+      return :active "0.1.0"
+    }
+    for pkg in self.packages {
+      if pkg.id != name continue
+      if self.active-script(pkg.root) return :active pkg.version
+      return :inactive
+    }
+    :missing
+  }
+
+  fn dependency-error(*self, source: *sources): ?string {
+    let items = source.info.dependencies
+    let missing: list[string] = []
+    let inactive: ?string = :none
+    for item in items {
+      if self.dependency-state(item.name) is {
+        :missing -> missing.append(item.name),
+        :inactive -> { if inactive.is-none() { inactive = :some item.name } },
+        :active _ -> {}
+      }
+    }
+    if missing.non-empty() return :some "missing required plugins: ${string/join(missing.as-span(), ", ")}"
+    if inactive is :some name return :some "required plugin `$name` is not active"
+    for item in items {
+      let name = item.name
+      require self.dependency-state(name) is :active release else { continue }
+      let text = item.constraint
+      let rule = if semver/read(text) is {
+        :ok r -> r,
+        :err why -> { return :some "invalid version requirement for plugin `$name`: $why" }
+      }
+      let version = if semver/parse(release, false) is {
+        :ok v -> v,
+        :err why -> { return :some "plugin `$name` has an invalid version `$release`: $why" }
+      }
+      if not rule.accepts(version) {
+        return :some "plugin `$name` version $release does not satisfy ${rule.label()}"
+      }
+    }
+    :none
+  }
+
+  // Freeze the affected set from the last accepted graph. A manifest edit
+  // may add or remove a dependency while the new graph is being checked.
+  fn include-dependents(*self) {
+    let more = true
+    while more {
+      more = false
+      for i in 0.until(self.plugin-sources.len) {
+        let source = self.plugin-sources.[i].&
+        if not source.stage is :idle continue
+        for item in source.info.dependencies {
+          if self.named-script(item.name) is :some parent and parent.stage is :selected {
+            source.stage = :selected
+            more = true
+            break
+          }
+        }
+      }
+    }
+  }
+
+  fn prepare-scripts(*self) {
+    self.include-dependents()
+    for i in 0.until(self.plugin-sources.len) {
+      let source = self.plugin-sources.[i].&
+      if not source.stage is :selected continue
+      let path = source.entry.path
+      // A symlink swap must never transfer this registration's permissions.
+      if not (disk/resolve(path) is :ok file and path == file) {
+        self.reject-script(source, :load, "Configured Lua file is unavailable")
+        continue
+      }
+      if source.inspect() is {
+        :ok info -> source.prepare(info, self.active-script(path)),
+        :err reason -> self.reject-script(source, :metadata, "failed to load plugin metadata: $reason")
+      }
+    }
+    let _ = self.activate-scripts()
+  }
+
+  fn waiting-on-plugin(*self, source: *sources): bool {
+    for item in source.info.dependencies {
+      require self.named-script(item.name) is :some target else { continue }
+      if not target.stage is :idle return true
+      if (not source.started) and target.pending return true
+    }
+    false
+  }
+
+  fn activate-scripts(*self): bool {
+    if self.plugin-sources.is-empty() return false
+    let changed = false
+    loop {
+      let waiting = false
+      let loading = false
+      let progress = false
+      for i in 0.until(self.plugin-sources.len) {
+        let source = self.plugin-sources.[i].&
+        if source.stage is :loading { loading = true; continue }
+        if not source.stage is :waiting continue
+        if self.waiting-on-plugin(source) { waiting = true; continue }
+        progress = true
+        changed = true
+        if self.dependency-error(source) is :some reason {
+          self.reject-script(source, :dependency, reason)
+        } else if source.info.api.non-empty() and not packages/supports(source.info.api, 0) {
+          self.reject-script(source, :version, packages/api-error(source.info.api))
+        } else if ((not source.started) or source.pending) and source.info.lazy() and
+                  not plugins/matches(source.info.events, "editor:ready") {
+          source.pending = true
+          source.finish(true)
+        } else self.start-script(source, "")
+      }
+      if not waiting break
+      if progress continue
+      if loading break
+      // Stopping one member also retires its active dependents. Keep
+      // the original list so every blocked declaration gets the cycle
+      // diagnostic, even if its worker has already stopped.
+      let blocked: list[size] = []
+      for source in self.plugin-sources {
+        if source.stage is :waiting { blocked.append(it-index) }
+      }
+      for i in blocked {
+        let source = self.plugin-sources.[i].&
+        self.stop-script(source, "dependency cycle prevents activation")
+        self.stop-dependents(source.entry.path)
+      }
+      return true
+    }
+    changed
+  }
+
+  fn reject-script(*self, source: *sources, stage: plugins/failure-stage, reason: string) {
+    source.finish(false)
+    let path = source.entry.path
+    if self.active-script(path) {
+      self.failures.replace(path, source.name, reason)
+      return
+    }
+    self.script-problem(source, stage, reason, source.info.commands.as-span())
+  }
+
+  fn script-problem(*self, source: *sources, stage: plugins/failure-stage, reason: string, commands: span[string]) {
+    source.pending = false
+    let path = source.entry.path
+    self.failures.record(path, source.name, stage, reason, commands)
+    let brief = reason.split-once("\n").before
+    self.messages.publish-issue(path, source.name, "quarantine", "stopped for this session: $brief", reason)
+    self.say("")
+  }
+
+  fn stop-script(*self, source: *sources, reason: string) {
+    source.finish(true)
+    let commands = source.info.commands.as-span()
+    for w in self.workers {
+      if w.path != source.entry.path or w.failed continue
+      if w.ready { commands = w.commands.as-span() }
+      if self.mode is :picker and self.chooser.owner == w.instance {
+        self.chooser.close()
+        self.normal()
+      }
+      w.failed = true
+      w.child.destroy()
+    }
+    self.script-problem(source, :dependency, reason, commands)
+  }
+
+  fn stop-dependents(*self, path: string) {
+    require self.source-watch(path) is :some failed else { return }
+    let queue: list[string] = [failed.name]
+    let next: size = 0
+    while next < queue.len {
+      let name = queue.[next]
+      next = next + 1
+      for i in 0.until(self.plugin-sources.len) {
+        let source = self.plugin-sources.[i].&
+        if (not source.info.needs(name)) or not self.active-script(source.entry.path) continue
+        self.stop-script(source, "required plugin `$name` is not active")
+        queue.append(source.name)
+      }
+    }
+  }
+}

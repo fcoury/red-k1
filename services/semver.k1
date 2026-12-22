@@ -170,3 +170,27 @@ ns for requirement {
     allowed
   }
 }
+
+ns for requirement {
+  // Show the normalized range in a diagnostic. Build metadata never
+  // changes precedence, and a bare numeric bound implies a caret.
+  fn label(self): string {
+    if self.parts.is-empty() return "*"
+    let out = string-builder/new()
+    for part in self.parts {
+      if it-index > 0 out.write(", ")
+      let op = if part.op is {
+        :exact -> "=", :less -> "<", :at-most -> "<=", :greater -> ">", :at-least -> ">=",
+        :tilde -> "~", :caret -> "^", :wildcard -> ""
+      }
+      out.write(op)
+      for i in 0.until(part.bound.count) {
+        if i > 0 out.write(".")
+        out.write("${part.bound.numbers.[i]}")
+      }
+      if part.op is :wildcard { out.write(".*") }
+      if part.bound.pre.non-empty() out.write("-${part.bound.pre}")
+    }
+    out.build()
+  }
+}
