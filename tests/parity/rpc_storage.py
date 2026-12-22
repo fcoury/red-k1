@@ -60,6 +60,9 @@ CASES = {
                        for params in (None, {}, {"key": 8}, {"key": []}, {"key": None},
                                       {"key": "demo", "owner": "alpha-status"})]
                        + [(ALPHA, SET, SIMPLE), (ALPHA, GET, SIMPLE | {"value": 1})],
+    "purge-count": [put("count", 31), put("count", 72, ZULU),
+                    "reinstall", get("count"), get("count", ZULU),
+                    "purge", get("count"), get("count", ZULU)],
     "purge": [put("foo/bar", "first"), put("foo/bar", "second", ZULU),
               "reinstall", get("foo/bar"), get("foo/bar", ZULU),
               "purge", get("foo/bar"), get("foo/bar", ZULU)],
@@ -83,12 +86,18 @@ lsp_symbols={}
     (cfg / "config.toml").write_text(settings)
     steps = CASES[name]
     install(exe, root, env, steps)
+    markers = [cfg / "plugin-data" / name / "fixture" for name in ("alpha-status", "zulu-status")]
+    if name.startswith("purge"):
+        for path in markers:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("local marker")
     replies = []
     editor = None
     args = [arg for flag in OFFLINE for arg in ("-c", flag)]
 
     def cli(*arguments):
-        subprocess.run([exe, "plugin", *arguments], cwd=root, env=env, capture_output=True, timeout=10, check=True)
+        return subprocess.run([exe, "plugin", *arguments], cwd=root, env=env, capture_output=True,
+                              timeout=10, check=True, text=True).stdout.strip()
 
     try:
         for index, task in enumerate(steps):
@@ -97,7 +106,10 @@ lsp_symbols={}
                 editor.close()
                 editor = None
                 if task in ("reinstall", "purge"):
-                    cli("remove", *(["--purge"] if task == "purge" else []), "alpha-status")
+                    purging = task == "purge"
+                    result = cli("remove", *(["--purge"] if purging else []), "alpha-status")
+                    assert ("purged its saved data" if purging else "saved data was preserved") in result, result
+                    assert markers[0].exists() != purging and markers[1].read_text() == "local marker"
                     cli("install", "--path", root / "alpha-status")
                 continue
             if not editor:
@@ -140,22 +152,33 @@ lsp_symbols={}
     if name == "config":
         assert replies[0]["result"] == {"label": "local", "history": [1, 2, 3]}
         assert replies[1]["result"] == 17
+    if name.startswith("purge"):
+        first, second = (step[2]["value"] for step in steps[:2])
+        assert [r["result"] for r in replies[2:]] == [first, second, first if reference else None, second]
+        assert not markers[0].exists() and markers[1].read_text() == "local marker"
     return replies
 
 
-def compare(red, names):
-    failures = count = 0
+def compare(red, names, strict):
+    failures = count = corrected = 0
     for name in names:
         with tempfile.TemporaryDirectory(prefix="rk-store-", dir="/tmp") as tmp:
             root = Path(tmp).resolve()
             expected = run(red, True, root / "original", name)
             actual = run(BINARY, False, root / "port", name)
-            for a, b in zip(expected, actual, strict=True):
+            for i, (a, b) in enumerate(zip(expected, actual, strict=True)):
                 count += 1
+                if name.startswith("purge") and i == len(expected) - 2 and not strict:
+                    # #552. Require both observed values above and the exact
+                    # response envelope here. Only the removed key differs.
+                    assert b == {**a, "result": None}, (a, b)
+                    corrected += 1
+                    continue
                 if json.dumps(a, sort_keys=True) != json.dumps(b, sort_keys=True):
                     failures += 1
                     print(name, repr(a)[:215], repr(b)[:180])
-    print(f"{count-failures}/{count} RPC configuration and storage replies matched.")
+    print(f"{count-failures-corrected}/{count} RPC configuration and storage replies matched, "
+          f"{corrected} verified purge corrections.")
     if failures:
         raise SystemExit(1)
 
@@ -164,5 +187,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("red", type=Path)
     parser.add_argument("cases", nargs="*")
+    parser.add_argument("--strict", action="store_true", help="Require the retained Rust values after purge.")
     args = parser.parse_args()
-    compare(args.red.resolve(), args.cases or CASES)
+    compare(args.red.resolve(), args.cases or CASES, args.strict)
