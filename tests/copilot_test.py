@@ -48,6 +48,13 @@ class CopilotTest(unittest.TestCase):
         e.wait(lambda: len(self.records(method)) >= n)
         return self.records(method)[n - 1]["params"]
 
+    def save_accepted(self, e):
+        # A pending repaint of the accepted text may arrive first. Wait
+        # until Escape leaves Insert before sending a colon command.
+        e.send("\x1b", frame=False)
+        e.sees("NORMAL")
+        e.quit(":wq\r")
+
     def test_already_enabled_automatic_then_manual_acceptance(self):
         e = self.start(None, "copilot.enabled=true")
         self.assertFalse(self.log.exists())
@@ -71,8 +78,7 @@ class CopilotTest(unittest.TestCase):
         e.send("\x0c")
         self.expect(e, "workspace/executeCommand")
         e.sees("🌿abcsuggestedtext")
-        e.send("\x1b")
-        e.quit(":wq\r")
+        self.save_accepted(e)
         self.assertEqual(self.source.read_text(), "🌿abcsuggestedtext\n")
         self.assertEqual(len(self.records("textDocument/didOpen")), 1)
 
@@ -161,8 +167,7 @@ class CopilotTest(unittest.TestCase):
         e.sees("suggestedtext")
         e.send("\t")
         self.expect(e, "workspace/executeCommand")
-        e.send("\x1b")
-        e.quit(":wq\r")
+        self.save_accepted(e)
         self.assertEqual(self.source.read_text(), "suggestedtext\n")
 
     def test_multiline_range_preserves_crlf_and_wide_text(self):
@@ -175,8 +180,7 @@ class CopilotTest(unittest.TestCase):
         e.sees("last")
         self.assertEqual(self.source.read_bytes(), b"tail\r\nlast\r\n")
         e.send("\x0c")
-        e.send("\x1b")
-        e.quit(":wq\r")
+        self.save_accepted(e)
         self.assertEqual(self.source.read_bytes(), "🌿fix\r\nnexttail\r\nlast\r\n".encode())
 
     def test_replacement_must_keep_suffix_and_honor_insert_remap(self):
@@ -195,8 +199,7 @@ class CopilotTest(unittest.TestCase):
         e.sees("call(arg)")
         e.send("\x07")
         self.expect(e, "workspace/executeCommand")
-        e.send("\x1b")
-        e.quit(":wq\r")
+        self.save_accepted(e)
         self.assertEqual(self.source.read_text(), "call(arg)\n")
 
     def test_unrecognized_provider_commands_are_never_executed(self):
@@ -204,8 +207,7 @@ class CopilotTest(unittest.TestCase):
         e.send(":Copilot complete\r")
         e.sees("suggestedtext")
         e.send("\x0c")
-        e.send("\x1b")
-        e.quit(":wq\r")
+        self.save_accepted(e)
         self.assertEqual(self.source.read_text(), "suggestedtext\n")
         self.assertFalse(self.records("workspace/executeCommand"))
 
