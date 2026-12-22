@@ -30,6 +30,10 @@ The final focused run matched 133 [plugin status screens](../tests/parity/plugin
 
 Before the last cleanup of the plugin state enum, 31 comparison groups passed. They included 379 Buffers screens, 69 histories and eight saves, 289 theme screens and configuration states with 18 updates, 144 command screens and 57 keymap screens including 40 styled popups.
 
+**Full Mac run.** Two palette tests failed at `6517dcf`. An editor with no running workers listed only 109 of 145 commands. At `48e6f6e`, the [shared lookup](../services/plugin-editor.k1) reads the configured catalog even when no plugin is running. Both original tests passed unchanged.
+
+The fresh Apple Silicon archive at `48e6f6e` passed 445 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 104.514 seconds, with 425 passes and two skips. The desktop build, benchmarks and Windows x64 cross-build passed.
+
 ### Lua timers and plugin command names
 
 At `5629d9e`, each plugin worker owns its timers. Cancelling one timer preserves the order of the others. Starting a replacement Git status request stops the previous child process. The [offline comparison](../tests/parity/lua_timers.py) matched 42 `plugin try` transcripts. The [live comparison](../tests/parity/lua_timer_live.py) matched 17 event histories and styled screens, including a burst of 160 callbacks and a case with 80 cancellations.
@@ -39,6 +43,10 @@ The [lifetime checks](../tests/plugin-timers.k1) repeated 160 callbacks across 3
 At `e2c1727`, Lua plugins can define their own commands named `:Plugins`, `:PluginLoad`, `:PluginUnload` and `:RpcLoad`. Set `k1_plugin_commands = true` to enable K1’s versions. Before the final configuration schema formatting change, the [command comparison](../tests/parity/plugin_commands.py) matched 39 screens and four Lua overrides. Afterward, 81 sanitizer checks and 137 process tests passed, with two skips.
 
 The full Apple Silicon archive at `e2c1727` passed 443 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 113.070 seconds, with 425 passes and two skips. The desktop build and benchmarks passed.
+
+**Debian retry at `e2c1727`.** The first process run had 425 passes, one skip and one plugin reload failure. A forced resize put the next command into the still-open filter as `exampleExampleCommand` in both attempts on Mac and both in the guest. At `7f253b9`, the [test](../tests/plugin_test.py) checks the exact title and waits for the picker to close.
+
+The updated check passed 16 times on the original Mac build and 12 on a newer build. The same Debian binary (digest prefix `d0fe7e1e`) passed 12 forced and eight ordinary retries. The full rerun took 273.590 seconds, with 426 process passes and one skip. All 442 sanitizer checks, package verification, the installed self-check and 63 terminal replays before and after installation passed.
 
 ### Rectangular edits and Unicode case changes
 
