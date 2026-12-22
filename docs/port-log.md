@@ -18,6 +18,10 @@ All 12 K1 workflows passed with 13 verified saves. The cancellation test allows 
 
 All 25 paired groups passed, including 235 symbol screens with 147 protocol messages and 171 reference screens with 75 messages. Seven sanitizer checks, including 40 stale reply cycles, and 55 process tests passed.
 
+**Apple Silicon at `5261bb7`.** The ordinary and optimized builds each passed 375 runtime tests. All 22 keyboard cases and 63 terminal replays passed. Of 409 process tests, 406 passed, two were skipped and one assumed the startup diagnostics picker was closed.
+
+At `424d874`, the [theme test](../tests/theme_test.py) dismisses diagnostics before checking recovery. Six paired retries passed. The same terminal binary (SHA-256 prefix `d10ac5ae8f58`) then passed 407 process tests with two skips in 158.536 seconds. All 375 sanitizer tests, desktop signature verification and the benchmark passed. A Linux guest was running during the benchmark. The Windows x64 cross-build also passed at `5261bb7`.
+
 ### Following symbolic links in Find in Files
 
 At `529b13f`, **following links is off by default**. Press `Alt-F` to toggle it in the picker, which remembers the choice. Any Lua plugin can request `follow = true` for a search. This can include files outside the workspace. K1 [rechecks the linked target](../services/search-links.k1) before previewing or opening a result.
@@ -40,7 +44,9 @@ The broad run passed 87 of 90 groups. After adjusting the symbol queue, all 48 f
 
 The separate [Document Symbols check](#keeping-document-symbols-input-out-of-the-file) at `5261bb7` covers typing immediately after `Ctrl-T` while the server is still working.
 
-The Apple Silicon archive at `44ec59e` passed 373 runtime tests per configuration, 22 keyboard cases and 63 terminal replays. The process suite took 157.952 seconds, with 407 passes and two skips. Desktop signature verification passed. The benchmark recorded 100,000 moves and redraws in 2,134 ms. Both Windows x64 binaries passed resource and DLL checks. The virtual machine failed to start, so this run produced no Wine result.
+The Apple Silicon archive at `44ec59e` passed 373 runtime tests per configuration, 22 keyboard cases and 63 terminal replays. The process suite took 157.952 seconds, with 407 passes and two skips. Desktop signature verification passed. The benchmark recorded 100,000 moves and redraws in 2,134 ms. Both Windows x64 binaries passed resource and DLL checks.
+
+**Wine 8 retry at `44ec59e`.** The guest initially failed to start. Once it started, the first console probe exited with status 1 and no output. At `424d874`, the [test driver](../tests/windows_smoke.py) retained more diagnostic output. The unchanged Windows executables passed all checks on retry, including desktop capture. The original exit remains unexplained.
 
 ### Find in Files backend
 
