@@ -20,6 +20,14 @@
 
 ## 22 December 2026
 
+### Finding the reason a plugin stopped
+
+The frozen Apple Silicon run at `82a36e6` passed 485 ordinary and 485 optimized tests, 22 keyboard cases and 63 terminal replays. The 431 process tests included two skips and one failing test. Its exit and invalid-result cases both waited for the old `Stopped rpc-document` notice. The file bytes stayed unchanged in both cases. The run stopped before sanitizer verification.
+
+At `c203077`, `:messages` preserves the plugin name, failure stage, source and reason, even if another notice occupies the last line. A disconnect with a pending command reports that the plugin closed its output. An idle disconnect reports a closed connection.
+
+The [macro comparison](../tests/parity/macro_plugins.py) now checks the recorded reason in both editors. It passed along with 34 process tests and 13 sanitizer checks. K1 still stops macro playback on denial or a busy command.
+
 ### Docked text panels from RPC plugins
 
 At `82a36e6`, two plugins can use the same panel ID without sharing actions. Each connection can own up to 16 panels. Pressing `q` sends the owner a close request. The plugin decides when to dispose of the panel.
@@ -29,6 +37,8 @@ The [strict comparison](../tests/parity/rpc_panels.py) passed 69 of 74 histories
 **Oversized panels still differ.** All 19 screen differences came from `overwide`, `overhigh`, `oversize`, `opposite` and `limit`. At 35 × 11 with NeoTree above the focused editor, Rust could hide the file while still accepting edits. Pressing `x` on a blank row and saving changed `the editor` to `he editor`. Undo restored the text. K1 shrinks the dock to keep the target visible. The [resize test](../tests/panel_layout_test.py) checks the cursor and saved bytes before and after undo.
 
 An early run passed 37 of 38 process tests. After removing an experimental layout change, all 82 process tests and 30 targeted sanitizer checks passed. The [panel tests](../tests/rpc-panels.k1) covered 48 replacements, duplicate IDs across owners, stale F1 actions and the panel limit. Hover checks matched 155 screens and six saves, with three cursor corrections checked separately.
+
+The 53 shared comparison groups ran on an earlier development build before the final pointer focus change. The Windows x64 builds at `82a36e6` passed static checks and the Wine 8 smoke test, including console input, Lua, authenticated sessions and desktop capture.
 
 ### Applying and undoing edits from RPC plugins
 
@@ -41,6 +51,8 @@ The Mac development build matched 208 replies, 242 styled screens, three saves a
 The 39 regression groups included the earlier macro safety exception for denied or busy plugin commands. The run passed 127 process tests and 23 sanitizer checks after the stale transaction test was updated to expect the actual error wording.
 
 The frozen Apple Silicon archive at `6db2fc6` passed 482 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 429 passes and two skips. The signed desktop build and benchmarks passed.
+
+The Debian x86-64 guest under QEMU at `6db2fc6` (binary digest prefix `bc094cb4`) passed 481 tests per runtime configuration, 22 keyboard cases and 430 process tests, with one Mac-only skip. Package and installation checks passed, including 63 terminal replays before and after installation.
 
 ### Creating and watching documents from RPC plugins
 
