@@ -24,7 +24,11 @@ The initial run matched 40 of 113 screens and 15 of 24 histories. The expanded [
 
 The focused run passed 78 sanitizer checks and 133 process tests. The 12 rapid Document Symbols cases repeated 13 K1 saves and four Rust saves.
 
-**Mac follow-up.** At `389ed22`, both ordinary and optimized builds passed 388 tests each and all 63 terminal replays passed. The 410 process tests included 407 passes, two skips and one failure. Long labels hid filenames in a plugin picker. At `7055e9d`, [pickers without a preview](../tests/plugin_test.py) use the full list width, keep the filename visible and rank filename matches ahead of shared directory names. The focused run passed 29 sanitizer checks and 54 process tests. The full retry remained pending.
+**Mac development build.** After unifying shortcut dispatch and preallocating editor information, the optimized build for `389ed22` (digest prefix `fbc7387c`) passed all 72 comparison groups. These included 803 NeoTree screens, 436 Helix screens, 216 directory screens and 117 completion screens. An earlier run showed two caret color differences on ignored paths. Ten focused retries on the same code matched 60 screens. The cause remains unknown.
+
+**Frozen Mac export.** The separate `389ed22` build (digest prefix `9716bacc`) passed 388 ordinary tests, 388 optimized tests and 63 terminal replays. The 410 process tests included 407 passes, two skips and one failure. Long labels hid filenames in a plugin picker. At `7055e9d`, [pickers without a preview](../tests/plugin_test.py) use the full list width, keep the filename visible and rank filename matches ahead of shared directory names. The focused run passed 29 sanitizer checks and 54 process tests.
+
+The frozen Apple Silicon build at `7055e9d` passed 388 tests in each runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 163.748 seconds, with 409 passes and two skips. The desktop signature check passed. The benchmark took 3,050 ms for 100,000 movement and redraw events while a Linux guest was running.
 
 ### Reopening large sessions and preserving the last split
 
@@ -1001,6 +1005,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `3dbf9c6` | 6,172 | 2,008 | 4,160 | 4 |
 | `6611929` | 6,172 | 1,927 | 4,241 | 4 |
 | `fbddd14` | 6,172 | 1,872 | 4,296 | 4 |
 | `9e7f385` | 6,172 | 1,814 | 4,354 | 4 |
@@ -1033,6 +1038,8 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
+
+At `3dbf9c6`, the inventory added 81 partial records and refreshed seven existing records. All 50 distinct test references in those changes resolved at their cited revisions.
 
 At `9e7f385`, the upstream Rust Red branch still pointed to `705bf1bd`. The update added 72 partial records and preserved the previous 1,292. At `5bbf7fc`, 80 new partial records left all 1,176 earlier records unchanged. One record can cover multiple catalog entries.
 
