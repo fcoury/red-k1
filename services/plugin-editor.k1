@@ -242,8 +242,26 @@ ns for app {
     false
   }
 
+  fn picker-preview(*self, w: *worker, preview: json, results: *arena): picker/choice {
+    if preview.get("text") is :some text {
+      let source = results.new(picker/supplied-text.{
+        text = value/str(text, "").copied-in(results),
+        language = value/prop(preview, "language").copied-in(results)
+      })
+      return .0 | .{ source = :some source }
+    }
+    // Live text takes precedence. File previews must remain in this workspace.
+    let path = value/prop(preview, "path")
+    if path.is-empty() or w.rpc or w.path.starts-with("fixture:") return .0
+    require w.search-links.resolve(self.root, path) is :some local else { return .0 }
+    let row = value/number(value/field(preview, "line"), -1).min(100000000).max(-1) + 1
+    let id = if self.existing(local) is :some b b.data.id else 0
+    .0 | .{ path = local, id, row }
+  }
+
   fn plugin-picker(*self, w: *worker, params: json) {
-    self.begin-picker(:plugin, "")
+    let options = value/field(params, "options")
+    self.begin-picker(:plugin, value/prop(options, "initial_query"))
     let p = self.chooser.&
     let results = p.results.space()
     // Reloading the same path creates a new callback table. A late
@@ -256,72 +274,59 @@ ns for app {
       p.history-key = "picker:${p.title}".copied-in(results)
     }
     p.tag = value/prop(params, "id").copied-in(results)
-    let options = value/field(params, "options")
     let _ = p.options.set(options)
     p.bindings = picker/bindings(options, results)
     if p.compact() self.say("")
     let initial = value/prop(options, "initial_selection")
-    p.set-footer(value/prop(options, "status"), sdk/lines(value/field(options, "badges"), if p.file-search "  " else " "))
+    p.set-footer(value/prop(options, "status"), sdk/lines(value/field(options, "badges"), "  "))
     p.busy = value/yes(value/field(options, "busy"), false)
     if p.busy { p.touched = std/time/read-cpu-counter() }
     p.external-filter = value/yes(value/field(options, "external_filter"), false)
-    let selected: size = 0
-    let items = value/elements(value/field(params, "items")).take(if p.symbols() 4096 else 500)
+    if options.get("preview") is :some preview and preview is :object _ {
+      let entry = self.picker-preview(w, preview, results)
+      entry.path = entry.path.copied-in(results)
+      p.fixed-preview = :some results.new(entry)
+    }
+    let items = value/elements(value/field(params, "items")).take(picker/MAX_ENTRIES)
     let tree = p.symbols() and value/yes(value/nested(self.config, "picker", "tree_guides"), true)
     let guides = if tree picker/branches(items, picker-style(self) == "ascii") else buffer[string].0
     for entry in items {
       let id = value/prop(entry, "id")
-      if id == initial { selected = p.entries.len }
       let label = value/prop(entry, "label")
-      if (not p.file-search) and value/prop(entry, "kind") == "FileMatch" {
-        let annotation = value/prop(entry, "annotation")
-        let parts = annotation.split-once(":")
-        if parts.after is :some coords { label = "${parts.before}$label:$coords" }
-      }
+      let kind = value/prop(entry, "kind")
       let detail = value/prop(entry, "detail")
-      let path = value/str(value/nested(entry, "preview", "path"), "")
-      // Live text takes precedence. File previews must remain in this workspace.
-      let local = if w.rpc or w.path.starts-with("fixture:") "" else w.search-links.resolve(self.root, path) ? ""
-      let row = value/number(value/nested(entry, "preview", "line"), 0).min(100000000).max(0) + 1
-      let buffer = if local.non-empty() self.existing(local) else :none
-      let number = if buffer is :some b b.data.id else 0
+      let icon = value/field(entry, "icon")
+      let view = self.picker-preview(w, value/field(entry, "preview"), results)
       let tree-position = value/yes(value/nested(entry, "data", "tree"), false)
-      p.add(.0 | .{
-        title = label, detail, id = number, row, path = local,
+      p.add(view | .{
+        title = label, detail,
         plugin-id   = id,
         marked      = picker/marked-file(entry, results),
         guide       = if tree guides.[it-index] else "",
-        search-path = value/str(value/nested(entry, "data", "search_path"), ""),
+        search-path = value/str(value/nested(entry, "data", "search_path"), if kind == "FilePath" id else ""),
         column      = if tree-position value/number(value/nested(entry, "preview", "column"), 0) + 1 else 0,
-        glyph       = value/prop(entry, "icon"),
-        category    = value/prop(entry, "kind"),
+        glyph       = value/str(icon, value/prop(icon, "text")),
+        hints       = picker/row-hints(entry, results),
+        category    = kind,
         annotation  = value/prop(entry, "annotation"),
-        payload     = std/json/to-string(entry)
+        payload     = std/json/to-string(if w.rpc entry else picker/callback-item(entry))
       })
     }
-    p.rank("", true)
-    p.index = selected
-    if selected > 0 p.preview-location()
+    p.rank(self.prompt, true)
+    let _ = p.select-plugin-id(initial)
   }
 
   fn plugin-dialog(*self, event: string, data: string, close: bool) {
     let picker = self.chooser.&
     let owner = picker.owner.copied()
     let tag = picker.tag.copied()
-    let message = "{\"dialog\":${value/quote(event)},\"id\":${value/quote(tag)},\"value\":$data}"
+    let message = if picker.listeners.event is :some id {
+      "{\"event\":\"picker:$event:$id\",\"payload\":$data}"
+    } else "{\"dialog\":${value/quote(event)},\"id\":${value/quote(tag)},\"value\":$data}"
     if close { picker.close(); self.normal(); self.sync-plugin-cursor() }
     for w in self.workers {
       if w.instance == owner and w.ready and not (w.failed or w.rpc) {
-        // Multiple keystrokes can arrive in one terminal read. A queued
-        // query can be superseded until a selection or other event follows.
-        let n = w.inbox.len
-        if event == "query" and n > 0 and w.inbox.[n - 1].query {
-          let packet = w.inbox.[n - 1].&
-          packet.data = packet.storage.store(message)
-        } else {
-          let _ = self.enqueue-step(w, message, :picker, 0, :none)
-          if w.inbox.len > n { w.inbox.[n].query = event == "query" }
-        }
+        let _ = self.enqueue-step(w, message, :picker, 0, :none)
         return
       }
     }
@@ -341,7 +346,8 @@ ns for app {
       } else if action.non-empty() {
         // The callback owns dismissal. A split request can still be
         // declined, for example when the chosen buffer is unnamed.
-        self.plugin-dialog("action", "{\"action\":${value/quote(action)},\"item\":$item}", false)
+        let query = value/quote(self.prompt)
+        self.plugin-dialog("action", "{\"action\":${value/quote(action)},\"item\":$item,\"query\":$query}", false)
       } else self.plugin-dialog(event, if (event == "cancelled") "null" else item, true)
       return
     }

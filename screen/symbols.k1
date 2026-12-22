@@ -30,12 +30,58 @@ fn symbol-widths(p: *picker/state, room: size): symbol-columns {
   widths
 }
 
-// Ordinary Lua menus reserve the right edge of each row for its detail.
-// A label-first picker instead aligns columns across the filtered list.
-fn menu-widths(item: picker/choice, room: size): symbol-columns {
-  let detail = display-cells(item.detail).min((room - 10).max(0))
-  let label = if detail == 0 room else room - detail - 2
-  .0 | .{ label, detail }
+// A highlight changes the background but keeps the row's resolved ink.
+// Match offsets are bytes by this point. Clip each one to the painted text.
+fn mark-result(
+  f: *frame, x: size, y: size, width: size, text: string, marks: span[pattern/hit], fg: role, bg: role
+) {
+  if marks.is-empty() or width <= 0 return
+  let end = unicode/at-column(text, width, 1)
+  let ink = f.foreground(screen/cell.0 | .{ fg, bg })
+  for mark in marks {
+    if mark.from >= end continue
+    let at = unicode/column(text, mark.from, 1)
+    let matched = text.slice(mark.from, mark.to.min(end))
+    let shown = f.label(x + at, y, width - at, matched, fg, :other-match, false)
+    if bg is :result-selection { f.tint(x + at, y, shown, ink) }
+  }
+}
+
+// Ordinary menus place detail against the right edge. The annotation
+// follows the visible label, unless the producer requests a right margin.
+fn draw-menu-row(
+  f: *frame, x: size, y: size, room: size, item: picker/choice, fg: role, bg: role, query: string
+) {
+  let reserved = if item.category == "FileMatch" {
+    (room * 2 / 5).max(display-cells(item.title)).min((room - 10).max(0))
+  } else 8
+  let detail = display-cells(item.detail).min((room - reserved - 2).max(0))
+  let primary = if detail == 0 room else room - detail - 2
+  let label = f.label(x, y, primary, item.title, fg, bg, false)
+  if item.marked is :some hits { mark-result(f, x, y, label, item.title, hits.label, fg, bg) }
+  let note = item.annotation
+  let start = label + 1
+  let width = (primary - start).max(0)
+  let short = false
+  if item.hints is :some hints and hints.right and note.non-empty() {
+    let margin = hints.margin.min(primary)
+    let free = (primary - label - 2 - margin).max(0)
+    if display-cells(note) > free and hints.compact.non-empty() {
+      note = hints.compact
+      short = true
+    }
+    if free > 0 {
+      width = display-cells(note).min(free)
+      start = primary - margin - width
+    }
+  }
+  let used = f.label(x + start, y, width, note, :gutter, bg, false)
+  mark-location(f, item, query, y, x, label, x + start, if short 0 else used)
+  if detail > 0 {
+    let left = x + primary + 2
+    let shown = f.label(left, y, detail, item.detail, :result-detail, bg, false)
+    if item.marked is :some hits { mark-result(f, left, y, shown, item.detail, hits.detail, :result-detail, bg) }
+  }
 }
 
 fn tree-ink(f: *frame, bg: role): string {
@@ -53,7 +99,7 @@ fn tint-file-icon(f: *frame, x: size, y: size, badge: screen/file-badge, bg: rol
 }
 
 fn draw-symbol-row(
-  f: *frame, box: rect, y: size, item: picker/choice, widths: symbol-columns,
+  f: *frame, box: rect, y: size, item: picker/choice, columns: ?symbol-columns,
   style: string, colors: bool, fg: role, bg: role, query: string
 ) {
   let room = (box.width - 4).max(0)
@@ -61,19 +107,27 @@ fn draw-symbol-row(
   let guide = title-tail(item.guide, (room - 8).max(0))
   let used = f.label(x, y, room, guide, :hint, bg, false)
   if used > 0 f.tint(x, y, used, tree-ink(f, bg))
-  let file = item.category == "FilePath" and item.glyph.is-empty()
-  let badge = if file screen/file-badge/for-path(item.title, style) else screen/file-badge.0
-  let icon = if item.glyph.non-empty() item.glyph else if file badge.glyph else if item.category is {
-    "Buffer" -> command-icon(item.category, style),
+  let kind = item.category
+  let color = item.category
+  let path = if kind == "FilePath" item.title else ""
+  if item.hints is :some hints {
+    if hints.file.non-empty() { path = hints.file }
+    if hints.symbol.non-empty() { kind = hints.symbol }
+    if hints.tone.non-empty() { color = hints.tone }
+  }
+  let file = path.non-empty() and item.glyph.is-empty() and kind == item.category
+  let badge = if file screen/file-badge/for-path(path, style) else screen/file-badge.0
+  let icon = if item.glyph.non-empty() item.glyph else if file badge.glyph else if kind is {
+    "Buffer" -> command-icon(kind, style),
     "Theme" -> if (style == "ascii") "T" else if (style == "unicode") "◐" else "",
     "Error" -> diagnostic-icon(1, style),
     "Warning" or "Warn" or "Modified" or "Permission" or "Amend" -> diagnostic-icon(2, style),
     "Preferred" or "Proceed" or "Success" or "Added" or "Created" or "Staged" -> compact-icon("Preferred", style),
-    "Cancel" or "Close" or "Action" or "Command" or "CodeAction" -> compact-icon(item.category, style),
+    "Cancel" or "Close" or "Action" or "Command" or "CodeAction" -> compact-icon(kind, style),
     "cli override" -> "",
-    _ -> screen/symbol-icon(item.category, style)
+    _ -> screen/symbol-icon(kind, style)
   }
-  let tone: role = if not colors fg else if item.category is {
+  let tone: role = if not colors fg else if color is {
     "Module" or "Namespace" or "Package" -> :syntax-namespace,
     "Array" or "Object" or "Variable" -> :syntax-variable,
     "Theme" or "Command" or "Action" or "CodeAction" -> :picker-prompt,
@@ -90,8 +144,13 @@ fn draw-symbol-row(
     if file and colors tint-file-icon(f, x + used, y, badge, bg)
   }
   let start = box.x + 4
+  require columns is :some widths else {
+    draw-menu-row(f, start + used, y, room - used, item, fg, bg, query)
+    return
+  }
   let width = (widths.label - used).max(0)
   let label-width = f.label(start + used, y, width, item.title, fg, bg, false)
+  if item.marked is :some hits { mark-result(f, start + used, y, label-width, item.title, hits.label, fg, bg) }
   let next = start + widths.label + 2
   let annotation-x = next
   let note-width: size = 0
@@ -106,7 +165,8 @@ fn draw-symbol-row(
     let text = "${spaces(widths.line - line.len())}$line:${spaces(widths.column - col.len())}$col"
     let _ = f.label(box.x + box.width - text.len(), y, text.len(), text, :hint, bg, false)
   } else if widths.detail > 0 {
-    let _ = f.label(next, y, widths.detail, item.detail, :hint, bg, false)
+    let shown = f.label(next, y, widths.detail, item.detail, :result-detail, bg, false)
+    if item.marked is :some hits { mark-result(f, next, y, shown, item.detail, hits.detail, :result-detail, bg) }
   }
 }
 

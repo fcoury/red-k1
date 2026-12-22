@@ -56,6 +56,79 @@
     assert(not a.paste-current())
   }
 
+  fn(test-runtime) picker-queries-and-changes-survive-the-results-they-refer-to() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("test.txt", "untouched", :none)
+    let w = plugins/new-worker("choices.lua", "choices")
+    w.ready = true
+    w.pending = 1
+    a.workers.append-in(a.registry.space(), w)
+    let mark = mem/current-arena().mark()
+    let items: json = :array [
+      std/json/to-value(.{ id = "a", label = "Alpha" }),
+      std/json/to-value(.{ id = "g", label = "Gamma", data = .{ title = "Old" } })
+    ]
+    let handlers = std/json/to-value(.{ query = true, changed = true })
+    let handle = sdk/host(a, w, "OpenPicker", [:str "Choices", items, :null, handlers], 1).!
+    for key in ["g", "a", "m"]: span[string] { a.picker-key(key) }
+    let fresh: json = :array [std/json/to-value(.{ id = "g", label = "Gamma", data = .{ title = "New" } })]
+    let _ = sdk/host(a, w, "UpdatePickerItems", [handle, fresh], 2).!
+    a.picker-key("<Enter>")
+    assert(a.mode is :normal)
+    mem/current-arena().pop-to-mark(mark)
+    assert-equals(w.inbox.len, 5)
+    for name in ["query", "changed", "query", "query", "selected"]: span[string] {
+      let message = std/json/parse[json](w.inbox.[it-index].data).!
+      assert-equals(value/prop(message, "dialog"), name)
+      let reply = value/field(message, "value")
+      if name == "query" {
+        assert-equals(value/str(reply, ""), if it-index == 0 "g" else "gam".take(it-index))
+      } else {
+        assert-equals(value/prop(reply, "id"), "g")
+        assert-equals(value/str(value/nested(reply, "data", "title"), ""), if (name == "changed") "Old" else "New")
+      }
+    }
+    assert-equals(a.text().contents(), "untouched")
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) a-picker-reuses-one-preview-and-releases-it-on-replacement() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("test.txt", "source", :none)
+    let w = plugins/new-worker("choices.lua", "choices")
+    a.workers.append-in(a.registry.space(), w)
+    let high: size = 0
+    for pass in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let item = std/json/to-value(.{
+        id = "a", label = "Aé", matches = [[1, 2]], annotation = "note",
+        data = .{ annotation_align = "right", compact_annotation = "label-$pass" },
+        icon = .{ kind = "Function", role = "Warning" },
+        preview = .{ language = "rust", text = "fn example_$pass() {}" }
+      })
+      let rows: json = :array [item]
+      let _ = sdk/host(a, w, "OpenPicker", [:str "Preview", rows], 7).!
+      mem/current-arena().pop-to-mark(mark)
+      let p = a.chooser.&
+      let current = p.current().!
+      assert-equals(current.hints.!.compact, "label-$pass")
+      assert-equals(current.marked.!.label.[0].to, 3)
+      let preview = p.location.!
+      assert-equals(preview.data.text.contents(), "fn example_$pass() {}")
+      p.preview-location()
+      assert(preview.as[ptr] == p.location.!.as[ptr])
+      let _ = editor/paint(a)
+      if pass == 0 { high = lifetime/census/live }
+      assert-equals(lifetime/census/live, high)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
   fn(test-runtime) a-new-picker-owner-cannot-use-an-old-handle-at-the-same-path() {
     let before = lifetime/census/live
     let a = editor/new()

@@ -162,6 +162,28 @@ ns for app {
     else self.chooser.rank(self.prompt, true)
   }
 
+  // Emit callbacks only for user input. A host update can replace the
+  // entire list and must not feed the new selection back to its producer.
+  fn notify-picker-move(*self, before: ?string) {
+    let p = self.chooser.&
+    require p.listeners.changed and p.current() is :some row else { return }
+    if before is :some id and id == row.plugin-id return
+    self.plugin-dialog("changed", row.payload, false)
+  }
+
+  fn move-picker(*self, amount: size) {
+    let before = self.chooser.selected-id()
+    self.chooser.move(amount)
+    self.notify-picker-move(before)
+  }
+
+  fn filter-edited(*self) {
+    let before = self.chooser.selected-id()
+    self.filter-picker()
+    if self.chooser.listeners.query self.plugin-dialog("query", value/quote(self.prompt), false)
+    self.notify-picker-move(before)
+  }
+
   fn cancel-picker(*self) {
     if self.chooser.kind is :actions { self.close-actions(); return }
     if self.chooser.kind is :packs and self.manager.fetching self.manager.stop()
@@ -232,11 +254,11 @@ ns for app {
           if p.preview-height > 0 and not p.preview-hidden {
             p.preview-offset = p.preview-offset + sign * p.preview-height
             p.preview-location()
-          } else p.move(sign * p.display-rows.max(1))
+          } else self.move-picker(sign * p.display-rows.max(1))
           return
         },
         "<C-d>" or "<C-u>" -> { p.preview-offset = 0 },
-        "<C-s>" or "<C-v>" -> { if p.symbols() or p.kind is :changed return },
+        "<C-s>" or "<C-v>" -> { if p.kind is :plugin or p.kind is :changed return },
         "<Tab>" or "<S-Tab>" or "<Left>" or "<Right>" or "<Home>" or "<End>" or "<Delete>" or "<C-w>" -> return,
         _ -> {}
       }
@@ -252,10 +274,10 @@ ns for app {
       "<Enter>" -> self.choose(""),
       "<C-v>" -> self.choose("v"),
       "<C-s>" -> self.choose("s"),
-      "<Up>" or "<C-p>" or "<C-k>" or "<S-Tab>" -> p.move(-1),
-      "<Down>" or "<C-n>" or "<C-j>" or "<Tab>" -> p.move(1),
-      "<PageUp>" or "<C-u>" -> p.move(0 - p.display-rows.max(1)),
-      "<PageDown>" or "<C-d>" -> p.move(p.display-rows.max(1)),
+      "<Up>" or "<C-p>" or "<C-k>" or "<S-Tab>" -> self.move-picker(-1),
+      "<Down>" or "<C-n>" or "<C-j>" or "<Tab>" -> self.move-picker(1),
+      "<PageUp>" or "<C-u>" -> self.move-picker(0 - p.display-rows.max(1)),
+      "<PageDown>" or "<C-d>" -> self.move-picker(p.display-rows.max(1)),
       _ -> {
         let old = self.prompt.copied()
         if self.prompt.is-empty() and (key == "<BS>" or key == "<C-h>" or key == "<A-BS>" or key == "<C-BS>") {
@@ -263,17 +285,12 @@ ns for app {
           // alternate-buffer selection to the first item.
           if p.location-picker() {
             self.prompts.cycle.clear()
-            self.filter-picker()
+            self.filter-edited()
           }
           return
         }
         self.edit-filter(key)
-        if old != self.prompt {
-          self.filter-picker()
-          if p.kind is :plugin {
-            self.plugin-dialog("query", value/quote(self.prompt), false)
-          }
-        }
+        if old != self.prompt self.filter-edited()
       }
     }
   }

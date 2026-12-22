@@ -250,6 +250,11 @@ local function advance()
                             if not present then
                                 error(picker and "expected a picker callback" or "expected a composer callback", 0)
                             end
+                            -- Keep functions in their original VM. The editor only needs
+                            -- to know which intermediate picker events to enqueue.
+                            if name == "OpenPicker" then
+                                args[#args + 1] = { query = v.query ~= nil, changed = v.changed ~= nil }
+                            end
                             task.dialog = v
                         else
                             args[#args + 1] = v == nil and null or v
@@ -286,7 +291,7 @@ function step_runtime(message)
     -- Absent command arguments and cancelled dialogs use nil in Lua.
     -- Inside the payload, a JSON null is a real plugin value.
     for key, item in pairs(frame) do
-        if item == null then frame[key] = nil end
+        if item == null and key ~= "payload" then frame[key] = nil end
     end
     if current then answer(frame) else input(frame) end
     return advance()

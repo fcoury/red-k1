@@ -26,8 +26,10 @@ type choice = {
   payload: string,
   plugin-id: string,
   inline-preview: string,
+  source: ?*supplied-text,
   marked: ?*file-match,
   glyph: string,
+  hints: ?*menu-hints,
   category: string,
   annotation: string,
   guide: string,
@@ -57,6 +59,7 @@ type state = {
   busy: bool,
   spinner: size,
   external-filter: bool,
+  listeners: { query: bool, changed: bool, event: ?size },
   options: plugins/model,
   doc-id: size,
   revision: size,
@@ -68,6 +71,7 @@ type state = {
   footer: lifetime/region,
   preview-memory: lifetime/region,
   location: ?*location-preview,
+  fixed-preview: ?*choice,
   entries: list[choice],
   commands: span[commands/row],
   hits: list[hit],
@@ -133,11 +137,10 @@ ns for state {
   fn config-picker(*self): bool { self.kind is :inspect and self.inspection is :config }
 
   fn label-first(*self): bool {
-    self.symbols() or (self.kind is :plugin and value/prop(self.options.data, "item_layout") == "label_first" and
-                       not self.compact())
+    self.symbols() or (self.kind is :plugin and value/prop(self.options.data, "item_layout") == "label_first")
   }
 
-  fn plugin-menu(*self): bool { self.kind is :plugin and not (self.compact() or self.file-search) }
+  fn plugin-menu(*self): bool { self.kind is :plugin and not self.file-search }
 
   fn location-picker(*self): bool {
     self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or
@@ -262,6 +265,8 @@ ns for state {
   fn current(*self): ?choice {
     if self.hits.len == 0 :none else :some self.entries.[self.hits.[self.index].index]
   }
+
+  fn selected-id(*self): ?string { :some self.current().try.plugin-id }
 
   fn move(*self, amount: size) {
     if self.files.enabled { self.move-file(amount); return }

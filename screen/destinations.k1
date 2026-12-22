@@ -88,6 +88,13 @@ fn draw-location-picker(a: *app, f: *frame) {
   let changed = p.kind is :changed
   let status = if (p.kind is :destinations) "${p.total}/${p.entries.len}" else ""
   if labels or changed or p.file-search { status = p.status }
+  if labels and p.current() is :some active {
+    if active.category == "FilePath" and status.is-empty() { status = "${p.total}/${p.entries.len}" }
+    if active.category == "Command" {
+      status = "${p.total}/${p.entries.len} commands"
+      if active.hints is :some info and info.description.non-empty() { status = "${info.description} · $status" }
+    }
+  }
   if files {
     status = if p.status.non-empty() p.status else if p.total > 0 "${p.total}/${p.files.total}" else ""
   }
@@ -103,7 +110,7 @@ fn draw-location-picker(a: *app, f: *frame) {
   if config {
     hint = if a.startup.flags.is-empty() "Filter configuration problems" else "Filter configuration problems and CLI overrides"
   }
-  let area = draw-filter(a, f, label, hint, status, false)
+  let area = draw-filter(a, f, label, hint, status, p.compact())
   if files and p.hits.is-empty() {
     let text = if p.files.error.non-empty() "Failed to load files" else if p.busy "Loading files..." else "No matching files"
     let _ = f.label(area.x + 1, area.y, area.width - 1, text, :choice, :popup, false)
@@ -113,7 +120,7 @@ fn draw-location-picker(a: *app, f: *frame) {
     let _ = f.label(area.x + 1, area.y, area.width - 1, "No changed files", :choice, :popup, false)
     return
   }
-  if labels and p.hits.is-empty() return
+  if labels and p.hits.is-empty() and p.fixed-preview.is-none() return
   if diagnostics and p.entries.is-empty() {
     let _ = f.label(area.x + 1, area.y, area.width - 1, if errors "No errors" else "No diagnostics", :choice, :popup, false)
     return
@@ -128,7 +135,7 @@ fn draw-location-picker(a: *app, f: *frame) {
   p.row-start = list.y
   p.display-rows = list.height
   p.first = p.first.min(p.index).max(p.index + 1 - list.height).max(0)
-  if p.current() is :some entry {
+  if p.preview-item() is :some entry {
     let marks: span[pattern/hit] = if entry.marked is :some hits hits.preview else []
     if entry.inline-preview.non-empty() {
       draw-preview-text(f, layout.preview, entry.inline-preview, p.preview-offset)
@@ -159,8 +166,7 @@ fn draw-location-picker(a: *app, f: *frame) {
       annotation = annotation.max(display-cells(row.annotation))
     }
   }
-  let aligned = p.label-first() or config
-  let columns = if aligned symbol-widths(p, (list.width - 4).max(0)) else symbol-columns.0
+  let columns: ?symbol-columns = if p.label-first() or config :some symbol-widths(p, (list.width - 4).max(0)) else :none
   let style = picker-style(a)
   let query = if files file-picker/parse(a.prompt).path else a.prompt
   let icons = value/yes(value/field(value/nested(a.config, "picker", "icons"), "color"), true)
@@ -172,8 +178,7 @@ fn draw-location-picker(a: *app, f: *frame) {
     let bg = colors.bg
     let fg = colors.fg
     if labels or config {
-      let widths = if aligned columns else menu-widths(item, (list.width - 4).max(0))
-      draw-symbol-row(f, list, y, item, widths, style, icons, fg, bg, a.prompt)
+      draw-symbol-row(f, list, y, item, columns, style, icons, fg, bg, a.prompt)
       continue
     }
     let prefix: size = 2
@@ -193,7 +198,7 @@ fn draw-location-picker(a: *app, f: *frame) {
     let x = list.x + prefix
     let width = list.width - prefix
     if p.file-search {
-      draw-file-result(f, x, y, width.max(0), item, fg, bg)
+      draw-menu-row(f, x, y, width.max(0), item, fg, bg, query)
       continue
     }
     let used = f.label(x, y, width, item.title, fg, bg, false)

@@ -4,7 +4,46 @@
 ns picker
 use std/json/json
 
+// Callback rows go through Red's typed PickerItem. It serializes missing
+// data and preview coordinates as null, even when Lua omitted the fields.
+fn callback-item(row: json): json {
+  let item = if row.get("data").is-some() row else value/with-field(row, "data", :null)
+  require row.get("preview") is :some preview and preview is :object _ else { return item }
+  let defaults = if preview.get("text").is-some() std/json/to-value(.{ language = json:null })
+                 else std/json/to-value(.{ line = json:null, column = json:null })
+  value/with-field(item, "preview", defaults.merge(preview))
+}
+
+// Ordinary rows need no extra storage. Retain the occasional per-item
+// layout hints with the same results that own its label and callback.
+type menu-hints = {
+  symbol: string, tone: string, right: bool, margin: size, compact: string, file: string, description: string
+}
+
+fn row-hints(item: json, alloc: *arena): ?*menu-hints {
+  let icon = value/field(item, "icon")
+  let data = value/field(item, "data")
+  let right = value/prop(data, "annotation_align") == "right"
+  let file = if value/prop(item, "kind") is {
+    "FileMatch" -> value/str(value/nested(data, "location", "path"), value/str(value/nested(item, "preview", "path"), "")),
+    "FilePath" -> value/str(value/field(data, "path"), value/prop(item, "id")),
+    _ -> ""
+  }
+  let description = value/prop(data, "description")
+  if (not right) and file.is-empty() and description.is-empty() and (not icon is :object _) return :none
+  :some alloc.new(menu-hints.{
+    symbol = value/prop(icon, "kind").copied-in(alloc),
+    tone = value/prop(icon, "role").copied-in(alloc),
+    right,
+    file = file.copied-in(alloc),
+    description = description.copied-in(alloc),
+    margin = value/number(value/field(data, "annotation_right_margin"), 0).max(0),
+    compact = value/prop(data, "compact_annotation").copied-in(alloc)
+  })
+}
+
 type file-match = {
+  label: span[pattern/hit],
   detail: span[pattern/hit],
   preview: span[pattern/hit]
 }
@@ -32,22 +71,30 @@ fn marked-ranges(data: json, text: ?string, alloc: *arena): span[pattern/hit] {
 }
 
 fn marked-file(entry: json, alloc: *arena): ?*file-match {
-  if value/prop(entry, "kind") != "FileMatch" return :none
-  let detail = value/prop(entry, "detail")
+  let label = value/field(entry, "matches")
+  let detail = value/field(entry, "detail_matches")
+  let preview = value/nested(entry, "preview", "matches")
+  if label is :null and detail is :null and preview is :null return :none
   :some alloc.new(file-match.{
-    detail = marked-ranges(value/field(entry, "detail_matches"), :some detail, alloc),
-    preview = marked-ranges(value/nested(entry, "preview", "matches"), :none, alloc)
+    label   = marked-ranges(label, :some value/prop(entry, "label"), alloc),
+    detail  = marked-ranges(detail, :some value/prop(entry, "detail"), alloc),
+    preview = marked-ranges(preview, :none, alloc)
   })
 }
 
 ns for state {
+  fn preview-item(*self): ?choice {
+    if self.fixed-preview is :some item { return :some item.* }
+    self.current()
+  }
+
   fn visible-preview(*self): bool {
     if self.preview-hidden or self.kind is :actions return false
     if self.config-picker() or self.files.enabled return self.current().is-some()
     if self.symbols() return true
     if self.kind is :plugin {
-      require self.current() is :some item else { return false }
-      return item.path.non-empty() or item.inline-preview.non-empty()
+      require self.preview-item() is :some item else { return false }
+      return item.path.non-empty() or item.source.is-some()
     }
     true
   }

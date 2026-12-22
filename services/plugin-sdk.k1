@@ -215,9 +215,12 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       p.tag = "picker-$handle".copied-in(p.results.space())
       return :ok :int handle
     },
-    "OpenPicker" -> {
-      let handle = w.next-dialog(true)
-      for item in value/elements(second) {
+    "OpenPicker" or "OpenDynamicPicker" -> {
+      let legacy = method == "OpenDynamicPicker"
+      let handle = if legacy value/number(second, 1) else w.next-dialog(true)
+      let items = if legacy third else second
+      let options = if legacy value/arg(args, 3) else third
+      for item in value/elements(items) {
         let path = value/str(value/nested(item, "preview", "path"), "")
         if path.non-empty() and w.path.starts-with("fixture:") {
           if path.starts-with("/") or path.starts-with("~") return :err "Preview is outside the fixture workspace"
@@ -226,8 +229,14 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
           }
         }
       }
-      a.plugin-picker(w, value/record(.{ id = "picker-$handle", title = text, items = second, options = third }))
-      return :ok :int handle
+      a.plugin-picker(w, std/json/to-value(.{ id = "picker-$handle", title = text, items, options }))
+      let events = value/arg(args, 3)
+      a.chooser.listeners = .{
+        query   = legacy or value/yes(value/field(events, "query"), false),
+        changed = legacy or value/yes(value/field(events, "changed"), false),
+        event   = if legacy :some handle else :none
+      }
+      if not legacy return :ok :int handle
     },
     "ClosePicker" -> {
       if a.mode is :picker and a.chooser.tag == picker-tag(first) and a.chooser.owner == w.instance {
@@ -239,7 +248,7 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       let p = a.chooser.&
       if a.mode is :picker and p.tag == picker-tag(first) and p.owner == w.instance {
         if method == "UpdatePickerStatus" p.set-footer(value/str(second, ""), p.badges)
-        else if method == "UpdatePickerBadges" p.set-footer(p.status, lines(second, if p.file-search "  " else " "))
+        else if method == "UpdatePickerBadges" p.set-footer(p.status, lines(second, "  "))
         else {
           if not p.busy { p.touched = std/time/read-cpu-counter(); p.spinner = 0 }
           p.busy = value/yes(second, false)
@@ -258,9 +267,13 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
           // The first row and the completed result can arrive on different
           // ticks. Retain only its stable ID across the old arena's release.
           let selected = if a.chooser.current() is :some row row.plugin-id.copied() else ""
+          let listeners = a.chooser.listeners
+          let badges = a.chooser.badges.copied()
           let scroll = a.chooser.preview-offset
           let before = a.prompt.copied()
           a.plugin-picker(w, params)
+          a.chooser.listeners = listeners
+          a.chooser.set-footer(a.chooser.status, badges)
           a.start-prompt(:picker, before)
           a.filter-picker()
           if a.chooser.select-plugin-id(selected) {

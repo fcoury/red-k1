@@ -121,7 +121,6 @@ fn draw-picker(a: *app, f: *screen/frame) {
   if p.kind is :packs { draw-packs(a, f); return }
   if p.commands.non-empty() { draw-commands(a, f); return }
   if p.kind is :annotations { draw-comments(a, f); return }
-  if p.compact() { draw-compact(a, f); return }
   if p.location-picker() { draw-location-picker(a, f); return }
   if p.kind is :themes { draw-themes(a, f); return }
   let w = (f.cols - (f.cols / 8).min(16)).min(140)
@@ -223,47 +222,4 @@ fn compact-icon(kind: string, style: string): string {
     _ -> return ""
   }
   icons.[if style == "ascii" 2 else if style == "unicode" 1 else 0]
-}
-
-fn draw-compact(a: *app, f: *screen/frame) {
-  let p = a.chooser.&
-  let hint = value/prop(p.options.data, "placeholder")
-  let area = draw-filter(a, f, p.title, hint, p.status, true)
-  let style = picker-style(a)
-  let prefix = if style == "none" 2 else 4
-  let room = (area.width - prefix).max(0)
-  let first = value/prop(p.options.data, "item_layout") == "label_first"
-  let label: size = 0
-  let annotation: size = 0
-  if first {
-    // Filtering can remove the longest label. Use one width across
-    // all matching pages so details stay aligned while scrolling.
-    for hit in p.hits {
-      let item = p.entries.[hit.index]
-      label = label.max(display-cells(item.title))
-      annotation = annotation.max(display-cells(item.annotation))
-    }
-  }
-  label = if first label.min(room) else room
-  annotation = annotation.min((room - label - 2).max(0))
-  for i in p.first.until((p.first + area.height).min(p.hits.len)) {
-    let y = area.y + i - p.first
-    let choice = p.entries.[p.hits.[i].index]
-    let selected = p.index == i
-    let bg: screen/role = if selected :selection else :active
-    f.fill(area.x, y, area.width, bg)
-    if selected f.put(area.x, y, "›", 1, :accent, bg, true)
-    if style != "none" {
-      let icon = if choice.glyph.non-empty() choice.glyph else compact-icon(choice.category, style)
-      let _ = f.label(area.x + 2, y, 2, icon, :cyan, bg, false)
-    }
-    let x = area.x + prefix
-    let _ = f.label(x, y, label, choice.title, if selected :bright else :text, bg, selected)
-    let next = label + 2
-    if annotation > 0 {
-      let _ = f.label(x + next, y, annotation, choice.annotation, :cyan, bg, false)
-      next = next + annotation + 2
-    }
-    if next < room { let _ = f.label(x + next, y, room - next, choice.detail, :dim, bg, false) }
-  }
 }
