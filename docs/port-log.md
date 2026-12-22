@@ -20,6 +20,21 @@
 
 ## 22 December 2026
 
+### Checking the full source before truncating Agent context
+
+At `3e79ea7`, a local Lua plugin can read filtered context with `ctx.agent.context()`. K1 checks the entire selected source for a NUL byte before applying the 40,000-scalar limit. A NUL beyond the limit still causes omission. In a block selection, only the selected columns count. For omitted content, local plugins retain the filename they can already see. The [provider payload](../services/agent-context.k1) uses a null file label.
+
+The [local comparison](../tests/parity/lua_context.py) started no provider. All 34 Lua replies and 33 of 34 styled screens matched. **One display difference remains.** Rust hides the NUL byte and K1 shows a dot. The replies also included two diagnostics that began on lines 5 and 29 but extended into the excerpt on lines 30–110. The run matched 42 diagnostic screens and 12 event histories and passed 84 sanitizer checks and 59 process tests.
+
+### Keeping the edit target visible on long wrapped lines
+
+At `817d914`, the [long-line comparison](../tests/parity/long_lines.py) expanded from 35 matching screens out of 152 and six of eight saves to 40 cases with 254 identical screens and 26 matching saves. Sixteen additional frames checked deliberate display corrections separately.
+
+- **Seven Vim frames.** After `2G$` on a 36,000-column line, Rust Red could show an earlier row while `x` deleted the final `Z`. K1 showed the target. The driver approached the same byte from below in Rust with `G0kgkg$` and compared the full revealed grid, including the state after undo.
+- **Nine Helix frames.** The [wheel correction](#where-helix-edits-after-wheel-scrolling) kept the displayed selection consistent with replacement and insertion at byte offset 92.
+
+The 79 development groups passed, including 423 Vim scrolling screens, 436 Helix screens, 109 drag screens and 119 Git commit screens. The long-line rerun preceded the later diagnostic end-line change.
+
 ### Plugin author commands and API examples
 
 The first literal comparison matched 61 of 82 commands. Ten differences came from examples and usage text naming the installed executable. The [driver](../tests/parity/plugin_author.py) now accounts for that name and temporary paths, then compares standard output, standard error, exit status and generated files. Project files must match byte for byte.
@@ -39,6 +54,8 @@ At `f564f53`, the editor immediately resumes partial provider writes and checks 
 | K1 `f564f53` | 160.0 ms |
 
 An intermediate build measured 139.1 ms and matched all 273 replies and 18 final screens. Five of 57 conversation tests still timed out because very fast turns lost their elapsed-time labels. The final build passed 20 retries, 46 sanitizer checks and 57 process tests. All 273 replies and 18 final screens matched again, including the durations shown to the user.
+
+At `f564f53`, Debian x86-64 under QEMU passed 412 runtime tests per build mode and 22 keyboard cases. The process suite took 272.906 seconds, with 419 passes and one skip. Package checks and export digest verification (prefix `3c22292d`) passed. The build and installed terminal each passed all 63 replays.
 
 ### Lua event recorders and command arguments
 
