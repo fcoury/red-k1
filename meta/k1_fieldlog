@@ -156,6 +156,20 @@ results in the [port log](../docs/port-log.md).
   The [tests](../tests/plugin-json.k1) keep the result in Lua across 32
   rounds of scratch reuse, including calls that fall back.
 
+## 2026-12-22 · Map keys and type aliases at 608b9b9
+
+- **A record can serve as a map key.** The [gutter index](../services/plugin-signs.k1)
+  looks up a sign by buffer and line. Implementing `std/hash` took two
+  calls to `hash-u64`. K1 supplied equality for the record. Both the
+  [decoration index](../services/plugin-decorations.k1) and the gutter
+  use the same key without packing two coordinates into one integer.
+- **The choice of type declaration matters.** I first used a plain `type`
+  declaration for `sign-index`, which created a distinct type.
+  The compiler could not find `get` or `insert-in` on it. Using
+  `type(alias)` kept the map's methods and the short name. The
+  [replacement test](../tests/plugin-gutter.k1) exercises 400 positions
+  across two buffers and checks the index after releasing event scratch.
+
 ## Source size and compile time
 
 | Revision | K1 lines | Native C/ObjC lines |
@@ -172,6 +186,7 @@ results in the [port log](../docs/port-log.md).
 | 44ec59e | 80,483 | 4,260 |
 | be85cab | 83,524 | 4,260 |
 | f564f53 | 86,322 | 4,260 |
+| 608b9b9 | 87,807 | 4,260 |
 
 Count physical lines, including comments, blanks and tests. Use
 `git grep -c '^' REV -- '*.k1'` and sum the counts. For native code use
@@ -205,6 +220,8 @@ Count physical lines, including comments, blanks and tests. Use
 | be85cab | Desktop | 196 ms | 203 ms |
 | f564f53 | Terminal | 205 ms | 209 ms |
 | f564f53 | Desktop | 202 ms | 208 ms |
+| 608b9b9 | Terminal | 202 ms | 213 ms |
+| 608b9b9 | Desktop | 202 ms | 210 ms |
 
 Run [`python3 tools/check_time.py`](../tools/check_time.py) and repeat with
 `--desktop`. Each number is the median wall time of five `--no-cache` runs
@@ -256,7 +273,11 @@ a [broken asset manifest](k1_wishlist.md#language-gaps).
 | f564f53 | `./tools/k1 check .` | 6.25 s | 0.17 s | 0.17 s |
 | f564f53 | `./tools/k1 build .` | 6.33 s | 0.60 s | 0.60 s |
 | f564f53 | `./tools/k1 build . --optimize` | 10.38 s | 1.87 s | 3.23 s |
+| 608b9b9 | `./tools/k1 check .` | 6.56 s | 0.19 s | 0.17 s |
+| 608b9b9 | `./tools/k1 build .` | 6.46 s | 0.58 s | 0.60 s |
+| 608b9b9 | `./tools/k1 build . --optimize` | 10.45 s | 1.94 s | 3.12 s |
 
+At `608b9b9`, the three optimized edits took 4.92, 3.11 and 3.12 s.
 At `f564f53`, the three optimized edits took 5.00, 3.10 and 3.23 s.
 At `be85cab`, the three optimized edits took 4.77, 2.94 and 3.04 s.
 At `44ec59e`, the three optimized edits took 6.68, 5.60 and 6.65 s.
