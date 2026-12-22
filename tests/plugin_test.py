@@ -117,6 +117,34 @@ red.command {
                and any(b"48;2;250;248;247" in row for row in e.ansi_rows.values()))
         e.quit()
 
+    def test_picker_without_a_preview_uses_the_width_for_its_labels(self):
+        name = "src/tower/" + "long-directory-" * 2 + "/two.txt"
+        (self.root / "choices.lua").write_text("""
+local red = require("red")
+red.command {
+    name = "ShowChoices",
+    run = function(ctx)
+        ctx.ui.picker {
+            title = "Choose a file",
+            items = { { id = "different", label = "src/tower/one.txt" },
+                      { id = "target", label = "%s" },
+                      { id = "long", label = "/" .. string.rep("folder/", 22) .. "last.txt" } },
+            selected = function(item) ctx.ui.message("chosen " .. item.id) end,
+        }
+    end,
+}
+""" % name)
+        e = self.e
+        e.send(":PluginLoad choices.lua\r")
+        e.sees("Loaded choices")
+        e.send(":ShowChoices\r")
+        e.sees("Choose a file")
+        e.sees(name)
+        e.sees("last.txt")
+        e.send("two\r")
+        e.sees("chosen target")
+        e.quit()
+
     def test_example_commands_and_bad_reload(self):
         e = self.e
         target = self.root / "example.lua"

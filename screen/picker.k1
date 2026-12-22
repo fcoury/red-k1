@@ -128,7 +128,8 @@ fn draw-picker(a: *app, f: *screen/frame) {
   let h = (f.rows * 3 / 4).min(36).max(6)
   let x = (f.cols - w) / 2
   let y = (f.rows - h) / 2
-  let preview = w >= 80 and (p.kind is :outline or p.kind is :files or p.kind is :buffers or p.kind is :grep or p.kind is :locations or p.kind is :plugin or p.kind is :git or
+  let preview = w >= 80 and (p.kind is :outline or p.kind is :files or p.kind is :buffers or p.kind is :grep or p.kind is :locations or
+    (p.kind is :plugin and p.visible-preview()) or p.kind is :git or
     (p.kind is :inspect and (p.inspection is :config or p.inspection is :plugins)))
   let area: rect = .{ x, y, width = w, height = h }
   let hint = if (p.kind is :git) "↵ open   Ctrl-D diff   Esc close" else if preview "↑↓ select   ↵ open   Ctrl-V split   Esc close" else "↑↓ select   ↵ confirm   Esc close"
@@ -170,11 +171,17 @@ fn draw-picker(a: *app, f: *screen/frame) {
     f.fill(x + 1, line, listing, bg)
     if selected f.put(x + 2, line, "›", 1, :accent, bg, true)
     let room = listing - 5
+    // A plugin can use the absolute buffer name as its label. Keep
+    // the filename visible even when the project path fills the row.
+    let title = item.title
+    if p.kind is :plugin and title.starts-with("/") and display-cells(title) > room {
+      title = "…".concat(title-tail(title, (room - 1).max(0)))
+    }
     let shown = f.label(
       x + 4,
       line,
       room,
-      item.title,
+      title,
       if selected :bright else :text,
       bg,
       selected

@@ -55,10 +55,24 @@ let MATCH_GROUP: size = 1i64.shift-left(32)
 ns for choice {
   fn match-path(self, query: string): ?path-match {
     if query.is-empty() return :some .0
-    let match = skim/match-path(self.search-path, self.title, self.annotation, query).try
+    // A plain plugin label may itself be a path. A fuzzy match in a
+    // common directory must not outrank the file whose name matches.
+    let path = self.search-path
+    let filename = self.title
+    let parent = self.annotation
+    let folder = path.non-empty()
+    if path.is-empty() {
+      path = self.title
+      let i = path.len()
+      while i > 0 and path.[i - 1] != '/' and path.[i - 1] != '\\' { i = i - 1 }
+      filename = path.drop(i)
+      parent = path.take((i - 1).max(0))
+      folder = parent.non-empty()
+    }
+    let match = skim/match-path(path, filename, parent, query).try
     if match.filename is :some name {
       let group = if self.title == query 3 else if self.title.equals-ignore-ascii-case(query) 2
-                  else if self.search-path.non-empty() 1 else 0
+                  else if folder 1 else 0
       return :some .{ score = group * MATCH_GROUP + name, full = match.full }
     }
     :some .{ score = match.best, full = true }
