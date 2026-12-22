@@ -64,6 +64,8 @@ All 83 comparison groups against the isolated `8d4f5bb0` terminal passed on this
 
 All four Windows x64 binaries were checked byte for byte. The Wine 8 smoke test passed, including Lua file operations and a desktop capture showing the project tree and Unicode text.
 
+The Debian x86-64 guest under QEMU at `6d1b377` passed 562 tests per runtime configuration and 22 keyboard cases. The process suite took 304.070 seconds, with 443 passes and one skip. The package and executable checksums matched (binary digest prefix `2701bcdb1236`). All 63 terminal replays passed before and after installation.
+
 ### Changing numbers in Vim
 
 At `266830a`, Ctrl-A and Ctrl-X adjust decimal, binary and hexadecimal numbers. For example, incrementing `0X09` gives `0X0A`. In a Visual selection, `g` before the adjustment increases the step on successive matching rows. The [editing tests](../tests/vim-numbers.k1) cover padding, 64-bit boundaries, mapped keys, repeating with `.`, reselecting with `gv` and undo.
