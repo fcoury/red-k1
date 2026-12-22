@@ -36,6 +36,14 @@
 
 ## 22 December 2026
 
+### Keeping the right turn selected after text wraps
+
+At `1c3e294`, selecting turn 12 returns its own prompt where the editor previously returned turn 10. A space consumed by word wrapping still counts toward the saved position. The [offset test](../tests/agent-activity.k1) checks wrapped text and Markdown list markers. One saved position changed from 107 to the expected 110.
+
+Before the final shared hover adjustment, the Mac development build matched 766 styled screens, 122 reports, 249 events and 52 owner drafts against the isolated Rust `8d4f5bb0` terminal. The run included 21 sanitizer checks and 17 offset probes.
+
+The final focused checks covered six Markdown hover cases, 155 matching hover screens, three [Rust #535](https://github.com/codersauce/red/issues/535) cursor corrections, 44 requests, six saves and 54 process tests. A clean clone passed `make check`.
+
 ### Copying or reusing a transcript turn
 
 At `d90c9a5`, press `m` in a transcript to open **Turn actions**. Copy the prompt or the answer’s source text, or load the prompt into the composer. If an unsent draft is present, Enter defaults to **Keep draft**. Pressing `y` replaces it in one undoable edit. Reusing a prompt does not submit it.
@@ -45,6 +53,8 @@ The Mac development build was compared with the isolated Rust `8d4f5bb0` termina
 Seven related suites matched 95 Lua panel records and 224 screens, 177 dialog screens and 42 replies, 63 activity screens including 50 style checks, 122 history screens, 88 Agent prompt screens, 53 lifecycle screens and 55 conversation screens.
 
 The 70 process tests included [editing and explicitly submitting a reused prompt](../tests/conversation_test.py) with an offline Agent fixture. The 18 sanitizer checks included [32 cycles](../tests/turn-actions.k1) that guarded against replacing a newer draft.
+
+The frozen Apple Silicon archive at `d90c9a5` passed 552 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 116.401 seconds, with 442 passes and two skips. The desktop build and benchmarks passed. A separate signed AppKit test in a hidden window covered input, menus, files, the project tree, two carets and drafts. The capture was inspected visually.
 
 ### Waiting for an RPC edit before the next Helix command
 
@@ -71,6 +81,8 @@ At `2e60977`, pressing `p` or `s` in inline history restores a change summary or
 All 58 restored screens matched, including 33 history dialogs. The driver compared each row through its last visible character and ignored foreground color on spaces without underlining. Other checks matched 96 annotation screens, 25 offline history screens and 157 inline prompt checkpoints.
 
 The focused run passed 27 process tests and 16 sanitizer checks. The [lifetime tests](../tests/inline-history.k1) repeated show, dismiss and clear 32 times and checked that editor annotations stayed out of Agent tool state. These checks did not establish Space v change review or follow-up actions.
+
+The Debian x86-64 guest under QEMU at `2e60977` (digest prefix `25f9851390b9`) passed 548 tests per runtime configuration and 22 keyboard cases. The process suite took 335.695 seconds, with 442 passes and one skip. The package checksum and 63 replays before and after installation passed.
 
 ### Pasting whole lines over a Vim block
 
