@@ -1,6 +1,6 @@
 # Red K1 port log
 
-**Red K1 0.1 is a preview.** The terminal and desktop apps share one K1 editor. The goal is to match what people see, type and save in [Rust Red at `705bf1bd`](https://github.com/codersauce/red/tree/705bf1bd203f49d99aeedd9468bad19a1ffa54bd). Each result below covers the named scenarios and revision.
+**Red K1 0.1 is a preview.** The terminal and desktop apps share one K1 editor. The [current editor target](port-plan.md#december-22-update) is Rust Red `8d4f5bb0`. The [comparison inventory](#what-the-comparison-inventory-counts) and earlier results use [`705bf1bd`](https://github.com/codersauce/red/tree/705bf1bd203f49d99aeedd9468bad19a1ffa54bd). Each result covers the named scenarios and revision.
 
 [Port plan](port-plan.md) · [Current limits](compatibility.md) · [Comparison inventory](#what-the-comparison-inventory-counts) · [Typing latency](#typing-in-a-10-mib-text-file) · [Build times](#checking-and-rebuilding-after-an-edit) · [How to run the comparisons](../tests/parity/README.md)
 
@@ -35,6 +35,26 @@
 </details>
 
 ## 22 December 2026
+
+### Checking the original text before an Agent edit
+
+At `4ba8231`, the Agent’s [edit schema](../runtime/agent-tools.json) requires `old_text` for every replacement. K1 compares the expected text with the selected range before applying the batch. One mismatch rejects the whole batch. Older calls that omit `old_text` or send `null` still get only the revision check for that range.
+
+CRLF and LF compare equal. A bare carriage return separates lines when grouping changes, while the provider’s line numbers advance only on LF. Mismatch reports quote up to 400 Unicode scalars. At `112fd65`, an offline comparison with Rust 1.99.1 and Unicode 17 checked quoted and plain output for all 1,112,064 Unicode scalars.
+
+The Apple Silicon development build used the [terminal reference at `8d4f5bb0`](#testing-the-updated-rust-editor). Before the shared dialog changes at `d5b1d99`, 35 of 50 approval screens matched despite matching all 32 replies and seven files in that subset. The final [write comparison](../tests/parity/agent_writes.py) matched 69 screens, 135 replies and 18 file checks. Cases included the wrong page, a mismatch within a mixed batch, line endings, approval and undo. The final run also passed 54 process tests and 15 focused sanitizer checks. Eight Rust Agent tests, 20 tool schemas and three instructions were checked.
+
+**Other interface checks before the final diagnostic wording change.** All 53 approval screens, including 35 styled dialogs, matched with 49 replies. The session browser matched 54 screens. Tool activity matched all 176 screens after a partial capture in the first run. The shared dialog changes passed 66 sanitizer checks.
+
+Keyboard help and command picker differences remained. Drafts matched 86 of 88 screens, conversation matched 51 of 55 and launch policy matched eight of ten.
+
+### Testing the updated Rust editor
+
+Rust Red advanced [ten commits](https://github.com/codersauce/red/compare/705bf1bd203f49d99aeedd9468bad19a1ffa54bd...8d4f5bb0a05c16494cd1f8001247fc011853cbb8) to [`8d4f5bb0`](https://github.com/codersauce/red/tree/8d4f5bb0a05c16494cd1f8001247fc011853cbb8). The [catalog comparison](../tests/parity/README.md#compare-the-updated-editor) at `ca7cf70` found 34 added editor names and three removed after ignoring line-number shifts. The new catalog has 6,203 editor entries, up from 6,172. The 482 excluded entries stayed outside the count. No earlier evidence carried over.
+
+The configured Cargo registry lacked the locked Wasmtime 48.0.12 dependency. No matching release or Actions build was available for this revision. The comparison used an isolated terminal build without the desktop app, WebAssembly or standalone companion tools. Two conditional compilation guards covered command forwarding and its host adapter. The editor and Agent code stayed unchanged. All 492 retained packages matched the upstream lockfile by name, version, source and checksum.
+
+These checks establish results for the tested terminal workflows only. Full reference build verification and acceptance remain open.
 
 ### Writing to the clipboard from an RPC plugin
 
@@ -2014,7 +2034,7 @@ Apple Silicon and Debian x86-64 under QEMU each passed 161 runtime tests per bui
 
 ### What the comparison inventory counts
 
-The [evidence](../tests/parity/evidence.json) covers overlapping workflows, commands and tests. These counts cannot measure a percentage of the port completed. The four blocked checks cover terminal and desktop builds on Intel Macs and native Windows.
+The [evidence](../tests/parity/evidence.json) below belongs to Rust Red `705bf1bd`. The [updated catalog](#testing-the-updated-rust-editor) has its own counts at `8d4f5bb0`. The entries cover overlapping workflows, commands and tests, so they cannot measure a percentage of the port completed. The four blocked checks cover terminal and desktop builds on Intel Macs and native Windows.
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
