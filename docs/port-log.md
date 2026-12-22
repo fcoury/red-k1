@@ -22,7 +22,7 @@
 
 ### Opening logs and checking language packs
 
-At `0ad50f7`, the [log and language pack comparison](../tests/parity/lua_surfaces.py) exercised `ViewLogs` and `ListPlugins` from Lua, F6 mapped to `ViewLogs`, Space P and `:plugins`. An intermediate layout showed the version twice. The picker now measures the new rows while the loading footer is still present.
+At `0ad50f7`, the [log and language pack comparison](../tests/parity/lua_surfaces.py) exercised Lua’s `ctx.ui.view_logs()` and `ctx.ui.list_plugins()`, F6 mapped to `ViewLogs`, Space P and `:plugins`. An intermediate width calculation failed the duplicate version check. The picker now measures new rows with the loading footer, then uses the final status on the next resize.
 
 The comparison went from seven matching workflows out of 15 to all 37. It matched 193 styled screens with cursor positions and 35 checks of active text and window layout. Editing a copy of a temporary UTF-8 log left the original bytes intact. The run passed 51 process tests, 17 sanitizer checks and 58 comparison groups, including the offline language pack lifecycle.
 
