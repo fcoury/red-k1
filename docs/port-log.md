@@ -36,6 +36,14 @@
 
 ## 22 December 2026
 
+### Reading inline history and diagnostic badges
+
+At `51cc747`, inline history and messages share the layout for selected rows. A pending configuration warning no longer changes the color of the foreground notice. The Apple Silicon development build was compared with the isolated Rust `8d4f5bb0` terminal.
+
+The [history comparison](../tests/parity/inline.py) improved from 12 matching screens out of 25 to all 25. All 19 [restored history](../tests/parity/inline_recovery.py) text screens matched. The [prompt comparison](../tests/parity/inline_prompt.py) improved from 54 of 157 checks to all 157, including 145 prompt screens.
+
+The configuration comparison went from 118 matches to all 122 screens. Message history matched 392 screens. RPC notices matched 75 replies and 94 screens. At `b875916`, diagnostic badges blend with the background of each status line section. The [status line comparison](../tests/parity/statusline.py) improved from 126 of 134 bundled themes to all 134. Fifteen focused sanitizer checks passed.
+
 ### Confirming Git changes and creating worktrees
 
 At `053d024`, K1 imported six Git plugin files from [Rust Red’s dialog update](https://github.com/codersauce/red/pull/540). All 199 runtime assets were checked. Discard and `:GitHunkReset` default to **Cancel**. A confirmed discard changes the working file outside the editor’s undo history.
@@ -50,6 +58,8 @@ An earlier combined run passed 22 of 24 groups. The following results came from 
 
 - The [commit comparison](../tests/parity/git_commit.py) now checks HEAD before confirmation and waits for **Amend commit** and **Cancel**. The rerun matched 119 screens and index checks and nine local commits, including amends.
 - The [draft comparison](../tests/parity/git_generation.py) initially matched 104 of 105 screens. After waiting for the previous success notice to clear before a second draft, it matched 105 screens, 178 local provider records and three disposable commits.
+
+The frozen Apple Silicon archive at `053d024` passed 545 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 119.160 seconds, with 441 passes and two skips. The desktop build and benchmarks passed. Windows x64 verification at this revision covered static checks only.
 
 ### Picker icons and early plugin replies
 
@@ -105,6 +115,8 @@ Twelve sanitizer checks passed, followed by 30 repeat runs of all 12 and 36 proc
 The frozen Mac archive at `9f0da78` passed 542 ordinary tests, 542 optimized tests, 22 keyboard cases and 63 terminal replays. The process suite had 437 passes, two skips and three failures. Two test files still expected the old query marker and empty theme message.
 
 At `fa59ef9`, only the [palette tests](../tests/palette_test.py) and [theme tests](../tests/theme_test.py) changed. They now expect `/` before a query and `No matches · Ctrl+r shows all` for an empty theme result. After 12 focused checks passed, the same archived binary (digest prefix `c7b530d78978`) passed 440 process tests with two skips in 131.831 seconds. All 542 sanitizer checks, the desktop build and benchmarks passed.
+
+**Debian retry at `9f0da78`.** The first run passed 541 ordinary and 541 optimized tests. The process suite recorded 438 passes, one skip and the same three obsolete assertions. The guest kept its original binary (digest prefix `c2dd63ace3e1`) and used only the two updated test files from `fa59ef9`. All three isolated checks passed. The full process suite took 342.711 seconds, with 441 passes and one skip. All 541 sanitizer checks, the package checksum, the installed self-check and 63 replays before and after installation passed.
 
 ### Wrapping dialogs and showing keyboard shortcuts
 
