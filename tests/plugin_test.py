@@ -11,6 +11,24 @@ HERE = Path(__file__).resolve().parent
 
 
 class PluginCommandDefaultsTest(unittest.TestCase):
+    def test_short_guide_is_opt_in_and_leaves_key_reference_available(self):
+        with tempfile.TemporaryDirectory(prefix="red-k1-guide-") as tmp:
+            root = Path(tmp).resolve()
+            (root / "plain.txt").write_text("plain")
+            ed = Editor(root, ["-c", "k1_help_commands=true", "plain.txt"])
+            self.addCleanup(ed.close)
+            ed.sees("NORMAL")
+            for key in (":help\r", ":h\r"):
+                ed.send(key, frame=False)
+                ed.sees("EDIT")
+                ed.send("\x1b", frame=False)
+                ed.wait(lambda: "EDIT" not in ed.screen)
+            ed.send(":keys\r", frame=False)
+            ed.sees("Keyboard shortcuts")
+            ed.send("\x1b", frame=False)
+            ed.wait(lambda: "Keyboard shortcuts" not in ed.screen)
+            ed.quit()
+
     def test_command_does_not_start_an_unconfigured_worker_by_default(self):
         with tempfile.TemporaryDirectory(prefix="red-k1-commands-") as tmp:
             root = Path(tmp).resolve()

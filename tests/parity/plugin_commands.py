@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lua_host import BINARY, difference, frame, settle, with_plugin
 
 ESC = "\x1b"
-EXTRAS = ("PluginLoad", "RpcLoad", "PluginUnload", "Plugins")
+EXTRAS = ("PluginLoad", "RpcLoad", "PluginUnload", "Plugins", "help", "h")
 ACTIONS = '''
 local red = require("red")
 red.command {name="Signal", run=function(ctx)
@@ -38,6 +38,8 @@ CASES = {
     "rpc": [":RpcLoad missing-directory\r", ESC],
     "unload": [":PluginUnload missing\r", ESC],
     "summary": [":Plugins\r", ESC],
+    "help": [":help\r", ESC, ":h\r", ESC, ":help no-such\r", ":h text\r", ":help!\r", ESC],
+    "shortcuts": [":keys\r", ESC, ":keyboard-shortcuts\r", ESC, ":shortcuts\r", ESC],
     "case": [":plugins extra\r", ESC, ":PluginStatus\r", ESC, ":ListPlugins\r", ESC],
     "names": [":ViewLogs\r", ESC, ":PluginReload missing\r", ESC, ":PluginList\r", ESC],
     "message": [":Signal\r", ESC, "l", ":Caution\r", ESC, "h", ":Again\r", ESC],
