@@ -20,6 +20,10 @@
 
 ## 22 December 2026
 
+### Highlighting files without a final newline
+
+At `d7b9d27`, syntax colors in the editor stop at the last complete line. Tree-sitter still parses the entire document for structural commands. The [syntax comparison](../tests/parity/syntax_views.py) included 29 new frames across six histories in Rust, JSON, Bash and Lua. All 580 frames matched before the final helper extraction. Fourteen focused sanitizer checks passed afterward.
+
 ### Matching nested delimiters and pasting in split windows
 
 At `56044ab`, the [Matchit comparison](../tests/parity/matchit.py) checks where a motion lands and which characters an operator consumes. In `(🌊🌊[x)abc]`, the cursor starts on `x` for the selection. With F6 mapped to `MatchitSelectAround`, Visual mode chooses the range by Unicode scalar positions. Deleting it leaves `abc]`.
@@ -29,6 +33,12 @@ The earlier `adb77c0` build matched five of the first 62 workflows. The expanded
 The [Vim paste comparison](../tests/parity/vim_put.py) matched 183 styled screens and 54 saves across 27 histories, including 12 with shared windows. Five cases involving half-page scrolling and switching back to a split had failed before `890665b`. All 43 screens in the rerun matched.
 
 Four more differences came from measuring the gutter before the first draw. Rendering both initial views before sending keys resolved them. The original 1,263 states still matched. The expanded [movement comparison](../tests/parity/movement.py) matched 3,399 of 3,402 states across 904 histories. The same [three CRLF states](#vim-navigation-and-crlf-line-endings) remain open.
+
+All 158 development comparison groups passed at `56044ab`. These included 239 pane screens, 466 scrolling screens and 22 saves, 187 selection screens and 82 saves, and 87 Insert selection screens and 39 saves. Long lines matched 254 screens and 26 saves, with seven viewport and nine wheel corrections checked separately.
+
+The frozen Apple Silicon archive at `56044ab` passed 508 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 112.180 seconds, with 431 passes and two skips. Desktop signature verification, benchmarks and static checks of both Windows x64 executables passed.
+
+Both Windows binaries at `56044ab` passed under Wine 8. Checks included console input, private files, plugin workers, Lua file operations, session startup and shutdown, desktop input, undo and project tree capture.
 
 ### Restoring Bash colors after undo
 
@@ -53,6 +63,8 @@ The frozen Apple Silicon archive passed 500 tests per runtime configuration, 22 
 Both Windows binaries passed the Wine 8 smoke test. Checks covered private files and state, self-check, workers, the console, Lua file operations, authenticated session startup and shutdown, desktop input, undo and project tree capture.
 
 GTK at `adb77c0` passed under Xvfb in QEMU. The test covered native typing, directory and project tree input, Save All, independent undo, two carets, draft controls, resize, clipboard, quit and a 1080 × 655 capture. The package checksum matched. The extracted executable was byte-identical to the tested build (digest prefix `ccf3dc17`).
+
+The `adb77c0` terminal build under Debian x86-64 in QEMU (digest prefix `6bd12a17`) passed 499 tests per runtime configuration and 22 keyboard cases. The process suite took 289.699 seconds, with 432 passes and the Finder test skipped. The package verified and all 63 replays passed before and after installation.
 
 ### Opening logs and checking language packs
 
