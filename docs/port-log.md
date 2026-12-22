@@ -20,13 +20,25 @@
 
 ## 22 December 2026
 
+### Inlay hints and files without a syntax provider
+
+At `608b9b9`, the bundled plugin displays type hints at line ends. To show parameter names, set `parameter_hints = true` under `[plugin_config.inlay_hints]`. Hints stay out of saved text. Rendering a hint never executes a command or applies an edit contained in its metadata.
+
+The Mac development build matched 55 screens, 31 callbacks and 40 language-server requests across 35 [local fixture cases](../tests/parity/inlay_hints.py), including 512 hints and outdated replies. A separate timed case checked the 30-second deadline and matched one additional screen, callback and request.
+
+With [Apple clangd 21.0.0](../tests/parity/clang_inlay.py), both default asynchronous mode and `--sync` matched all 13 screens and four saves each. The test changed a call from two arguments to one and checked formatting and undo. The focused run passed 36 sanitizer checks, 113 process tests and 32 cleanup cycles.
+
+**Files without a syntax provider.** At `ed33c26`, files keep their language services but display plain text by default. Set `k1_lexical_highlighting = true` for K1’s extra keyword and string colors. The first 40 C, header and C++ screens differed from Rust. The integrated development build matched all 388 [syntax screens](../tests/parity/syntax_views.py), including 140 new cases. The checks also covered trusted grammars.
+
 ### Lua decorations and inline Markdown
 
 At `007eff4`, plugins can anchor decorations at a column, at the end of a line or against the right edge. The Apple Silicon development comparison moved from 15 to all 71 matching [mark replies](../tests/parity/lua_mark_args.py), including 55 rejections. The first 155 [decoration screens](../tests/parity/lua_decorations.py) improved from 47 matches to 148. The expanded run matched all 173 across 38 workflows, plus 103 gutter screens.
 
-The [inline Markdown check](../tests/parity/markdown_inline.py) improved from zero matches to 42 across six themes. The broader sweep went from 108 to all 134 bundled themes, covering 268 active and inactive views. This comparison covers bold, italics, links and inline code. It leaves other Markdown rendering and language-server inlay hints open.
+The [inline Markdown check](../tests/parity/markdown_inline.py) improved from zero matches to 42 across six themes. The broader sweep went from 108 to all 134 bundled themes, covering 268 active and inactive views. This comparison covers bold, italics, links and inline code. [Language-server inlay hints](#inlay-hints-and-files-without-a-syntax-provider) have their own comparison.
 
 All 44 final comparison groups passed, including 87 window-bar screens, 248 syntax screens, 42 diagnostic screens, 17 Markdown block screens and 255 Lua theme replies. The [lifetime check](../tests/plugin-gutter.k1) replaced decorations 48 times. The 42 focused sanitizer checks and 98 process tests ran before the final theme styling cleanup.
+
+The frozen Apple Silicon archive at `007eff4` passed 425 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 108.721 seconds, with 418 passes and two skips. Desktop signing and benchmarks passed.
 
 ### Gutter signs and jumps to the top of a wrapped file
 
@@ -35,6 +47,8 @@ At `7c0bcfa`, K1 resolves signs by line and priority. When a plugin gives two si
 The editor keeps the destination visible after `gg` and preserves the grapheme column for a custom `MoveToTop` binding. The four new [jump cases](../tests/parity/scrolling.py) improved from 14 of 18 matching frames and six of eight saves to all 18 frames and eight saves. One mapped `Ctrl-X` to jump from column 43 on a wrapped line.
 
 The integrated run matched 441 scrolling screens and 22 saves, 42 diagnostic screens, and 58 Git hunk screens with their index checks and two saves. Long-line tests matched 254 screens and 26 saves, with seven Vim and nine Helix corrections checked separately. Forty-seven sanitizer checks and 78 process tests passed.
+
+At `7c0bcfa`, Debian x86-64 under QEMU passed 422 tests per runtime configuration and 22 keyboard cases. The process suite took 283.727 seconds, with 419 passes and one skip. The package checksum and self-check passed. The build and the installed terminal each passed all 63 replays.
 
 ### Reviewing a generated Git commit message
 
@@ -1275,6 +1289,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `a13ba45` | 6,172 | 2,205 | 3,963 | 4 |
 | `5631549` | 6,172 | 2,161 | 4,007 | 4 |
 | `8637cbb` | 6,172 | 2,091 | 4,077 | 4 |
 | `3dbf9c6` | 6,172 | 2,008 | 4,160 | 4 |
@@ -1310,6 +1325,8 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
+
+At `a13ba45`, the inventory added 44 partial records and refreshed four test references after the offline Lua helper moved. The other 1,707 records stayed unchanged. All 26 distinct test references resolved at their cited revisions.
 
 At `5631549`, 70 new partial records preserved all 1,641 earlier records. All 26 distinct test references resolved at the cited revisions.
 
@@ -1359,10 +1376,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `f564f53` took **0.17 seconds to check and 0.60 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `608b9b9` took **0.17 seconds to check and 0.60 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `608b9b9` | 0.17 s | 0.60 s | 3.12 s |
 | K1 `f564f53` | 0.17 s | 0.60 s | 3.23 s |
 | K1 `be85cab` | 0.18 s | 0.56 s | 3.04 s |
 | K1 `44ec59e` | 0.25 s | 0.69 s | 6.65 s |
@@ -1377,7 +1395,7 @@ After a one-line version change, the K1 terminal at `f564f53` took **0.17 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `f564f53`, checking took 0.17 seconds, building took 0.60 seconds and an optimized build took 1.87 seconds. The three optimized version edits took 5.00, 3.10 and 3.23 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `608b9b9`, checking took 0.19 seconds, building took 0.58 seconds and an optimized build took 1.94 seconds. The three optimized version edits took 4.92, 3.11 and 3.12 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
 **Paired follow-up.** A separate trial warmed both K1 builds and alternated which ran first in seven pairs of optimized edits. The medians were 4.98 seconds at `f0bd7d1` and 5.88 seconds at `44ec59e`. Subtracting the older time from the newer time within each pair gave a median difference of **+0.23 seconds**. The newer revision was slower in four of seven pairs. Machine load also varied, so these samples cannot isolate the cost of the code changes.
 
@@ -1385,6 +1403,7 @@ These are medians of three runs on the same Apple M5 Max with normal caching. Wi
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `608b9b9` | 87,807 | 4,260 | 202 ms | 202 ms |
 | `f564f53` | 86,322 | 4,260 | 205 ms | 202 ms |
 | `be85cab` | 83,524 | 4,260 | 196 ms | 196 ms |
 | `44ec59e` | 80,483 | 4,260 | 220 ms | 255 ms |
