@@ -4,6 +4,14 @@
 
 [Port plan](port-plan.md) · [Current limits](compatibility.md) · [Comparison inventory](#what-the-comparison-inventory-counts) · [Typing latency](#typing-in-a-10-mib-text-file) · [Build times](#checking-and-rebuilding-after-an-edit) · [How to run the comparisons](../tests/parity/README.md)
 
+## Rust Red bugs
+
+| Upstream issue | What happens in Rust Red at `705bf1bd` | How K1 handles it |
+| --- | --- | --- |
+| [#535](https://github.com/codersauce/red/issues/535) | Following a type link from hover can put Vim’s cursor on the wrong character. | The cursor marks [the character that `x` deletes](#hover-help-and-the-vim-edit-position). |
+| [#536](https://github.com/codersauce/red/issues/536) | After wheel scrolling in Helix, the cursor can show line 10 while edits land on line 7. | K1 [keeps the selection](#where-helix-edits-after-wheel-scrolling) and hides the cursor when the target scrolls offscreen. |
+| [#546](https://github.com/codersauce/red/issues/546) | Typing `dd` just after Ctrl-T can delete a line before Document Symbols opens. | K1 [queues the filter for the picker](#keeping-document-symbols-input-out-of-the-file). Escape cancels the request. |
+
 <details>
 <summary>Browse milestones by topic</summary>
 
@@ -47,6 +55,8 @@ The final 62 comparison groups at `cbade0f` included the 544 structural screens 
 The frozen Apple Silicon archive passed 516 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 112.297 seconds, with 431 passes and two skips. The signed AppKit build passed hidden-window checks for Insert, Save All, menus, double-clicks, undo, two carets, command focus, literal input and capture. Benchmarks and static checks of both Windows x64 builds passed.
 
 The `cbade0f` Debian x86-64 build under QEMU (digest prefix `c708cef9`) passed 515 tests per runtime configuration and 22 keyboard cases. The process suite took 301.227 seconds, with 432 passes and one skip. The package verified and all 63 replays passed before and after installation.
+
+The Windows x64 builds at `cbade0f` passed the Wine 8 checks for files, console input, Lua, workers, session startup and shutdown, desktop input and undo. The desktop capture was visually checked.
 
 ### Highlighting files without a final newline
 
