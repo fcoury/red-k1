@@ -22,6 +22,7 @@ def sync(red, check):
             "src/plugin/lua/values.lua",
             "src/plugin/lua/sdk.lua",
             "src/queries/felix",
+            "src/queries/textobjects",
             "src/queries/indents",
             "tests/fixtures/indent/bundled.json",
             "default_config.toml",

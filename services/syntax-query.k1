@@ -76,15 +76,19 @@ fn object-name(key: string): string {
   }
 }
 
+fn capture-id(code: ptr, name: string): ?u32 {
+  for i in 0.until(ts/names(code).as-size()) {
+    let n: u32 = 0
+    let raw = ts/name(code, i.low[u32], n.&)
+    if name == string/wrap-raw(raw, n.as-size()) return :some i.low[u32]
+  }
+  :none
+}
+
 fn capture-index(query: ptr, name: string, motion: bool, around: bool): ?u32 {
   let kinds: span[string] = if motion ["movement", "around", "inside"] else if around ["around"] else ["inside"]
   for kind in kinds {
-    let label = "$name.$kind"
-    for i in 0.until(ts/names(query).as-size()) {
-      let len: u32 = 0
-      let ptr = ts/name(query, i.low[u32], len.&)
-      if label == string/wrap-raw(ptr, len.as-size()) return :some i.low[u32]
-    }
+    if capture-id(query, "$name.$kind") is :some index return :some index
   }
   :none
 }

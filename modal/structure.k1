@@ -1,0 +1,90 @@
+ns editor
+use syntax/object-kind
+use syntax/object-goal
+
+fn object-kind-for(key: string): ?object-kind {
+  if key is {
+    "f" -> :some :function, "m" -> :some :call, "c" -> :some :class, "k" -> :some :comment,
+    _ -> :none
+  }
+}
+
+fn object-boundary(kind: object-kind): string {
+  if kind is {
+    :function -> "No more functions to move to",
+    :call -> "No more function calls to move to",
+    _ -> "No more classes to move to"
+  }
+}
+
+ns for app {
+  fn structural-ranges(*self, kind: object-kind, goal: object-goal): ?span[syntax/object-range] {
+    let b = self.active()
+    if b.syntax.objects-near(b.data.&, self.view().cursor, kind, goal) is {
+      :err message -> { self.notice(message); :none },
+      :ok entries -> :some entries
+    }
+  }
+
+  fn select-object(*self, kind: object-kind, around: bool) {
+    defer self.reset-keys()
+    require self.structural-ranges(kind, :select) is :some entries else { return }
+    require syntax/selected-object(entries, self.view().cursor, around) is :some r else {
+      self.notice("text object not found")
+      return
+    }
+    let lines = around and (kind is :function or kind is :class)
+    let t = self.text()
+    if self.op.non-empty() {
+      let extent = if lines line-target(t, t.row(r.from), t.row((r.to - 1).max(r.from)))
+                   else between(r.from, r.to)
+      self.operate(self.op, extent)
+    } else {
+      self.mode = if lines :lines else :visual
+      self.view().anchor = r.from
+      self.moved(if r.to == r.from r.from else prev-byte(t, r.to))
+    }
+  }
+
+  fn move-object(*self, kind: object-kind, backward: bool) {
+    defer self.reset-keys()
+    let count = (self.op-count.max(1) * self.count.max(1)).min(65535)
+    let request: object-goal = :motion .{ backward, count }
+    require self.structural-ranges(kind, request) is :some entries else { return }
+    let cursor = self.view().cursor
+    let stops = syntax/motion-stops(entries, cursor, backward, count)
+    if self.op.non-empty() {
+      if stops.len() == count self.operate(self.op, between(cursor, stops.[count - 1]))
+    } else {
+      // An operator needs its full count. A standalone motion visits
+      // every available stop and retains the most recent jump origins.
+      for at in stops.drop((stops.len() - JUMP_LIMIT - 1).max(0)) { self.jump(at) }
+    }
+    if stops.len() < count self.routine-warning(object-boundary(kind))
+  }
+
+  fn swap-object(*self, kind: object-kind, backward: bool) {
+    defer self.reset-keys()
+    if self.block-edit(self.active(), "Buffer is read-only") return
+    require self.structural-ranges(kind, :swap backward) is :some entries else { return }
+    require syntax/adjacent-objects(entries, self.view().cursor, kind, backward) is :some pair else {
+      self.routine-warning("adjacent text object not found")
+      return
+    }
+    let current = pair.current
+    let next = pair.adjacent
+    let left = if backward next else current
+    let right = if backward current else next
+    let t = self.text()
+    // Both slices borrow the gap buffer. Own both before either edit.
+    let first = t.slice(left.from, left.to).copied()
+    let second = t.slice(right.from, right.to).copied()
+    let from = self.location-here()
+    self.begin-labeled(:user, if (kind is :parameter) "swap parameters" else "swap functions")
+    let _ = self.edit(right.from, right.to, first)
+    let _ = self.edit(left.from, left.to, second)
+    self.moved(if backward left.from else right.to - first.len())
+    self.commit-vim-edit()
+    if self.view().cursor != from.byte { self.view().jumps.remember(from) }
+  }
+}

@@ -64,7 +64,11 @@ Use `red-k1 --help`, `red-k1 help plugin api` or `red-k1 husk help run` to disco
 | Edit history | **u**, **Ctrl-R**, **g-**, **g+** |
 | Markdown headings, task, fenced code | **Space o** or `:MarkdownOutline`, **gT**, `:yank-code-block` |
 | Follow a Markdown link | **gx** here or **Ctrl-W x** in a reusable split. **Ctrl-O** goes back. |
-| Select, copy, paste | **v**, **V**, **Ctrl-V**, **y**, **p**, `"ayy`, `"ap`, `"+y` |
+| Select, copy, paste | **v**, **V**, **Ctrl-V**, **y**, **p**. Enable `vim_register_prefix = true` for `"ayy`, `"ap`, and `"+y`. |
+| Match a pair, tag, or conditional | **%** goes to its partner. **g%** follows branches backward. Use **[%** and **]%** for unmatched groups. |
+| Jump through code in Vim | **]f** goes to the next function, **]c** to the next class, and **]m** to the next call. Use **[** to go backward. |
+| Edit a syntax object in Vim | **dif** deletes a function body. **vaf** selects the whole function. Use **c**, **m**, or **k** in place of **f** for classes, calls, or comments. |
+| Swap adjacent objects in Vim | **Space ]a** and **Space [a** move a parameter. **Space ]m** and **Space [m** move a function. |
 | Select more occurrences | **Ctrl-N**, then **c** to edit or **d** to delete |
 | Jump back or forward | **Ctrl-O**, **Tab** |
 | Comment or change a function | **gcc**, **cif**, **daf** in supported syntax trees |

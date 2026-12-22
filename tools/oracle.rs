@@ -55,7 +55,8 @@ async fn main() -> anyhow::Result<()> {
         config.disable_ai = true;
         config.formatting.on_save = false;
         let text = case["initial"].as_str().unwrap().to_owned();
-        let b = Buffer::new(Some("example.txt".into()), text);
+        let file = case["file"].as_str().unwrap_or("example.txt");
+        let b = Buffer::new(Some(file.into()), text);
         let mut h = harness::EditorHarness::with_config(b, config);
         if observe {
             // Draw the initial viewport just as an attached client would.

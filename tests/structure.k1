@@ -1,0 +1,151 @@
+#if k1/test ns test-structure {
+  use syntax/object-kind
+  use syntax/object-goal
+  use test-editor/keys
+
+  fn(test-runtime) bundled-queries-compile-by-language-and-object-kind() {
+    let kinds: span[object-kind] = [:call, :function, :class, :comment, :parameter]
+    for name in [
+      "rust", "fish", "bash", "lua", "python", "toml", "yaml", "powershell", "html", "markdown",
+      "javascript", "typescript", "jsx", "tsx", "json", "jsonc"
+    ]: span[string] {
+      let s = syntax/state/create(name)
+      defer s.destroy()
+      let source = s.object-source().!
+      let full = grammar/compile(s.language, source, "text object").!
+      syntax/ts/free-query(full)
+      for kind in kinds {
+        let q = s.object-query(kind)
+        let present = source.contains-string("@${kind.name()}.inner") or source.contains-string("@${kind.name()}.outer")
+        if q.is-some() != present {
+          println("Failed to compile $name ${kind.name()} patterns")
+          assert(false)
+        }
+        if q is :some compiled {
+          assert-equals(compiled.code, s.object-query(kind).!.code)
+        }
+      }
+    }
+  }
+
+  fn choose(b: *editor/item, at: size, kind: object-kind, around: bool): string {
+    let entries = b.syntax.objects-near(b.data.&, at, kind, :select).!
+    let r = syntax/selected-object(entries, at, around).!
+    b.data.text.slice(r.from, r.to)
+  }
+
+  fn(test-runtime) outer-bounds-control-the-inner-object-and-lookahead() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let text = "// header\nfn outer() {\n    fn nested() { target(); }\n    finish();\n}\nfn last() {}\n"
+    let b = a.install("main.rs", text, :none)
+    let t = a.text()
+    assert-equals(choose(b, 0, :function, false), "fn nested() { target(); }\n    finish();")
+    assert-equals(choose(b, t.start(2) + 8, :function, true), "fn nested() { target(); }")
+    assert-equals(choose(b, t.start(2) + 8, :function, false), "target();")
+    assert-equals(choose(b, 0, :comment, false), "header")
+    let empty = b.syntax.objects-near(b.data.&, t.start(5), :function, :select).!
+    assert(syntax/selected-object(empty, t.start(5), false).is-none())
+    assert-equals(a.view().jumps.len, 0)
+    keys(a, ["2", "]", "f"])
+    assert-equals(a.view().cursor, t.start(2) + 4)
+    assert-equals(a.view().jumps.len, 2)
+    assert-equals(a.view().jumps.path.[1].byte, t.start(1))
+    keys(a, ["d", "[", "f", "u"])
+    assert(t.matches(text))
+    assert-equals(choose(b, t.start(2) + 8, :function, false), "target();")
+  }
+
+  fn(test-runtime) typed-ecma-python-and-fish-interiors() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let ts = a.install("main.ts", "class Example {\n  method(value: string) { return value; }\n}\n", :none)
+    assert-equals(choose(ts, 6, :class, true), ts.data.text.contents().trim-ascii-space())
+    assert-equals(choose(ts, ts.data.text.start(1) + 4, :function, false), "return value;")
+    let py-text = "class Greeter:\n    def greet(self, name):\n        # hello\n        print(name)\n"
+    let py = a.install("demo.py", py-text, :none)
+    let t = py.data.text.&
+    assert(choose(py, 6, :class, true).starts-with("class Greeter:"))
+    assert(choose(py, t.start(1) + 8, :function, true).starts-with("def greet(self, name):"))
+    assert-equals(choose(py, t.start(1) + 21, :parameter, false), "name")
+    assert-equals(choose(py, t.start(2) + 11, :comment, false), "hello")
+    assert-equals(choose(py, t.start(3) + 10, :call, true), "print(name)")
+    let fish = a.install("file.fish", "function greeting\n    echo olá\nend\n", :none)
+    assert-equals(choose(fish, 3, :function, false), "    echo olá")
+  }
+
+  fn(test-runtime) swapping-unequal-utf8-arguments-is-one-history-entry() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let source = "fn f() { work(é, child(one, two), z); }\n"
+    let b = a.install("main.rs", source, :none)
+    let t = a.text()
+    a.moved(source.index-of-string("é").!)
+    keys(a, [" ", "]", "a"])
+    assert(t.matches("fn f() { work(child(one, two), é, z); }\n"))
+    assert-equals(a.view().cursor, t.contents().index-of-string("é").!)
+    assert-equals(b.data.nodes.[b.data.current].label, "swap parameters")
+    assert-equals(b.data.nodes.[b.data.current].changes.len, 2)
+    keys(a, ["."])
+    assert(t.matches("fn f() { work(child(one, two), z, é); }\n"))
+    keys(a, ["u", "u"])
+    assert(t.matches(source))
+    a.moved(source.index-of-string("two").!)
+    keys(a, [" ", "]", "a"])
+    assert(t.matches(source))
+    assert-equals(a.msg, "! adjacent text object not found")
+    assert(not b.data.dirty)
+  }
+
+  fn(test-runtime) a-large-count-keeps-only-the-most-recent-jump-origins() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let source = editor/repeated("fn job() { run(); }\n", 500)
+    let t = a.install("many.rs", source, :none).data.text.&
+    keys(a, ["3", "0", "0", "]", "f"])
+    let w = a.view()
+    assert-equals(w.cursor, t.start(300))
+    assert-equals(w.jumps.len, editor/JUMP_LIMIT)
+    assert-equals(w.jumps.path.[0].byte, t.start(300 - editor/JUMP_LIMIT))
+    keys(a, ["<C-o>", "<C-o>", "<C-i>"])
+    assert-equals(w.cursor, t.start(299))
+    let position = w.cursor
+    keys(a, ["d", "5", "0", "0", "]", "f"])
+    assert-equals(w.cursor, position)
+    assert(t.matches(source))
+    assert-equals(a.msg, "! No more functions to move to")
+  }
+
+  fn(test-runtime) unsupported-and-oversized-documents-do-not-edit() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let plain = a.install("no.txt", "fn one() {}", :none)
+    keys(a, ["d", "a", "f"])
+    assert(plain.data.text.matches("fn one() {}"))
+    let source = editor/repeated("x", 2097153)
+    let large = a.install("large.rs", source, :none)
+    keys(a, ["d", "]", "f"])
+    assert-equals(a.msg, "structural navigation is unavailable for documents larger than 2097152 bytes")
+    assert(large.data.text.matches(source))
+    assert(not large.data.dirty)
+  }
+
+  fn(test-runtime) directional-query-expands-without-using-a-viewport-tree() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let pad = editor/repeated(" ", 150000)
+    let b = a.install("far.rs", "fn first() {}\n$pad\nfn next() {}\n", :none)
+    let t = b.data.text.&
+    let _ = editor/paint(a)
+    let forward: object-goal = :motion .{ backward = false, count = 1 }
+    let backward: object-goal = :motion .{ backward = true, count = 1 }
+    let next = b.syntax.objects-near(b.data.&, 0, :function, forward).!
+    let right = syntax/motion-stops(next, 0, false, 1).[0]
+    assert-equals(right, t.start(2))
+    let tree = b.syntax.tree
+    assert(tree != ptr/null)
+    let prior = b.syntax.objects-near(b.data.&, right, :function, backward).!
+    assert-equals(syntax/motion-stops(prior, right, true, 1).[0], 0)
+    assert-equals(tree, b.syntax.tree)
+  }
+}

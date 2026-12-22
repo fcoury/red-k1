@@ -46,14 +46,19 @@ ns for app {
       return
     }
     if pending == "[" or pending == "]" or pending == "Space [" or pending == "Space ]" {
+      if self.op.non-empty() {
+        if object-kind-for(key) is :some kind and key != "k" self.move-object(kind, pending == "[")
+        else self.reset-keys()
+        return
+      }
+      let n = self.count
       self.reset-keys()
       let normal = value/nested(config/BUILTIN, "keys", "normal")
       let leader = pending.starts-with("Space ")
       let table = if leader value/field(normal, " ") else normal
       let prefix = if leader pending.drop(6) else pending
-      if (if leader key == "c" else key == "i" or key == "d" or key == "h" or key == "%") {
-        self.mapped-action(value/nested(table, prefix, key), 0)
-      }
+      if (not leader) and (key == "m" or key == "f" or key == "c") { self.count = n }
+      if value/field(table, prefix).get(key) is :some action self.mapped-action(action, 0)
       return
     }
     if pending == "z" {
@@ -132,9 +137,8 @@ ns for app {
     }
     if pending == "i" or pending == "a" {
       let around = pending == "a"
-      let result = if key == "f" or key == "m" or key == "c" or key == "k" self.structured-object(key, around)
-                   else object(t, w.cursor, key, around, count)
-      self.resolve-target(result)
+      if object-kind-for(key) is :some kind self.select-object(kind, around)
+      else self.resolve-target(object(t, w.cursor, key, around, count))
       return
     }
     if key.len() == 1 and key.[0] >= '0' and key.[0] <= '9' and (key != "0" or self.count > 0) {
@@ -145,7 +149,7 @@ ns for app {
       self.pending = if (key == "a") "a" else "i"
       return
     }
-    if self.op.is-empty() and (key == "[" or key == "]") {
+    if key == "[" or key == "]" {
       self.pending = if (key == "[") "[" else "]"
       return
     }

@@ -1,0 +1,346 @@
+// Vim uses outer/inner captures. The Helix queries in syntax-query.k1
+// have different names and selection rules, but share the document tree.
+ns syntax
+use pattern/hit
+
+type object-kind = either(u8) { call, function, class, comment, parameter }
+type object-query = { code: ptr, inner: ?u32, outer: ?u32, checked: bool }
+type object-queries = { base: string, custom: bool, slots: array[object-query, 5] }
+
+ns for object-kind {
+  fn name(self): string {
+    if self is {
+      :call -> "call", :function -> "function", :class -> "class",
+      :comment -> "comment", :parameter -> "parameter"
+    }
+  }
+}
+
+type object-source = { language: string, text: string, fallback: bool }
+
+fn object-text(key: string): string { catalog/read("queries/textobjects/$key.scm") }
+
+fn object-sources(): span[object-source] {
+  let entries: list[object-source] = []
+  for key in [
+    "rust", "bash", "fish", "lua", "markdown", "toml", "yaml", "javascript", "jsx", "typescript", "tsx",
+    "c", "c-sharp", "cpp", "css", "go", "html", "java", "json", "kotlin", "php", "powershell", "python",
+    "svelte", "swift", "vue"
+  ]: span[string] {
+    let parts: span[string] = if key is {
+      "javascript" -> ["ecma", "jsx", "javascript"],
+      "jsx" -> ["ecma", "jsx"],
+      "typescript" -> ["ecma", "typescript"],
+      "tsx" -> ["ecma", "typescript", "jsx", "tsx"],
+      _ -> [key]
+    }
+    let body = string-builder/new()
+    for part in parts { body.write(object-text(part)); body.write("\n") }
+    let fallback = if key is {
+      "c" or "c-sharp" or "cpp" or "css" or "go" or "html" or "java" or "json" or "kotlin" or "php" or
+      "powershell" or "python" or "svelte" or "swift" or "vue" -> true,
+      _ -> false
+    }
+    entries.append(.{ language = key, text = body.build(), fallback })
+  }
+  entries.as-span()
+}
+
+let STRUCTURAL: span[object-source] = object-sources()
+
+// Compile only the requested category, keeping predicates and repeated
+// captures in the same top-level pattern. A function jump through a large
+// file need not visit every argument or local variable.
+fn scoped-objects(text: string, kind: object-kind): string {
+  let prefix = "@${kind.name()}."
+  let result = string-builder/new()
+  let depth: size = 0
+  let from: size = -1
+  let i: size = 0
+  while i < text.len() {
+    let c = text.[i]
+    if c == ';' {
+      while i < text.len() and text.[i] != '\n' { i = i + 1 }
+      continue
+    }
+    if c == '"' {
+      i = i + 1
+      while i < text.len() {
+        let ch = text.[i]
+        i = i + 1
+        if ch == '"' break
+        if ch == '\\' and i < text.len() { i = i + 1 }
+      }
+      continue
+    }
+    let opening = c == '(' or c == '['
+    if depth == 0 and (opening or c == '\n') {
+      if from >= 0 {
+        let part = text.slice(from, i)
+        if part.contains-string(prefix) { result.write(part); result.write("\n") }
+      }
+      from = if opening i else -1
+    }
+    if opening { depth = depth + 1 }
+    if c == ')' or c == ']' { depth = (depth - 1).max(0) }
+    i = i + 1
+  }
+  result.build()
+}
+
+ns for object-queries {
+  fn release(*self) {
+    // An explicit user query is shared with state.query and freed there.
+    if not self.custom {
+      for q in self.slots { if q.code != ptr/null ts/free-query(q.code) }
+    }
+    self.* = .0
+  }
+}
+
+ns for state {
+  fn object-source(*self): ?string {
+    let name = if self.objects.base.non-empty() self.objects.base else self.lang
+    let lang = if name is { "jsonc" -> "json", "c_sharp" -> "c-sharp", _ -> name }
+    for entry in STRUCTURAL {
+      if entry.language != lang continue
+      if self.library != ptr/null and not entry.fallback return :none
+      return :some entry.text
+    }
+    :none
+  }
+
+  fn object-query(*self, kind: object-kind): ?object-query {
+    if self.language == ptr/null or self.parser == ptr/null return :none
+    let slot = self.objects.slots.[kind.enum-value().as-size()].&
+    if not slot.checked {
+      slot.checked = true
+      let code = if self.objects.custom self.query else {
+        let text = scoped-objects(self.object-source().try, kind)
+        if text.is-empty() return :none
+        require grammar/compile(self.language, text, "text object") is :ok compiled else { return :none }
+        compiled
+      }
+      slot.code = code
+      slot.inner = capture-id(code, "${kind.name()}.inner")
+      slot.outer = capture-id(code, "${kind.name()}.outer")
+    }
+    if slot.inner.is-none() and slot.outer.is-none() return :none
+    :some slot.*
+  }
+}
+
+// A Tree-sitter match can capture several siblings with the same name.
+// Collapse them before releasing the query cursor. No node is retained.
+type object-range = { inner: bool, range: hit, container: hit }
+type object-goal = either {
+  motion({ backward: bool, count: size }),
+  select,
+  swap(bool)
+}
+type object-pair = { current: hit, adjacent: hit }
+
+fn container(n: node, kind: object-kind): hit {
+  let parent = ts/parent(n)
+  while parent.id != ptr/null {
+    if not kind is :parameter break
+    if syntax/kind(parent) is {
+      "arguments" or "parameters" or "formal_parameters" or "argument_list" or "parameter_list" or
+      "type_parameters" or "type_arguments" or "class_method_parameter_list" or "object_type" or
+      "interface_body" or "array" or "inline_table" or "table_constructor" -> break,
+      _ -> {}
+    }
+    parent = ts/parent(parent)
+  }
+  if parent.id == ptr/null return .0
+  .{ from = start(parent), to = end(parent) }
+}
+
+fn interior(t: *doc/text, r: hit, kind: object-kind, lang: string): ?hit {
+  if kind is :function and lang == "fish" {
+    let from = t.after(t.row(r.from))
+    let to = t.start(t.row(r.to)) - 1
+    if from < to return :some .{ from, to }
+  }
+  if not kind is :comment return :none
+  let comment = t.slice(r.from, (r.from + 4).min(r.to))
+  let trim: { left: size, right: size } =
+    if comment.starts-with("--[[") .{ left = 4, right = 2 }
+    else if comment.starts-with("/*") or comment.starts-with("<#") .{ left = 2, right = 2 }
+    else if comment.starts-with("//") or comment.starts-with("--") .{ left = 2, right = 0 }
+    else if comment.starts-with("#") .{ left = 1, right = 0 }
+    else { return :none }
+  let from = r.from + trim.left
+  let to = r.to - trim.right
+  if from < to and t.byte-at(from) == 32 { from = from + 1 }
+  if from >= to or not t.is-boundary(to) return :none
+  :some .{ from, to }
+}
+
+fn grouped-object(
+  matched: query-match, index: ?u32, inner: bool, kind: object-kind, swap: bool
+): ?object-range {
+  let capture = index.try
+  let first = node.0
+  let range = hit.0
+  for i in 0.until(matched.count.as-size()) {
+    let item = matched.captures.ref-at[syntax/capture](i).*
+    if item.index != capture continue
+    if first.id == ptr/null {
+      first = item.node
+      range.from = start(first)
+    }
+    range.to = end(item.node).max(range.to)
+  }
+  if first.id == ptr/null return :none
+  :some .{ inner, range, container = if swap container(first, kind) else .0 }
+}
+
+let MAX_CAPTURES: size = 50000
+let TOO_MANY: string = "structural query produced too many captures"
+let TOO_SLOW: string = "structural query exceeded its time budget"
+
+fn collect-objects(
+  s: *state, t: *doc/text, q: object-query, kind: object-kind, goal: object-goal, window: hit, started: u64
+): result[span[object-range], string] {
+  let cursor = ts/cursor()
+  defer ts/free-cursor(cursor)
+  ts/limit(cursor, 150000)
+  ts/bound(cursor, 8192)
+  let _ = ts/byte-range(cursor, window.from.low[u32], window.to.low[u32])
+  ts/exec(cursor, q.code, ts/root(s.tree))
+  let matched = query-match.0
+  let records: list[object-range] = []
+  let swap = goal is :swap _
+  while ts/next-match(cursor, matched.&) {
+    if not accepts(s, q.code, t, matched, 0) continue
+    let inner = grouped-object(matched, q.inner, true, kind, swap)
+    if inner is :some part { records.append(part) }
+    if grouped-object(matched, q.outer, false, kind, swap) is :some outer {
+      records.append(outer)
+      if inner.is-none() and interior(t, outer.range, kind, s.lang) is :some range {
+        records.append(.{ inner = true, range, container = outer.container })
+      }
+    }
+    if records.len > MAX_CAPTURES return :err TOO_MANY
+  }
+  if std/time/elapsed-ms(started) >= 150 return :err TOO_SLOW
+  if ts/exceeded(cursor) return :err TOO_MANY
+  records.as-buffer().sort-with(fn (a, b) {
+    if a.range.from != b.range.from a.range.from.compare(b.range.from) else a.range.to.compare(b.range.to)
+  })
+  :ok records.as-span()
+}
+
+fn object-at(
+  entries: span[object-range], cursor: size, inner: bool, lookahead: bool, within: ?hit
+): ?object-range {
+  let best: ?object-range = :none
+  for item in entries {
+    if item.inner != inner continue
+    let r = item.range
+    if within is :some outer {
+      if r.from < outer.from or r.to > outer.to continue
+    }
+    if r.from > cursor {
+      if best.is-none() and lookahead return :some item
+      break
+    }
+    if r.to <= cursor continue
+    if best is :some current and r.to - r.from >= current.range.to - current.range.from continue
+    best = :some item
+  }
+  best
+}
+
+fn motion-stops(entries: span[object-range], cursor: size, backward: bool, count: size): span[size] {
+  let stops: list[size] = []
+  let previous: size = -1
+  for i in 0.until(entries.len()) {
+    let entry = entries.[if backward entries.len() - 1 - i else i]
+    let at = entry.range.from
+    if entry.inner or at == previous continue
+    if (if backward at >= cursor else at <= cursor) continue
+    previous = at
+    stops.append(at)
+    if stops.len == count break
+  }
+  stops.as-span()
+}
+
+fn adjacent-objects(entries: span[object-range], cursor: size, kind: object-kind, backward: bool): ?object-pair {
+  let inner = kind is :parameter
+  let current = object-at(entries, cursor, inner, false, :none).try
+  let r = current.range
+  let prior: ?hit = :none
+  for item in entries {
+    if item.inner != inner or item.container.from != current.container.from or
+       item.container.to != current.container.to continue
+    if item.range.from >= r.to {
+      if not backward return :some .{ current = r, adjacent = item.range }
+      break
+    }
+    if item.range.to > r.from continue
+    if prior is :some best and best.to >= item.range.to continue
+    prior = :some item.range
+  }
+  if backward and prior is :some other return :some .{ current = r, adjacent = other }
+  :none
+}
+
+fn selected-object(entries: span[object-range], cursor: size, around: bool): ?hit {
+  // The name can look ahead into the function body. An empty function
+  // cannot select the body of the next function by mistake.
+  let within: ?hit = :none
+  if (not around) and object-at(entries, cursor, false, false, :none) is :some outer {
+    within = :some outer.range
+  }
+  :some object-at(entries, cursor, not around, true, within).try.range
+}
+
+fn enough-objects(entries: span[object-range], cursor: size, kind: object-kind, goal: object-goal): bool {
+  if goal is {
+    :motion m -> motion-stops(entries, cursor, m.backward, m.count).len() == m.count,
+    :swap backward -> adjacent-objects(entries, cursor, kind, backward).is-some(),
+    :select -> {
+      for entry in entries { if entry.range.to > cursor return true }
+      false
+    }
+  }
+}
+
+ns for state {
+  // Return only byte ranges in event scratch. A larger query replaces
+  // the previous attempt, so peak storage follows the largest window.
+  fn objects-near(
+    *self, d: *doc/document, cursor: size, kind: object-kind, goal: object-goal
+  ): result[span[object-range], string] {
+    require self.object-query(kind) is :some query else { return :ok [] }
+    let length = d.text.len()
+    if length > 2097152 return :err "structural navigation is unavailable for documents larger than 2097152 bytes"
+    // Rendering has a short parse budget. An explicit structural action
+    // may retry a timed-out revision but must never use the shifted tree.
+    if self.tree == ptr/null { self.revision = -1 }
+    ts/timeout(self.parser, 1500000)
+    self.sync(d)
+    ts/timeout(self.parser, parse-budget-us())
+    if self.tree == ptr/null return :err "structural document parsing exceeded its time budget"
+    let started = std/time/read-cpu-counter()
+    let radius = if length <= 131072 length else 32768
+    loop {
+      let mark = mem/current-arena().mark()
+      let r: hit = .{ from = (cursor - radius).max(0), to = (cursor + radius).min(length) }
+      if length > 131072 and goal is :motion m {
+        if m.backward { r.to = (cursor + 1).min(length) } else { r.from = cursor }
+      }
+      let entries = collect-objects(self, d.text.&, query, kind, goal, r, started).try
+      if radius >= length return :ok entries
+      if goal is :motion m {
+        if (if m.backward r.from == 0 else r.to == length) return :ok entries
+      } else if r.from == 0 and r.to == length return :ok entries
+      if enough-objects(entries, cursor, kind, goal) return :ok entries
+      mem/current-arena().pop-to-mark(mark)
+      radius = radius * 2
+    }
+  }
+}

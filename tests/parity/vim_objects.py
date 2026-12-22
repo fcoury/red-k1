@@ -74,14 +74,16 @@ CASES = {
 }
 
 
-def run(exe, reference, home, name, case, changed=True, helix=False, *, filename="file.txt", overrides=()):
+def run(exe, reference, home, name, case, changed=True, helix=False, *, filename="file.txt", overrides=(), prepare=None):
     source, steps, *expected = case
     options = ["key_hints.enabled=false", "completion.auto_trigger=false", "formatting.on_save=false"]
     if helix:
         options.append("editing_model=helix")
     options.extend(overrides)
     views, writes = [], []
-    with first_launch(exe, reference, name=filename, home=home, options=options, content=source) as (ed, _):
+    with first_launch(
+        exe, reference, name=filename, home=home, options=options, content=source, prepare=prepare,
+    ) as (ed, _):
         path = home / filename
         ed.send("q")
         ed.sees("NOR" if helix else "NORMAL")

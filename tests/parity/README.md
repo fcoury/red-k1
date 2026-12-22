@@ -40,6 +40,10 @@ Use `python3 tests/parity/matchit.py .cache/reference/target/release/red` for ne
 
 Use `python3 tests/parity/vim_put.py .cache/reference/target/release/red` to compare linewise paste, operator counts and undo in shared windows. [The scroll tests](../scroll.k1) check the recorded viewport, focus changes and retained half-page counts.
 
+Run `python3 tests/parity/vim_structure.py .cache/reference/target/release/red` for Vim structural commands. The 94 workflows compare motions, selections, counts, swaps, dot, macros and boundaries, including an explicit query that replaces the defaults. Check history, selections, marks, registers and undo records for the default bindings with `python3 tests/parity/structure_state.py .cache/reference/target/debug/examples/red_k1_oracle`. Rebuild the reference driver after updating it. Both drivers now open the file type named by each case.
+
+[Structural K1 tests](../structure.k1) check query compilation for 16 bundled language IDs, repeated captures, UTF-8 edits, nested argument lists, a search beyond the initial 32 KiB window and refusal above 2 MiB. The [importer](../../tools/runtime.py) checks the exact source and notices with `python3 tools/runtime.py .cache/reference --check`.
+
 Use `python3 tests/parity/key_hints.py .cache/reference/target/release/red` for delayed popups, custom and inherited bindings, pointer movement, cancellation and disabled hints. The driver compares text, both cursor representations and every cell of each keymap popup. Check the host bindings and context lists against the pinned source with `python3 tools/actions.py .cache/reference --check`.
 
 Use `python3 tests/parity/config_diagnostics.py .cache/reference/target/release/red` to check startup recovery and `:config-diagnostics`. Both editors read the same temporary configuration path. Compare a partial fallback with an invalid file that opens the picker automatically. Filter the messages, inspect a command-line override and jump to an original line. Check the configuration and source bytes again on exit.

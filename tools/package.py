@@ -39,6 +39,8 @@ def notices(dest):
         "runtime/themes/THIRD_PARTY.md",
         "runtime/queries/felix/README.md",
         "runtime/queries/felix/LICENSE",
+        "runtime/queries/textobjects/README.md",
+        "runtime/queries/textobjects/LICENSE.Apache-2.0",
         "vendor/sources.json",
     ):
         copy(ROOT / path, dest / path)
