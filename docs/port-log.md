@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Reloading plugins that depend on each other
+
+At `d0ae8a7`, K1 [starts each dependency](../services/plugin-dependencies.k1) before the plugins that need it. When a script changes, the editor uses the last accepted dependencies to decide which plugins to restart. If a replacement fails, it restores the previous declarations.
+
+The [comparison](../tests/parity/plugin_dependencies.py) registered three plugins in reverse order. It checked status, command results and the scripts and package files after each change. Cases included missing dependencies, cycles, incompatible versions and recovery after a broken edit.
+
+Initially 58 of 128 screens matched across 12 histories. Before the cycle handling cleanup, 127 matched. After the driver waited for each command’s reply, all 256 screens matched across 24 histories. The [lifetime test](../tests/plugin-metadata.k1) alternated accepting and rejecting 64 replacements, then released a pending one and verified that the live allocation count returned to its starting value.
+
+The focused run passed 119 sanitizer checks and 109 process tests, with one filesystem skip. The 51 comparison groups included the earlier Lua reload cases. Four wide error previews still differed in the host tracebacks.
+
 ### Starting a plugin on its first command or event
 
 At `c2da8ff`, a local Lua plugin can start when a user types a command or an event such as cursor movement occurs. A declared command can start the plugin before the command appears in the palette or Tab completion. The editor watches `red-plugin.toml` and adjacent `package.json` files for changes.
@@ -39,6 +49,10 @@ After the final changes to cancel stale callbacks and reorganize the files, the 
 The [failure comparison](../tests/parity/plugin_failures.py) opened the correct source line from `:plugin-status` in all 11 cases. **42 of 46 screens matched exactly.** Four wide previews showed different host stack frames for a command error or a missing module. The plugin source locations and surrounding styled cells matched. The `--strict` comparison still fails.
 
 The frozen Apple Silicon archive at `3990594` passed 449 tests in each runtime configuration, 22 keyboard protocol cases and 63 terminal replays. Of 428 process tests, 426 passed and two were skipped. Desktop verification and benchmarks passed. The Windows x64 terminal and desktop builds passed resource and import checks at this revision.
+
+The Debian x86-64 guest at `3990594` (binary digest prefix `7b489fa9`) passed 448 tests per runtime configuration, 22 keyboard cases and 427 process tests, with one Mac-specific skip. The package verified and all 63 terminal replays passed before and after installation.
+
+Wine 8 exercised the same Windows builds. Checks passed for files, private state, Lua, console input, workers, authenticated session ownership, desktop input, undo and project tree capture.
 
 The [field log](../meta/k1_fieldlog) explains why the loader sends each file stamp as JSON text. K1 reads the fields as integers without passing them through Lua numbers.
 
@@ -1418,6 +1432,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `68c5366` | 6,172 | 2,335 | 3,833 | 4 |
 | `6597bd8` | 6,172 | 2,287 | 3,881 | 4 |
 | `a13ba45` | 6,172 | 2,205 | 3,963 | 4 |
 | `5631549` | 6,172 | 2,161 | 4,007 | 4 |
@@ -1455,6 +1470,8 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
+
+At `68c5366`, the inventory added 48 partial records for timers, plugin status, reloads and dependencies. All 1,837 earlier records stayed unchanged. The 29 distinct test references resolved across seven revisions.
 
 At `6597bd8`, 82 new partial records and an updated `GetBufferText` record left 1,754 earlier records unchanged. All 29 distinct test references resolved at the cited revisions.
 
