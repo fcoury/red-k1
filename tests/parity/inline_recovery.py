@@ -10,9 +10,10 @@ import tempfile
 import time
 
 TESTS = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(TESTS))
+sys.path[:0] = [str(TESTS / "parity"), str(TESTS)]
 from replay import CONFIG
 from terminal_test import BINARY, Editor, existing_user
+from terminal_views import tmux_rows
 
 KEYS = [
     " H", "l", "j", "j", "v", "v", "v", "v", "v", "k", "d", "D", "n",
@@ -47,8 +48,8 @@ def snapshot(root):
         "conversations": [
             conversation("archived", [turn(0, "Review the name", "A saved reply", "old", "red")]),
             conversation("answers", [
-                turn(1, "Explain this name", "It is a color."),
-                turn(2, "Give an example", "A red coat."),
+                turn(1, "Explain this name", "It is a color. Use **red**, *green* or `blue`."),
+                turn(2, "Give an example", "### Notes\n\n- A *red* coat.\n\n```rust\nfn main() {}\n```"),
             ]),
         ],
         "sources": {},
@@ -90,7 +91,22 @@ def recorded(root):
     return data
 
 
-def run(exe, reference, *, live=False):
+def history_cells(raw, root):
+    rows = []
+    for text, styles in tmux_rows(raw):
+        if not rows and not text.startswith("╭ Inline history"):
+            continue
+        assert len(styles) == len(text) and all(38 in dict(cell) and 48 in dict(cell) for cell in styles)
+        # Preserve column positions while removing the per-run directory.
+        rows.append((text.replace(str(root), "#" * len(str(root))), styles))
+        if text.startswith("╰"):
+            assert text.endswith("╯")
+            return rows
+    assert not rows, "History frame did not close"
+    return []
+
+
+def run(exe, reference, *, live=False, captures=None):
     with tempfile.TemporaryDirectory(prefix="rk-ih-", dir="/tmp") as tmp:
         root = Path(tmp).resolve()
         env = dict(
@@ -142,6 +158,9 @@ def run(exe, reference, *, live=False):
                 tmux("send-keys", "-t", "history:0", *flags, key)
                 time.sleep(0.15)
                 screens.append(pane().splitlines())
+                if captures is not None:
+                    raw = tmux("capture-pane", "-t", "history:0", "-p", "-e")
+                    captures.append(history_cells(raw, root))
             report = json.loads((root / "log.json").read_text())
             groups = report["conversations"]
             if live:
@@ -166,14 +185,26 @@ def run(exe, reference, *, live=False):
         return screens
 
 
+def compare_dialogs(red, k1, expected):
+    assert sum(map(bool, red)) == expected
+    for step, (old, new) in enumerate(zip(red, k1, strict=True)):
+        for row, ((text, left), (other, right)) in enumerate(zip(old, new, strict=True)):
+            assert text == other, (step, row, text, other)
+            for col, (a, b) in enumerate(zip(left, right, strict=True)):
+                assert a == b, (step, row, col, text, a, b)
+    print(f"{expected} inline history dialogs matched including all styled cells.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("red", type=Path)
     args = parser.parse_args()
     if not shutil.which("tmux"):
         parser.error("Install tmux to compare the two terminal renderers")
-    expected = run(args.red.resolve(), True)
-    actual = run(BINARY, False)
+    red_cells, k1_cells = [], []
+    expected = run(args.red.resolve(), True, captures=red_cells)
+    actual = run(BINARY, False, captures=k1_cells)
+    compare_dialogs(red_cells, k1_cells, 16)
     for i, (old, new) in enumerate(zip(expected, actual, strict=True)):
         for line, (left, right) in enumerate(zip(old, new, strict=True), 1):
             if left != right:

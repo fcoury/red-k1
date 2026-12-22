@@ -1,0 +1,262 @@
+// A turn is borrowed for one input or paint. Keep the source, the answer
+// and the comparison distinct so only the answer can supply Markdown.
+ns editor
+use std/json/json
+use screen/frame
+use screen/role
+
+type history-diff = { before: string, after: string, label: string }
+type history-source = { place: string, label: string, code: string }
+type history-block = either {
+  request(string), plain(string), markdown(string), listing(history-source), diff(history-diff)
+}
+type history-body = {
+  place: string, status: string, unsaved: bool, source: string, blocks: list[history-block]
+}
+
+fn history-content(a: *app, item: inline-log/row, view: size): history-body {
+  let turn = item.turn
+  let location = value/field(turn, "location")
+  let path = display-name(value/prop(item.group, "cwd"), item.path)
+  let first = inline-log/position(location, "start", "line") + 1
+  let extent = inline-log/range-label(location)
+  let place = if (extent == "$first–$first") "$path:$first" else "$path:$extent"
+  let before = value/prop(turn, "before")
+  let after = inline-log/reviewed(turn)
+  let current = inline-log/locate(a, turn)
+  let status = if inline-log/status(turn) is {
+    "applied" -> "✓ Applied", "running" -> "Working", "draft" -> "Draft", label -> label
+  }
+  let unsaved = inline-log/changed(turn) and current is :some src and
+    src.buffer.data.dirty and item.state == "source unchanged"
+  let blocks: list[history-block] = []
+  if view == 0 {
+    blocks.append(:request value/prop(turn, "prompt"))
+    if inline-log/changed(turn) {
+      let count = value/elements(value/nested(turn, "change_summary", "hunks")).len().max(1)
+      let noun = if count == 1 "location" else "locations"
+      blocks.append(:plain "1 file · $count changed $noun")
+    }
+    let answer = inline-log/response(turn)
+    if answer.non-empty() blocks.append(:markdown answer)
+    if inline-log/proposed(turn) {
+      blocks.append(:plain "Proposed edit · not applied")
+      blocks.append(:diff .{ before, after, label = "proposed" })
+    }
+    if value/field(turn, "error") is :str error blocks.append(:plain "Outcome: $error")
+    let reads = value/elements(value/field(turn, "context_reads"))
+    if reads.non-empty() {
+      let lines: list[string] = ["Context read:"]
+      for label in reads { lines.append(value/str(label, "")) }
+      blocks.append(:plain string/join(lines.as-span(), "\n"))
+    }
+  } else if view == 1 or view == 2 {
+    let label = if view == 1 "Reviewed source" else "Before edit"
+    blocks.append(:listing .{
+      place = "${item.path}:$extent", label = "$label · read-only", code = if view == 1 after else before
+    })
+  } else if view == 3 {
+    if current is :some src {
+      let text = src.buffer.data.text.slice(src.start, src.end)
+      blocks.append(:diff .{ before = after, after = text, label = "current source" })
+    } else blocks.append(:plain "Source detached; current comparison unavailable.")
+  } else if inline-log/changed(turn) {
+    blocks.append(:diff .{ before, after, label = "after inline edit" })
+  } else blocks.append(:plain "No applied code changes in this turn.")
+  .{ place, status, unsaved, source = item.state, blocks }
+}
+
+ns for history-body {
+  fn summary(self): string {
+    let extra = if self.unsaved " · Unsaved" else ""
+    "${self.status}$extra · ${self.source}"
+  }
+
+  fn plain(self): string {
+    let parts: list[string] = ["${self.place}\n${self.summary()}"]
+    for block in self.blocks {
+      let text = if block is {
+        :request prompt -> "You: $prompt",
+        :plain raw -> raw, :markdown answer -> answer,
+        :listing source -> "${source.place}\n${source.label}\n\n${source.code}",
+        :diff d -> if d.before == d.after "--- before\n+++ ${d.label}"
+          else line-diff/unified(d.before, d.after, "before", d.label)
+      }
+      parts.append(text)
+    }
+    string/join(parts.as-span(), "\n\n")
+  }
+}
+
+fn history-tone(turn: json): role {
+  if value/prop(turn, "state") is {
+    "failed" or "rejected" -> :diagnostic-error,
+    "ready" -> :diagnostic-warning,
+    "pending" -> :diagnostic-info,
+    "completed" -> if value/prop(turn, "disposition") is { "" or "kept" -> :added, _ -> :dialog-hint },
+    _ -> :dialog-hint
+  }
+}
+
+type history-span = { end: size, color: role }
+type history-line = {
+  content: hover/row, tones: span[history-span], patch: string
+}
+type history-lines = { width: size, rows: list[history-line] }
+
+ns for history-lines {
+  fn prose(*self, text: string, link: bool) {
+    let layout = hover/layout.0 | .{ limit = self.width }
+    for part in text.split("\n") {
+      layout.add(part, false, if link :some 0 else :none, false, 0, [])
+    }
+    for row in layout.lines { self.rows.append(.0 | .{ content = row }) }
+  }
+
+  fn summary(*self, body: history-body, tone: role) {
+    let marks: list[history-span] = [.{ end = body.status.len(), color = tone }]
+    let at = body.status.len() + " · ".len()
+    if body.unsaved {
+      marks.append(.{ end = at, color = :hint })
+      marks.append(.{ end = at + "Unsaved".len(), color = :diagnostic-warning })
+      at = at + "Unsaved · ".len()
+    }
+    marks.append(.{ end = at, color = :hint })
+    marks.append(.{
+      end = at + body.source.len(), color = if body.source == "source unchanged" :dialog-hint else :diagnostic-warning
+    })
+    let first = self.rows.len
+    self.prose(body.summary(), false)
+    for i in first.until(self.rows.len) { self.rows.[i].tones = marks.as-span() }
+  }
+
+  fn present(*self, a: *app, item: inline-log/row, body: history-body, compact: bool) {
+    let place = body.place
+    if display-cells(place) > self.width { place = "…".concat(title-tail(place, self.width - 1)) }
+    self.prose(place, body.source != "detached")
+    if body.source == "detached" {
+      self.rows.[0].tones = [.{ end = place.len(), color = :hint }]
+    }
+    self.summary(body, history-tone(item.turn))
+    for block in body.blocks {
+      if block is :request prompt and compact and (not prompt.contains('\n')) and display-cells(prompt) + 2 <= self.width continue
+      self.rows.append(.0)
+      if block is {
+        :request prompt -> self.prose("You: $prompt", false),
+        :plain raw -> self.prose(raw, false),
+        :listing source -> {
+          self.prose(source.place, true)
+          self.prose(source.label, false)
+          self.rows.append(.0)
+          self.code(source.code, history-runs(item.path, source.code, a.config), 0, "")
+        },
+        :markdown answer -> {
+          let state = hover/state.0 | .{ source = answer, markup = true, phase = :preview }
+          let layout = hover/layout/build(state.&, self.width)
+          for row in layout.lines { self.rows.append(.0 | .{ content = row }) }
+        },
+        :diff change -> self.diff(item.path, change, a.config)
+      }
+    }
+  }
+}
+
+fn history-runs(path: string, text: string, cfg: json): span[highlight/run] {
+  let file = language/resolve(path, text, cfg, false)
+  highlight/code-runs(language/highlighter(file.syntax), text)
+}
+
+ns for history-lines {
+  fn code(*self, text: string, spans: span[highlight/run], base: size, patch: string) {
+    let rows: list[text-panel/row] = []
+    let prefix = if patch is { "added" -> "+", "removed" -> "-", "context" -> " ", _ -> "" }
+    let room = (self.width - prefix.len()).max(1)
+    let offset = base
+    for line in text.split("\n") {
+      text-panel/append-code(rows.&, line, offset, room)
+      offset = offset + line.len() + 1
+    }
+    for line in rows {
+      let text = line | .{ marker = prefix, indent = prefix.len() }
+      let content = hover/row.0 | .{ text, code = true, spans }
+      self.rows.append(.0 | .{ content, patch })
+    }
+  }
+
+  fn patch-lines(*self, source: line-diff/view, spans: span[highlight/run], from: size, to: size, kind: string) {
+    for i in from.until(to) {
+      let line = source.line(i)
+      let newline = line.ends-with("\n")
+      let text = if newline line.take(line.len() - 1) else line
+      self.code(text, spans, source.starts.[i], kind)
+      if not newline self.code("\\ No newline at end of file", [], 0, "hunk")
+    }
+  }
+
+  fn diff(*self, path: string, change: history-diff, cfg: json) {
+    self.code("--- before\n+++ ${change.label}", [], 0, "hunk")
+    if change.before == change.after return
+    require change.after.len() <= inline-log/MAX-EDIT and
+      line-diff/view/new(change.before) is :some old and line-diff/view/new(change.after) is :some new else {
+      self.prose("… [diff truncated]", false)
+      return
+    }
+    // Color both full sources independently. The old and new versions can
+    // start a multiline string on different lines outside the visible hunk.
+    let left = history-runs(path, change.before, cfg)
+    let right = history-runs(path, change.after, cfg)
+    let edits = line-diff/edits(old, new)
+    let i: size = 0
+    while i < edits.len() {
+      let group = line-diff/group-at(old, new, edits, i)
+      self.code(group.label(), [], 0, "hunk")
+      let start = group.right
+      while i < group.next {
+        let part = edits.[i]
+        self.patch-lines(new, right, start, part.right, "context")
+        self.patch-lines(old, left, part.left, part.left-end, "removed")
+        self.patch-lines(new, right, part.right, part.right-end, "added")
+        start = part.right-end
+        i = i + 1
+      }
+      self.patch-lines(new, right, start, group.right-end, "context")
+    }
+  }
+}
+
+ns for history-line {
+  fn paint(self, f: *frame, x: size, y: size, width: size) {
+    let part = self.content
+    if self.patch.is-empty() and self.tones.is-empty() {
+      hover/draw-line(f, x, y, width, part, false)
+      return
+    }
+    let line = part.text
+    let ink = screen/patch-ink.0
+    if self.patch.non-empty() and self.patch != "context" {
+      ink = f.patch-ink-for(self.patch, false, false)
+    }
+    let col = f.label(x, y, width, line.marker, :dialog-text, :dialog, false)
+    if col > 0 { f.cells.[f.cols * y + x].ink = ink.gutter }
+    for glyph in line.cells {
+      if col + glyph.width > width break
+      let fg: role = :dialog-text
+      for mark in self.tones {
+        if glyph.at < mark.end { fg = mark.color; break }
+      }
+      if part.code {
+        fg = highlight/override(f, part.spans, 0, glyph.at, .{ color = fg, end = glyph.at + glyph.text.len() }).color
+      }
+      let face = if part.code f.syntax-face(fg) else screen/face.0
+      f.put(x + col, y, glyph.text, glyph.width, fg, :dialog, face.bold)
+      let cell = f.cells.[y * f.cols + x + col].&
+      cell.italic = face.italic
+      cell.underline = face.underline
+      cell.ink = if (fg is :dialog-text) ink.base else ink.code
+      col = col + glyph.width
+    }
+    if ink.gutter != 0 {
+      for i in col.until(width) { f.cells.[y * f.cols + x + i].ink = ink.gutter }
+    }
+  }
+}

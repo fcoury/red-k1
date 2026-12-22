@@ -32,6 +32,34 @@
     assert-equals(lifetime/census/live, before)
   }
 
+  fn(test-runtime) only-the-visible-history-link-targets-trigger-a-jump() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    a.cols = 96
+    a.rows = 26
+    let b = a.install("sample.txt", "first\nsecond\n", :none)
+    a.prepare-agent(true, "")
+    let _ = a.inline-history.begin-turn(a, "# original prompt").!
+    a.inline-history.settled(a, "cancelled")
+    a.normal()
+    a.moved(6)
+    a.open-history()
+    let area = editor/history-geometry(a.cols, a.rows, 0).detail
+    let link = terminal/mouse.{ x = area.x + 1, y = area.y, button = 0, release = false }
+    a.history-click(link | .{ x = area.x + area.width - 1 })
+    a.history-click(link | .{ y = area.y + 1 })
+    assert(a.inline-browser.open)
+    a.key("q")
+    assert-equals(a.view().cursor, 6)
+    a.open-history()
+    a.key("v")
+    a.history-click(link | .{ y = area.y + 3 })
+    assert(not a.inline-browser.open)
+    assert-equals(a.view().cursor, 0)
+    assert(b.data.text.matches("first\nsecond\n"))
+  }
+
   fn(test-runtime) inline-edit-keeps-request-after-provider-closes() {
     let a = editor/new()
     defer editor/destroy(a)

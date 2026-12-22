@@ -178,9 +178,7 @@ ns for app {
       self.agent-panel()
       return
     }
-    let detail = inline-log/browser.0 | .{ view = self.inline-browser.view }
-    let lines = history-detail(self, [item], detail.&)
-    let details = string/join(lines, "\n")
+    let details = history-content(self, item, self.inline-browser.view).plain()
     self.inline-browser.close()
     self.show-info("Inline assist · reopened", details)
   }
@@ -209,18 +207,31 @@ ns for app {
     let browser = self.inline-browser.&
     if browser.searching or browser.confirm return
     let l = history-geometry(self.cols, self.rows, browser.index)
+    let detail = contains(l.detail, m.x, m.y)
+    let list = m.x >= 1 and m.x <= l.list-width and m.y >= l.y + 1 and m.y < l.y + 1 + l.page * (if l.wide 2 else 1)
+    if (not detail) and (not list) return
     if m.button & 64 != 0 {
-      let key = if m.x <= l.list-width {
+      let key = if list {
         if m.button & 1 == 0 "k" else "j"
       } else if m.button & 1 == 0 "<PageUp>" else "<PageDown>"
       self.history-input(.{ value = key, paste = false })
       return
     }
-    if m.button != 0 or m.x < 1 or m.x > l.list-width or m.y < l.y + 1 return
-    let offset = (m.y - l.y - 1) / (if l.wide 2 else 1)
-    if offset >= l.page return
-    let index = l.first + offset
+    if m.button != 0 return
     let rows = browser.rows(self)
+    if detail {
+      if rows.is-empty() return
+      let lines = history-pane(self, rows, l)
+      let i = browser.scroll + m.y - l.detail.y
+      if i >= lines.rows.len return
+      let line = lines.rows.[i].content
+      if line.action.is-none() return
+      let end = l.detail.x
+      for cell in line.text.cells { end = end + cell.width }
+      if m.x < end self.history-jump(rows.[browser.index])
+      return
+    }
+    let index = l.first + (m.y - l.y - 1) / (if l.wide 2 else 1)
     if index >= rows.len() return
     if index == browser.index self.open-turn(rows.[index])
     else { browser.index = index; browser.scroll = 0; self.preview-history() }
