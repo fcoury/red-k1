@@ -13,12 +13,22 @@
 | Files and search | [Find Files](#finding-files-by-name-or-path) · [Find in Files](#typing-into-find-in-files) · [Buffers](#switching-buffers-and-reopening-a-split) · [NeoTree](#opening-the-bundled-neotree-sidebar) · [Git changes](#inspecting-and-staging-local-git-changes) |
 | Language servers | [Symbols](#keeping-document-symbols-input-out-of-the-file) · [References](#finding-references-while-the-language-server-is-busy) · [Diagnostics](#jumping-to-diagnostics-in-another-file) · [Completion](#typing-while-completion-results-arrive) · [Signature help](#signature-help-in-vim-and-helix) |
 | Agent and inline assistance | [Workspace trust](#agent-conversations-and-workspace-trust) · [Approval input](#waiting-for-approval-choices-to-appear) · [Drafts](#saving-an-inline-draft-without-sending-it) · [File edits](#agent-edits-and-unsaved-work) · [History](#reverting-one-edit-from-history) |
-| Plugins and sessions | [Plugin activation](#starting-a-plugin-on-its-first-command-or-event) · [Lua reloads](#reloading-lua-plugins-and-opening-errors-at-their-source) · [Lua helpers](#lua-text-helpers-and-overlays) · [Panel restore](#restoring-lua-panels-after-their-rows-arrive) · [Large sessions](#reopening-large-sessions-and-preserving-the-last-split) · [Reconnect](#reconnecting-after-a-client-drops) |
+| Plugins and sessions | [Messages and jobs](#searching-messages-and-reviewing-shell-jobs) · [Plugin activation](#starting-a-plugin-on-its-first-command-or-event) · [Lua reloads](#reloading-lua-plugins-and-opening-errors-at-their-source) · [Lua helpers](#lua-text-helpers-and-overlays) · [Panel restore](#restoring-lua-panels-after-their-rows-arrive) · [Large sessions](#reopening-large-sessions-and-preserving-the-last-split) · [Reconnect](#reconnecting-after-a-client-drops) |
 | Appearance and platforms | [Themes](#theme-previews-and-saved-preferences) · [Status line](#status-line-colors-and-labels) · [Markdown](#markdown-in-split-windows) · [Desktop accessibility](#desktop-text-input-and-accessibility) · [Windows builds](#how-the-windows-build-works) |
 
 </details>
 
 ## 22 December 2026
+
+### Searching messages and reviewing shell jobs
+
+At `370af60`, open `:messages` or click the notification line to review issues. Use `:jobs` for shell output. In either view, `/` searches summaries and details, `f` cycles filters and `y` copies the details to the default register. On a running job, `d` marks the item read and leaves the job running. Press Ctrl-C to cancel it.
+
+In 31 initial workflows on a development build of `b72ca36`, 184 of 259 screens differed and all three copy checks saved the wrong bytes. The [expanded comparison](../tests/parity/messages.py) matched 354 styled screens across 47 histories. All three files saved after pasting matched exactly, including multiline text, emoji and tabs. The system clipboard was disabled. The driver checked timestamps against each run’s clock, then masked only time digits and the running job’s spinner phase.
+
+The cases covered F1 help, dismissal, cancellation and returning to Insert or Visual mode after a mouse click. The [job tests](../tests/jobs_test.py) changed in three places after comparison with Rust. Ordinary command errors stay out of history. The search test now uses Alt-Backspace in place of Ctrl-W to delete a word. Page Down advances five rows of details.
+
+All 25 comparison groups passed, including concurrent cancellation, a lost session connection and undo after a filter. The run passed 58 Rust tests. The Mac development build passed 117 sanitizer checks and 139 process tests, with one Linux-only skip. The Windows x64 console and desktop executables passed static checks.
 
 ### Ordering Lua requests across workers
 
