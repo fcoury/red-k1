@@ -110,6 +110,10 @@ Run `python3 tests/parity/editor_views.py .cache/reference/target/release/red` t
 
 Run `python3 tests/parity/plugin_dialogs.py .cache/reference/target/release/red` for the Lua input and confirmation APIs. Check the styled dialog, numeric handle, selected item, submitted text and cancellation, including callbacks that open a second dialog. The [ownership tests](../plugin-dialog.k1) repeat dismissal across scratch resets, replace a plugin with the same name and reject clipboard text arriving after a field changed.
 
+Run `python3 tests/parity/lua_mark_args.py .cache/reference/target/release/red` to compare each fixture’s full response and error status. Run `python3 tests/parity/lua_decorations.py .cache/reference/target/release/red` for [live decorations](lua_decorations.py), including column, end-of-line and right-aligned anchors. The tests cover overlapping layers, buffer changes, selection contrast, wrapping, tabs and horizontal clipping.
+
+Run `python3 tests/parity/markdown_inline.py .cache/reference/target/release/red` to compare emphasized text, links and code spans while moving the cursor and resizing. Add `--all-themes` to compare the active and inactive row under every bundled palette.
+
 Run `python3 tests/parity/lua_gutter.py .cache/reference/target/release/red` for [Lua gutter signs](lua_gutter.py). The driver compares complete styled rows across splits, wrapped lines and horizontal scrolling. It checks which sign wins when multiple plugins or diagnostics mark the same line. The [lifetime test](../plugin-gutter.k1) replaces 400 indexed positions across two buffers, drops the event arena and checks that clearing a namespace reveals the older sign.
 
 Run `python3 tests/parity/lua_composer.py .cache/reference/target/release/red` for [Lua composers](lua_composer.py). A second plugin listens for the same numeric event. Only the opener should receive text or cancellation. The driver also checks history recall, paste, resize, undo and cleanup of the reserved `picker:802` preference.

@@ -2,7 +2,7 @@
   use std/json/json
 
   fn row(index: size, line: size, priority: size, text: string): json {
-    std/json/to-value(.{ buffer_index = index, line, priority, text, style = .{ bold = true } })
+    std/json/to-value(.{ buffer_index = index, line, priority, text, style = .{ bold = true, italic = false } })
   }
 
   fn(test-runtime) replacing-one-namespace-retains-only-the-current-index() {
@@ -30,7 +30,7 @@
       let marks = w.lookup(:gutter, "extra", 0).!.content.signs.!
       let expected = if pass % 2 == 0 "A" else "雪"
       assert-equals(marks.len(), 400)
-      assert-equals(marks.get(plugins/sign-at.{ buffer = 1, line = 1 }).!.text, "Y")
+      assert-equals(marks.get(plugins/mark-at.{ buffer = 1, line = 1 }).!.text, "Y")
       let f = editor/paint(a)
       assert(f.row-text(1).starts-with(expected))
       assert(f.cells.[f.cols].bold)
@@ -45,6 +45,71 @@
     let _ = sdk/host(a, w, "ClearGutterSigns", [:str "base"], 4).!
     let cleared = editor/paint(a)
     assert(cleared.row-text(1).starts-with(" "))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}
+
+#if k1/test ns sign-tests {
+  fn(test-runtime) rejecting-a-bad-row-leaves-the-last-complete-publication() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("source.txt", "source\n", :none)
+    let w = plugins/new-worker("local.lua", "local")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    a.surface-size(60, 12)
+    let initial: json = :array [row(0, 0, 5, "A")]
+    let _ = sdk/host(a, w, "SetGutterSigns", [:str "old", initial], 1).!
+    let _ = sdk/host(a, w, "SetDecorations", [:str "old", initial], 2).!
+    let live = lifetime/census/live
+    let invalid = std/json/to-value(.{ line = 0, text = "!", buffer_index = -1 })
+    for method in ["SetGutterSigns", "SetDecorations"]: span[string] {
+      for name in ["old", "new"]: span[string] {
+        let rows: json = :array [row(0, 0, 20, "B"), invalid]
+        assert(sdk/host(a, w, method, [:str name, rows], 3) is :err _)
+      }
+    }
+    let f = editor/paint(a)
+    assert(f.row-text(0).starts-with("A 1 Aource"))
+    assert-equals(w.views.len, 2)
+    assert-equals(lifetime/census/live, live)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) decorations-keep-the-publishing-buffer-and-release-both-index-and-text() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let file = a.install("source.txt", "line\nmore\n", :none)
+    let other = a.install("other.txt", "other\n", :none)
+    let w = plugins/new-worker("local.lua", "local")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    a.surface-size(60, 12)
+    let high: size = 0
+    for i in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      a.switch-to(file)
+      let a-line = std/json/to-value(.{ line = 0, text = " hint-$i", anchor = "eol" })
+      let overlap = std/json/to-value(.{ line = 1, text = "HIGH", priority = 20 })
+      let lower = std/json/to-value(.{ line = 1, text = "low", priority = 10 })
+      let items: json = :array [a-line, overlap, lower]
+      let _ = sdk/host(a, w, "SetDecorations", [:str "hints", items], i + 1).!
+      mem/current-arena().pop-to-mark(mark)
+      let f = editor/paint(a)
+      assert(f.row-text(0).contains-string("line hint-$i"))
+      assert(f.row-text(1).contains-string("HIGH"))
+      a.switch-to(other)
+      let clean = editor/paint(a)
+      assert(clean.row-text(0).contains-string("other"))
+      assert(not clean.row-text(0).contains-string("hint-"))
+      if i == 0 { high = lifetime/census/live }
+      assert-equals(lifetime/census/live, high)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    assert(file.data.text.matches("line\nmore\n"))
+    assert(other.data.text.matches("other\n"))
     editor/destroy(a)
     assert-equals(lifetime/census/live, before)
   }

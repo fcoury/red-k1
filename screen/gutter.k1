@@ -3,14 +3,17 @@ use screen/frame
 
 // Gutter columns stay fixed as text scrolls. Only the first segment of
 // a source line gets a sign. Diagnostics compete with all Lua namespaces.
-type gutter = { buffer: size, layers: span[*plugins/view], icons: string }
+type source-marks = { buffer: size, signs: span[*plugins/view], decorations: span[*plugins/view], icons: string }
 
-fn visible-gutter(a: *app, b: *item, notes: bool): gutter {
-  let layers: list[*plugins/view] = []
+fn visible-marks(a: *app, b: *item, notes: bool): source-marks {
+  let signs: list[*plugins/view] = []
+  let decorations: list[*plugins/view] = []
   for w in a.workers {
     if w.failed continue
     for layer in w.views {
-      if layer.visible and layer.content.signs.is-some() layers.append(layer)
+      if not layer.visible continue
+      if layer.content.signs.is-some() signs.append(layer)
+      if layer.content.decorations.is-some() decorations.append(layer)
     }
   }
   let icons = "none"
@@ -20,16 +23,16 @@ fn visible-gutter(a: *app, b: *item, notes: bool): gutter {
       icons = value/str(value/field(cfg, "icon_style"), "nerd_font")
     }
   }
-  let buffer = if layers.is-empty() 0 else sdk/index-of(a, b.data.id)
-  .{ buffer, layers = layers.as-span(), icons }
+  let buffer = if signs.is-empty() and decorations.is-empty() 0 else sdk/index-of(a, b.data.id)
+  .{ buffer, signs = signs.as-span(), decorations = decorations.as-span(), icons }
 }
 
 fn diagnostic-priority(level: size): size {
   if level is { 2 -> 30, 3 -> 20, 4 -> 15, _ -> 40 }
 }
 
-ns for gutter {
-  fn draw(self, b: *item, f: *frame, x: size, y: size, part: segment) {
+ns for source-marks {
+  fn draw-sign(self, b: *item, f: *frame, x: size, y: size, part: segment) {
     if part.column > 0 or part.continuation or y < 0 or y >= f.rows return
     let level: ?size = :none
     let priority: size = -2147483648
@@ -40,9 +43,9 @@ ns for gutter {
       name = "diagnostics"
       level = :some severity
     }
-    let at = plugins/sign-at.{ buffer = self.buffer, line = part.row }
+    let at = plugins/mark-at.{ buffer = self.buffer, line = part.row }
     let chosen: ?plugins/sign = :none
-    for layer in self.layers {
+    for layer in self.signs {
       require layer.content.signs.!.get(at) is :some mark else { continue }
       if mark.priority < priority continue
       if mark.priority == priority and name.non-empty() and not (layer.id.compare(name) is :less) continue

@@ -344,8 +344,7 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
         layer.set-busy(false)
       }
       if kind is :bar {
-        a.bar-sequence = a.bar-sequence + 1
-        layer.bar-sequence = a.bar-sequence
+        a.order-layer(layer)
       }
       layer.visible = true
       if method == "CreateTextPanel" and value/field(second, "composer") is :object _ and layer.composer.area.is-none() {
@@ -390,6 +389,9 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
         "UpdateWorkspace" -> :workspace, "UpdateOverlay" -> :overlay, "UpdateWindowBar" -> :bar,
         "SetDecorations" -> :decorations, "SetGutterSigns" -> :gutter, _ -> :panel
       }
+      if kind is :decorations or kind is :gutter {
+        let _ = plugin-marks/validate(second, kind is :gutter).try
+      }
       let window = if (kind is :bar) value/number(second, -1) else 0
       if kind is :bar {
         if window < 0 or w.lookup(:bar, text, -1).is-none() return :ok :null
@@ -410,6 +412,10 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       let _ = w.publish(layer.content.&, if (kind is :bar) third else second).try
       if kind is :workspace { layer.workspace-updated(prior) }
       if kind is :gutter { layer.content.index-signs() }
+      if kind is :decorations {
+        a.order-layer(layer)
+        layer.index-decorations(index-of(a, b.data.id))
+      }
       if layer.text-panel editor/transcript-updated(layer)
       layer.index = layer.index.min((layer.rows().len() - 1).max(0))
       if kind is :panel { a.session.pending-panels.apply(a, layer) }

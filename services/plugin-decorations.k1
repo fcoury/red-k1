@@ -1,0 +1,47 @@
+// The active buffer is resolved when Lua publishes the layer. A later
+// focus change must not copy an unqualified hint onto every open file.
+ns plugins
+use std/json/json
+
+type anchor = either(u8) { column, eol, right }
+type decoration = {
+  anchor, column: size, text: string, style: json, whitespace: bool, repeat: bool,
+  priority: size, sequence: size, index: size
+}
+type(alias) decoration-index = std/map[mark-at, list[*decoration]]
+
+ns for view {
+  fn index-decorations(*self, active: size) {
+    let rows = self.rows()
+    if rows.is-empty() return
+    let space = self.content.memory.!
+    let index = space.new(decoration-index.0)
+    for row in rows {
+      let point: mark-at = .{
+        buffer = value/number(value/field(row, "buffer_index"), active),
+        line = value/number(value/field(row, "line"), 0)
+      }
+      let anchor: anchor = if value/prop(row, "anchor") is {
+        "eol" -> :eol, "right_align" -> :right, _ -> :column
+      }
+      let mark = space.new(decoration.{
+        anchor, column = value/number(value/field(row, "column"), 0),
+        text = value/prop(row, "text"), style = value/field(row, "style"),
+        whitespace = value/yes(value/field(row, "only_whitespace"), false),
+        repeat = value/yes(value/field(row, "repeat_linebreak"), false),
+        priority = value/number(value/field(row, "priority"), 0),
+        sequence = self.layer-sequence, index = it-index
+      })
+      index.get-or-insert-in(space, point, fn. list[*decoration].0).append-in(space, mark)
+    }
+    self.content.decorations = :some index
+  }
+}
+
+ns for decoration {
+  fn order(*self, other: *decoration): ordering {
+    if self.priority != other.priority self.priority.compare(other.priority)
+    else if self.sequence != other.sequence self.sequence.compare(other.sequence)
+    else self.index.compare(other.index)
+  }
+}

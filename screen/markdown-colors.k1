@@ -1,0 +1,55 @@
+// A projected row has lost the delimiters the highlighter would use.
+// Resolve inline scopes once per frame and reuse its existing ink slots.
+ns screen
+
+type inline-ink = { slot: u8, face }
+type inline-inks = { strong: inline-ink, emphasis: inline-ink, code: inline-ink, link: inline-ink }
+
+ns for frame {
+  fn code-paper(*self): string {
+    let paper = self.rgb(:paper)
+    let active = self.rgb(:active)
+    if self.swatch("textCodeBlock.background") is :some code {
+      let bg = code.raw.over(channels(paper)).decimal()
+      if bg != paper and bg != active return bg
+    }
+    let neutral = if self.light channel-color.0 else channel-color.{ r = 255, g = 255, b = 255 }
+    for opacity in [16, 24]: span[size] {
+      let bg = neutral.over(channels(paper), opacity).decimal()
+      if bg != paper and bg != active return bg
+    }
+    ""
+  }
+
+  fn inline-color(*self, rules: span[string], fg: string, bg: string): inline-ink {
+    for rule in rules {
+      require self.scope(rule) is :some style else { continue }
+      let surface = channels(self.rgb(:paper))
+      let paper = if style.bg is :some color color.over(surface).decimal() else bg
+      // Token alpha is resolved against the editor canvas. A token
+      // using that same paper still takes the current-line highlight.
+      let text = if style.fg is :some color color.over(surface).decimal() else fg
+      let slot = self.ink-index(text, if paper == self.rgb(:paper) "" else paper)
+      return .{ slot, face = style.face }
+    }
+    .{ slot = self.ink-index(fg, bg), face = .0 }
+  }
+
+  fn markdown-ink(*self, style: markdown/ink): inline-ink {
+    if self.inline-inks.is-none() {
+      let link = self.named("textLink.foreground") ? self.rgb(:text)
+      self.inline-inks = :some .{
+        strong = self.inline-color(["markup.bold.markdown"], "", ""),
+        emphasis = self.inline-color(["markup.italic.markdown"], "", ""),
+        link = self.inline-color(["markup.underline.link.markdown"], link, ""),
+        code = self.inline-color([
+          "markup.inline.raw.markdown", "markup.inline.raw.string.markdown", "markup.raw.block.markdown"
+        ], "", self.code-paper())
+      }
+    }
+    let ink = self.inline-inks.!
+    if style is {
+      :strong -> ink.strong, :emphasis -> ink.emphasis, :code -> ink.code, :link -> ink.link, _ -> .0
+    }
+  }
+}

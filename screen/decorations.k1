@@ -1,0 +1,88 @@
+ns editor
+use screen/frame
+use plugins/decoration
+
+// Keep source columns distinct from the indent added to wrapped rows.
+// End and right anchors are eligible only on the last visible segment.
+fn decoration-column(mark: *decoration, part: segment, scroll: size, row: painted-row, width: size, blank: bool): ?size {
+  if mark.anchor is :eol return if row.at-end :some row.width else :none
+  if mark.anchor is :right {
+    if not row.at-end return :none
+    let offset = (width - display-cells(mark.text)).max(0)
+    return :some offset
+  }
+  if part.continuation or part.column > 0 return if mark.repeat :some mark.column else :none
+  let local = mark.column - part.left(scroll)
+  if local < 0 return :none
+  if local < row.width or (row.width == 0 and local == 0) or (mark.whitespace and blank) return :some local
+  :none
+}
+
+fn paint-decoration(f: *frame, x: size, y: size, text: string, width: size, style: plugin-colors) {
+  let cell = f.cells.[y * f.cols + x]
+  let point = cell.bg is :hx-point or cell.bg is :hx-active-point or cell.bg is :hx-empty
+  f.put(x, y, text, width, if point cell.fg else :text, cell.bg, (not point) and style.face.bold)
+  if point return
+  let fg = style.ink.fg
+  let bg = style.ink.bg
+  if cell.bg is :hx-selection or cell.bg is :hx-active-selection {
+    // Contrast is relative to the underlying decoration. Reusing the
+    // editor's precomputed selection would ignore a plugin background.
+    let selected = screen/channels(f.rgb(cell.bg))
+    if bg.non-empty() {
+      let surface = screen/channels(bg)
+      let fill = if f.swatch("editor.selectionBackground") is :some tint tint.raw.over(surface)
+                 else screen/channels(f.rgb(:text))
+      selected = fill.contrast(surface, 3.0)
+    }
+    let requested = f.named("editor.selectionForeground") ? (if fg.non-empty() fg else f.rgb(:text))
+    fg = screen/channels(requested).contrast(selected, 4.5).decimal()
+    bg = selected.decimal()
+  }
+  let ink = f.ink-index(fg, bg)
+  for i in x.until(x + width) {
+    let dest = f.cells.[y * f.cols + i].&
+    dest.ink = ink
+    dest.italic = style.face.italic
+    dest.underline = style.face.underline
+  }
+}
+
+ns for source-marks {
+  fn decorate(*self, f: *frame, b: *item, w: *window, l: layout, part: segment, y: size, row: painted-row) {
+    if y < 0 or y >= f.rows return
+    let key = plugins/mark-at.{ buffer = self.buffer, line = part.row }
+    let marks: list[*decoration] = []
+    for layer in self.decorations {
+      if layer.content.decorations.!.get(key) is :some entries marks.append-span(entries.as-span())
+    }
+    if marks.is-empty() return
+    if marks.len > 1 marks.as-buffer().sort-with(fn (x, y) x.order(y))
+    let leading: size = 0
+    let blank = false
+    if marks.as-span().find-index(fn mark. mark.whitespace).is-some() {
+      let line = if part.source.is-empty() b.data.text.line(part.row) else part.source
+      let indent = line.take-while(fn c. c == ' ' or c == '\t')
+      leading = unicode/column(indent, indent.len(), b.indentation.tabs())
+      blank = indent.len() == line.len()
+    }
+    let left = w.area.x + l.gutter
+    for mark in marks {
+      require decoration-column(mark, part, w.left, row, l.width, blank) is :some start else { continue }
+      if start < 0 or start >= l.width continue
+      let x = start
+      let style = plugin-style(f, mark.style, .0)
+      let at: size = 0
+      while at < mark.text.len() and x < l.width {
+        let g = unicode/next(mark.text, at, x, 1)
+        if x + g.cells > l.width break
+        let before-code = x < part.inset or part.source-column(x, w.left) < leading
+        if g.printable and ((not mark.whitespace) or blank or before-code) {
+          paint-decoration(f, left + x, y, mark.text.slice(at, g.end), g.cells, style)
+        }
+        at = g.end
+        x = x + g.cells
+      }
+    }
+  }
+}

@@ -91,9 +91,10 @@ fn draw-markup(
   a: *app, f: *frame, part: segment, cells: span[markdown/glyph],
   left: size, y: size, width: size, paper: role, highlights: *search-highlights, scroll: size
 ) {
+  if y < 0 or y >= f.rows return
   for cell in cells {
     let col = cell.column - part.left(scroll)
-    if col < 0 or col + cell.width > width continue
+    if col < 0 or col + cell.width > width or left + col + cell.width > f.cols continue
     let fg: role = if cell.style is {
       :link -> :blue, :strong -> :bright, :emphasis -> :violet, :code -> :green,
       :strike or :edge -> :dim, :mark -> :amber, :note -> :cyan, _ -> :text
@@ -105,8 +106,20 @@ fn draw-markup(
     let bold = cell.style is :strong or cell.style is :note
     let base = if (cell.style is :mark) role:other-match else paper
     let bg = highlights.background(cell.at, cell.at + 1, base)
-    if cell.text.non-empty() f.put(left + col, y, cell.text, cell.width, fg, bg, bold)
-    else f.fill(left + col, y, cell.width, bg)
+    if cell.text.is-empty() { f.fill(left + col, y, cell.width, bg); continue }
+    let scoped = (not part.table) and (cell.style is :link or cell.style is :strong or
+                 cell.style is :emphasis or cell.style is :code)
+    f.put(left + col, y, cell.text, cell.width, if scoped :text else fg, bg, bold)
+    if scoped {
+      let ink = f.markdown-ink(cell.style)
+      for x in (left + col).until(left + col + cell.width) {
+        let dest = f.cells.[y * f.cols + x].&
+        dest.ink = ink.slot
+        dest.bold = bold or ink.face.bold
+        dest.italic = ink.face.italic or cell.style is :emphasis
+        dest.underline = ink.face.underline or cell.style is :link
+      }
+    }
   }
   if part.table and cells.non-empty() {
     let last = cells.[cells.len() - 1]

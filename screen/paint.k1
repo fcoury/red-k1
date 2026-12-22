@@ -40,6 +40,10 @@ ns for search-highlights {
   }
 }
 
+// Decoration anchors need the last painted column and whether the row
+// reached the logical end. A clipped line can fill the window first.
+type painted-row = { width: size, at-end: bool }
+
 fn draw-source(
   a: *app,
   f: *frame,
@@ -50,7 +54,7 @@ fn draw-source(
   y: size,
   focus: bool,
   highlights: *search-highlights
-): size {
+): painted-row {
   let t = b.data.text.&
   let area = w.area
   let cursor-row = t.row(w.cursor)
@@ -84,15 +88,15 @@ fn draw-source(
 fn draw-content(
   a: *app, f: *frame, w: *window, b: *item, l: layout, part: segment, y: size,
   focus: bool, highlights: *search-highlights, ranges: span[doc/directed], active: bool, paper: role
-): size {
+): painted-row {
   let area = w.area
   let t = b.data.text.&
   highlights.start(part.start)
   let left = part.left(w.left)
   if part.projection is :some cells {
     draw-markup(a, f, part, cells, area.x + l.gutter, y, l.width, paper, highlights, w.left)
-    require cells.last() is :some last else { return 0 }
-    return (last.column + last.width - left).max(0)
+    let width = if cells.last() is :some last (last.column + last.width - left).max(0) else 0
+    return .{ width, at-end = part.end == t.end(part.row) and width <= l.width }
   }
   let col = part.column
   // Git prefixes style the whole logical line, including each wrapped row.
@@ -188,7 +192,8 @@ fn draw-content(
   if focus and (a.mode is :lines or a.mode is :block) and part.start == part.end and selected(a, t, part.end, part.row, col) {
     f.put(area.x + l.gutter, y, " ", 1, :text, :hx-selection, false)
   }
-  (col - left).max(0)
+  let width = (col - left).max(0)
+  .{ width, at-end = at == text.len() and part.end == t.end(part.row) and width <= l.width }
 }
 
 fn draw-pane(a: *app, f: *frame, id: size, site: *popup-site) {
@@ -216,7 +221,7 @@ fn draw-pane(a: *app, f: *frame, id: size, site: *popup-site) {
   else if l.header draw-header(a, f, w, id)
   let highlights = if focus visible-hits(a, b, w.cursor) else search-highlights.0
   let notes = visible-diagnostics(a, b)
-  let gutter = visible-gutter(a, b, notes)
+  let marks = visible-marks(a, b, notes)
   if b.directory.is-none() {
     for i in l.lines.len().until(l.height) {
       f.fill-styled(area.x, l.y + i, l.gutter - l.lane, :gutter, :paper)
@@ -226,16 +231,9 @@ fn draw-pane(a: *app, f: *frame, id: size, site: *popup-site) {
     let y = l.y + it-index
     if part.card is :some row { draw-card(f, w.area.x, y, l, row); continue }
     let used = draw-source(a, f, w, b, l, part, y, focus, highlights.&)
-    if l.gutter - l.lane > 1 gutter.draw(b, f, area.x, y, part)
-    if notes draw-diagnostic(b, f, area.x, l, part, y, used)
-  }
-  for worker in a.workers {
-    if worker.failed continue
-    for layer in worker.views {
-      if layer.visible and layer.kind is :decorations {
-        draw-decorations(a, f, b, w, l, layer)
-      }
-    }
+    if l.gutter - l.lane > 1 marks.draw-sign(b, f, area.x, y, part)
+    if marks.decorations.non-empty() marks.decorate(f, b, w, l, part, y, used)
+    if notes draw-diagnostic(b, f, area.x, l, part, y, used.width)
   }
   if a.completion.preview.pages.non-empty() and a.completion.current(a) {
     draw-candidate(a, f, w, b, l, focus, site)

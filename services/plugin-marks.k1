@@ -1,0 +1,96 @@
+// Decode a whole publication before creating or replacing a layer. A
+// malformed row cannot discard the signs or decorations already visible.
+ns plugin-marks
+use std/json/json
+
+let SIGN_KEYS: span[string] = ["buffer_index", "line", "text", "style", "priority"]
+let DECORATION_KEYS: span[string] = [
+  "buffer_index", "anchor", "line", "column", "text", "style", "priority", "repeat_linebreak", "only_whitespace"
+]
+let ANCHORS: span[string] = ["column", "eol", "right_align"]
+
+fn mismatch(data: json, expected: string): string {
+  if (data is :null) "invalid type: null, expected $expected" else value/mismatch(data, expected)
+}
+
+fn integer(data: json, kind: string): result[empty, string] {
+  require data is :int _ or data is :uint _ else { return :err mismatch(data, kind) }
+  let n = value/number(data, 0)
+  let valid = if kind is {
+    "i32" -> n >= -2147483648 and n <= 2147483647,
+    "u8" -> n >= 0 and n <= 255,
+    _ -> n >= 0
+  }
+  if not valid return :err "invalid value: integer `${std/json/to-string(data)}`, expected $kind"
+  :ok
+}
+
+fn color(data: json): result[empty, string] {
+  if data is :null return :ok
+  let variants: span[string] = ["Rgb", "Rgba"]
+  if data is :str tag {
+    let _ = value/variant(tag, variants).try
+    return :err "invalid type: unit variant, expected struct variant"
+  }
+  require data is :object items else { return :err mismatch(data, "string or map") }
+  if items.len() != 1 return :err "invalid value: map, expected map with a single key"
+  let variant = items.[0]
+  let _ = value/variant(variant.key, variants).try
+  let channels = variant.value
+  require channels is :object _ else { return :err mismatch(channels, "struct variant Color::${variant.key}") }
+  for name in ["r", "g", "b", "a"]: span[string] {
+    if name == "a" and variant.key == "Rgb" break
+    require channels.get(name) is :some component else { return :err "missing field `$name`" }
+    let _ = integer(component, "u8").try
+  }
+  :ok
+}
+
+fn style(data: json): result[empty, string] {
+  require data is :object fields else { return :err mismatch(data, "struct Style") }
+  for field in fields {
+    if field.key is {
+      "fg" or "bg" -> { let _ = color(field.value).try },
+      "bold" or "italic" or "underline" -> {
+        if not field.value is :bool _ return :err mismatch(field.value, "a boolean")
+      },
+      _ -> {}
+    }
+  }
+  if data.get("bold").is-none() return :err "missing field `bold`"
+  if data.get("italic").is-none() return :err "missing field `italic`"
+  :ok
+}
+
+fn validate(rows: json, gutter: bool): result[empty, string] {
+  require rows is :array items else { return :err mismatch(rows, "a sequence") }
+  let keys = if gutter SIGN_KEYS else DECORATION_KEYS
+  for row in items {
+    require row is :object fields else {
+      return :err mismatch(row, if gutter "struct GutterSign" else "struct Decoration")
+    }
+    for field in fields {
+      let key = field.key
+      let item = field.value
+      if not keys.contains(key) return :err "unknown field `$key`, expected ${value/expected(keys)}"
+      if key is {
+        "buffer_index" or "line" or "column" -> {
+          if key == "buffer_index" and (not gutter) and item is :null continue
+          let _ = integer(item, "usize").try
+        },
+        "priority" -> { let _ = integer(item, "i32").try },
+        "text" -> { if not item is :str _ return :err mismatch(item, "a string") },
+        "style" -> { let _ = style(item).try },
+        "anchor" -> {
+          require item is :str name else { return :err mismatch(item, "string or map") }
+          let _ = value/variant(name, ANCHORS).try
+        },
+        _ -> { if not item is :bool _ return :err mismatch(item, "a boolean") }
+      }
+    }
+    if gutter and row.get("buffer_index").is-none() return :err "missing field `buffer_index`"
+    if row.get("line").is-none() return :err "missing field `line`"
+    if row.get("text").is-none() return :err "missing field `text`"
+  }
+  :ok
+}
