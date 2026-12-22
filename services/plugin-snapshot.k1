@@ -133,9 +133,13 @@ fn windows-at(a: *app, saved: ?view-state): json {
     let t = b.data.text.&
     let pos = editor/event-point/at(t, v.cursor)
     let lsp-pos = lsp/locate(t, v.cursor)
-    let title = name(a, b)
+    let file: json = if b.file.path.non-empty() :str b.path() else :null
     let layout = editor/measure-window(a, id, v.&, true)
-    let components = title.split("/").to-list()
+    let components: list[string] = []
+    if b.path().non-empty() {
+      let label = if b.path() == a.root "." else editor/display-name(a.root, b.path())
+      components = label.split("/").to-list()
+    }
     // Internally the last row belongs to the status line or split border.
     let bounds = v.area | .{ height = v.area.height - (if v.area.height >= 2 1 else 0) }
     result.append(value/record(.{
@@ -151,9 +155,9 @@ fn windows-at(a: *app, saved: ?view-state): json {
       content_width         = layout.width,
       content_height        = layout.height,
       content_bounds        = .{ x = v.area.x, y = layout.y, width = layout.width, height = layout.height },
-      name                  = title,
-      file                  = b.file.path,
-      buffer_path           = b.file.path,
+      name                  = editor/buffer-name(b),
+      file,
+      buffer_path           = file,
       buffer_index          = index-of(a, v.buffer-id),
       document_id           = v.buffer-id,
       breadcrumb_components = components.as-span(),

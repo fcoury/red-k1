@@ -1,4 +1,6 @@
 #if k1/test ns test-plugin-state {
+  use std/json/json
+
   fn(test-runtime) editor-state-keeps-registry-indices-and-only-exposes-file-metadata() {
     let before = lifetime/census/live
     let a = editor/new()
@@ -30,5 +32,66 @@
     }
     editor/destroy(a)
     assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) restore-retains-dirty-text-and-replaces-window-identities() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("${a.root}/first.txt", "alpha\nbeta\n", :none)
+    a.moved(2)
+    assert(a.split(true))
+    a.moved(6)
+    let snapshot = workspace/editor-state(a)
+    test-editor/keys(a, ["A", "!", "<Esc>"])
+    let original = b.data.revision
+    let capacity = a.registry.reserved()
+    for _ in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let prior = a.window-identity()
+      let result = workspace/restore-editor-state(a, snapshot).!
+      assert(value/yes(value/field(result, "restored"), false))
+      assert(a.find-window(prior).is-none())
+      assert-equals(a.windows().len, 2)
+      assert-equals(a.buffers.len, 1)
+      assert-equals(a.active().data.id, b.data.id)
+      assert-equals(a.view().cursor, 6)
+      assert-equals(a.panes.[a.windows().[0]].view.cursor, 2)
+      assert-equals(a.registry.reserved(), capacity)
+      assert-equals(b.data.revision, original)
+      assert(b.data.text.matches("alpha\nbeta!\n"))
+      assert(b.data.dirty)
+    }
+    a.key("u")
+    assert(b.data.text.matches("alpha\nbeta\n"))
+    assert(not b.data.dirty)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) bad-layout-cannot-partially-replace-the-live-workspace() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("${a.root}/a.txt", "content\n", :none)
+    let original = a.window-identity()
+    let saved = workspace/editor-state(a)
+    let layout = value/field(saved, "window_layout")
+    let leaf = value/field(layout, "root")
+    a.moved(3)
+    let branch = leaf
+    for _ in 0.until(32) {
+      branch = std/json/to-value(.{ kind = "horizontal", top = leaf, bottom = branch, ratio = 0.5 })
+    }
+    for node in [branch, value/with-field(leaf, "cx", :int -1),
+                 value/with-field(leaf, "scroll_lines", :int 65536), json:null]: span[json] {
+      let split = value/with-field(layout, "root", node)
+      let invalid = value/with-field(saved, "window_layout", split)
+      assert(workspace/restore-editor-state(a, invalid) is :err _)
+      assert-equals(a.window-identity(), original)
+      assert-equals(a.buffers.len, 1)
+      assert-equals(a.active().data.id, b.data.id)
+      assert-equals(a.view().cursor, 3)
+      assert(b.data.text.matches("content\n"))
+    }
   }
 }

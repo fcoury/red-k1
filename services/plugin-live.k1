@@ -151,6 +151,22 @@ ns for app {
         return :ok :null
       },
       "RefreshDiagnostics" -> { self.refresh-diagnostics(); return :ok :null },
+      "RestoreEditorState" -> {
+        if (not self.mode is :normal) or w.input-at-dispatch != self.clock.last-input {
+          return :err "Plugin command context changed"
+        }
+        let origin = self.input-state()
+        let restored = workspace/restore-editor-state(self, first).try
+        if value/yes(value/field(restored, "restored"), false) {
+          w.snapshot = :none
+          w.from-id = self.view().buffer-id
+          w.from-revision = self.active().data.revision
+          self.notify-input(origin, method, local = false)
+          let payload = value/with-field(sdk/windows(self), "cause", :str method)
+          self.plugin-event("editor:state_restored", std/json/to-string(payload))
+        }
+        return :ok restored
+      },
       "PreviewTheme" or "SetTheme" -> {
         self.plugin-theme(text, method == "SetTheme")
         return :ok :null

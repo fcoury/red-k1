@@ -1,0 +1,228 @@
+// Live Lua restore uses the same split format as recovery. File summaries
+// only name documents. Never substitute saved text for a live buffer.
+ns workspace
+use editor/app
+use std/json/json
+
+type summary = { index: size, path: string, dirty: bool, x: size, y: size, top: size }
+type plan = { active: size, focus: size, root: json, files: span[summary], panels: json }
+
+fn unsigned(data: json, key: string): result[size, string] {
+  require data.get(key) is :some item else { return :err "missing field `$key`" }
+  let n = value/number(item, -1)
+  if n < 0 return :err value/mismatch(item, "an unsigned integer")
+  :ok n
+}
+
+fn alias(data: json, key: string, legacy: string): result[json, string] {
+  require data.get(legacy) is :some item else { return :ok data }
+  if data.get(key).is-some() return :err "duplicate field `$key`"
+  :ok value/with-field(data, key, item)
+}
+
+// Validate the entire tree before opening documents or retiring windows.
+// Both the pane registry and Helix's per-window trails allow 32 leaves.
+fn checked-split(node: json, leaves: *size, depth: size): result[json, string] {
+  if depth > 32 return :err "Invalid split depth"
+  let kind = value/prop(node, "kind")
+  if kind == "window" {
+    leaves.* = leaves.* + 1
+    if leaves.* > 32 return :err "Too many windows"
+    let leaf = alias(node, "buffer_index", "bufferIndex").try
+    for key in ["buffer_index", "vtop", "vleft", "cx", "cy", "vx"]: span[string] {
+      let _ = unsigned(leaf, key).try
+    }
+    if leaf.get("wrap") is :some wrap and not wrap is :bool _ return :err value/mismatch(wrap, "a boolean")
+    if leaf.get("skipcol").is-some() { let _ = unsigned(leaf, "skipcol").try }
+    for key in ["scroll_lines", "scroll_height"]: span[string] {
+      if leaf.get(key).is-none() continue
+      if key == "scroll_lines" and value/field(leaf, key) is :null continue
+      if unsigned(leaf, key).try > 65535 return :err "Invalid $key"
+    }
+    return :ok leaf
+  }
+  if kind != "horizontal" and kind != "vertical" return :err "Unknown window layout"
+  let vertical = kind == "vertical"
+  let first = if vertical "left" else "top"
+  let second = if vertical "right" else "bottom"
+  let ratio = value/field(node, "ratio")
+  if not (ratio is :float _ or ratio is :int _ or ratio is :uint _) return :err "Invalid split ratio"
+  let left = checked-split(value/field(node, first), leaves, depth + 1).try
+  let right = checked-split(value/field(node, second), leaves, depth + 1).try
+  :ok value/with-field(value/with-field(node, first, left), second, right)
+}
+
+fn read-plan(data: json, count: size): result[plan, string] {
+  let snapshot = alias(data, "current_buffer_index", "currentBufferIndex").try
+  snapshot = alias(snapshot, "window_layout", "windowLayout").try
+  snapshot = alias(snapshot, "saved_at", "savedAt").try
+  let _ = unsigned(snapshot, "saved_at").try
+  if not value/field(snapshot, "cwd") is :str _ return :err "Invalid editor state directory"
+  let layout = alias(value/field(snapshot, "window_layout"), "active_window_id", "activeWindowId").try
+  let leaves: size = 0
+  let root = checked-split(value/field(layout, "root"), leaves.&, 0).try
+  let focus = unsigned(layout, "active_window_id").try.min(leaves - 1)
+  let active = unsigned(snapshot, "current_buffer_index").try
+  require value/field(snapshot, "buffers") is :array buffers else { return :err "Invalid editor buffer list" }
+  if not fits-buffer-table(buffers.len() + count) return :err "Too many workspace buffers"
+  let files: list[summary] = list/new(buffers.len())
+  for buffer in buffers {
+    let entry = alias(buffer, "viewport_top", "viewportTop").try
+    require value/field(entry, "path") is :str path and value/field(entry, "dirty") is :bool dirty else {
+      return :err "Invalid buffer summary"
+    }
+    let cursor = value/field(entry, "cursor")
+    files.append(.{
+      path, dirty, index = unsigned(entry, "index").try, top = unsigned(entry, "viewport_top").try,
+      x = unsigned(cursor, "x").try, y = unsigned(cursor, "y").try
+    })
+  }
+  let panels = value/field(snapshot, "panels")
+  :ok .{ active, focus, root, files = files.as-span(), panels }
+}
+
+type report = {
+  opened: list[string],
+  skipped: list[{ path: string, reason: string }],
+  warnings: list[string]
+}
+
+ns for report {
+  fn reply(*self, restored: bool): json {
+    std/json/to-value(.{
+      restored,
+      opened_files  = self.opened.as-span(),
+      skipped_files = self.skipped.as-span(),
+      warnings      = self.warnings.as-span()
+    })
+  }
+}
+
+ns for summary {
+  // Only a live document can satisfy a dirty entry. Resolve aliases of
+  // clean files, then open from the workspace root without following
+  // a new link if a directory is replaced between lookup and read.
+  fn acquire(self, a: *app, remaining: *size): result[*editor/item, string] {
+    if self.path.is-empty() or self.path.contains-string("\0") return :err "file does not exist"
+    let display = editor/path-spelling(a.root, self.path)
+    for b in a.buffers {
+      if b.file.path.non-empty() and (b.file.path == display or b.path() == display) return :ok b
+    }
+    let file = disk/workspace-file(a.root, display)
+    if file is :some path and a.existing(path) is :some b return :ok b
+    if self.dirty return :err "dirty buffer is no longer open and cannot be restored safely"
+    require file is :some path else { return :err "file does not exist" }
+    let prefix = directory/join(a.root, "")
+    let image = disk/read-beneath(a.root, path.drop(prefix.len()), remaining.*.min(disk/LIMIT)).try
+    if not std/utf8/is-valid(image.content.span-bytes()) return :err "File is not valid UTF-8"
+    remaining.* = remaining.* - image.content.len()
+    let b = a.register-file(a.allocate-buffer-id(), path, display, image.content, :some image.info)
+    b.excluded-alias = display != path and not provider-path/original(a.root, display, a.config)
+    :ok b
+  }
+
+  fn apply(self, b: *editor/item) {
+    let t = b.data.text.&
+    b.top = t.start(self.top.min(t.rows() - 1))
+    b.cursor = byte-for(t, self.y.max(self.top), self.x)
+  }
+}
+
+fn replace-windows(a: *app, map: *mapping, layout: plan, remove: size) {
+  a.end-gesture()
+  a.mouse-selection = .0
+  a.resize = .0
+  // Window zero may already be visible to plugins even if no action
+  // needed its internal identity. Retire that ID before replacing it.
+  let _ = a.window-identity()
+  for slot in a.windows() {
+    a.forget-hx-window(a.panes.[slot].view.identity)
+    a.hx.trails.[slot].clear()
+  }
+  a.panes.clear()
+  a.panes.append-in(a.registry.space(), editor/pane.0 | .{ used = true, parent = -1 })
+  a.focus = 0
+  if remove > 0 {
+    for i in 0.until(remove) { a.retire-buffer(a.buffers.[i]) }
+    for i in remove.until(a.buffers.len) { a.buffers.[i - remove] = a.buffers.[i] }
+    a.buffers.len = a.buffers.len - remove
+    a.visit-buffer(a.buffers.[0].data.id)
+  }
+  let active = map.indices.get(layout.active) ? 0
+  a.visit-buffer(a.buffers.[active].data.id)
+  // Interactive restore falls back to a single view when any leaf is
+  // missing. Cold startup instead promotes the surviving subtrees.
+  let mapped = map.prune(layout.root, 0)
+  let full = map.new == map.old and mapped.is-some()
+  let root = if full mapped.! else std/json/to-value(.{ kind = "window", buffer_index = active })
+  // checked-split bounded the tree and prune supplied live indices.
+  let _ = restore-view(a, root, 0, true, 0).!
+  a.focus = if full a.windows().[map.focus] else 0
+  a.last-focus = a.windows().[0]
+  a.visit-buffer(a.view().buffer-id)
+  a.clock.view-changed = true
+  a.splash = false
+  a.layout()
+  a.normal()
+  a.restore-hx-cursor()
+}
+
+fn restore-editor-state(a: *app, data: json): result[json, string] {
+  let result = report.0
+  let version = unsigned(data, "version").try
+  if version != 1 and version != 2 {
+    result.warnings.append("Unsupported editor state version $version")
+    return :ok result.reply(false)
+  }
+  let previous = a.buffers.len
+  let layout = read-plan(data, previous).try
+  let keep = a.dirty-buffer().is-some()
+  let seen = std/map/new[size, size]()
+  let assigned: list[{ saved: size, index: size }] = []
+  let map = mapping.0 | .{ indices = std/map/new[size, size](), target = layout.focus }
+  let remaining = MAX_BYTES
+  a.unzoom()
+  for file in layout.files {
+    let mark = mem/current-arena().mark()
+    let opened = file.acquire(a, remaining.&)
+    if opened is :err reason {
+      result.skipped.append(.{ path = file.path, reason })
+      continue
+    }
+    let b = opened.!
+    mem/current-arena().pop-to-mark(mark)
+    let id = b.data.id
+    let index = if seen.get(id) is :some same {
+      result.warnings.append("Collapsed duplicate saved buffer ${file.path} onto the existing file buffer")
+      same
+    } else {
+      let i = sdk/index-of(a, id)
+      if i < previous { keep = true }
+      file.apply(b)
+      seen.insert(id, i)
+      result.opened.append(file.path)
+      i
+    }
+    assigned.append(.{ saved = file.index, index })
+  }
+  // Append first. Only discard the old clean set once at least one new
+  // file has opened, and never discard buffers shared with the snapshot.
+  let remove = if keep 0 else previous
+  if keep {
+    let saved = std/map/new[size, bool]()
+    for file in layout.files { saved.insert(file.index, true) }
+    for i in 0.until(a.buffers.len) {
+      if not saved.contains(i) map.indices.insert(i, i)
+    }
+  }
+  for link in assigned { map.indices.insert(link.saved, link.index - remove) }
+  if map.indices.count == 0 {
+    let panes = value/elements(value/field(layout.panels, "panels")).non-empty()
+    if not panes result.warnings.append("No saved files could be restored")
+    return :ok result.reply(panes)
+  }
+  replace-windows(a, map.&, layout, remove)
+  for i in (previous - remove).until(a.buffers.len) { a.attach-language(a.buffers.[i], false) }
+  a.refresh-diagnostics()
+  :ok result.reply(true)
+}

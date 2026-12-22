@@ -297,6 +297,64 @@ red.command {
         self.assertNotIn(b"Stopped late", e.raw)
         e.quit()
 
+    def test_restore_rejects_a_late_callback_even_in_the_same_document(self):
+        (self.root / "layout.lua").write_text("""
+local red = require("red")
+local saved
+red.command {name="Capture", run=function(ctx)
+    saved = ctx.editor.state()
+    ctx.ui.message("saved layout")
+end}
+red.command {name="Delayed", run=function(ctx)
+    for _ = 1, 32 do ctx.text.lower("waiting") end
+    local report, err = ctx.editor.restore(saved)
+    ctx.ui.message(err and err.message or "restored unexpectedly")
+end}
+""")
+        e = self.e
+        e.send(":PluginLoad layout.lua\r")
+        e.sees("Loaded layout")
+        e.send(":Capture\r")
+        e.sees("saved layout")
+        e.send(":Delayed\rl")
+        e.sees("Plugin command context changed")
+        e.send("x:w\r")
+        e.saved(self.file)
+        self.assertEqual(self.file.read_bytes(), b"ab\n")
+        e.send("u:w\r")
+        e.saved(self.file)
+        self.assertEqual(self.file.read_text(), "a👨‍👩‍👧‍👦b\n")
+        e.quit()
+
+    def test_restore_never_opens_an_unseen_file_outside_the_workspace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            other = Path(folder).resolve() / "outside.txt"
+            other.write_text("external document")
+            (self.root / "linked.txt").symlink_to(other)
+            (self.root / "restore.lua").write_text("""
+local red = require("red")
+red.command {name="LoadLayout", run=function(ctx)
+    local state = ctx.editor.state()
+    state.buffers[1].path = "linked.txt"
+    state.buffers[2].path = "missing.txt"
+    local report = ctx.editor.restore(state)
+    if not report.restored and #report.skipped_files == 2 and #report.opened_files == 0 then
+        ctx.ui.message("neither file opened")
+    end
+end}
+""")
+            e = self.e
+            e.send(":PluginLoad restore.lua\r")
+            e.sees("Loaded restore")
+            e.send(":LoadLayout\r")
+            e.sees("neither file opened")
+            self.assertNotIn(b"external document", e.raw)
+            e.send(":bn\r")
+            e.sees("another")
+            e.quit()
+            self.assertEqual(other.read_bytes(), b"external document")
+            self.assertFalse((self.root / "missing.txt").exists())
+
     def test_repopulating_history_previews_the_edit_that_will_be_reverted(self):
         ed = self.e
         ed.send("iart ")
