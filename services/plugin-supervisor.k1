@@ -51,8 +51,12 @@ fn evaluate(op: string, pkg: *lua/package, job: json): result[json, string] {
   let p = lua/vm/create()
   if p == ptr/null return :err "Cannot create Lua VM"
   defer lua/vm/close(p)
+  // A trial runs one command. Test modules belong to check and test,
+  // and may not even load while that command is being developed.
+  if op == "try" { pkg.tests.clear() }
   let report = lua/prepare(p, pkg.encode()).try
-  let _ = pkg.validate(p, report).try
+  let _ = pkg.validate-manifest(report).try
+  if op == "check" or op == "test" { let _ = pkg.validate-sources(p).try }
   if op == "check" return :ok report
   let _ = lua/load-driver(p).try
   let commands = value/field(report, "commands")

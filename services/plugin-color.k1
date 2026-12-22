@@ -19,13 +19,22 @@ fn channels-of(v: json): ?channels {
   :some c
 }
 
+// The Lua helpers read the first six digits after one '#'. Theme files
+// also accept short forms and color names, which are not valid here.
+fn helper-color(v: json): ?channels {
+  if v is :str s {
+    if s.len() < 7 or s.[0] != '#' or s.[1] == '#' return :none
+  }
+  channels-of(v)
+}
+
 fn light(color: json): bool {
-  require channels-of(color) is :some c else { return false }
+  require helper-color(color) is :some c else { return false }
   screen/is-light(c.r, c.g, c.b)
 }
 
 fn blend(first: json, second: json, amount: json): json {
-  require channels-of(first) is :some fg and channels-of(second) is :some bg else { return first }
+  require helper-color(first) is :some fg and helper-color(second) is :some bg else { return first }
   let opacity: f64 = if amount is {
     :float f -> f, :int n -> n.to-f64(), :uint n -> n.to-f64(), _ -> 0.42
   }

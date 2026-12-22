@@ -24,7 +24,27 @@ red.command {
 }
 red.on("cursor:moved",function() end)
 '''
+def repeated(name, count):
+    return f'red.test("{name}",function(t) for i=1,{count} do t:run{{command="Example"}} end end)\n'
+
+
+PHASES = {
+    "testlimit": ("true", 'local red=require("red")\n' + repeated("at limit", 64)),
+    "separate": ("true", 'local red=require("red")\n' + repeated("first", 63) + repeated("second", 63)),
+    "afterstep": ("true", 'local red=require("red")\nred.test("after run",function(t)\n'
+                  '  local result = t:run{command="Example"}\n  assert(result.result == false,"wrong example")\nend)'),
+    "optional": ("ctx.color.blend('#ffffff','#121212')", ""),
+    "tablecolor": ("ctx.color.blend({Rgb={r=12,g=20,b=50}}, '#ffffff', 0.5)", ""),
+    "broken_test": ("true", "not valid lua -->"),
+    "failing_load": ("true", 'error("test module loaded")'),
+    "failing_test": ("true", 'local red=require("red")\nred.test("unused",function(t) error("wrong result") end)'),
+}
 CASES = {
+    **{f"phase-{name}": [
+        ["check", name + ".lua", "--json"],
+        ["test", name + ".lua", "--json"],
+        ["try", name + ".lua", "Example", "--json"],
+    ] for name in PHASES},
     "check": [["check", "observe.lua"], ["check", "observe.lua", "--json"]],
     "check-builtin": [["check", "@theme_browser"], ["check", "@buffer_picker", "--json"]],
     "test": [["test", "observe.lua"], ["test", "observe.lua", "--json"]],
@@ -117,6 +137,17 @@ def run(exe, root, reference, steps):
         'local red=require("red")\nred.command {name="Use",result="object",'
         'args={n="integer",ok="boolean?",obj="object?",list="array?"},run=function(ctx,args) return args end}\n'
     )
+    for name, (expression, test) in PHASES.items():
+        (work / (name + ".lua")).write_text(
+            'local red=require("red")\n'
+            'red.command {name="Example",run=function(ctx)\n'
+            f'    return {expression}\n'
+            'end}\n'
+        )
+        if test:
+            directory = work / name / "tests"
+            directory.mkdir(parents=True)
+            (directory / "case.lua").write_text(test + "\n")
     (work / "runtime.lua").write_text('local red=require("red")\nerror("local test")\n')
     (work / "broken.lua").write_text('local red = require("red")\nred.command { name = end }\n')
     (work / "sample.json").write_text(json.dumps({"buffers": [{"name": "sample.txt", "text": "untouched\n"}]}))

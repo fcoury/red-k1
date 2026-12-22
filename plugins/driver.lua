@@ -31,8 +31,11 @@ local function finish(task, reply, err)
     if task.callback then
         enqueue(task.callback, reply, task.id)
         task.callback = nil
-    else
+    elseif err ~= nil then
         resume(task, reply, err)
+    else
+        -- A trailing nil is a second argument to calls like table.insert.
+        resume(task, reply)
     end
 end
 
@@ -188,10 +191,10 @@ local function advance()
                     local list = listeners[name] or {}
                     listeners[name] = list
                     list[#list + 1] = results[4]
-                    resume(task)
+                    resume(task, nil)
                 elseif kind == "latest" then
                     latest[name], task.key = task.thread, name
-                    resume(task)
+                    resume(task, nil)
                 else
                     local request = kind == "request" or kind == "start"
                     if request then serial = serial + 1 else handle = handle + 1 end

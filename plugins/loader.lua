@@ -109,6 +109,14 @@ local function check_type(name)
     assert(type(name) == "string" and types[name:gsub("%?$", "")], "Unknown argument type " .. tostring(name))
 end
 
+-- Strip the loader's frames after the plugin error handler has run.
+local function plugin_trace(result)
+    local limit = result:find("\n\t[C]: in global 'xpcall'", 1, true)
+        or result:find("\n\t[C]: in function 'xpcall'", 1, true)
+    if limit then return result:sub(1,limit-1) end
+    return result
+end
+
 local function instance(package, entry)
     local red, decl, seal = bindings()
     local env = {
@@ -130,16 +138,11 @@ local function instance(package, entry)
             if not chunk then error(err, 0) end
             return chunk()
         end
-        if not chunk then error(src.path .. ": syntax error: " .. err, 0) end
-        -- The error handler runs before Lua unwinds the plugin stack.
-        -- Omit the loader's own frames from the source diagnostic.
+        -- Test files keep their own source location under the plugin entry.
+        local path = src == entry and package.entry.path or src.path
+        if not chunk then error(path .. ": syntax error: " .. err, 0) end
         local ok, result = xpcall(chunk, traceback)
-        if not ok then
-            local limit = result:find("\n\t[C]: in global 'xpcall'", 1, true)
-                or result:find("\n\t[C]: in function 'xpcall'", 1, true)
-            if limit then result = result:sub(1, limit - 1) end
-            error(src.path .. ": runtime error: " .. result, 0)
-        end
+        if not ok then error(path .. ": runtime error: " .. plugin_trace(result), 0) end
         return result
     end
     function env.require(name)
@@ -222,14 +225,21 @@ end
 local test_thread
 function start_tests()
     test_thread = coroutine.create(function()
-        local driver = {}
+        local driver, names = {}, array()
+        local current_name
         function driver:run(fixture)
-            return coroutine.yield({ fixture = fixture })
+            return coroutine.yield({ fixture = fixture, test = current_name, ordinal = #names + 1 })
         end
-        local names = array()
         local function run(tests)
             for _, spec in ipairs(tests) do
-                spec.run(driver)
+                current_name = spec.name
+                local ok, err = xpcall(spec.run, traceback, driver)
+                if not ok then
+                    -- A resumed test starts at the test function. Drop
+                    -- the extra frame for our traceback callback.
+                    local trace = plugin_trace(err):gsub("stack traceback:\n\t%[C%]: in %?\n", "stack traceback:\n", 1)
+                    error("test " .. spec.name .. ": runtime error: " .. trace, 0)
+                end
                 names[#names + 1] = spec.name
             end
         end

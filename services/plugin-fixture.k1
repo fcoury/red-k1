@@ -33,12 +33,27 @@ fn try-command(args: span[string]): result[json, string] {
 }
 
 fn run-tests(p: ptr, name: string, commands: json): result[json, string] {
+  let response = lifetime/bytes.0
+  defer response.release()
+  let mark = mem/current-arena().mark()
+  let test: size = 0
+  let runs: size = 0
   let more = lua/invoke(p, "start_tests", "").try
   loop {
     if more.get("result") is :some report return :ok report
     require more.get("fixture") is :some input else { return :err "Expected a fixture" }
+    let number = value/number(value/field(more, "ordinal"), 0)
+    if test != number { test = number; runs = 0 }
     let report = run-fixture(p, name, input, commands).try
-    more = lua/invoke(p, "next_test", std/json/to-string(report)).try
+    // Rust allows 64 coroutine resumes per test. The final one must
+    // return to the caller without yielding another fixture.
+    runs = runs + 1
+    if runs >= 64 return :err "too many fixture runs in ${value/prop(more, "test")}"
+    // Only the reply crosses this boundary. The next test can reuse
+    // all storage from the previous editor, including its last frame.
+    let encoded = response.store(std/json/to-string(report))
+    mem/current-arena().pop-to-mark(mark)
+    more = lua/invoke(p, "next_test", encoded).try
   }
 }
 

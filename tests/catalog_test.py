@@ -178,6 +178,57 @@ red.command {
                 self.assertEqual(diagnostic["column"], 3)
                 self.assertEqual(Path(diagnostic["path"]).resolve(), source.resolve())
 
+    def test_one_helper_value_and_unrelated_test_failure(self):
+        source = self.root / "results.lua"
+        source.write_text("""
+local red = require("red")
+red.command {name="Summary", run=function()
+    local rows = red.array()
+    table.insert(rows, red.diff.preview("@@ hunk\\n+one\\n-two\\n"))
+    table.insert(rows, red.color.blend("#ffffff", "#000000", 0.5))
+    return rows
+end}
+""")
+        cases = self.root / "results/tests"
+        cases.mkdir(parents=True)
+        test = cases / "case.lua"
+        test.write_text('error("failed to load a test")\n')
+        summary, gray = self.data("try", source, "Summary")["result"]
+        self.assertEqual((summary["added"], summary["removed"]), (1, 1))
+        self.assertEqual(gray, {"Rgb": {"r": 128, "g": 128, "b": 128}})
+        for op in ("check", "test"):
+            failed = self.cli("plugin", op, source, "--json", check=False)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("failed to load a test", failed.stderr)
+            self.assertIn("case.lua:1", failed.stderr)
+
+    def test_each_test_has_its_own_resume_limit(self):
+        source = self.root / "rounds.lua"
+        source.write_text("""
+local red = require("red")
+red.command {name="Read",run=function(ctx) return ctx.buffers.text().text end}
+""")
+        cases = self.root / "rounds/tests"
+        cases.mkdir(parents=True)
+        test = cases / "rounds.lua"
+        test.write_text("""
+local red = require("red")
+for _, name in ipairs({"first","second"}) do
+    red.test(name, function(t)
+        for i=1,63 do
+            local path = name..i..".txt"
+            local result = t:run{command="Read",buffers={{name=path,text="content-"..i}}}
+            assert(result.text == "content-"..i and result.result == result.text)
+        end
+    end)
+end
+""")
+        self.assertEqual(self.data("test", source)["passed"], 2)
+        test.write_text(test.read_text().replace("1,63", "1,64"))
+        failed = self.cli("plugin", "test", source, check=False)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("too many fixture runs in first", failed.stderr)
+
     def test_private_worker_limits_and_module_resolution(self):
         script = self.root / "local.lua"
         script.write_text(
