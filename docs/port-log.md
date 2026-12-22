@@ -46,6 +46,8 @@ The strict [RPC panel comparison](../tests/parity/rpc_panels.py) found 19 differ
 
 An intermediate run passed 43 of 46 groups. The search test now waits for the result before navigating. K1 records a plugin’s explicit row selection immediately, so the plugin can read it back before the first draw. The final development run passed all 51 groups, including 95 Lua panel records and 224 screens, 803 NeoTree screens with 117 unchanged indexes, and 101 custom tree screens with 100 events. All 78 focused sanitizer checks passed.
 
+The frozen Apple Silicon archive at `cec870e` passed 534 tests per runtime configuration and 63 terminal replays. The process suite took 124.471 seconds, with 433 passes and two skips. The desktop build and benchmarks passed.
+
 ### Purging one plugin’s saved data
 
 At `33c6e1a`, the [#552 comparison](../tests/parity/rpc_storage.py) installed two plugins and checked files and stored values for both. Normal removal preserved both sets. After `remove --purge` and reinstall, K1 returned `null` for the removed plugin’s `count` and `foo/bar` keys. The other plugin kept its file and the values `72` and `second`.
@@ -91,6 +93,8 @@ Editing in one pane pulled a selection on line 7 back into view in the other pan
 At `22f8403`, the [regression test](../tests/scroll.k1) keeps line 10 at the top of the inactive pane after `rZ` and undo in the active pane. Line 7 remains selected offscreen. The first run had reported line 7 at the top.
 
 The focused run passed 74 sanitizer checks and 24 comparison groups. The 31 [Helix wheel histories](../tests/parity/helix_wheel.py) matched 209 screens and 64 saves, with 61 cursor corrections for [Rust #536](https://github.com/codersauce/red/issues/536). The 38 [editor view histories](../tests/parity/editor_views.py) matched 287 styled screens and three saves. Five [Rust #535](https://github.com/codersauce/red/issues/535) cursor checks and two variable startup frames were assessed separately.
+
+The Windows x64 binaries at `22f8403` passed console, Lua file operation, authenticated session and desktop checks under Wine 8. The run included a visual check of the desktop capture.
 
 ### Editing the last visible character
 
