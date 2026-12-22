@@ -10,6 +10,7 @@ type decision = either(u8) { editing, submit, cancel }
 type state = {
   area: ?*editor/app,
   identity: string,
+  cleared: bool,
   event-id: ?size,
   history-memory: lifetime/region,
   history: span[string],
@@ -152,11 +153,25 @@ ns for state {
     let id = a.active().data.id
     editor/destroy(a)
     self.install(id, "")
+    self.cleared = true
     self.index = 0
     self.original = ""
     self.scratch.release()
     self.status = ""
     self.goal = :none
+  }
+
+  // Session input may initialize an unused composer. A clear or submit
+  // also starts a new editor, but that empty state is a later user choice.
+  fn restore(*self, text: string, cursor: size) {
+    require self.area is :some a else { return }
+    let d = a.active().data.&
+    if self.cleared or d.revision != 0 or d.text.len() != 0 or text.is-empty() return
+    let id = d.id
+    editor/destroy(a)
+    self.install(id, text)
+    let restored = self.area.!
+    restored.moved(unicode/grapheme-byte(restored.text().contents(), cursor))
   }
 
   fn recall(*self, a: *editor/app, previous: bool) {

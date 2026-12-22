@@ -1,7 +1,6 @@
 """Replay live text-panel updates, changing actions, focus and owner events."""
 
 import argparse
-from copy import deepcopy
 from pathlib import Path
 import sys
 import tempfile
@@ -253,13 +252,11 @@ def run(exe, reference, root, steps):
 
 
 def check_draft(name, rust, k1):
-    # Keep this known API difference visible without waiving any other field.
-    # Rust exposes private drafts in editor snapshots. K1 omits them.
     if not (name.startswith("compose") or name == "plain-actions"):
         return False
     left = rust["panels"]["panels"][0]["text"]
     right = k1["panels"]["panels"][0]["text"]
-    assert right["composer"] is None, right
+    assert right["composer"] == left["composer"], (name, left, right)
     draft = left["composer"]
     expected = {
         "compose-key": "ac",
@@ -289,7 +286,7 @@ def check_draft(name, rust, k1):
     return True
 
 
-def compare(red, names, show, strict):
+def compare(red, names, show):
     frames = bad = wrong = events = drafts = 0
     for name in names:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-stream-") as tmp:
@@ -303,18 +300,14 @@ def compare(red, names, show, strict):
                     bad += 1
                     print(name, step, why)
             events += len(a["events"])
-            comparable = a
             if check_draft(name, a, b):
                 drafts += 1
-                if not strict:
-                    comparable = deepcopy(a)
-                    comparable["panels"]["panels"][0]["text"]["composer"] = None
-            wrong += comparable != b
-            if show or comparable != b:
+            wrong += a != b
+            if show or a != b:
                 print(name, "Rust", a, "K1", b)
     print(
         f"{frames-bad}/{frames} styled grids, {len(names)-wrong}/{len(names)} reports, "
-        f"{events} reference events, {drafts} draft differences."
+        f"{events} reference events, {drafts} owner drafts."
     )
     if bad or wrong:
         raise SystemExit(1)
@@ -326,7 +319,7 @@ if __name__ == "__main__":
     parser.add_argument("cases", nargs="*")
     parser.add_argument("--show", action="store_true")
     parser.add_argument(
-        "--strict", action="store_true", help="Include the outstanding draft snapshot difference"
+        "--strict", action="store_true", help="Retained for compatibility. Every comparison includes drafts."
     )
     args = parser.parse_args()
-    compare(args.red.resolve(), args.cases or CASES, args.show, args.strict)
+    compare(args.red.resolve(), args.cases or CASES, args.show)

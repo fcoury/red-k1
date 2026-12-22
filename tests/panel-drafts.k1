@@ -1,0 +1,123 @@
+#if k1/test ns test-panel-drafts {
+  use std/json/json
+  use editor/app
+  use plugins/worker
+  use plugins/view
+
+  fn open(a: *app, w: *worker, name: string, text: string): *view {
+    let panel = w.surface-for(:panel, name, 0).!
+    panel.text-panel = true
+    a.init-panel(panel.dock.&, name, :left, 34)
+    panel.composer.begin(a.allocate-buffer-id(), text, [])
+    a.session.pending-panels.apply(a, panel)
+    panel
+  }
+
+  fn register(a: *app, name: string): *worker {
+    let w = plugins/new-worker("$name.lua", name)
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    w
+  }
+
+  fn body(state: json, index: size): json {
+    let entries = value/elements(value/nested(state, "panels", "panels"))
+    value/nested(entries.[index], "text", "composer")
+  }
+
+  fn(test-runtime) a-snapshot-carries-only-the-callers-composer() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "unchanged", :none)
+    let first = register(a, "notes")
+    let other = register(a, "tasks")
+    let label = "é🌊\nexample"
+    let p = open(a, first, "memo", label)
+    p.composer.area.!.moved("é🌊".len())
+    let _ = open(a, other, "tasks", "meeting")
+    let own = workspace/editor-state(a, first.instance)
+    assert-equals(value/prop(body(own, 0), "text"), label)
+    assert-equals(value/number(value/field(body(own, 0), "cursor"), -1), 2)
+    assert(body(own, 1) is :null)
+    let second = workspace/editor-state(a, other.instance)
+    assert(body(second, 0) is :null)
+    assert-equals(value/prop(body(second, 1), "text"), "meeting")
+    assert(body(workspace/editor-state(a, ""), 0) is :null)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) malformed-composers-are-rejected-before-staging() {
+    let invalid: span[json] = [
+      std/json/to-value(.{ text = "old" }),
+      std/json/to-value(.{ text = "old", cursor = -1 }),
+      std/json/to-value(.{ text = "a\0b", cursor = 1 }),
+      std/json/to-value(.{ text = editor/repeated("x", composer/LIMIT + 1), cursor = 0 })
+    ]
+    for saved in invalid {
+      let panel = std/json/to-value(.{ id = "notes", kind = "text", side = "left", text = .{ composer = saved } })
+      let state = std/json/to-value(.{ panels = .{ panels = [panel]: span[json] } })
+      assert(workspace/read-live-panels(state) is :err _)
+    }
+  }
+
+  fn(test-runtime) a-deferred-draft-follows-the-instance-and-stays-out-of-layout-events() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "unchanged", :none)
+    let owner = register(a, "notes")
+    let pending = a.session.pending-panels.&
+    let high: size = 0
+    for i in 0.until(24) {
+      let mark = mem/current-arena().mark()
+      let name = "memo-$i"
+      let _ = open(a, owner, name, "🌊é memo-$i")
+      let snapshot = workspace/editor-state(a, owner.instance)
+      owner.discard(:panel, name)
+      pending.stage(a, workspace/read-live-panels(snapshot).!, owner.instance)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(pending.entries.len, 1)
+      assert(value/nested(pending.entries.[0].data, "text", "composer") is :null)
+      if i == 0 { high = pending.memory.reserved() }
+      assert-equals(pending.memory.reserved(), high)
+      let current = "memo-$i"
+      let layer = open(a, owner, current, "")
+      let restored = layer.composer.area.!
+      assert(restored.text().matches("🌊é memo-$i"))
+      assert-equals(restored.view().cursor, restored.text().len())
+      assert(pending.entries.is-empty())
+      assert-equals(pending.memory.reserved(), 0)
+      owner.discard(:panel, current)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) a-replacement-worker-or-newer-edit-cannot-be-a-restore-target() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("", "unchanged", :none)
+    let owner = register(a, "compose")
+    let other = register(a, "compose")
+    let first = open(a, owner, "shared", "🌊 café")
+    first.composer.area.!.moved("🌊 ".len())
+    let state = workspace/read-live-panels(workspace/editor-state(a, owner.instance)).!
+    owner.discard(:panel, "shared")
+    let pending = a.session.pending-panels.&
+    pending.stage(a, state, owner.instance)
+    let replacement = open(a, other, "shared", "")
+    assert(replacement.composer.area.!.text().matches(""))
+    let own = open(a, owner, "shared", "")
+    let draft = own.composer.area.!
+    assert(draft.text().matches("🌊 café"))
+    assert-equals(draft.view().cursor, "🌊 ".len())
+    let _ = own.composer.key("!", false, 34)
+    pending.stage(a, state, owner.instance)
+    assert(draft.text().matches("🌊 !café"))
+    assert(replacement.composer.area.!.text().matches(""))
+    own.composer.clear()
+    pending.stage(a, state, owner.instance)
+    assert(own.composer.area.!.text().matches(""))
+    assert(a.text().matches("unchanged"))
+  }
+}

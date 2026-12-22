@@ -5,9 +5,12 @@ use editor/app
 use plugins/view
 use std/json/json
 
+type panel-draft = { text: string, cursor: size }
+
 type panel-restore = {
   memory: lifetime/region,
-  entries: list[{ data: json, placed: bool }],
+  owner: string,
+  entries: list[{ data: json, draft: ?panel-draft, placed: bool }],
   focus: string,
   input: u64
 }
@@ -21,8 +24,6 @@ fn panel-state(panels: *list[json], focus: string): json {
 }
 
 fn text-state(prompt: bool, follow: bool, anchor: json, cursor: size): json {
-  // The composer draft stays in its owning worker. No draft text is
-  // copied into a snapshot or broadcast in a pending panel event.
   std/json/to-value(.{
     follow_tail = follow, scroll_anchor = anchor, cursor,
     focus = if prompt "composer" else "scrollback", composer = json:null
@@ -41,7 +42,9 @@ fn panel-record(id: string, dock: dock/layout, order: ?size, row: string, scroll
   }))
 }
 
-fn live-panels(a: *app): json {
+fn live-panels(a: *app, owner: string): json {
+  // Panel owners can close while the caller still holds this event’s
+  // snapshot. Copy their names, row IDs and draft bytes into scratch.
   let items: list[json] = []
   let focus = ""
   let next: size = 0
@@ -50,7 +53,7 @@ fn live-panels(a: *app): json {
     if pane.visible.* {
       order = :some next
       next = next + 1
-      if pane.focused.* { focus = pane.id }
+      if pane.focused.* { focus = pane.id.copied() }
     }
     let row = ""
     let scroll: size = 0
@@ -62,6 +65,11 @@ fn live-panels(a: *app): json {
         let following = (not layer.scrollback-held) and layer.top == 0
         let anchor: json = if following :null else :int display.offset-at(display.offset, 0)
         text = text-state(layer.region is :prompt, following, anchor, cursor)
+        if owner.non-empty() and layer.instance == owner and layer.composer.area is :some prompt {
+          let body = prompt.text().contents()
+          let data: panel-draft = .{ text = body.copied(), cursor = unicode/grapheme-index(body, prompt.view().cursor) }
+          text = value/with-field(text, "composer", std/json/to-value(data))
+        }
       } else {
         row = layer.current-id()
         scroll = layer.top
@@ -71,7 +79,7 @@ fn live-panels(a: *app): json {
       if tree.index >= 0 and tree.index < tree.rows.len { row = relative-path(a.root, tree.rows.[tree.index].path) }
       scroll = tree.top
     }
-    items.append(panel-record(pane.id, pane.dock.position, order, row, scroll, text))
+    items.append(panel-record(pane.id.copied(), pane.dock.position, order, row.copied(), scroll, text))
   }
   panel-state(items.&, focus)
 }
@@ -99,6 +107,13 @@ fn read-live-panels(snapshot: json): result[json, string] {
       let top = value/number(value/field(data, "scroll_anchor"), -1)
       text = text-state(value/prop(data, "focus") == "composer", follow,
                         if top < 0 json:null else json:int top, num(data, "cursor"))
+      let saved = value/field(data, "composer")
+      if not saved is :null {
+        require value/field(saved, "text") is :str body else { return :err "Invalid composer text" }
+        if body.len() > composer/LIMIT or body.contains('\0') return :err "Invalid composer text"
+        let draft: panel-draft = .{ text = body, cursor = unsigned(saved, "cursor").try }
+        text = value/with-field(text, "composer", std/json/to-value(draft))
+      }
     }
     items.append(panel-record(id, dock/layout/from-data(entry), order,
                               value/prop(entry, "selected_row_id"), num(entry, "row_scroll"), text))
@@ -131,15 +146,29 @@ ns for panel-restore {
     self.* = .0
   }
 
-  fn stage(*self, a: *app, state: json) {
+  fn stage(*self, a: *app, state: json, owner: string) {
     self.release()
     let saved = value/elements(value/field(state, "panels"))
     if saved.is-empty() return
     let alloc = self.memory.space()
+    self.owner = owner.copied-in(alloc)
     self.input = a.clock.last-input
     self.focus = value/prop(state, "focused").copied-in(alloc)
     for panel in saved {
-      self.entries.append-in(alloc, .{ data = value/retained(panel, alloc), placed = false })
+      // Only layout metadata may reach the shared panes_restore event.
+      // Keep each draft separate and tie it to the live caller, never to
+      // an ID supplied in the snapshot.
+      let text = value/field(panel, "text")
+      let record = value/field(text, "composer")
+      let public = panel
+      let draft: ?panel-draft = :none
+      if not record is :null {
+        public = value/with-field(panel, "text", value/with-field(text, "composer", :null))
+        if owner.non-empty() {
+          draft = :some .{ text = value/prop(record, "text").copied-in(alloc), cursor = num(record, "cursor") }
+        }
+      }
+      self.entries.append-in(alloc, .{ data = value/retained(public, alloc), draft, placed = false })
     }
     for pane in a.panels() {
       if pane.layer is :some layer self.apply(a, layer)
@@ -158,6 +187,8 @@ ns for panel-restore {
     for item in self.entries {
       let data = item.data
       if value/prop(data, "id") != layer.id continue
+      // A duplicate name must not consume a different instance's draft.
+      if item.draft.is-some() and layer.instance != self.owner continue
       if (value/prop(data, "kind") == "text") == layer.text-panel {
         if not item.placed {
           self.entries.[it-index].placed = true
@@ -171,6 +202,9 @@ ns for panel-restore {
           a.restack(layer.dock.&, :some num(data, "z_index"))
         }
         if layer.text-panel {
+          if item.draft is :some draft {
+            layer.composer.restore(draft.text, draft.cursor)
+          }
           a.layout()
           restore-transcript(layer, value/field(data, "text"))
         } else {

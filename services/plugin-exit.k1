@@ -98,7 +98,6 @@ ns for app {
     }
     if owners.is-empty() return
     owners.sort-by(fn[self] w. self.storage-owner(w))
-    let data = if before std/json/to-string(.{ before_exit = workspace/editor-state(self) }) else `{"deactivate":true}`
     for w in owners {
       if std/time/elapsed-ms(start) >= EXIT_BUDGET_MS break
       let mark = mem/current-arena().mark()
@@ -106,6 +105,9 @@ ns for app {
       w.stopping = if before and not w.reload.running-hook() :storage else :discard
       if not self.drain-exit(w, start) continue
       w.stopping = if before :storage else :discard
+      // Each hook receives its own view of the session.
+      let data = if before std/json/to-string(.{ before_exit = workspace/editor-state(self, w.instance) })
+                 else `{"deactivate":true}`
       if not w.request("runtime/step", data) continue
       let ok = self.drain-exit(w, start)
       // Rust stops the ordered before_exit sequence on a failed hook.

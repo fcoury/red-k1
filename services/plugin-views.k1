@@ -13,6 +13,7 @@ type text-focus = either(u8) { prompt, transcript, actions }
 
 type view = {
   owner: lifetime/region,
+  instance: string,
   status-storage: lifetime/bytes,
   click-memory: lifetime/bytes,
   click-id: string,
@@ -156,7 +157,9 @@ ns for worker {
     if self.views.len >= 128 or id.is-empty() or id.len() > 256 return :err "Invalid or excessive plugin views"
     let owner = lifetime/region.0
     let a = owner.space()
-    let layer = a.new(view.0 | .{ owner, kind, id = id.copied-in(a), visible = true, window })
+    let layer = a.new(view.0 | .{
+      owner, kind, instance = self.instance.copied-in(a), id = id.copied-in(a), visible = true, window
+    })
     if kind is :workspace { layer.workspace.identity = doc/transaction-id().copied-in(a) }
     self.views.append-in(self.memory.space(), layer)
     :ok layer
