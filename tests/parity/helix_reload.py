@@ -35,10 +35,10 @@ def trial(exe, reference, case):
     def prepare(root, _env):
         (root / "demo.txt").write_bytes(start.encode())
 
-    # The launch helper checks the final text after undo. Check raw bytes
-    # separately so CRLF conversion cannot pass unnoticed.
+    # The launch helper also checks the bytes after undo. Keep the
+    # original line ending in that expectation and at each save.
     options = ["editing_model=helix", "key_hints.enabled=false"]
-    with first_launch(exe, reference, content=updated.replace("\r\n", "\n"),
+    with first_launch(exe, reference, content=updated,
                       prepare=prepare, options=options) as (ed, folder):
         source = folder.parents[1] / "demo.txt"
         frames = {}
