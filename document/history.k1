@@ -301,12 +301,16 @@ ns for document {
     true
   }
 
+  fn replay-node(*self, redo: bool): ?size {
+    if self.recording return :none
+    let id = if redo self.nodes.[self.current].selected else self.current
+    if id == 0 :none else :some id
+  }
+
   // Undo visits changes in reverse because each offset belongs to the text
   // immediately before that change. Redo follows the selected child.
   fn replay(*self, redo: bool): ?{ cursor: size, deltas: span[delta] } {
-    if self.recording return :none
-    let id = if redo self.nodes.[self.current].selected else self.current
-    if id == 0 return :none
+    let id = self.replay-node(redo).try
     let t = self.nodes.[id]
     let results: list[delta] = []
     for n in 0.until(t.changes.len) {

@@ -101,6 +101,20 @@ red.command { name = "Go", run = function(ctx)
     ctx.ui.message(values:run("é", 1))
 end }
 '''
+BASH = r'''#!/usr/bin/env bash
+# Match commands, flags, branches and expansions.
+greet() {
+  if test -n "$1"; then
+    echo "Hello, ${1} 🌺"
+  elif false; then
+    printf '%s' "oops"
+  else
+    echo "$(date)" | cat -n
+  fi
+}
+for name in one two; do greet "$name"; done
+'''
+BASH_EDITS = ["j", "2j", "2j", "2j", "2k", "k", "A!", ESC, "u", "G", "gg"]
 JSON = r'''{
   "title": "ice 🌊 and é",
   "key\n\u0020": "quote \" and \\",
@@ -112,6 +126,11 @@ JSON = r'''{
 JSON_EDITS = ["j", "w", "j", "2l", "j", "02w", "$", "i4", ESC, "u", "j", "j", "gg"]
 LUA_EDITS = ["j", "w", "j", "0x", "u", "j", "w", "3j", "$", "4j", "gg"]
 CASES = {
+    # Removing the first letter of elif changes how the error-recovering
+    # Bash grammar interprets the following else and fi. Check both replays.
+    "bash-incomplete": ("half.sh", "if foo\nthen\n  if bar\n  then echo yes\n  fi\nelif test\nelse\n  echo no\nfi\n",
+                        ["5j", "x", "u", "\x12", "u"]),
+    **{"bash" + variant: ("script.sh", BASH, BASH_EDITS) for variant in ("", "-light", "-nord")},
     **{"json" + variant: ("sample.json", JSON, JSON_EDITS) for variant in ("", "-light", "-nord")},
     **{"jsonc" + variant: ("sample.jsonc", "// note\n" + JSON, ["l", *JSON_EDITS])
        for variant in ("", "-light", "-nord")},

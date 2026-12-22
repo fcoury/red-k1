@@ -66,8 +66,16 @@ fn location(t: *doc/text, byte: size): point {
   .{ row = row.low[u32], column = (byte - t.start(row)).low[u32] }
 }
 
-// Indexed by buffer identity via its owner. An untracked change (undo or
-// reload) invalidates the tree. Reuse requires a complete revision chain.
+// Capture both old points before the document moves its gap.
+fn replacing(t: *doc/text, from: size, to: size, added: size): edit {
+  .{
+    start = from.low[u32], before = to.low[u32], after = (from + added).low[u32],
+    first = location(t, from), old = location(t, to), new = .0
+  }
+}
+
+// Indexed by buffer identity via its owner. An untracked change (a reload
+// or multi-edit replay) invalidates the tree at the next sync.
 type state = {
   memory: lifetime/region,
   lang: string,
@@ -133,9 +141,10 @@ ns for state {
     self.* = .0
   }
 
-  fn update(*self, before: size, change: edit, shift: bool) {
+  fn update(*self, t: *doc/text, before: size, change: edit, shift: bool) {
     if self.tree == ptr/null or before != self.tracked return
     let copy = change
+    copy.new = location(t, change.after.as-size())
     ts/update(self.tree, copy.&)
     self.shifted = shift and (self.revision == before or self.shifted)
     self.tracked = before + 1

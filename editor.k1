@@ -560,18 +560,10 @@ ns for app {
     }
     let t = b.data.text.&
     if from < 0 or from > to or to > t.len() return false
-    // The parser needs both endpoints from the old text before replacement.
-    let change: syntax/edit = .0 | .{
-      start  = from.low[u32],
-      before = to.low[u32],
-      after  = (from + insert.len()).low[u32],
-      first  = syntax/location(t, from),
-      old    = syntax/location(t, to)
-    }
+    let change = syntax/replacing(t, from, to, insert.len())
     let shift = b.syntax.can-shift(b.data.&, from, to, insert)
     require b.data.replace(revision, from, to, insert) is :some d else { return false }
-    change.new = syntax/location(t, from + d.inserted)
-    b.syntax.update(revision, change, shift)
+    b.syntax.update(t, revision, change, shift)
     self.track(b, [d])
     self.reports.track(b, d)
     true
@@ -606,11 +598,22 @@ ns for app {
   // The transaction may belong to a background document. Move marks,
   // selections and reports without borrowing the focused pane's cursor.
   fn replay-document(*self, b: *item, redo: bool): ?size {
-    let previous = b.data.current
+    let tx = b.data.nodes.[b.data.replay-node(redo).try]
+    let revision = b.data.revision
+    // A single replacement has well-defined positions in both versions.
+    // A longer transaction has intermediate states the parser never sees.
+    let t = b.data.text.&
+    let edit: ?syntax/edit = :none
+    if tx.changes.len == 1 and b.syntax.tracked == revision {
+      let c = tx.changes.[0]
+      let old = if redo c.old else c.replacement
+      let new = if redo c.replacement else c.old
+      edit = :some syntax/replacing(t, c.at, c.at + old.len(), new.len())
+    }
     let result = b.data.replay(redo).try
+    if edit is :some change b.syntax.update(t, revision, change, false)
     self.track(b, result.deltas)
     self.reports.forget(b)
-    let tx = b.data.nodes.[if redo b.data.current else previous]
     if tx.origin is :agent { self.inline-history.replayed(self, b, tx.id, redo, result.deltas) }
     :some result.cursor
   }
