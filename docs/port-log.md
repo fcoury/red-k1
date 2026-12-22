@@ -20,6 +20,12 @@
 
 ## 22 December 2026
 
+### Restoring Bash colors after undo
+
+Undo restored the original Bash text but changed the colors of `else` and `fi`. At `7fe325c`, replaying one replacement gives Tree-sitter both the old and the new positions. Replaying multiple edits still triggers a fresh parse. The [highlight importer](../tools/highlights.py) verified the Bash query and license against Rust Red’s pinned grammar archive.
+
+None of the first 33 Bash screens matched. The [syntax comparison](../tests/parity/syntax_views.py) then matched all 551 screens, including 33 Bash editing screens across three themes and five with an incomplete conditional. A [multiline UTF-8 test](../tests/project.k1) alternated six undos and six redos. The development build included Matchit changes in progress and passed 43 focused sanitizer checks and 47 process tests.
+
 ### Vim navigation and CRLF line endings
 
 At `adb77c0`, counted paragraph and sentence motions preserve intermediate jumps. Word edits distinguish an empty line from a single character. The original 1,263 per-key checks still matched. Across [736 additional histories](../tests/parity/movement.py), 2,750 of 2,753 states matched, including recovery, pending keys, marks and the cursor.
@@ -35,6 +41,8 @@ The final development build at `adb77c0` passed all 70 regression groups. Scroll
 The frozen Apple Silicon archive passed 500 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 112.125 seconds, with 431 passes and two platform skips for filesystem and freedesktop Trash cases. The desktop build passed strict signature verification. Benchmarks and static checks of both Windows x64 executables passed.
 
 Both Windows binaries passed the Wine 8 smoke test. Checks covered private files and state, self-check, workers, the console, Lua file operations, authenticated session startup and shutdown, desktop input, undo and project tree capture.
+
+GTK at `adb77c0` passed under Xvfb in QEMU. The test covered native typing, directory and project tree input, Save All, independent undo, two carets, draft controls, resize, clipboard, quit and a 1080 × 655 capture. The package checksum matched. The extracted executable was byte-identical to the tested build (digest prefix `ccf3dc17`).
 
 ### Opening logs and checking language packs
 
