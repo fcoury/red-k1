@@ -2,7 +2,7 @@
 
 import unittest
 
-from parity.inventory import rows, scope
+from parity.inventory import EDITOR_UPDATE, RED, editor_names, rows, scope
 
 
 class ParityScopeTest(unittest.TestCase):
@@ -22,7 +22,7 @@ class ParityScopeTest(unittest.TestCase):
                 self.assertEqual(scope(feature, "src/"), "editor")
 
     def test_scoping_preserves_evidence_and_keeps_new_items_open(self):
-        catalog = {"groups": {"cli-RootCommand": dict(
+        catalog = {"red": RED, "groups": {"cli-RootCommand": dict(
             source="src/cli.rs", items=["husk", "plugin", "future"], mode="CLI",
             owner="main.k1", expected="Check arguments",
         )}}
@@ -31,3 +31,21 @@ class ParityScopeTest(unittest.TestCase):
         self.assertEqual([row["scope"] for row in report], ["legacy-husk", "editor", "editor"])
         self.assertEqual([row["status"] for row in report], ["partial", "unverified", "unverified"])
         self.assertEqual(report[0]["note"], "Historical comparison")
+        self.assertEqual({row["target"] for row in report}, {RED})
+
+    def test_moved_tests_keep_distinct_ids_but_compare_by_name_with_multiplicity(self):
+        def catalog(revision, first):
+            return {"red": revision, "groups": {"tests-src": dict(
+                source="src/", mode="reference", owner="tests/", expected="Replay",
+                items=[f"src/ui.rs:{first}/renders", "src/ui.rs:90/renders",
+                       "src/plugin/registry.rs:1/executes_husk_command"],
+            )}}
+
+        before = catalog(RED, 30)
+        after = catalog(EDITOR_UPDATE, 42)
+        self.assertEqual(editor_names(before), editor_names(after))
+        self.assertEqual(editor_names(after), {"tests-src/src/ui.rs/renders": 2})
+        report = list(rows(after, {}))
+        self.assertEqual(report[0]["id"], "tests-src/src/ui.rs:42/renders")
+        self.assertEqual(report[0]["target"], EDITOR_UPDATE)
+        self.assertEqual(report[0]["status"], "unverified")
