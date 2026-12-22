@@ -1,0 +1,34 @@
+// Pull diagnostics run independently of completion, hover and navigation.
+// Each attached document coalesces overlapping requests for its own URI.
+ns lsp
+use std/time
+
+let DIAGNOSTIC_QUIET_MS: u64 = 250
+
+type diagnostic-request = { id: size, version: size, started: u64, queued: ?u64 }
+
+ns for attachment {
+  fn queue-diagnostics(*self) {
+    require self.server is :some s and s.ready and not s.failed else { return }
+    if capability(s.capabilities, "diagnosticProvider") { self.pull.queued = :some time/read-cpu-counter() }
+  }
+
+  fn request-diagnostics(*self) {
+    require self.server is :some s and s.ready and (not s.failed) and self.uri.non-empty() else { return }
+    if not capability(s.capabilities, "diagnosticProvider") return
+    let now = time/read-cpu-counter()
+    if self.pull.id != 0 {
+      self.pull.queued = :some now
+      return
+    }
+    let request = std/json/to-string(.{ textDocument = .{ uri = self.uri } })
+    let id = s.request("textDocument/diagnostic", request)
+    self.pull = .{ id, version = self.version, started = now, queued = :none }
+  }
+
+  fn poll-diagnostics(*self) {
+    if self.pull.id != 0 and time/elapsed-ms(self.pull.started) > 20000 { self.pull.id = 0 }
+    if self.pull.id != 0 return
+    if self.pull.queued is :some since and time/elapsed-ms(since) >= DIAGNOSTIC_QUIET_MS self.request-diagnostics()
+  }
+}

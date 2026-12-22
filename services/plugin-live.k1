@@ -140,6 +140,25 @@ ns for app {
       "DocumentSymbols" or "WorkspaceSymbols" or "References" -> {
         return :ok plugin-symbols/start(self, w, id, first, method)
       },
+      "FilePicker" or "Hover" or "ShowLineDiagnostics" or "ListPlugins" or "ViewLogs" -> {
+        let _ = self.editor-action(method, :null)
+        return :ok :null
+      },
+      "GoToDefinition" -> {
+        let b = self.active()
+        if b.file.path.is-empty() self.routine-warning("No definition found")
+        else if b.language.server.is-some() self.request-language(:definition, "")
+        return :ok :null
+      },
+      "RefreshDiagnostics" -> { self.refresh-diagnostics(); return :ok :null },
+      "ShowDialog" -> { self.refresh = true; return :ok :null },
+      "CloseDialog" -> {
+        if self.mode is :picker { self.cancel-picker() }
+        self.hover.close()
+        self.completion.close()
+        self.refresh = true
+        return :ok :null
+      },
       "AgentSubmit" -> { return self.agent-submit(w, text) },
       "AgentSwitchSession" -> {
         if w.path != "builtin:agent" return :err "Only the built-in Agent can switch sessions"

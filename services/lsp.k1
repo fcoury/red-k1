@@ -110,7 +110,8 @@ type attachment = {
   errors: size,
   warnings: size,
   before-open: bool,
-  diagnostics-revision: size
+  diagnostics-revision: size,
+  pull: diagnostic-request
 }
 
 let CAPABILITIES: json = std/json/to-value(
@@ -244,7 +245,8 @@ ns for server {
       self.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":${std/json/to-string(values.as-span())}}")
     } else if method == "workspace/applyEdit" {
       self.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"applied\":false,\"failureReason\":\"Unsolicited edits disabled\"}}")
-    } else if method == "window/workDoneProgress/create" or method == "window/showMessageRequest" {
+    } else if method == "window/workDoneProgress/create" or method == "window/showMessageRequest" or
+              method == "workspace/diagnostic/refresh" {
       self.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":null}")
     } else self.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Unsupported method\"}}")
   }
@@ -339,6 +341,7 @@ ns for attachment {
       let doc = .{ uri = self.uri, languageId = id, version, text }
       srv.notify("textDocument/didOpen", std/json/to-string(.{ textDocument = doc }))
     } else if self.revision != d.revision and srv.sync > 0 {
+      self.queue-diagnostics()
       let doc = .{ uri = self.uri, version }
       let updates = if srv.sync != 2 std/json/to-string([.{ text }]: span[{ text: string }])
                     else if changes.non-empty() std/json/to-string(changes)
@@ -349,6 +352,7 @@ ns for attachment {
     self.revision = d.revision
     if srv.sync == 2 { self.mirror = self.shadow.store(text) }
     if self.save-pending {
+      self.queue-diagnostics()
       let doc = .{ uri = self.uri }
       let args = if srv.save-text std/json/to-string(.{ textDocument = doc, text = d.saved })
                  else std/json/to-string(.{ textDocument = doc })

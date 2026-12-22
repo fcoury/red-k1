@@ -1,0 +1,55 @@
+#if k1/test ns language-tool-tests {
+  fn(test-runtime) a-delayed-refresh-must-still-match-the-document-version-and-server() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("refresh.rs", "alpha\n", :none)
+    let caps = std/json/to-value(.{ diagnosticProvider = .{ interFileDependencies = false } })
+    let s = lsp/server.0 | .{ ready = true, started = 123, capabilities = caps, serial = 2, sync = 1 }
+    let other = lsp/server.0 | .{ ready = true, started = 456, capabilities = caps }
+    s.child = child/start(["cat"]).!
+    let lang = b.language.&
+    lang.attach(s.&, "rust")
+    lang.publish(b.data.&, b.file.path)
+    let result = std/json/to-value(.{ result = .{ items = [diagnostic("old", 0, 1)]: span[json] } })
+    let order = s.serial
+    for 0.until(24) { lang.request-diagnostics() }
+    let id = lang.pull.id
+    assert-equals(id, order + 1)
+    assert-equals(s.serial, id)
+    assert(lang.pull.queued.is-some())
+    assert(not a.diagnostic-reply(other.&, id, result))
+    assert-equals(lang.pull.id, id)
+    a.begin(:user)
+    assert(a.edit(0, 0, "x"))
+    assert(a.commit())
+    assert(a.diagnostic-reply(s.&, id, result))
+    assert(a.reports.find(lang.uri).is-none())
+    assert(lang.pull.queued.is-some())
+    lang.publish(b.data.&, b.file.path)
+    lang.request-diagnostics()
+    assert-equals(lang.pull.id, id + 1)
+    assert(lang.pull.queued.is-none())
+    assert(not a.diagnostic-reply(s.&, id, result))
+    assert(a.diagnostic-reply(s.&, id + 1, result))
+    assert-equals(lang.diagnostics.len, 1)
+    assert-equals(lang.diagnostics.[0].message, "old")
+    for i in 0.until(24) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      lang.request-diagnostics()
+      let retry = i % 2 == 0
+      let failed = std/json/to-value(.{ error = .{ code = -32802, data = .{ retriggerRequest = retry } } })
+      assert(a.diagnostic-reply(s.&, lang.pull.id, failed))
+      assert-equals(lang.pull.queued.is-some(), retry)
+      assert-equals(lang.diagnostics.len, 1)
+    }
+    lang.request-diagnostics()
+    let last = lang.pull.id
+    lang.close()
+    assert(not a.diagnostic-reply(s.&, last, result))
+    assert(lang.pull.queued.is-none())
+    s.child.destroy()
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

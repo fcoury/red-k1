@@ -73,9 +73,13 @@ ns for app {
     self.execute-command(raw.trim-ascii-space(), false)
   }
 
-  fn unknown-command(*self, input: string) {
-    self.warn("× unknown command ${value/quote(input)}")
+  fn command-error(*self, message: string) {
+    self.warn(message)
     self.message-style = :notice
+  }
+
+  fn unknown-command(*self, input: string) {
+    self.command-error("× unknown command ${value/quote(input)}")
   }
 
   fn execute-command(*self, input: string, batch: bool) {
@@ -157,7 +161,10 @@ ns for app {
         if arg.is-empty() self.begin-picker(:themes, "")
         else self.set-theme(arg)
       },
-      "find" or "FilePicker" -> self.begin-picker(:files, arg),
+      "find" or "FilePicker" -> {
+        if value/yes(value/field(self.config, "k1_file_picker_commands"), false) self.begin-picker(:files, arg)
+        else self.unknown-command(input)
+      },
       "buffers" or "ls" or "files" -> {
         if arg.non-empty() self.warn("usage: $cmd") else self.list-buffers()
       },

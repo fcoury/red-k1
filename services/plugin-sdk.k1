@@ -194,11 +194,15 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
         return :ok value/record(.{ value = data })
       }
     },
-    "OpenBufferById" -> {
-      require a.lookup(value/number(first, -1)) is :some target else { return :err "Closed buffer" }
-      a.jump-to-buffer(target)
-      w.from-id = target.data.id
-      w.from-revision = target.data.revision
+    "OpenBuffer" or "OpenBufferById" -> {
+      if method == "OpenBuffer" a.show-buffer(text)
+      else {
+        let id = value/number(first, -1)
+        if a.lookup(id) is :some target a.jump-to-buffer(target)
+        else a.command-error("No buffer matching $id")
+      }
+      w.from-id = a.view().buffer-id
+      w.from-revision = a.active().data.revision
     },
     "OpenThemeBrowser" -> a.begin-picker(:themes, ""),
     "OpenPicker" -> {

@@ -263,6 +263,16 @@ python3 tests/parity/completion_server.py .cache/reference/target/release/red
 
 The [word cases](completion.py) compare each terminal grid, menu colors, bold matches, selection, caret, undo and redo. The [local server](completion_server.py) waits for an explicit release before it answers. The test compares the visible choices before and after the reply, UTF-16 request positions, trigger characters, saved bytes and undo. Cases cover typing during a request, retaining a manually selected word and dismissing a pending update.
 
+## Compare plugin navigation and language actions
+
+```fish
+python3 tests/parity/lua_navigation.py .cache/reference/target/release/red
+python3 tests/parity/lua_language.py .cache/reference/target/release/red
+./tools/k1 test . --sanitize -- language-tool-tests
+```
+
+[Navigation](lua_navigation.py) loads a local Lua plugin in each session. It checks file and buffer selection, aliases, jumps, missing targets, the command-line names, picker history and the reported buffer records. [Language actions](lua_language.py) run a local server and compare method names, parameters, timing relative to input, and terminal cells. They cover push and pull reports, unchanged reports, cancelled requests, explicit refreshes, repeated requests, server-initiated refresh, saving and undo. [The runtime checks](../diagnostic-refresh.k1) hold requests across edits, a change of server and document closure.
+
 ## Compare plugin coordinates
 
 ```fish

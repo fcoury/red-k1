@@ -64,6 +64,16 @@ class WorkspaceTest(unittest.TestCase):
         e.sees("test fn")
         e.quit(":exi\r")
 
+    def test_find_aliases_are_opt_in_and_the_default_key_remains_available(self):
+        e = self.start("-c", "k1_file_picker_commands=true", "a.txt")
+        for command in (":find main\r", ":FilePicker main\r", "\x10main"):
+            e.send(command, frame=False)
+            e.sees("Find Files")
+            e.sees("main.rs")
+            e.send("\x1b", frame=False)
+            e.wait(lambda: "Find Files" not in e.screen)
+        e.quit()
+
     def test_picker_preview_split_and_source_highlight(self):
         e = self.start("-c", "vim_file_picker_splits=true", "a.txt")
         e.send("\x10mr")

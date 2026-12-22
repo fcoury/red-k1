@@ -114,18 +114,23 @@ ns for app {
       :commands -> self.command(title),
       :recovery -> { if self.recover(path) is :err err self.warn(err) },
       _ -> {
-        let from = self.view().buffer-id
+        let from = self.location-here()
         // A picker can be the first Helix command. Materialize the
         // origin before opening the file so Ctrl-O can return to it.
         if self.hx.enabled { let _ = self.hx-set() }
         if split.non-empty() and not self.split(split == "v") return
         if entry.id != 0 and self.lookup(entry.id) is :some b self.switch-to(b)
         else if self.open(path) is :err err { self.warn(err); return }
+        let same = from.id == self.view().buffer-id
+        // A split has its own history. Record the origin only after a
+        // successful open. Helix already saved its selection on departure.
+        let jump = kind is :files or kind is :locations
+        if jump and (not same) and not self.hx.enabled { self.view().jumps.remember(from) }
         if line > 0 {
-          // Switching files already recorded the departing selection.
-          let record = (kind is :destinations or kind is :diagnostics) and from == self.view().buffer-id
+          let record = (kind is :destinations or kind is :diagnostics or jump) and same
           self.land-at(line - 1, entry.column, entry.utf16, record)
         }
+        if kind is :locations { self.refresh-diagnostics() }
       }
     }
   }

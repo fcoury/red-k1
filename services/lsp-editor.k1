@@ -73,6 +73,43 @@ ns for app {
     }
   }
 
+  fn refresh-diagnostics(*self) {
+    if self.servers.is-empty() return
+    require self.lookup(self.view().buffer-id) is :some b else { return }
+    require b.language.server is :some s and s.ready and not s.failed else { return }
+    if not lsp/capability(s.capabilities, "diagnosticProvider") return
+    if b.data.text.len() > LSP_DOCUMENT_BYTES return
+    b.language.publish(b.data.&, b.file.path)
+    b.language.request-diagnostics()
+  }
+
+  fn diagnostic-reply(*self, s: *lsp/server, id: size, msg: json): bool {
+    if id == 0 or not lsp/capability(s.capabilities, "diagnosticProvider") return false
+    for b in self.buffers {
+      let lang = b.language.&
+      if lang.pull.id != id continue
+      require lang.server is :some owner and owner.as[ptr] == s.as[ptr] else { continue }
+      lang.pull.id = 0
+      // A newer edit, including one not yet sent, invalidates the reply.
+      if b.data.revision != lang.revision or lang.version != lang.pull.version return true
+      if msg.get("error") is :some error {
+        let code = value/number(value/field(error, "code"), 0)
+        let retry = value/yes(value/nested(error, "data", "retriggerRequest"), true)
+        if code == -32801 or (code == -32802 and retry) lang.queue-diagnostics()
+        return true
+      }
+      if value/nested(msg, "result", "items") is :array items {
+        let update = std/json/to-value(.{ uri = lang.uri, diagnostics = json:array items })
+        self.diagnostics(s, update, :pull)
+        // Red refreshes the command line after a full report. This
+        // retires transient feedback but leaves actionable issues intact.
+        self.say("")
+      }
+      return true
+    }
+    false
+  }
+
   fn diagnostics(*self, s: *lsp/server, params: json, source: lsp/channel) {
     let uri = value/prop(params, "uri")
     if uri.is-empty() return
@@ -120,7 +157,14 @@ ns for app {
   fn language-message(*self, s: *lsp/server, msg: json) {
     let method = value/prop(msg, "method")
     if method.non-empty() {
-      if msg.get("id").is-some() s.respond(msg, method)
+      if msg.get("id").is-some() {
+        if method == "workspace/diagnostic/refresh" {
+          for b in self.buffers {
+            if b.language.server is :some owner and owner.as[ptr] == s.as[ptr] b.language.queue-diagnostics()
+          }
+        }
+        s.respond(msg, method)
+      }
       else if method == "textDocument/publishDiagnostics" self.diagnostics(s, value/field(msg, "params"), :push)
       return
     }
@@ -135,6 +179,7 @@ ns for app {
       if self.extra-language-commands() self.say("${s.lang} language server ready")
       return
     }
+    if self.diagnostic-reply(s, id, msg) return
     if plugin-symbols/reply(self, s, id, msg) return
     if self.hover-response(s, id, msg) return
     if self.signature-reply(s, id, msg) return
@@ -197,6 +242,7 @@ ns for app {
       return true
     }
     b.language.publish(b.data.&, b.file.path)
+    b.language.poll-diagnostics()
     false
   }
 
