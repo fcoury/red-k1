@@ -20,13 +20,33 @@
 
 ## 22 December 2026
 
+### Writing and amending a Git commit
+
+At `870b01f`, press `c` in the Git dashboard to open the commit menu. The [local comparison](../tests/parity/git_commit.py) used 19 disposable repositories without remotes. It exercised Unicode messages, an unsaved buffer, unstaged changes, undo and an amend that kept the original message. It did not generate commit messages.
+
+The initial 80 matches in 117 screens rose to 109. The expanded run matched all 119 styled screens and checked the index and working files after every step. Seven commits and two amends matched on tree, parent, subject, body and staged bytes. The driver waited for the dashboard and staged marker before sampling. It checked the final tree afterward because `git write-tree` can trigger another refresh.
+
+Fifty comparison groups passed, including 208 dashboard screens, 58 hunk screens, 379 buffer screens, 255 Lua theme replies, 21 theme screens, 64 overlay screens and 163 dialog screens. Seven sanitizer checks passed.
+
+**Long labels.** The first process run passed 27 of 28 tests. Both editors clipped the right edge of a long path but could still filter on its hidden filename. After the [test](../tests/plugin_test.py) checked both the clipping and the selected result, all 28 passed with the same binary.
+
+### Highlighting changed words
+
+At `0f2a0df`, press `H` in a range diff to toggle Smart Words. The renderer compares words in aligned lines and falls back to line colors for [oversized comparisons](../tests/workspace-words.k1). The first 150 screens improved from 35 matches to 142, then all 150 after a tab fix. Five more cases exposed a tab wrapping error.
+
+The final [range suite](../tests/parity/git_range.py) matched 527 styled screens in 67 repositories. This includes 200 screens in 20 Smart Words cases. Each step checked index and working files, and every case checked `HEAD`. All 1,944 Unicode 17 word-boundary examples and 25 sanitizer checks passed. Fifteen regression groups included the dashboard, hunks, edit history and Agent writes.
+
+**Process retry.** The initial run passed 62 of 63 tests. One test sent undo before Helix left Insert mode. The old check passed 24 isolated repeats. At `5ca750e`, the [driver](../tests/plugin_git_test.py) waits for Insert, then Normal, then a clean buffer after undo. The same development binary passed 32 repeats and all 63 process tests.
+
+**Frozen Apple Silicon archive.** At `0f2a0df`, 409 tests passed per runtime configuration, along with 22 keyboard cases and 63 terminal replays. Of 420 process tests, 418 passed and two were skipped. Desktop signing and benchmarks passed. The Windows x64 build passed under Wine 8, including private state, console, Lua files, session ownership, desktop input, undo, tree and capture.
+
 ### Reviewing both sides of a Git change
 
 At `27512e9`, run `:GitDiff HEAD`, `:GitDiff staged` or `:GitDiff working`. Press `Tab` to focus the patch, use `h` and `l` to choose a side, then `p` to preview that revision. Mouse selection and keyboard navigation now open the same original line even when rows wrap.
 
-The [local range comparison](../tests/parity/git_range.py) improved from 18 to 215 matches on the first 216 screens. Additional pointer and wrapping cases exposed a preview opening on the wrong side. The final Mac development build matched all 327 styled screens in 47 cases. The driver verified the index and working files after each step and checked that all 47 repositories kept their original `HEAD`.
+The [local range comparison](../tests/parity/git_range.py) improved from 18 to 215 matches on the first 216 screens. The remaining mismatch was a repeated newline marker. The expanded run initially passed 40 of 47 cases. Pointer and wrapping cases exposed a preview opening on the wrong side. The final Mac development build matched all 327 styled screens in 47 cases, including `old()` and `fresh()` in their respective previews. The driver verified the index and working files after each step and checked that all 47 repositories kept their original `HEAD`.
 
-Eight sanitizer checks and 16 regression groups passed. The rerun included 208 dashboard screens and 205 index comparisons, 58 hunk screens and 58 indexes, and 122 history screens plus the two separately checked preview corrections.
+Eight sanitizer checks, including 48 [model replacements](../tests/workspace-pairs.k1), and 16 regression groups passed. The rerun included 208 dashboard screens and 205 index comparisons, 58 hunk screens and 58 indexes, and 122 history screens plus the two separately checked preview corrections. Seventeen pinned Rust tests passed.
 
 ### Refreshing a read-only Lua preview
 
@@ -37,6 +57,8 @@ The first [preview comparison](../tests/parity/lua_buffers.py) matched seven of 
 The focused run passed 82 sanitizer checks and 90 process tests. All 57 paired regression groups passed, including directory buffers, scrolling, Helix and Lua state.
 
 The Apple Silicon archive at `b8134da` passed 403 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. Of 420 process tests, 418 passed and two were skipped. Desktop signing and benchmarks passed. The Windows x64 build passed under Wine 8, including desktop capture.
+
+Debian x86-64 under QEMU passed 402 tests per runtime configuration, 22 keyboard cases and 419 of 420 process tests with one skip. Package verification and the installed self-check passed. Both the build and the installed terminal passed all 63 replays.
 
 ### Submitting and cancelling Lua scratch buffers
 
@@ -1128,6 +1150,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `8637cbb` | 6,172 | 2,091 | 4,077 | 4 |
 | `3dbf9c6` | 6,172 | 2,008 | 4,160 | 4 |
 | `6611929` | 6,172 | 1,927 | 4,241 | 4 |
 | `fbddd14` | 6,172 | 1,872 | 4,296 | 4 |
@@ -1162,7 +1185,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
 
-At `3dbf9c6`, the inventory added 81 partial records and refreshed seven existing records. All 50 distinct test references in those changes resolved at their cited revisions.
+At `8637cbb`, 83 additional partial records preserved all 1,558 prior records. The 39 distinct test references resolved at the cited revisions. At `3dbf9c6`, the inventory added 81 partial records and refreshed seven existing records. All 50 distinct test references in those changes resolved at their cited revisions.
 
 At `9e7f385`, the upstream Rust Red branch still pointed to `705bf1bd`. The update added 72 partial records and preserved the previous 1,292. At `5bbf7fc`, 80 new partial records left all 1,176 earlier records unchanged. One record can cover multiple catalog entries.
 
