@@ -6,6 +6,24 @@ fn escape-code(out: *string-builder, n: size) {
   out.write-byte("0123456789abcdef".[n % 16].as-u8())
 }
 
+// Quoted strings escape every combining mark. Unquoted names only
+// need the extra protection at their leading edge, where a mark could
+// attach to the preceding label. Rust's Unicode version also differs
+// from the bundled utf8proc for a small set of ranges.
+fn escape-scalar(c: i32, leading: bool): bool {
+  if c < 128 return c < 32 or c == 127
+  let group = proc/category(c)
+  let hidden = group == 0 or group >= 23 or (leading and (group == 6 or group == 8))
+  let low: size = 0
+  let high = ESCAPE_RANGES.len()
+  while low + 1 < high {
+    let mid = (low + high) / 2
+    if ESCAPE_RANGES.[mid].as-size() >> 2 <= c.as-size() { low = mid } else { high = mid }
+  }
+  let mask: u32 = if leading 2 else 1
+  hidden != (ESCAPE_RANGES.[low] & mask != 0)
+}
+
 fn escaped(text: string, quoted: bool): string {
   let out = string-builder/new()
   if quoted out.write("\"")
@@ -20,10 +38,7 @@ fn escaped(text: string, quoted: bool): string {
       39 -> out.write(if quoted "'" else "\\'"),
       92 -> out.write("\\\\"),
       _ -> {
-        // Format characters can change the display order or obscure a
-        // file name or command. Show their code points as for controls.
-        let group = proc/category(c)
-        if c != 32 and (group == 0 or group >= 23) {
+        if escape-scalar(c, quoted or it-index == 0) {
           out.write("\\u{")
           escape-code(out.&, c.as[size])
           out.write("}")

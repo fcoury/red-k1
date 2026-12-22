@@ -1,0 +1,19 @@
+#if k1/test ns test-escaping {
+  fn(test-runtime) quoted-reports-and-unquoted-names-preserve-mark-boundaries() {
+    assert-equals(unicode/escaped("é", true), "\"e\\u{301}\"")
+    assert-equals(unicode/escaped("é", false), "é")
+    assert-equals(unicode/escaped("́e", false), "\\u{301}e")
+    assert-equals(unicode/escaped("a\t'\n\\", true), "\"a\\t'\\n\\\\\"")
+    assert-equals(unicode/escaped("a\t'\n\\", false), "a\\t\\'\\n\\\\")
+    // Compare all valid scalars when the offline Rust probe is supplied.
+    require std/sys/env("RED_K1_ESCAPE_DATA") is :some root else { return }
+    let all = std/files/read-to-string("$root/input").!
+    assert-equals(std/utf8/count-code-points(all), 1112064)
+    for name in ["plain", "quoted"]: span[string] {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let expected = std/files/read-to-string("$root/$name").!
+      assert(unicode/escaped(all, name == "quoted") == expected)
+    }
+  }
+}

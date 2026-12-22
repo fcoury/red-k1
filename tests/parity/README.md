@@ -151,6 +151,17 @@ cmp services/case-data.k1 "$cases/mappings.k1"
 env RED_K1_CASE_DATA="$cases/reference" ./tools/k1 test . --sanitize -- test-casing
 ```
 
+[Diagnostic escaping](../../document/escaped.k1) uses the same scalar categories as the editor. The [offline probe](../../tools/escape-probe.rs) records where Rust’s Unicode 17 formatter differs. Quoted text escapes combining marks throughout. An unquoted file name keeps combining marks attached to preceding characters. Compare both outputs byte for byte over every valid Unicode scalar.
+
+```fish
+make check
+set escapes (mktemp -d)
+rustc -O --edition=2021 -L native=libs tools/escape-probe.rs -o "$escapes/probe"
+"$escapes/probe" "$escapes/reference" > "$escapes/escape-data.k1"
+cmp document/escape-data.k1 "$escapes/escape-data.k1"
+env RED_K1_ESCAPE_DATA="$escapes/reference" ./tools/k1 test . --sanitize -- test-escaping
+```
+
 Run `python3 tests/parity/scrolling.py .cache/reference/target/release/red` to compare Vim paging, line scrolling, jumps and the mouse wheel. Tests include custom scroll distances, zero wheel movement, wrapping, wide characters, scroll margins and split focus. A pending count must survive physical Page keys that have no default Vim binding.
 
 Run `python3 tests/parity/helix_wheel.py .cache/reference/target/release/red` for Helix wheel input before and after a selection exists. Compare the viewport, clicks, multiple ranges, Insert, replacement, saves and undo. For [Rust #536](https://github.com/codersauce/red/issues/536), the test takes the true selection and status from the preceding Rust frame. It checks the corrected cells separately while requiring the same file bytes for every edit.
