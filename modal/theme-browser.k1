@@ -1,8 +1,34 @@
 ns editor
 
+fn theme-actions(a: *app): list[dialog-action] {
+  let browser = a.chooser.themes
+  let actions: list[dialog-action] = []
+  if browser.settings {
+    if browser.row == 0 { actions.append(.{ key = "Space", label = "toggle", token = " ", priority = 0 }) }
+    else { actions.append(.{ key = "Enter", label = "choose", token = "<Enter>", priority = 0 }) }
+    actions.append(.{ key = "Esc", label = "back", token = "<Esc>", priority = 0 })
+    if a.automatic-theme() actions.append(.{ key = "↑ / ↓", label = "Move between settings", token = "", priority = 3 })
+    return actions
+  }
+  actions.append(.{ key = "Enter", label = "select", token = "<Enter>", priority = 0 })
+  if browser.slot is :some light {
+    actions.append(.{ key = "Tab", label = if light "Dark" else "Light", token = "<Tab>", priority = 0 })
+  }
+  actions.append(.{
+    key = "Ctrl+t", label = "Light/dark themes", token = "<C-t>", priority = if browser.slot.is-some() 2 else 0
+  })
+  actions.append(.{ key = "Esc", label = if browser.back "back" else "cancel", token = "<Esc>", priority = 0 })
+  if browser.slot.is-some() {
+    let label = if browser.all "Matching themes" else "All themes"
+    actions.append(.{ key = "Ctrl+r", label, token = "<C-r>", priority = 2 })
+  }
+  actions
+}
+
 ns for app {
   fn open-theme-list(*self, slot: ?bool, back: bool) {
     let p = self.chooser.&
+    self.messages.resolve-key("theme-selection")
     p.themes.settings = false
     p.themes.slot = slot
     p.themes.back = back
@@ -26,7 +52,7 @@ ns for app {
     let p = self.chooser.&
     let browser = p.themes.&
     if browser.settings return
-    p.set-footer("", "")
+    self.messages.resolve-key("theme-selection")
     require p.current() is :some chosen else {
       self.end-preview(true)
       return
@@ -41,13 +67,18 @@ ns for app {
       },
       :err why -> {
         self.end-preview(true)
-        p.set-footer(why, "")
-        self.warn("Theme selection: $why")
+        self.theme-problem(why)
       }
     }
   }
 
+  fn theme-problem(*self, reason: string) {
+    self.messages.publish-keyed("theme-selection", "Theme selection", reason, reason, :error)
+    self.say("")
+  }
+
   fn theme-settings(*self) {
+    self.messages.resolve-key("theme-selection")
     self.end-preview(true)
     self.follow-terminal()
     self.start-prompt(:picker, "")
@@ -59,6 +90,7 @@ ns for app {
   }
 
   fn close-themes(*self, back: bool) {
+    self.messages.resolve-key("theme-selection")
     if back { self.theme-settings(); return }
     self.end-preview(true)
     self.chooser.close()
@@ -72,7 +104,7 @@ ns for app {
     let browser = p.themes.&
     if browser.settings {
       if browser.row == 0 {
-        if self.toggle-appearance() is :err why self.warn("Theme selection: $why")
+        if self.toggle-appearance() is :err why self.theme-problem(why)
       } else if self.automatic-theme() {
         self.open-theme-list(:some(browser.row == 1), true)
       }
@@ -82,13 +114,10 @@ ns for app {
     self.end-preview(false)
     if self.commit-theme(selected.path, browser.slot) is :err why {
       self.theme-changed(self.theme-file(), false)
-      self.warn("Theme selection: $why")
+      self.theme-problem(why)
       return
     }
-    let custom = assets/bundled("themes/${selected.path}").is-none()
-    let label = if custom selected.title.copied() else ""
     self.close-themes(browser.back)
-    if custom and not self.error self.say(label)
   }
 
   fn theme-key(*self, key: string) {
@@ -128,18 +157,57 @@ ns for app {
       }
     }
     if key is {
-      "<Up>" or "<C-p>" or "<C-k>" or "<S-Tab>" -> p.move(-1),
-      "<Down>" or "<C-n>" or "<C-j>" or "<Tab>" -> p.move(1),
-      "<PageUp>" or "<C-u>" -> p.move(0 - p.display-rows.max(1)),
-      "<PageDown>" or "<C-d>" -> p.move(p.display-rows.max(1)),
+      "<Up>" or "<C-p>" or "<C-k>" -> p.move(-1),
+      "<Down>" or "<C-n>" or "<C-j>" -> p.move(1),
+      "<PageUp>" or "<C-u>" or "<C-b>" -> p.move(0 - p.display-rows.max(1)),
+      "<PageDown>" or "<C-d>" or "<C-f>" -> p.move(p.display-rows.max(1)),
       _ -> {
         if self.prompt.is-empty() and (key == "<BS>" or key == "<C-h>") return
         let original = self.prompt.copied()
-        self.prompt-key(key)
+        self.edit-filter(key)
         if self.prompt != original p.rank(self.prompt, true)
       }
     }
     if p.current() is :some row and before == row.path return
     self.preview-theme()
+  }
+}
+
+ns for app {
+  // Hit test only the rows and whole actions that survived the last
+  // layout. Gaps between shortcuts do not activate adjacent buttons.
+  fn click-theme(*self, m: terminal/mouse) {
+    let p = self.chooser.&
+    let browser = p.themes.&
+    let box = browser.footer
+    if contains(box, m.x, m.y) {
+      let bar = theme-bar(self, box.width)
+      if m.x >= box.x + box.width - display-cells(bar.layout.suffix) {
+        self.open-shortcuts-for(:picker-bar)
+        return
+      }
+      let x = box.x
+      for action in bar.actions {
+        if not bar.layout.shown.[it-index] continue
+        let end = x + display-cells(bar.layout.labels.[it-index])
+        if m.x >= x and m.x < end {
+          if action.token.non-empty() self.theme-key(action.token)
+          return
+        }
+        x = end + 3
+      }
+      return
+    }
+    if not contains(browser.results, m.x, m.y) return
+    let offset = m.y - p.row-start
+    if browser.settings {
+      if offset == 0 or (offset > 0 and offset <= 2 and self.automatic-theme()) {
+        browser.row = offset
+        self.choose-theme()
+      }
+    } else if p.first + offset < p.hits.len and p.first + offset != p.index {
+      p.index = p.first + offset
+      self.preview-theme()
+    }
   }
 }

@@ -137,7 +137,7 @@ Use `:markdown-conceal`, `:markdown-extended-marks`, `:markdown-tables`, `:markd
 
 Press **Space t** or run `:ThemeBrowser` to preview a theme. **Enter** saves the choice and **Esc** restores the original palette. **Ctrl-T** opens light and dark preferences. Enable automatic switching there to follow your terminal. Use **Tab** to switch between preferences and **Ctrl-R** to include all themes.
 
-Put VS Code JSON themes under `~/.config/red-k1/themes/` or try a file for this session with `:theme /path/to/theme.json`. The editor uses the theme’s editor and terminal color roles.
+Put VS Code JSON themes under `~/.config/red-k1/themes/`. A theme needs `colors` and `tokenColors` after inheritance. To try a file for this session with `:theme /path/to/theme.json`, enable `k1_theme_commands = true`. This setting also enables `:themes` and `:colorscheme`.
 
 Start with [examples/config.toml](examples/config.toml). Options load in order from built-in defaults, the user file and repeated `-c key=value` arguments. `--config-file PATH` selects another TOML file for that launch.
 

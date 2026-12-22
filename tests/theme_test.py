@@ -132,20 +132,32 @@ class ThemeTest(unittest.TestCase):
         themes = self.settings.parent / "themes"
         themes.mkdir()
         (themes / "broken.json").write_text("{garbage")
-        self.settings.write_text("invalid=[")
+        self.settings.write_text('theme = "red.json"\n')
         e = self.start()
-        e.sees("Configuration diagnostics")
-        e.send("\x1b")
-        e.wait(lambda: "Configuration diagnostics" not in e.screen)
-        e.send(" tbroken")
-        e.sees("Invalid theme JSON")
-        e.send("\x1b")
-        e.send(" t")
+        e.send(" tbroken", frame=False)
+        e.sees("invalid theme JSON")
+        e.send("\x1b", frame=False)
+        e.wait(lambda: "Themes" not in e.screen and "invalid theme JSON" not in e.screen)
+        # A malformed config at startup disables plugins. Corrupt the
+        # file after activation to test a rejected save from a live picker.
+        self.settings.write_text("invalid=[")
+        e.send(" t", frame=False)
+        e.sees("135 themes")
         self.color(e, "red-light", PAPER)
         self.color(e, "\r", NIGHT)
         e.sees("Theme selection")
         self.assertEqual(self.settings.read_text(), "invalid=[")
         e.send("\x1b")
+        e.quit()
+
+    def test_extra_theme_commands_are_opt_in(self):
+        e = self.start("-c", "k1_theme_commands=true", "notes.txt")
+        self.color(e, ":theme red-light.json\r", PAPER)
+        self.color(e, ":colorscheme red.json\r", NIGHT)
+        e.send(":themes\r", frame=False)
+        e.sees("134 themes")
+        e.send("\x1b", frame=False)
+        e.wait(lambda: "134 themes" not in e.screen)
         e.quit()
 
     def test_cancel_after_file_removal_restores_the_actual_palette(self):
@@ -156,6 +168,7 @@ class ThemeTest(unittest.TestCase):
             "name": "Current",
             "type": "light",
             "colors": {"editor.background": "#131724"},
+            "tokenColors": [],
         }))
         self.settings.write_text('theme = "custom.json"\n')
         e = self.start()

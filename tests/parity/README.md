@@ -263,6 +263,18 @@ python3 tests/parity/completion_server.py .cache/reference/target/release/red
 
 The [word cases](completion.py) compare each terminal grid, menu colors, bold matches, selection, caret, undo and redo. The [local server](completion_server.py) waits for an explicit release before it answers. The test compares the visible choices before and after the reply, UTF-16 request positions, trigger characters, saved bytes and undo. Cases cover typing during a request, retaining a manually selected word and dismissing a pending update.
 
+## Compare themes and appearance
+
+```fish
+python3 tests/parity/lua_theme.py .cache/reference/target/release/red
+python3 tests/parity/lua_theme.py .cache/reference/target/release/red --themes
+python3 tests/parity/theme_picker.py .cache/reference/target/release/red
+python3 tests/parity/theme_picker.py .cache/reference/target/release/red --themes
+python3 tests/parity/settings.py .cache/reference/target/release/red --group themes
+```
+
+[The Lua comparison](lua_theme.py) checks style fallbacks, inherited scopes, transparency, previews, persistent changes and the order of user, runtime and embedded assets. [The picker comparison](theme_picker.py) checks the grid and saved preferences after each input, including keyboard help, resizing, mouse actions, invalid themes and restored preferences. The `--themes` sweeps run separately with each bundled theme active. Compare the [printed settings](settings.py) too, since printed layers and runtime lookup have different precedence requirements.
+
 ## Compare plugin navigation and language actions
 
 ```fish

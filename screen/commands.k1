@@ -73,10 +73,11 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
     x = (f.cols - width - 2) / 2
     y = (available - height - 1) / 2
   }
-  let popup = p.location-picker() or p.commands.non-empty()
+  let themes = p.kind is :themes
+  let popup = themes or p.location-picker() or p.commands.non-empty()
   let bottom = value/str(value/nested(a.config, "picker", "input_position"), "bottom") != "top"
   let reset = p.files.enabled and p.badges.non-empty() and width >= RESET_LABEL.len()
-  let actions = p.bindings.non-empty() or reset
+  let actions = themes or p.bindings.non-empty() or reset
   let controls = if actions and height >= 6 1 else 0
   let input = if bottom y + height - 1 - controls else y + 1
   let divider = if bottom input - 1 else input + 1
@@ -99,13 +100,17 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
     reserved = actual
     let _ = f.label(x + width + 1 - actual, divider, actual, " $footer ", ink, panel, false)
   }
-  if p.badges.non-empty() draw-picker-badges(f, x + 2, divider, width - 2 - reserved, p.badges)
-  if controls != 0 draw-picker-actions(p, f, x + 1, y + height - 1, width)
+  let badges = if themes p.themes.badge() else p.badges
+  if badges.non-empty() draw-picker-badges(f, x + 2, divider, width - 2 - reserved, badges)
+  if controls != 0 {
+    if themes draw-theme-bar(a, f, x + 1, y + height - 1, width)
+    else draw-picker-actions(p, f, x + 1, y + height - 1, width)
+  }
   f.put(x + 1, input, "›", 1, if popup :picker-prompt else :accent, panel, not popup)
   let col = unicode/column(a.prompt, a.prompt-at, 1)
   // Round the clipped prefix up to a complete grapheme. Keeping half
   // of a wide cell would push the insertion point onto the border.
-  let hidden = (col - width + 3).max(0)
+  let hidden = (col - width + 2).max(0)
   let skip = unicode/at-column(a.prompt, hidden, 1)
   let left = unicode/column(a.prompt, skip, 1)
   if left < hidden and skip < a.prompt-at {
@@ -117,7 +122,7 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
   let query = if empty hint else a.prompt.drop(skip)
   let tone: role = if popup { if empty :choice else :picker-prompt } else if empty :dim else :bright
   let _ = f.label(x + 3, input, width - 2, query, tone, if empty bg else panel, false)
-  f.cursor-x = x + 3 + col - left
+  f.cursor-x = x + 3 + (col - left).min((width - 3).max(0))
   f.cursor-y = input
   f.hide = false
   f.bar = true

@@ -382,8 +382,11 @@ class WorkspaceTest(unittest.TestCase):
             )
         )
         e = self.start("a.txt")
-        e.send(" texample\r")
+        e.send(" texample", frame=False)
         e.sees("example")
+        e.send("\r", frame=False)
+        e.wait(lambda: "Filter themes" not in e.screen and "Themes" not in e.screen)
+        self.assertIn('theme = "example.json"', (themes.parent / "config.toml").read_text())
         # Red uses the editor foreground for both the prefix and the draft.
         e.send(":echo")
         e.wait(lambda: e.lines.get(e.rows, "") == ":echo")

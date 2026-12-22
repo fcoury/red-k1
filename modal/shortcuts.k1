@@ -136,6 +136,16 @@ ns for app {
       let actions = inline-actions(self.inline-form)
       actions.sort-by(fn item. "${item.label} ${item.key}")
       for item in actions { help.local(item.key, item.label, item.token) }
+    } else if self.mode is :picker and self.chooser.kind is :themes {
+      index = -1
+      let settings = self.chooser.themes.settings
+      help.surface = if settings "Light/dark themes" else "Themes"
+      for action in theme-actions(self) { help.local(action.key, action.label, action.token) }
+      if not settings {
+        for entry in picker/REFERENCE {
+          help.add(.0 | .{ group = entry.group, key = entry.key, label = entry.label, here = true })
+        }
+      }
     } else if self.mode is :picker and (self.chooser.bindings.non-empty() or self.chooser.files.enabled) {
       help.picker-actions(self.chooser.&, source is :picker-bar, self.hx.enabled)
     } else if self.visible-workspace() is :some target {
@@ -196,7 +206,7 @@ ns for app {
     if help.composer-id.is-empty() and help.workspace-id.is-empty() and help.dialog-id.is-empty() help.add(.0 | .{
       group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true
     })
-    if help.picker-owner.non-empty() or (self.mode is :picker and self.chooser.files.enabled) {
+    if help.picker-owner.non-empty() or (self.mode is :picker and (self.chooser.files.enabled or self.chooser.kind is :themes)) {
       help.rows.sort-by(fn item. "${item.group}\0${item.label}\0${item.key}")
     }
     if self.rename.open {
