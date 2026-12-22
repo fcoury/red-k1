@@ -3,18 +3,18 @@ ns editor
 type visual-transform = either { change(casing/change), replace(string) }
 
 ns for visual-transform {
-  fn apply(self, text: string, block: bool, tabs: unicode/stops): string {
+  fn apply(self, text: string, block: ?block-row, tabs: unicode/stops): string {
     let key = if self is {
       :change how -> { return casing/convert(text, how) },
       :replace key -> key
     }
-    if block {
+    if block is :some row {
       // Block r fills a fixed number of display cells. A wide replacement
       // can leave one unpaired cell at the right edge.
-      let cells = unicode/column(text, text.len(), tabs)
+      let cells = row.cells
       let width = unicode/next(key, 0, 0, tabs).cells.max(1)
-      if cells < width return spaces(cells)
-      return repeated(key, cells / width).concat(spaces(cells % width))
+      let fill = if cells < width "" else repeated(key, cells / width)
+      return spaces(row.before).concat(fill).concat(spaces(cells % width + row.after))
     }
     let out = string-builder/with-capacity(text.len())
     let at: size = 0
@@ -41,12 +41,12 @@ ns for app {
         let r = shape.range(t, row, tabs)
         if row == shape.first { caret = r.from }
         if r.to == r.from continue
-        let text = op.apply(t.slice(r.from, r.to), true, tabs)
+        let text = op.apply(t.slice(r.from, r.to), :some r, tabs)
         edits.append(.{ start = r.from, stop = r.to, text })
       }
     } else {
       let r = self.selection()
-      let text = op.apply(t.slice(r.from, r.to), false, tabs)
+      let text = op.apply(t.slice(r.from, r.to), :none, tabs)
       edits.append(.{ start = r.from, stop = r.to, text })
       caret = if r.lines and op is :change _ first-text(t, t.row(r.from)) else r.from
     }

@@ -9,6 +9,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lua_host import BINARY, difference, frame, settle, with_plugin
+from vim_block_cells import check_cells
 
 TEXT = "a🌊écde\n  second line\n\tlast\n"
 ESC, BLOCK = "\x1b", "\x16"
@@ -149,24 +150,20 @@ def offline(exe, root, name):
     return json.loads(proc.stdout)["data"]["result"]
 
 
-# Check the six outstanding block highlights separately from the replies.
-def unresolved(name, index, a, b):
-    if (name == "block" and index in (4, 5)) or (name == "block-back" and 2 <= index <= 5):
-        assert a[:3] == b[:3]
-        points = [(1, 9, "d")]
-        if name == "block-back":
-            points.append((2, 7, "e") if index < 4 else (2, 6, "s"))
-        changes = [(x, y) for x, y in zip(a[3], b[3], strict=True) if x != y]
-        assert [x[:3] for x, y in changes] == [y[:3] for x, y in changes] == points
-        for x, y in changes:
-            assert x[3:] == (b"", b"217;217;223", b"95;95;103")
-            assert y[3:] == (b"", b"216;216;222", b"16;16;20")
-        return True
+# The selection query leaves both endpoints in place. Check the same
+# display columns before and after each callback, including tab width.
+def corrected_block(name, index, a, b):
+    if name == "block" and index in (4, 5):
+        return check_cells(a, b, (1, 2, 1, 5))
+    if name == "block-back" and 2 <= index <= 5:
+        return check_cells(a, b, (1, 2, 4 if index < 4 else 3, 5))
+    if name == "block-tab" and 2 <= index <= 5:
+        return check_cells(a, b, (2 if index < 4 else 1, 3, 0, 4))
     return False
 
 
 def compare(red, cases):
-    frames = values = offline_checks = mismatches = pending = 0
+    frames = values = offline_checks = mismatches = corrected = 0
     for name in cases:
         with tempfile.TemporaryDirectory(prefix="rk-lua-reads-", dir="/tmp") as tmp:
             root = Path(tmp).resolve() / "home"
@@ -186,15 +183,15 @@ def compare(red, cases):
                     print(name, i, str(a)[:280], str(b)[:280])
                     mismatches += 1
             for i, (a, b) in enumerate(zip(left, right, strict=True)):
-                if unresolved(name, i, a, b):
-                    pending += 1
+                if corrected_block(name, i, a, b):
+                    corrected += 1
                     continue
                 frames += 1
                 if diff := difference(a, b):
                     print(name, i, diff)
                     mismatches += 1
     print(f"{frames} grids, {values} live replies, {offline_checks} fixtures, "
-          f"{pending} open display differences, {mismatches} unexpected differences.")
+          f"{corrected} verified block highlights (#550), {mismatches} unexpected differences.")
     if mismatches:
         raise SystemExit(1)
 

@@ -102,7 +102,8 @@ def run(exe, reference, home, name, case, changed=True, helix=False, *, filename
     return views, writes
 
 
-def compare(red, names, cases=CASES, unchanged=(), helix=(), launch=None, correction=None):
+def compare(red, names, cases=CASES, unchanged=(), helix=(), launch=None, correction=None,
+            correction_label="Vim cursor corrections (#535)"):
     total = saved = mismatches = different = corrected = 0
     for name in names:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-word-") as tmp:
@@ -126,7 +127,7 @@ def compare(red, names, cases=CASES, unchanged=(), helix=(), launch=None, correc
                 print(name, "saves", wanted, results)
                 different += sum(a != b for a, b in zip(wanted, results, strict=True))
     if corrected:
-        print(f"Verified {corrected} separate Vim cursor corrections (#535).")
+        print(f"Verified {corrected} separate {correction_label}.")
     print(f"{total-mismatches}/{total} editing grids and {saved-different}/{saved} exact saves matched.")
     if mismatches or different:
         raise SystemExit(1)

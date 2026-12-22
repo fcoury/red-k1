@@ -85,6 +85,58 @@
     assert(b.data.text.matches("💡a\r\n💡界\r\n💡z"))
   }
 
+  fn(test-runtime) a-tab-endpoint-selects-the-whole-edit-on-both-rows() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let original = "\tword\nabcdefgh\nijklmno\n"
+    let b = a.install("sample.txt", original, :none)
+    a.surface-size(80, 24)
+    for width in [4, 2, 6]: span[size] {
+      b.indentation.tabstop = width
+      keys(a, ["g", "g", "0", "<C-v>", "j"])
+      let frame = editor/paint(a)
+      for i in 0.until(8) {
+        assert-equals(frame.cells.[frame.cols + 4 + i].bg is :hx-selection, i < width)
+      }
+      a.key("d")
+      let letters = "abcdefgh"
+      assert(b.data.text.matches("word\n${letters.drop(width)}\nijklmno\n"))
+      assert-equals(a.vim.registers.[0].value, "\t\n${letters.take(width)}\n")
+      a.key("u")
+      assert(b.data.text.matches(original))
+    }
+  }
+
+  fn(test-runtime) partial-tabs-yank-only-chosen-cells-and-keep-the-rest() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let original = "abcdefgh\n\tword\nijklmnop\n"
+    let t = a.install("sample.txt", original, :none).data.text.&
+    a.surface-size(80, 24)
+    for op in ["d", "c", "I", "A", "r"]: span[string] {
+      keys(a, ["g", "g", "0", "2", "l", "<C-v>", "2", "j"])
+      let frame = editor/paint(a)
+      for i in 0.until(8) {
+        assert-equals(frame.cells.[frame.cols + 4 + i].bg is :hx-selection, i == 2)
+      }
+      a.key(op)
+      if op == "d" {
+        assert-equals(a.vim.registers.[0].value, "c\n \nk\n")
+        assert-equals(t.line(1), "   word")
+      } else if op == "r" {
+        a.key("雪")
+        assert-equals(t.line(0), "ab defgh")
+        assert-equals(t.line(1), "    word")
+      } else {
+        keys(a, ["!", "<Esc>"])
+        let expected = if op is { "c" -> "  ! word", "I" -> "  !  word", _ -> "   ! word" }
+        assert-equals(t.line(1), expected)
+      }
+      a.key("u")
+      assert(t.matches(original))
+    }
+  }
+
   fn(test-runtime) control-marker-and-next-character-are-distinct-edit-targets() {
     for helix in [false, true]: span[bool] {
       let a = editor/new()

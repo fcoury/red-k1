@@ -12,16 +12,69 @@ type block-insert = {
   append: bool
 }
 
+// The right edge is exclusive. Both endpoints include the entire
+// grapheme under the cursor, even at a tab or a two-cell character.
 type block-shape = { first: size, last: size, left: size, right: size }
+type block-row = { from: size, to: size, before: size, after: size, cells: size, short: bool }
+
+fn block-edge(t: *doc/text, at: size, tabs: unicode/stops): { row: size, col: size, end: size } {
+  let row = t.row(at)
+  let line = t.line(row)
+  let byte = (at - t.start(row)).min(line.len())
+  let col = unicode/column(line, byte, tabs)
+  .{ row, col, end = col + unicode/next(line, byte, col, tabs).cells.max(1) }
+}
 
 ns for block-shape {
-  fn range(self, t: *doc/text, row: size, tabs: unicode/stops): target {
+  fn covers(self, row: size, start: size, end: size): bool {
+    self.first <= row and row <= self.last and start < self.right and self.left < end
+  }
+
+  // A middle row can cross an edge inside a glyph. The byte range
+  // includes that glyph. Spaces keep the cells outside the rectangle.
+  fn range(self, t: *doc/text, row: size, tabs: unicode/stops): block-row {
     let line = t.line(row)
-    let l = unicode/at-column(line, self.left, tabs)
-    let r = unicode/at-column(line, self.right, tabs)
-    let end = unicode/next(line, r, self.right, tabs).end
+    let at: size = 0
+    let col: size = 0
+    while at < line.len() and col < self.left {
+      let g = unicode/next(line, at, col, tabs)
+      if col + g.cells > self.left break
+      at = g.end
+      col = col + g.cells
+    }
+    let start = at
+    let left = col
+    while at < line.len() and col < self.right {
+      let g = unicode/next(line, at, col, tabs)
+      at = g.end
+      col = col + g.cells
+    }
     let base = t.start(row)
-    between(base + l, base + end)
+    .{
+      from   = base + start,
+      to     = base + at,
+      before = if start == at 0 else self.left - left,
+      after  = (col - self.right).max(0),
+      cells  = (col.min(self.right) - self.left).max(0),
+      short  = col < self.left
+    }
+  }
+
+  fn selected-text(self, t: *doc/text, row: block-row, tabs: unicode/stops): string {
+    let text = t.slice(row.from, row.to)
+    if row.before == 0 and row.after == 0 return text
+    let out = string-builder/new()
+    let at: size = 0
+    let col = self.left - row.before
+    while at < text.len() {
+      let g = unicode/next(text, at, col, tabs)
+      let end = col + g.cells
+      if col >= self.left and end <= self.right out.write(text.slice(at, g.end))
+      else out.write(spaces(end.min(self.right) - col.max(self.left)))
+      at = g.end
+      col = end
+    }
+    out.build()
   }
 }
 
@@ -29,12 +82,10 @@ ns for app {
   fn rectangle(*self): block-shape {
     let t = self.text()
     let w = self.view()
-    let a = t.row(w.anchor)
-    let b = t.row(w.cursor)
     let tabs = self.indent-options().tabs()
-    let ca = unicode/column(t.line(a), w.anchor - t.start(a), tabs)
-    let cb = unicode/column(t.line(b), w.cursor - t.start(b), tabs)
-    .{ first = a.min(b), last = a.max(b), left = ca.min(cb), right = ca.max(cb) }
+    let a = block-edge(t, w.anchor, tabs)
+    let b = block-edge(t, w.cursor, tabs)
+    .{ first = a.row.min(b.row), last = a.row.max(b.row), left = a.col.min(b.col), right = a.end.max(b.end) }
   }
 
   fn block-operate(*self, op: string) {
@@ -50,31 +101,41 @@ ns for app {
     if op != "y" and self.block-edit(self.active(), "Read-only buffer") { self.normal(); return }
     let inserting = op == "I" or op == "A"
     let out = string-builder/new()
-    let ranges: list[target] = []
+    let changes: list[doc/patch] = []
     let insert-at: size = 0
+    let origin: size = 0
     for row in first.until(last + 1) {
       let r = shape.range(t, row, tabs)
-      if row == first { insert-at = if op == "A" r.to else r.from }
+      if row == first {
+        insert-at = if op == "A" r.to else if inserting or op == "y" r.from else r.from + r.before
+        origin = if op == "A" r.from else insert-at
+        if op == "I" and (r.before != 0 or r.short) { last = first }
+      }
       if inserting break
 
       // A row ending exactly on the left edge contributes an empty
       // string. A shorter row yanks a full row of virtual spaces.
-      let line = t.line(row)
-      let short = r.from == r.to and unicode/column(line, line.len(), tabs) < shape.left
-      let bytes = if short shape.right - shape.left + 1 else r.to - r.from
+      let selected = shape.selected-text(t, r, tabs)
+      let bytes = if r.short shape.right - shape.left else selected.len()
       if out.peek().len() + bytes + 1 > disk/LIMIT {
         self.warn("Block exceeds the 64 MiB register limit")
         return
       }
-      out.writeln(if short spaces(bytes) else t.slice(r.from, r.to))
-      if op != "y" and r.to > r.from ranges.append(r)
+      out.writeln(if r.short spaces(bytes) else selected)
+      if op != "y" and r.to > r.from {
+        changes.append(.{ start = r.from, stop = r.to, text = spaces(r.before + r.after) })
+      }
     }
-    // Retain top-to-bottom register order. Apply the batch from the last
-    // row so every offset still refers to the original document.
-    if op != "y" self.begin(:user)
-    for i in 0.until(ranges.len) {
-      let r = ranges.[ranges.len - 1 - i]
-      let _ = self.edit(r.from, r.to, "")
+    // Validate any expansion of a partially selected tab before the
+    // first edit or register write. Preserve the original byte offsets.
+    if op != "y" {
+      let limit = if self.prompt-buffer composer/LIMIT else disk/LIMIT
+      if t.check-patches(changes.as-span(), limit) is :err reason { self.warn(reason); return }
+      self.begin(:user)
+      for i in 0.until(changes.len) {
+        let patch = changes.[changes.len - 1 - i]
+        let _ = self.edit(patch.start, patch.stop, patch.text)
+      }
     }
     if not inserting self.remember(out.build(), false, true, if op == "y" :yank else :remove)
     self.normal()
@@ -84,9 +145,9 @@ ns for app {
         document = self.view().buffer-id,
         first,
         last,
-        origin   = t.start(first) + unicode/at-column(t.line(first), shape.left, tabs),
+        origin,
         at       = insert-at,
-        column   = if op == "A" shape.right + 1 else shape.left,
+        column   = if op == "A" shape.right else shape.left,
         append   = op == "A"
       }
     } else {
@@ -104,24 +165,31 @@ ns for app {
     if pos <= plan.at or t.row(pos) != plan.first or not t.is-boundary(plan.at) return :some plan.origin
     let ins = t.slice(plan.at, pos).copied()
     let tabs = self.indent-options().tabs()
-    let remaining = disk/LIMIT - t.len()
-    let insertions: list[{ at: size, padding: size }] = []
+    let remaining = (if self.prompt-buffer composer/LIMIT else disk/LIMIT) - t.len()
+    let insertions: list[doc/patch] = []
     for row in (plan.first + 1).until((plan.last + 1).min(t.rows())) {
       let line = t.line(row)
       let rel = unicode/at-column(line, plan.column, tabs)
-      let pad = if rel == line.len() plan.column - unicode/column(line, rel, tabs) else 0
-      if pad > 0 and not plan.append continue
-      remaining = remaining - pad - ins.len()
+      let col = unicode/column(line, rel, tabs)
+      let pad = plan.column - col
+      if rel == line.len() and pad > 0 and not plan.append continue
+      // A tab can split around the insertion. For a wide grapheme the
+      // padding precedes the new text and the original glyph stays whole.
+      let split = pad > 0 and rel < line.len() and line.[rel] == '\t'
+      let tail = if split tabs.next(col) - plan.column else 0
+      let at = t.start(row) + rel
+      let stop = if split at + 1 else at
+      remaining = remaining - pad - ins.len() - tail + (stop - at)
       if remaining < 0 {
-        self.warn("Block insertion exceeds the 64 MiB document limit")
+        self.warn("Block insertion exceeds the document size limit")
         return :some plan.origin
       }
-      insertions.append(.{ at = t.start(row) + rel, padding = pad })
+      let text = if pad > 0 spaces(pad).concat(ins).concat(spaces(tail)) else ins
+      insertions.append(.{ start = at, stop, text })
     }
     for i in 0.until(insertions.len) {
       let entry = insertions.[insertions.len - 1 - i]
-      let value = if entry.padding > 0 spaces(entry.padding).concat(ins) else ins
-      let _ = self.edit(entry.at, entry.at, value)
+      let _ = self.edit(entry.start, entry.stop, entry.text)
     }
     :some plan.origin
   }

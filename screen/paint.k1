@@ -122,6 +122,7 @@ fn draw-content(
     let g = unicode/next(text, at, col, b.indentation.tabs())
     let end = col + unicode/source-width(text, at, g, a.hx.enabled)
     if end > left {
+      let in-block = l.block.covers(part.row, col, end)
       if at >= token.end {
         let fallback: highlight/token = if tail or (b.syntax.builtin-highlights and l.source.tree != ptr/null) {
           .{ end = line.len(), color = :text }
@@ -147,14 +148,21 @@ fn draw-content(
         if field is :some s and first >= s.from and first < s.to {
           colors.bg = if (selection is :point) :hx-field-point else :hx-field
         }
-      } else if focus and selected(a, t, first, part.row, col) {
+      } else if focus and (in-block or selected(a, t, first, part.row)) {
         if marked and a.visual() { colors = .{ fg = :hx-pair-ink, bg = :hx-pair-selection } }
         else { colors.bg = if a.visual() :hx-selection else :selection }
       }
       let bg = colors.bg
       let x = area.x + l.gutter + (col - left).max(0)
       let cells = end.min(left + l.width) - col.max(left)
-      if text.[at] == '\t' or cells < g.cells {
+      if in-block and text.[at] == '\t' {
+        // A tab can straddle one or both edges. Leave every unselected
+        // cell in the original background, also after horizontal scroll.
+        f.fill-styled(x, y, cells, colors.fg, surface)
+        let from = col.max(left).max(l.block.left)
+        let stop = end.min(left + l.width).min(l.block.right)
+        if stop > from f.fill-styled(area.x + l.gutter + from - left, y, stop - from, colors.fg, bg)
+      } else if text.[at] == '\t' or cells < g.cells {
         f.fill-styled(x, y, cells, colors.fg, bg)
       } else if not g.printable {
         f.put(x, y, "·", 1, :dim, bg, false)
@@ -204,12 +212,13 @@ fn draw-content(
     // either end of a drag lands immediately after the final glyph.
     let at-edge = w.cursor == part.end or w.anchor == part.end
     let crossing = part.end == t.start(part.row) or (t.after(part.row) - part.end == 2 and t.byte-at(part.end) == 13)
-    if at-edge or (crossing and selected(a, t, part.end, part.row, col)) {
+    if at-edge or (crossing and selected(a, t, part.end, part.row)) {
       f.put(area.x + l.gutter + col - left, y, " ", 1, :hx-selection-ink, :hx-selection, false)
     }
   }
   if focus and a.hx.labels.len > 0 draw-labels(a, f, part, area.x + l.gutter, y, left, l.width)
-  if focus and (a.mode is :lines or a.mode is :block) and part.start == part.end and selected(a, t, part.end, part.row, col) {
+  if focus and (a.mode is :lines or a.mode is :block) and part.start == part.end and
+     (l.block.covers(part.row, col, col + 1) or selected(a, t, part.end, part.row)) {
     f.put(area.x + l.gutter, y, " ", 1, :text, :hx-selection, false)
   }
   let width = (col - left).max(0)
@@ -230,6 +239,7 @@ fn draw-pane(a: *app, f: *frame, id: size, site: *popup-site) {
   let focus = id == a.focus
   b.syntax.sync-view(b.data.&, focus and a.explore.enabled and explore/deferred(b))
   let l = measure(a, id)
+  if focus and a.mode is :block { l.block = a.rectangle() }
   if l.lines.non-empty() {
     l.source = highlight/window-source(b.syntax.&, b.data.&, l.lines.[0].start, l.lines.last().!.end)
   }

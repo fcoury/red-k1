@@ -17,6 +17,7 @@ type segment = {
   card: ?*card-row
 }
 type layout = {
+  block: block-shape,
   brackets: ?brackets/hit,
   source: highlight/source,
   gutter: size,
@@ -417,6 +418,7 @@ fn measure-view(a: *app, id: size, w: *window, bars: bool, fixed: bool): layout 
     header,
     status,
     lines         = lines.as-span().slice(top, (top + height).min(lines.len)),
+    block         = .0,
     brackets      = :none,
     source        = .0,
     // An offscreen selection has no paintable caret row.
@@ -425,7 +427,7 @@ fn measure-view(a: *app, id: size, w: *window, bars: bool, fixed: bool): layout 
   }
 }
 
-fn selected(a: *app, t: *doc/text, at: size, row: size, col: size): bool {
+fn selected(a: *app, t: *doc/text, at: size, row: size): bool {
   let w = a.view()
   if a.snippet.id == w.buffer-id and a.snippet.replace and (a.mode is :insert) {
     let field = a.snippet.stops.[a.snippet.current]
@@ -442,14 +444,10 @@ fn selected(a: *app, t: *doc/text, at: size, row: size, col: size): bool {
     return lo < ranges.len and ranges.[lo].lo() <= at
   }
   if a.mode is :visual return at >= w.anchor.min(w.cursor) and at <= w.anchor.max(w.cursor)
-  if not a.visual() return false
+  if not a.mode is :lines return false
   let start = t.row(w.anchor)
   let end = t.row(w.cursor)
-  if row < start.min(end) or row > start.max(end) return false
-  if a.mode is :lines return true
-  let left = unicode/column(t.line(start), w.anchor - t.start(start), a.indent-options().tabs())
-  let right = unicode/column(t.line(end), w.cursor - t.start(end), a.indent-options().tabs())
-  col >= left.min(right) and col <= left.max(right)
+  row >= start.min(end) and row <= start.max(end)
 }
 
 // Selections stay ordered in the document. A range can own the newline
