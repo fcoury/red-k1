@@ -156,6 +156,9 @@ for suffix, fmt, redo in (("", " =", "U"), ("-vim", " f", "\x12")):
 
 for variant in ("light", "wide", "top"):
     CASES["choices-" + variant] = CASES["choices"]
+for variant in ("light", "ascii", "unicode", "none", "plain"):
+    CASES["diag-rich-" + variant] = CASES["diag-rich"]
+CASES["action-restore-top"] = CASES["action-restore"]
 for command in ("gd", "gD", "gi", "gy", "gr"):
     CASES[command] = "ready", ["4l", command, "\x0f", "\t"]
 
@@ -222,15 +225,25 @@ def trial(exe, reference, case):
         options.append("signature_help.show_documentation=false")
     if case.endswith("-light"):
         options.append("theme=red-light.json")
-    if case in ("choices-top", "action-top"):
+    if case in ("choices-top", "action-top", "action-restore-top"):
         options.append("picker.input_position=top")
+    icons = case.removeprefix("diag-rich-")
+    configured = icons in ("ascii", "unicode", "none", "plain")
+
+    def prepare(root, env):
+        cfg = root / ("config/red" if reference else "config/red-k1")
+        cfg.mkdir(parents=True, exist_ok=True)
+        value = "color=false" if icons == "plain" else f'style="{icons}"'
+        (cfg / "config.toml").write_text(f"[picker.icons]\n{value}\n")
+
     if behavior != "disabled":
         options.extend([
             "lsp.enabled=true", f"lsp.servers.rust.command={json.dumps(sys.executable)}",
             f"lsp.servers.rust.args={json.dumps([str(SERVER), behavior])}",
         ])
     content = "name foo\n  bar();\nfinal\n" if case == "hover-erase-vim" else SOURCE
-    with first_launch(exe, reference, content=content, options=options, name="sample.rs") as (ed, folder):
+    with first_launch(exe, reference, content=content, options=options, name="sample.rs",
+                      prepare=prepare if configured else None, expect_welcome=not configured) as (ed, folder):
         root = folder.parents[1]
         source = root / "sample.rs"
         written = root / "other.rs" if case == "diag-unopened-vim" else source
@@ -240,7 +253,10 @@ def trial(exe, reference, case):
             ed.resize(137, 31)
         if case == "choices-wide":
             ed.resize(130, 32)
-        ed.send("q")
+        if configured:
+            ed.sees("bar();")
+        else:
+            ed.send("q")
         if behavior != "disabled":
             ed.wait((root / "opened").exists)
         settle(ed)

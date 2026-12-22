@@ -98,6 +98,27 @@ fn tint-file-icon(f: *frame, x: size, y: size, badge: screen/file-badge, bg: rol
   f.tint(x, y, 2, color.decimal())
 }
 
+fn symbol-tone(color: string, fg: role): role {
+  if color is {
+    "Module" or "Namespace" or "Package" -> :syntax-namespace,
+    "Array" or "Object" or "Variable" -> :syntax-variable,
+    "Theme" or "Command" or "Action" or "CodeAction" -> :picker-prompt,
+    "Close" or "Cancel" -> :hint,
+    "Buffer" or "FilePath" -> :surface-accent,
+    "Error" or "Failed" or "Deleted" or "Conflict" or "Destructive" -> :diagnostic-error,
+    "Info" or "Search" or "Match" or "Reference" -> :diagnostic-info,
+    "Hint" -> :diagnostic-hint,
+    "GitBranch" or "GitRemote" -> :git-branch-icon,
+    "GitTag" or "GitStash" -> :git-tag-icon,
+    "GitCommit" -> :git-commit-icon,
+    "GitWorktree" -> :surface-accent,
+    "Warning" or "Warn" or "Modified" or "Permission" or "Amend" -> :diagnostic-warning,
+    "Preferred" or "Proceed" or "Success" or "Added" or "Created" or "Staged" -> :added,
+    "Property" or "Field" -> :syntax-property,
+    _ -> fg
+  }
+}
+
 fn draw-symbol-row(
   f: *frame, box: rect, y: size, item: picker/choice, columns: ?symbol-columns,
   style: string, colors: bool, fg: role, bg: role, query: string
@@ -118,24 +139,7 @@ fn draw-symbol-row(
   let file = path.non-empty() and item.glyph.is-empty() and kind == item.category
   let badge = if file screen/file-badge/for-path(path, style) else screen/file-badge.0
   let icon = if item.glyph.non-empty() item.glyph else if file badge.glyph else screen/symbol-icon(kind, style)
-  let tone: role = if not colors fg else if color is {
-    "Module" or "Namespace" or "Package" -> :syntax-namespace,
-    "Array" or "Object" or "Variable" -> :syntax-variable,
-    "Theme" or "Command" or "Action" or "CodeAction" -> :picker-prompt,
-    "Close" or "Cancel" -> :hint,
-    "Buffer" or "FilePath" -> :surface-accent,
-    "Error" or "Failed" or "Deleted" or "Conflict" or "Destructive" -> :diagnostic-error,
-    "Info" or "Search" or "Match" or "Reference" -> :diagnostic-info,
-    "Hint" -> :diagnostic-hint,
-    "GitBranch" or "GitRemote" -> :git-branch-icon,
-    "GitTag" or "GitStash" -> :git-tag-icon,
-    "GitCommit" -> :git-commit-icon,
-    "GitWorktree" -> :surface-accent,
-    "Warning" or "Warn" or "Modified" or "Permission" or "Amend" -> :diagnostic-warning,
-    "Preferred" or "Proceed" or "Success" or "Added" or "Created" or "Staged" -> :added,
-    "Property" or "Field" -> :syntax-property,
-    _ -> fg
-  }
+  let tone = if colors symbol-tone(color, fg) else fg
   if style != "none" and box.width >= 4 {
     let _ = f.label(x + used, y, 2, "$icon  ", tone, bg, false)
     if file and colors tint-file-icon(f, x + used, y, badge, bg)
