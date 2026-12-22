@@ -1,6 +1,6 @@
-// Preserve the location a plugin sees in Red. Columns count UTF-8 bytes.
+// Match the line and column reported by Red. Columns count UTF-8 bytes.
 // At EOF the column points at the last consumed byte.
-ns lua
+ns json-errors
 use std/codec
 use std/json/text-decoder
 
@@ -68,8 +68,25 @@ fn decode-error(d: *text-decoder, expected: expected, kind: codec/error-kind): s
   located(text, at, reason)
 }
 
-fn reject-json(p: ptr, reason: string): i32 {
-  api/push-nil(p)
-  let _ = api/push-string(p, reason.data-ptr(), reason.len())
-  2
+// A tree decode reports the failing byte. Reconstruct just the context
+// needed to describe it on the error path, without reparsing valid input.
+fn describe(err: codec/error): string {
+  require err.location is :some loc else { return "invalid value" }
+  let d = text-decoder/new(loc.input)
+  d.pos = loc.pos
+  let before = loc.input.take(loc.pos.min(loc.input.len())).trim-ascii-space()
+  let want: expected = if err.kind is {
+    :trailing -> :end,
+    :bad-number -> :number,
+    _ -> {
+      if before.ends-with("{") :key
+      else if before.ends-with("[") :list
+      else if before.ends-with(",") {
+        let i = before.len()
+        while i > 0 and before.[i - 1] != '{' and before.[i - 1] != '[' { i = i - 1 }
+        if i > 0 and before.[i - 1] == '{' :key else :list
+      } else :value
+    }
+  }
+  decode-error(d.&, want, err.kind)
 }

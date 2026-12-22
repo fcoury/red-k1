@@ -10,6 +10,7 @@ type palette = {
   memory: lifetime/region,
   name: string,
   named: span[swatch-entry],
+  scopes: span[scope-entry],
   rgb: array[string, ROLE_COUNT],
   selected: list[{ fg: role, value: string }],
   faces: array[face, ROLE_COUNT],
@@ -79,6 +80,7 @@ ns for palette {
     let a = next.memory.space()
     next.name = name.copied-in(a)
     next.named = mem/with-arena(a, named-colors(theme))
+    next.scopes = scope-colors(theme, a)
     for key in STYLE_KEYS {
       if rgb-code(value/prop(colors, key.name)) is :some color {
         next.rgb.[key.role.enum-value().as-size()] = color.copied-in(a)
@@ -140,7 +142,7 @@ fn(test-runtime) overrides-are-numeric-only() {
   defer p.clear()
   let light = p.load(
     "custom",
-    "{\"type\":\"light\",\"colors\":{\"editor.background\":\"#Fa0123\"}}"
+    "{\"type\":\"light\",\"tokenColors\":[],\"colors\":{\"editor.background\":\"#Fa0123\"}}"
   ).!
   let f = frame/new(1, 1, light)
   f.palette = :some p.&
@@ -242,7 +244,7 @@ ns for theme {
       disk/read(path, 2097152).try.content
     } else {
       require assets/resolve("themes", file, true) is :some src else {
-        return :err "Unknown theme: $name. Use :themes or :theme path.json"
+        return :err "Theme file $name not found"
       }
       // Explicit overrides must win even when a built-in has the same name.
       if src.layer == "embedded" and (file == "red.json" or file == "red-light.json") {
@@ -329,7 +331,7 @@ fn(test-runtime) dialog-colors-match-the-embedded-themes() {
     let light = p.load(name, assets/bundled("themes/$name").!).!
     let roles: span[role] = [
       :surface-text, :surface-muted, :surface-accent, :surface-secondary,
-      :popup-frame, :picker-prompt, :picker-field, :picker-key, :picker-muted, :result-text, :result-detail, :popup, :popup-edge, :choice, :hint,
+      :popup-frame, :picker-prompt, :picker-field, :picker-bar, :picker-key, :picker-muted, :result-text, :result-detail, :popup, :popup-edge, :choice, :hint,
       :hx-selection, :hx-selection-ink, :hx-active-selection, :hx-active-ink,
       :hx-field, :hx-field-point, :hx-pair-selection, :hx-pair-ink, :hx-pair-point, :hx-pair-point-ink,
       :hx-point, :hx-active-point, :hx-point-ink, :hx-empty, :hx-empty-ink, :hx-candidate, :hx-hint,
@@ -493,14 +495,14 @@ ns for palette {
 
 // Resolve arbitrary plugin color keys from the same theme that supplies
 // the editor roles. Built-in tables are computed by the K1 compiler.
-type swatch-entry = { name: string, rgb: string }
+type swatch-entry = { name: string, rgb: string, raw: theme-color }
 
 fn named-colors(theme: json): span[swatch-entry] {
   require value/field(theme, "colors") is :object colors else { return [] }
   let result: list[swatch-entry] = []
   for field in colors {
-    if rgb-code(value/str(field.value, "")) is :some rgb {
-      result.append(.{ name = field.key.copied(), rgb })
+    if theme-color/read(value/str(field.value, "")) is :some raw {
+      result.append(.{ name = field.key.copied(), rgb = raw.rgb.decimal(), raw })
     }
   }
   result.as-span()

@@ -1,6 +1,8 @@
 ns picker
 
 type theme-browser = {
+  results: editor/rect,
+  footer: editor/rect,
   settings: bool,
   row: size,
   slot: ?bool,
@@ -18,37 +20,28 @@ ns for theme-browser {
   }
 }
 
-fn theme-score(item: choice, query: string): ?size {
-  if query.is-empty() return :some 0
-  let mark = mem/current-arena().mark()
-  defer mem/current-arena().pop-to-mark(mark)
-  let score = skim/score(item.title, query)
-  if score.is-some() return score
-  skim/score(item.path, query)
-}
-
 ns for state {
   fn load-themes(*self) {
     for row in assets/listed("themes") {
       let mark = mem/current-arena().mark()
       defer mem/current-arena().pop-to-mark(mark)
-      let title = row.file
+      let title = assets/theme-label(row.file) ? row.file
       let id: size = 0
       if screen/resolve-theme(row.file) is :ok doc {
-        let name = value/prop(doc, "name")
-        if name.non-empty() { title = name }
         let colors = value/field(doc, "colors")
         if colors is :object _ { id = if screen/light-canvas(colors) 2 else 1 }
       }
       // Keep broken overrides discoverable in the unfiltered list. Their
       // parse failure belongs to the preview, never to the working palette.
-      let source = if row.shadows.non-empty() "${row.source} shadows ${row.shadows}" else row.source
+      let source = if row.shadows.non-empty() "${row.source} shadows ${row.shadows.len()} lower-priority source" else row.source
       self.add(.0 | .{
         title,
         id,
         path    = row.file,
         payload = "${title.to-ascii-lower()}\0${row.file}",
-        detail  = "${row.file}  $source"
+        detail  = source,
+        annotation = row.file,
+        category = "Theme"
       })
     }
     self.entries.sort-by(fn item. item.payload)
@@ -67,5 +60,13 @@ ns for state {
     let total: size = 0
     for entry in self.entries { if self.themes.includes(entry.id) { total = total + 1 } }
     total
+  }
+}
+
+ns for theme-browser {
+  fn badge(*self): string {
+    if self.settings return ""
+    require self.slot is :some light else { return "" }
+    if light "Editing Light" else "Editing Dark"
   }
 }

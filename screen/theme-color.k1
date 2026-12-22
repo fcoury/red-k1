@@ -3,16 +3,16 @@
 ns screen
 use std/json/json
 
-type theme-color = { rgb: channel-color, opacity: size }
+type theme-color = { rgb: channel-color, opacity: size, explicit-alpha: bool }
 
 ns for theme-color {
-  fn solid(rgb: channel-color): theme-color { .{ rgb, opacity = 255 } }
+  fn solid(rgb: channel-color): theme-color { .{ rgb, opacity = 255, explicit-alpha = false } }
 
   fn read(code: string): ?theme-color {
     if code.is-empty() return :none
     if code.[0] != '#' {
       let rgb: channel-color = if code.to-ascii-lower() is {
-        "transparent" -> { return :some .0 },
+        "transparent" -> { return :some(.0 | .{ explicit-alpha = true }) },
         "black" -> .0, "white" -> .{ r = 255, g = 255, b = 255 },
         "red" -> .0 | .{ r = 255 }, "green" -> .0 | .{ g = 128 }, "blue" -> .0 | .{ b = 255 },
         "yellow" -> .0 | .{ r = 255, g = 255 }, "cyan" -> .0 | .{ g = 255, b = 255 },
@@ -34,7 +34,11 @@ ns for theme-color {
       if hi < 0 or lo < 0 return :none
       values.[i] = hi * 16 + lo
     }
-    :some .{ rgb = .{ r = values.[0], g = values.[1], b = values.[2] }, opacity = values.[3] }
+    :some .{
+      rgb = .{ r = values.[0], g = values.[1], b = values.[2] },
+      opacity = values.[3],
+      explicit-alpha = hex.len() / step == 4
+    }
   }
 
   fn over(self, base: channel-color): channel-color {
@@ -152,10 +156,15 @@ ns for palette {
     self.set-color(:chosen, focus)
     self.set-color(:chosen-text, chosen)
     self.set-color(:picker-field, field.over(paper))
-    let secondary = theme-swatch(colors, ["descriptionForeground"]) ? label
-    let legend = gutter ? secondary
-    self.set-color(:picker-key, secondary.over(popup).contrast(popup, 4.5))
-    self.set-color(:picker-muted, legend.over(popup).contrast(popup, 3.0))
+    let description = theme-swatch(colors, ["descriptionForeground"])
+    let secondary = description ? label
+    let legend = gutter ? (description ? muted)
+    // Red gives a shortcut bar its own opaque surface, even over a
+    // translucent popup. Contrast both keys and labels on that surface.
+    let bar = surface.over(.0)
+    self.set-color(:picker-bar, bar)
+    self.set-color(:picker-key, secondary.over(bar).contrast(bar, 4.5))
+    self.set-color(:picker-muted, legend.over(bar).contrast(bar, 3.0))
     self.set-color(:hint, muted.over(paper))
     self.set-color(:result-selection, highlight)
     self.set-color(:result-text, title.over(highlight).contrast(highlight, 4.5))

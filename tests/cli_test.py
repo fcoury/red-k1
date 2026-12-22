@@ -211,6 +211,32 @@ class UtilityTest(unittest.TestCase):
         self.assertNotEqual(bad.returncode, 0)
         self.assertIn("tutorial_auto_advance must be true or false", bad.stderr)
 
+    def test_theme_validation_checks_the_merged_document(self):
+        folder = self.home / "themes"
+        folder.mkdir()
+        path = folder / "invalid.json"
+        (self.home / "config.toml").write_text('theme = "invalid.json"\n')
+        cases = [
+            ({"colors": {}}, "missing field `tokenColors`"),
+            ({"tokenColors": []}, "missing field `colors`"),
+            ({"colors": {}, "tokenColors": [{}]}, "missing field `settings`"),
+            ({"colors": {}, "tokenColors": [{"scope": "comment", "settings": {"foreground": "bad"}}]},
+             "Invalid hex string: bad"),
+        ]
+        for value, message in cases:
+            with self.subTest(message=message):
+                data = json.dumps(value)
+                path.write_text(data)
+                result = self.cli("--check-config", check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("CFG302", result.stdout)
+                self.assertIn(message, result.stdout)
+                self.assertEqual(path.read_text(), data)
+        path.write_text('{"colors": {}, "tokenColors": []}')
+        self.assertEqual(self.cli("--check-config").returncode, 0)
+        path.write_text('{"extends": "red.json", "colors": {"editor.foreground": "#000"}}')
+        self.assertEqual(self.cli("--check-config").returncode, 0)
+
     def test_theme_extends_resolves_parent_and_rejects_cycles(self):
         themes = self.home / "themes"
         themes.mkdir()

@@ -4,7 +4,7 @@ ns assets
 
 type asset = { path: string, contents: string }
 type location = { name: string, layer: string, root: string, contents: string }
-type row = { file: string, source: string, shadows: string }
+type row = { file: string, source: string, shadows: span[string] }
 
 fn compile-assets(): span[asset] {
   let base = "${k1/module-dir()}/runtime"
@@ -82,6 +82,16 @@ ns for location {
   }
 }
 
+// The name in the asset inventory comes from the winning file itself.
+// Malformed metadata must not hide the file or borrow a parent's title.
+fn theme-label(file: string): ?string {
+  let entry = resolve("themes", file, true).try
+  let source = entry.read().as-ok().try
+  let doc = std/json/parse[std/json/json](screen/strip-comments(source)).as-ok().try
+  let name = unicode/trim-text(value/prop(doc, "name"))
+  if name.non-empty() :some name else :none
+}
+
 fn listed(dir: string): span[row] {
   let candidates: list[{ name: string, layer: string }] = []
   for layer in ["user", "runtime"]: span[string] {
@@ -128,7 +138,7 @@ fn listed(dir: string): span[row] {
     rows.append(.{
       file,
       source  = if user "user" else if runtime "runtime" else "embedded",
-      shadows = string/join(shadows, ", ")
+      shadows = shadows.as-span()
     })
   }
   rows.as-span()
@@ -146,7 +156,7 @@ fn print-files() {
     }
     for r in entries {
       let pad = editor/spaces(width - unicode/column(r.file, r.file.len(), 4) + 2)
-      let end = if r.shadows.is-empty() "" else "${editor/spaces(column - r.source.len() + 2)}(shadows ${r.shadows})"
+      let end = if r.shadows.is-empty() "" else "${editor/spaces(column - r.source.len() + 2)}(shadows ${string/join(r.shadows, ", ")})"
       println("  ${r.file}$pad${r.source}$end")
     }
     println("")

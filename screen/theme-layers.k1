@@ -1,28 +1,32 @@
 ns screen
 use std/json/json
 
-fn resolve-theme(name: string): result[json, string] {
+fn resolve-theme(name: string): result[json, string] { theme-document(name, true) }
+
+fn theme-document(name: string, apply: bool): result[json, string] {
   let file = if name.ends-with(".json") name else "$name.json"
   if file.contains('/') {
     let path = disk/canonical(file).try
-    return decode-theme(file, disk/read(path, 2097152).try.content, [])
+    return merge-layers(file, disk/read(path, 2097152).try.content, [], false, apply)
   }
   require assets/resolve("themes", file, true) is :some src else { return :err "Theme file $name not found" }
-  decode-theme(file, src.read().try, [])
+  merge-layers(file, src.read().try, [], false, apply)
 }
 
 fn decode-theme(name: string, data: string, chain: span[string]): result[json, string] {
-  read-theme(name, data, chain, false)
+  merge-layers(name, data, chain, false, true)
 }
 
-fn read-theme(name: string, data: string, chain: span[string], embedded: bool): result[json, string] {
+fn merge-layers(name: string, data: string, chain: span[string], embedded: bool, apply: bool): result[json, string] {
   if data.len() > 2097152 or not std/utf8/is-valid(data.span-bytes()) return :err "Invalid UTF-8 theme"
   if chain.len() > 16 return :err "Theme inheritance is too deep"
   if chain.find-index(fn[name] item. item == name).is-some() return :err "Theme inheritance cycle at $name"
   let source = if data.contains-string("/") strip-comments(data) else data
-  require std/json/parse[json](source) is :ok doc and doc is :object fields else {
-    return :err "Invalid theme JSON"
+  let doc = if std/json/parse[json](source) is {
+    :ok theme -> theme,
+    :err err -> { return :err "invalid theme JSON: ${json-errors/describe(err)}" }
   }
+  require doc is :object fields else { return :err "theme JSON must be an object" }
   let base: json = :object []
   if doc.get("extends") is :some parent {
     require parent is :str file and file.trim-ascii-space().non-empty() else {
@@ -38,17 +42,52 @@ fn read-theme(name: string, data: string, chain: span[string], embedded: bool): 
     }
     let next = list/from-span(chain)
     next.append(name)
-    base = read-theme(from, contents, next.as-span(), embedded).try
+    base = merge-layers(from, contents, next.as-span(), embedded, apply).try
   }
   let values: list[{ key: string, value: json }] = []
   for field in fields {
     if field.key == "extends" continue
     if field.key == "tokenColors" {
       require field.value is :array tokens else { return :err "Theme tokenColors must be an array" }
-      let combined = list/from-span(value/elements(value/field(base, "tokenColors")))
-      combined.append-span(tokens)
+      // Runtime lookup takes the first match, so a child goes first.
+      // Printed configuration shows the layers in declaration order.
+      let parent = value/elements(value/field(base, "tokenColors"))
+      let combined = list/from-span(if apply tokens else parent)
+      combined.append-span(if apply parent else tokens)
       values.append(.{ key = field.key, value = :array combined.as-span() })
     } else values.append(field)
   }
-  :ok base.merge(:object values.as-span())
+  let result = base.merge(:object values.as-span())
+  if apply and chain.is-empty() { let _ = check-theme(result).try }
+  :ok result
+}
+
+// Validate the resolved document. A child can inherit either required
+// field without repeating it. Invalid optional workbench colors are
+// ignored by the renderer, while invalid scoped token colors fail loading.
+fn check-theme(theme: json): result[empty, string] {
+  require theme.get("colors") is :some colors else { return :err "missing field `colors`" }
+  if not colors is :object _ return :err "Expected VS Code theme colors"
+  require theme.get("tokenColors") is :some tokens else { return :err "missing field `tokenColors`" }
+  for token in value/elements(tokens) {
+    require token.get("settings") is :some data else { return :err "missing field `settings`" }
+    if not data is :object _ return :err "Expected token settings"
+    let scope = value/field(token, "scope")
+    if scope is :null continue
+    if scope is :array names {
+      for name in names { if not name is :str _ return :err "Expected a token scope" }
+    } else if not scope is :str _ return :err "Expected a token scope"
+    for key in ["foreground", "background"]: span[string] {
+      require data.get(key) is :some color else { continue }
+      require color is :str code else { return :err "theme color must be a string, got ${std/json/to-string(color)}" }
+      if theme-color/read(code).is-some() continue
+      if not code.starts-with("#") return :err "Invalid hex string: $code"
+      let n = code.drop-while(fn c. c == '#').len()
+      if n != 3 and n != 4 and n != 6 and n != 8 {
+        return :err "Hex string must be in the format #RGB, #RGBA, #RRGGBB or #RRGGBBAA, got: $code"
+      }
+      return :err "invalid digit found in string"
+    }
+  }
+  :ok .0
 }

@@ -37,14 +37,14 @@ class RuntimeTest(unittest.TestCase):
     def test_runtime_listing_and_precedence(self):
         first = self.cli("--runtime-files").stdout
         self.assertEqual(first.count("embedded\n"), 147)
-        settings = {"colors": {"editor.background": "#182736"}}
+        settings = {"colors": {"editor.background": "#182736"}, "tokenColors": []}
         path = self.runtime / "themes/red.json"
         path.parent.mkdir(parents=True)
         path.write_text(json.dumps(settings))
         self.cli("--eject", "red.json")
         override = self.user / "themes/red.json"
         self.assertEqual(override.read_bytes(), path.read_bytes())
-        override.write_text('{"colors":{"editor.background":"#183858"}}')
+        override.write_text('{"colors":{"editor.background":"#183858"},"tokenColors":[]}')
         self.assertNotEqual(self.cli("--eject", "red.json", check=False).returncode, 0)
         self.assertRegex(
             self.cli("--runtime-files").stdout,

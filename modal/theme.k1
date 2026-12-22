@@ -47,6 +47,21 @@ ns for app {
     self.refresh = true
   }
 
+  // The plugin protocol names a runtime asset. A filesystem path is
+  // reserved for an explicit editor command.
+  fn plugin-theme(*self, name: string, persist: bool) {
+    if not assets/accepts("themes", name) {
+      self.notice("Theme file $name not found")
+      return
+    }
+    if persist {
+      if self.commit-theme(name, :none) is :err reason self.notice(reason)
+    } else if screen/theme/prepare(name) is {
+      :ok theme -> { self.install-theme(theme); self.theme-changed(name, false) },
+      :err reason -> self.notice(reason)
+    }
+  }
+
   fn set-theme(*self, name: string) {
     if screen/theme/prepare(name) is {
       :ok theme -> self.install-theme(theme),

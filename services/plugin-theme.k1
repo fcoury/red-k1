@@ -1,0 +1,65 @@
+// Keep display colors in the palette. Only this SDK boundary needs
+// Rust's externally tagged color values, including explicit opaque alpha.
+ns sdk
+use std/json/json
+
+fn color-value(color: screen/theme-color): json {
+  let c = color.rgb
+  if color.explicit-alpha {
+    std/json/to-value(.{ Rgba = .{ r = c.r, g = c.g, b = c.b, a = color.opacity } })
+  } else std/json/to-value(.{ Rgb = c })
+}
+
+fn resolve-color(a: *editor/app, keys: json, foreground: bool): json {
+  let theme = a.displayed-theme()
+  let palette = theme.colors
+  let colors = if palette.name.is-empty() screen/builtin-colors(theme.light) else palette.named
+  for item in value/elements(keys) {
+    require item is :str key else { continue }
+    if key.starts-with("scope:") {
+      require palette.scope(key.drop(6), theme.light) is :some rule else { continue }
+      let found = if foreground rule.fg else rule.bg
+      if found is :some color return color-value(color)
+      continue
+    }
+    for entry in colors {
+      if entry.name == key return color-value(entry.raw)
+    }
+    if key == "editor.foreground" or key == "editor.background" {
+      let role: screen/role = if (key == "editor.foreground") :text else :paper
+      let code = palette.rgb.[role.enum-value().as-size()]
+      if code.non-empty() return rgb(code)
+      return rgb(if (role is :text) "255;255;255" else "0;0;0")
+    }
+  }
+  :null
+}
+
+fn resolve-style(a: *editor/app, spec: json): json {
+  std/json/to-value(.{
+    fg = resolve-color(a, value/field(spec, "foreground"), true),
+    bg = resolve-color(a, value/field(spec, "background"), false),
+    bold = value/yes(value/field(spec, "bold"), false),
+    italic = value/yes(value/field(spec, "italic"), false)
+  })
+}
+
+fn runtime-assets(name: string): result[json, string] {
+  let kind = if name is {
+    "themes" or "theme" -> "themes",
+    "plugins" or "plugin" -> "plugins",
+    _ -> { return :err "unsupported runtime asset kind: $name" }
+  }
+  let entries: list[json] = []
+  let scratch = arena/init(64 * arena/kb)
+  defer scratch.release()
+  for row in assets/listed(kind) {
+    scratch.reset()
+    let title: json = :null
+    if kind == "themes" and mem/with-arena(scratch, assets/theme-label(row.file)) is :some found {
+      title = :str found.copied()
+    }
+    entries.append(std/json/to-value(.{ file = row.file, name = title, source = row.source, shadows = row.shadows }))
+  }
+  :ok std/json/to-value(.{ kind, entries = entries.as-span(), error = json:null })
+}

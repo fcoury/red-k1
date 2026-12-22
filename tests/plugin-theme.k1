@@ -1,0 +1,37 @@
+#if k1/test ns test-plugin-theme {
+  fn(test-runtime) retained-style-uses-the-first-matching-rule-and-keeps-alpha() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("sample.txt", "text\n", :none)
+    let expected: size = 0
+    for i in 0.until(20) {
+      let mark = mem/current-arena().mark()
+      let data = std/json/to-string(.{
+        colors = .{ sample = "#123456ff" },
+        tokenColors = [
+          .{ scope = "keyword", settings = .{ foreground = "#fff8" } },
+          .{ scope = "keyword", settings = .{ foreground = "#000" } }
+        ]: span[{ scope: string, settings: { foreground: string } }]
+      })
+      a.options.light = a.palette.load("sample.json", data).!
+      mem/current-arena().pop-to-mark(mark)
+      if i == 0 { expected = a.palette.memory.reserved() }
+      assert-equals(a.palette.memory.reserved(), expected)
+      let spec = std/json/to-value(.{
+        foreground = ["scope:absent", "scope:keyword.control"]: span[string],
+        background = ["sample"]: span[string]
+      })
+      let resolved = sdk/resolve-style(a, spec)
+      let fg = value/nested(resolved, "fg", "Rgba")
+      let bg = value/nested(resolved, "bg", "Rgba")
+      assert-equals(value/number(value/field(fg, "a"), -1), 136)
+      assert-equals(value/number(value/field(bg, "a"), -1), 255)
+      assert-equals(value/number(value/field(bg, "b"), -1), 86)
+      assert(a.palette.load("bad", "{\"colors\":{}}") is :err _)
+      assert-equals(std/json/to-string(sdk/resolve-style(a, spec)), std/json/to-string(resolved))
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

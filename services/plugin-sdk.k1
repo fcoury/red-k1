@@ -144,6 +144,8 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       let column = unicode/source-column(t.line(row), v.cursor - t.start(row), b.indentation.tabs(), a.hx.enabled)
       return :ok value/record(.{ column, y = row })
     },
+    "ListRuntimeAssets" -> { return runtime-assets(value/str(first, "themes")) },
+    "ResolveThemeStyle" -> { return :ok resolve-style(a, first) },
     "GetTextDisplayWidth" -> { return :ok std/json/to-value(.{ width = unicode/metrics/width(text) }) },
     "CharIndexToDisplayColumn" or "DisplayColumnToCharIndex" -> {
       let limit = value/number(first, 0).max(0)
@@ -204,7 +206,14 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       w.from-id = a.view().buffer-id
       w.from-revision = a.active().data.revision
     },
-    "OpenThemeBrowser" -> a.begin-picker(:themes, ""),
+    "OpenThemeBrowser" -> {
+      let handle = w.next-dialog(true)
+      a.begin-picker(:themes, "")
+      let p = a.chooser.&
+      p.owner = w.instance.copied-in(p.results.space())
+      p.tag = "picker-$handle".copied-in(p.results.space())
+      return :ok :int handle
+    },
     "OpenPicker" -> {
       let handle = w.next-dialog(true)
       for item in value/elements(second) {

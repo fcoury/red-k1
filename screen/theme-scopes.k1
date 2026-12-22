@@ -1,0 +1,67 @@
+// Picker and plugin styles refer to the unblended theme colors. Keep
+// the rule order and both components, including a missing component.
+// Re-reading the file on each callback could observe a different theme.
+ns screen
+use std/json/json
+
+type scope-entry = { name: string, fg: ?theme-color, bg: ?theme-color }
+
+fn scope-colors(theme: json, alloc: *arena): span[scope-entry] {
+  let result: list[scope-entry] = []
+  for token in value/elements(value/field(theme, "tokenColors")) {
+    let data = value/field(token, "settings")
+    let fg = theme-color/read(value/prop(data, "foreground"))
+    let bg = theme-color/read(value/prop(data, "background"))
+    let scope = value/field(token, "scope")
+    let names: span[json] = if scope is :str _ [scope] else value/elements(scope)
+    for name in names {
+      let key = scope-name(value/str(name, ""))
+      result.append-in(alloc, .{ name = key.copied-in(alloc), fg, bg })
+    }
+  }
+  result.as-span()
+}
+
+fn default-scopes(name: string): span[scope-entry] {
+  scope-colors(std/json/parse[json](catalog/read(name)).!, mem/current-arena())
+}
+
+let LIGHT_SCOPES: span[scope-entry] = default-scopes("themes/red-light.json")
+let DARK_SCOPES: span[scope-entry] = default-scopes("themes/red.json")
+
+fn markdown-aliases(scope: string): span[string] {
+  if scope is {
+    "heading.1.markdown" or "heading.2.markdown" or "heading.3.markdown" or
+    "heading.4.markdown" or "heading.5.markdown" or "heading.6.markdown" or
+    "markup.heading.setext.1.markdown" or "markup.heading.setext.2.markdown" or
+    "punctuation.definition.heading.markdown" -> ["markup.heading.markdown", "markdown.heading", "markup.heading"],
+    "punctuation.definition.list.begin.markdown" -> ["punctuation.definition.list_item.markdown", "markup.list"],
+    "markup.raw.block.markdown" -> ["markup.raw.block.fenced.markdown", "markup.raw.block"],
+    "punctuation.definition.raw.markdown" -> ["punctuation.definition.fenced.markdown"],
+    "punctuation.definition.quote.begin.markdown" -> ["punctuation.definition.blockquote.markdown", "markup.quote"],
+    "markup.underline.link.markdown" -> ["string.other.link.title.markdown", "markup.underline"],
+    _ -> []
+  }
+}
+
+fn find-scope(entries: span[scope-entry], scope: string): ?scope-entry {
+  let prefix = scope
+  loop {
+    for entry in entries { if entry.name == prefix return :some entry }
+    let i = prefix.len()
+    while i > 0 and prefix.[i - 1] != '.' { i = i - 1 }
+    if i <= 1 return :none
+    prefix = prefix.take(i - 1)
+  }
+}
+
+ns for palette {
+  fn scope(*self, name: string, light: bool): ?scope-entry {
+    let entries = if self.name.non-empty() self.scopes else if light LIGHT_SCOPES else DARK_SCOPES
+    if find-scope(entries, name) is :some found return :some found
+    for alias in markdown-aliases(name) {
+      if find-scope(entries, alias) is :some found return :some found
+    }
+    :none
+  }
+}
