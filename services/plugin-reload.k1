@@ -1,0 +1,160 @@
+// A configured path survives a failed worker. The editor owns its entry
+// stamp and replaces the list of imported modules after each load attempt.
+ns plugins
+use std/json/json
+
+type input = { path: string, stat: result[disk/stamp, i32] }
+type sources = { entry: input, memory: lifetime/region, modules: list[input] }
+
+ns for input {
+  fn read(path: string): input {
+    let file = disk/stamp.0
+    let rc = disk/os/stat(path.to-c(), file.&)
+    .{ path, stat = if rc < 0 :err rc else :ok file }
+  }
+
+  fn matches(self, other: input): bool {
+    if self.stat is {
+      :err code -> other.stat is :err rc and code == rc,
+      :ok stamp -> other.stat is :ok file and disk/unchanged(stamp, file)
+    }
+  }
+
+  fn changed(*self): bool {
+    let current = read(self.path)
+    if self.matches(current) return false
+    self.stat = current.stat
+    true
+  }
+}
+
+ns for sources {
+  // Checking a pending replacement must not consume the change that
+  // should start the next attempt after a second save.
+  fn current(*self): bool {
+    let path = self.entry.path
+    if (not self.entry.matches(input/read(path))) or not (disk/resolve(path) is :ok name and path == name) return false
+    for item in self.modules {
+      if not item.matches(input/read(item.path)) return false
+    }
+    true
+  }
+
+  fn changed(*self): bool {
+    let different = self.entry.changed()
+    for i in 0.until(self.modules.len) {
+      if self.modules.[i].&.changed() { different = true }
+    }
+    different
+  }
+
+  fn observe(*self, data: json) {
+    require data is :object paths else { return }
+    let file = self.entry.path
+    let parent = std/files/dir-of(file)
+    let root = lua/package-root(parent) ? (if disk/basename(file) == "init.lua" parent else file.drop-right(4))
+    self.memory.release()
+    self.modules = []
+    for field in paths {
+      let path = field.key
+      if path == file or self.modules.len >= 256 continue
+      if path.contains-string("\0") or not path.ends-with(".lua") continue
+      if (not file-op/inside(path, root)) or path.contains-string("/../") continue
+      let alloc = self.memory.space()
+      let item = input/read(path.copied-in(alloc))
+      if field.value is :str encoded and std/json/parse[disk/stamp](encoded) is :ok stamp {
+        item.stat = :ok stamp
+      } else if field.value is :bool found and (not found) and item.stat is :ok _ {
+        // The worker probed a missing module just as it was created.
+        item.stat = :err -2
+      }
+      self.modules.append-in(alloc, item)
+    }
+  }
+}
+
+// The old worker remains callable while the replacement is checked.
+// State moves between the two isolated VMs through an ordinary reply.
+// Host effects belong to this attempt and disappear on rejection.
+type transition = either(u8) { idle, need-state, exporting, need-teardown, deactivating, publish }
+type effect = { method: string, args: string, id: size, callback: bool }
+type reload = {
+  candidate: bool,
+  export-state: bool,
+  deactivate: bool,
+  phase: transition,
+  peer: size,
+  memory: lifetime/region,
+  bytes: size,
+  picker-id: size,
+  composer-id: size,
+  effects: list[effect]
+}
+
+ns for reload {
+  fn clear(*self) {
+    self.memory.release()
+    self.effects = []
+    self.bytes = 0
+    self.phase = :idle
+    self.peer = 0
+  }
+
+  fn collect(*self, name: string, args: span[json], id: size, callback: bool): result[empty, string] {
+    let text = std/json/to-string(args)
+    let bytes = self.bytes + name.len() + text.len()
+    if bytes > FRAME_LIMIT or self.effects.len >= 4096 return :err "Plugin activation exceeds size limit"
+    let alloc = self.memory.space()
+    self.effects.append-in(alloc, .{ method = name.copied-in(alloc), args = text.copied-in(alloc), id, callback })
+    self.bytes = bytes
+    :ok
+  }
+
+  fn running-hook(*self): bool { self.phase is :exporting or self.phase is :deactivating }
+}
+
+fn targets-view(method: string): bool {
+  if method is {
+    "SetCursorPosition" or "ClearSearchHighlight" or "OpenBuffer" or "OpenBufferById" or
+    "OpenLocation" or "ViewLogs" or "ListPlugins" or "OpenScratchBuffer" or "OpenReadonlySplit" or
+    "OpenPicker" or "OpenDynamicPicker" or "OpenThemeBrowser" or "OpenComposer" or "OpenAgentComposer" or
+    "OpenConfirm" or "OpenInput" or "CloseDialog" or "RestoreEditorState" or "DocumentApply" or
+    "DocumentUndo" or "GoToDefinition" or "FilePicker" or "Hover" or "ShowLineDiagnostics" -> true,
+    _ -> false
+  }
+}
+
+fn deferred-effect(kind: string, method: string): bool {
+  if kind == "start" return true
+  if kind != "execute" return false
+  // Clocks, timers and processes belong to a worker and return a
+  // synchronous value. All other actions wait for activation to finish.
+  if method is {
+    "SetTimeout" or "CancelTimeout" or "MonotonicTime" or "SpawnProcess" or "KillProcess" -> false,
+    _ -> true
+  }
+}
+
+ns for worker {
+  fn stage-action(*self, method: string, args: span[json], id: size, callback: bool): result[string, string] {
+    let stage = self.reload.&
+    // Reserve callback handles privately. The live counters advance only
+    // when the queued actions are published in their original order.
+    if stage.effects.is-empty() {
+      stage.picker-id = self.picker-id
+      stage.composer-id = self.composer-id
+    }
+    let _ = stage.collect(method, args, id, callback).try
+    if callback return :ok "{\"wait\":true}"
+    if method == "OpenPicker" or method == "OpenConfirm" or method == "OpenThemeBrowser" {
+      stage.picker-id = dialog-number(stage.picker-id)
+      let tag = if (method == "OpenConfirm") "input-$id" else "picker-${stage.picker-id}"
+      return :ok std/json/to-string(.{ id = tag, value = stage.picker-id })
+    }
+    if method == "OpenComposer" or method == "OpenInput" {
+      stage.composer-id = dialog-number(stage.composer-id)
+      return :ok std/json/to-string(.{ id = "input-$id", value = stage.composer-id })
+    }
+    :ok "{\"value\":null}"
+  }
+}

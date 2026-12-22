@@ -4,6 +4,16 @@ ns editor
 use std/json/json
 use plugins/worker
 
+fn agent-query(method: string): bool {
+  method == "AgentListModels" or method == "AgentReadDefaultModel" or method == "AgentSetModel" or
+  method == "AgentListSessions" or method == "AgentReadSessionPreview" or method == "GenerateCommitMessage"
+}
+
+fn deferred-request(method: string): bool {
+  agent-query(method) or method == "GetGitStatus" or method == "ListDirectory" or
+  method == "SearchWorkspacePaths" or method == "SearchWorkspaceContent" or plugin-lsp/handles(method)
+}
+
 ns for app {
   fn order-layer(*self, layer: *plugins/view) {
     self.layer-sequence = self.layer-sequence + 1
@@ -109,17 +119,24 @@ ns for app {
   }
 
   fn publish-plugin(*self, w: *worker) {
+    if w.configured-lua() and not self.checked-source(w) return
     // Only retire the previous instance after successful activation. A
     // syntax error, duplicate command or failed hook leaves it operational.
     for prior in self.workers {
       if prior.as[ptr] == w.as[ptr] continue
-      if prior.path == w.path { prior.failed = true; prior.child.destroy() }
+      if prior.path == w.path {
+        self.flush-activation(prior)
+        prior.failed = true
+        prior.child.destroy()
+      }
     }
     self.failures.replace(w.path, w.name, "")
     self.messages.resolve-issue(w.path, "quarantine")
     if not w.rpc { w.generation = self.lua-number(w.path) }
     w.ready = true
     w.activating = false
+    w.reload.candidate = false
+    self.flush-activation(w)
     if w.path == workspace/TREE and w.launch.is-empty() self.session.sidebar.notify(self, w)
     if w.announce and w.launch.is-empty() self.say("Loaded ${w.name} · ${w.commands.len} commands")
     if w.rpc and plugins/matches(w.events, "editor:ready") {
@@ -263,7 +280,7 @@ ns for app {
         return plugin-watch/change(w, args, method == "WatchDirectory")
       },
       "SpawnProcess" or "KillProcess" -> {
-        if w.activating {
+        if w.activating or w.reload.running-hook() {
           for prior in self.workers {
             if prior.path == w.path and prior.ready {
               return :err "$method is not allowed while a plugin reload is being staged"
@@ -381,6 +398,17 @@ ns for app {
     }
   }
 
+  fn flush-notice(*self, w: *worker, unchanged: bool) {
+    if w.staged.non-empty() and unchanged {
+      if w.staged-warning self.routine-warning(w.staged) else self.notice(w.staged)
+    }
+    w.set-text(w.staged.&, "")
+  }
+
+  fn plugin-document-current(*self, w: *worker): bool {
+    self.view().buffer-id == w.from-id and self.active().data.revision == w.from-revision
+  }
+
   fn runtime-step(*self, w: *worker, result: json) {
     let method = value/prop(result, "method")
     // The Lua task has already retired its continuation. Cancel only
@@ -392,7 +420,7 @@ ns for app {
       w.resume-step("{}")
       return
     }
-    let unchanged = self.view().buffer-id == w.from-id and self.active().data.revision == w.from-revision
+    let unchanged = self.plugin-document-current(w)
     if w.snapshot is :some state and not state.initial { unchanged = unchanged and state.current(self) }
     // Escape may overtake a queued command or a reply already running
     // inside Lua. Neither can open a picker for a newer invocation.
@@ -403,29 +431,51 @@ ns for app {
       if expired { unchanged = false }
     }
     if method.is-empty() {
+      if w.reload.running-hook() {
+        self.finish-handoff(w, result, :none)
+        return
+      }
       w.snapshot = :none
       w.retire-prompt()
       if unchanged and value/yes(value/field(result, "finished"), false) self.plugin-complete(w.ticket)
       else self.cancel-playback(w.ticket)
       w.ticket = 0
       w.pending = 0
-      if w.activating self.publish-plugin(w)
-      if w.staged.non-empty() and unchanged {
-        if w.staged-warning self.routine-warning(w.staged) else self.notice(w.staged)
+      if w.activating and w.reload.peer != 0 {
+        w.reload.phase = :need-teardown
+        return
       }
-      w.set-text(w.staged.&, "")
+      if w.activating self.publish-plugin(w)
+      self.flush-notice(w, unchanged)
       return
     }
     let args = value/elements(value/field(result, "args"))
     let id = value/number(value/field(result, "id"), -1)
     // A motion can be followed by a new search or typing before its callback
     // arrives. Clearing highlights belongs to the search that sent the event.
-    let agent-query = method == "AgentListModels" or method == "AgentReadDefaultModel" or method == "AgentSetModel" or
-                      method == "AgentListSessions" or method == "AgentReadSessionPreview" or method == "GenerateCommitMessage"
-    let reply: result[json, string] = if method == "ClearSearchHighlight" {
+    let kind = value/prop(result, "kind")
+    let hook = w.reload.running-hook() or
+               (w.activating and w.configured-lua() and value/yes(value/field(result, "lifecycle"), false))
+    if hook and plugins/deferred-effect(kind, method) {
+      if w.stage-action(method, args, id, kind == "start") is {
+        :ok text -> w.resume-step(text),
+        :err reason -> {
+          if w.reload.running-hook() w.resume-step(std/json/to-string(.{ reject = reason }))
+          else { w.fatal = reason.copied-in(w.memory.space()); w.failed = true }
+        }
+      }
+      return
+    }
+    // The old VM owns its timers until publication. A failed export
+    // must neither schedule a new timer nor cancel an existing one.
+    let reply: result[json, string] = if w.reload.running-hook() and method == "SetTimeout" {
+      :ok :str doc/transaction-id()
+    } else if w.reload.running-hook() and method == "CancelTimeout" {
+      :ok :null
+    } else if method == "ClearSearchHighlight" {
       if w.from-search == self.search.generation self.clear-search()
       :ok :null
-    } else if unchanged and agent-query self.chat.query-agent(self, w, method, args, id)
+    } else if unchanged and agent-query(method) self.chat.query-agent(self, w, method, args, id)
     else if (not expired) and (unchanged or background-start(w, method) or self.conversation-update(w, method, args)) {
       self.live-action(w, method, args, id)
     }
@@ -441,10 +491,15 @@ ns for app {
       :ok data -> sdk/answer(w, method, data),
       :err reason -> {
         self.cancel-playback(w.ticket)
-        let kind = value/prop(result, "kind")
         if kind != "request" and kind != "start" {
+          // Retire just the hook's suspended call. The prior worker
+          // must be able to serve the next command after rejection.
+          if w.reload.running-hook() {
+            w.resume-step(std/json/to-string(.{ reject = reason }))
+            return
+          }
           w.fatal = reason.copied-in(w.memory.space())
-          self.warn("${w.name}: $reason")
+          if not w.reload.candidate self.warn("${w.name}: $reason")
           w.failed = true
           return
         }
@@ -454,10 +509,7 @@ ns for app {
         })
       }
     }
-    let deferred = agent-query or method == "GetGitStatus" or method == "ListDirectory" or
-                   method == "SearchWorkspacePaths" or method == "SearchWorkspaceContent" or
-                   plugin-lsp/handles(method)
-    if deferred and reply is :ok :null { message = "{\"wait\":true}" }
+    if deferred-request(method) and reply is :ok :null { message = "{\"wait\":true}" }
     if method == "CancelWorkspaceSearch" or method == "CancelGitStatus" {
       let target = if (method == "CancelGitStatus") "GetGitStatus" else "SearchWorkspaceContent"
       message = std/json/to-string(.{ cancel = value/number(value/arg(args, 0), -1), target })

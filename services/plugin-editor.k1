@@ -27,6 +27,10 @@ ns for app {
         }
         self.workers.append-in(self.registry.space(), w)
         w.announce = announce and not w.automatic
+        if w.configured-lua() {
+          w.reload.candidate = self.source-watch(w.path).is-some()
+          self.monitor-source(w.path)
+        }
         if w.announce self.say("Loading ${w.name}…")
       },
       :err reason -> {
@@ -254,7 +258,8 @@ ns for app {
     if self.run-plugin(command, arg) return true
     for problem in self.failures.entries {
       if problem.commands.contains(command) {
-        self.routine-warning("`$command` is unavailable because plugin `${problem.name}` was stopped: ${problem.reason}")
+        let reason = problem.reason.split-once("\n").before
+        self.routine-warning("`$command` is unavailable because plugin `${problem.name}` was stopped: $reason")
         return true
       }
     }
@@ -414,19 +419,23 @@ ns for app {
     let id = value/number(value/field(msg, "id"), -1)
     if id != w.pending or id < 1 { w.failed = true; return true }
     if msg.get("error") is :some error {
+      if w.reload.running-hook() {
+        self.finish-handoff(w, :null, :some value/prop(error, "message"))
+        return true
+      }
       w.retire-prompt()
       self.cancel-playback(w.ticket)
       w.ticket = 0
-      if w.ready and (not w.rpc) and w.scope.ui-callback() {
+      if w.ready and (not w.rpc) and (w.scope.ui-callback() or w.configured-lua()) {
         let message = value/prop(error, "message")
-        let cause = if w.scope.picker-callback() and not message.starts-with("runtime error:") {
+        let cause = if (w.scope.picker-callback() or w.configured-lua()) and not message.starts-with("runtime error:") {
           "runtime error: $message"
         } else message
         w.fatal = cause.copied-in(w.memory.space())
         w.failed = true
         return true
       }
-      self.warn("${w.name}: ${value/prop(error, "message")}")
+      if not w.configured-lua() self.warn("${w.name}: ${value/prop(error, "message")}")
       w.pending = 0
       w.set-text(w.staged.&, "")
       if not w.ready { w.failed = true; w.fatal = value/prop(error, "message").copied-in(w.memory.space()) }
@@ -435,6 +444,14 @@ ns for app {
     let result = value/field(msg, "result")
     if not (w.ready or w.activating) {
       w.pending = 0
+      if w.configured-lua() {
+        if self.source-watch(w.path) is :some watch watch.observe(value/field(result, "loaded_sources"))
+        if result.get("load_failure") is :some :str why {
+          w.failed = true
+          w.fatal = why.copied-in(w.memory.space())
+          return true
+        }
+      }
       if not w.handshake(result) { w.failed = true; return true }
       for other in self.workers {
         if other.path == w.path or other.failed or not other.ready continue
@@ -451,11 +468,7 @@ ns for app {
         w.snapshot = :none
         self.publish-plugin(w)
       } else {
-        let start = std/json/to-string(.{
-          activate = true,
-          pane     = .{ phase = "idle", queued = json:array [], backend = "codex" }
-        })
-        let _ = self.enqueue-at(w, start, :event, 0, :none, w.snapshot)
+        self.prepare-lua(w, result)
       }
       return true
     }
@@ -603,6 +616,16 @@ ns for app {
     let changed = false
     for w in self.workers {
       if w.child.pid == 0 continue
+      if (not w.failed) and w.reload.candidate {
+        // Teardown can finish on the old worker's turn. Publication here
+        // has no new reply to trigger a frame on the replacement.
+        let unchanged = self.plugin-document-current(w)
+        self.advance-handoff(w)
+        if w.ready {
+          self.flush-notice(w, unchanged)
+          changed = true
+        }
+      }
       for layer in w.views {
         if layer.busy and layer.visible and (layer.kind is :overlay or layer.composer.area.is-some()) {
           let next = std/time/elapsed-ms(layer.busy-since).i() / 120
@@ -635,18 +658,30 @@ ns for app {
       if (not w.failed) and self.drain-panel-input(w) { changed = true }
       let timeout = w.pending > 0 and std/time/elapsed-ms(w.started) > (if w.rpc and w.ready 30000 else 5000)
       if w.failed or w.child.ended or w.child.failed or timeout or w.child.incoming.view().len() > plugins/FRAME_LIMIT {
-        let err = if timeout "Timed out" else w.child.stderr().split-once("\n").before
+        let err = if timeout "Timed out" else w.child.stderr().trim-ascii-space()
         if w.fatal.non-empty() { err = w.fatal }
         if err.is-empty() { err = "Plugin stopped before completing its request" }
-        if w.ready and (not w.rpc) and w.scope.ui-callback() {
+        let replacing = w.configured-lua() and (not w.ready) and self.workers.find-index(
+          fn[w] prior. prior.ready and (not prior.failed) and prior.path == w.path
+        ).is-some()
+        if replacing {
+          for prior in self.workers {
+            if prior.path == w.path and prior.generation == w.reload.peer prior.reload.clear()
+          }
+          self.failures.replace(w.path, w.name, err)
+        } else if w.configured-lua() or (w.ready and (not w.rpc) and w.scope.ui-callback()) {
           // A failed callback can outlive the picker that requested it.
           // Only dismiss a dialog still owned by this worker generation.
           if self.mode is :picker and self.chooser.owner == w.instance {
             self.chooser.close()
             self.normal()
           }
+          let stage: plugins/failure-stage = if w.ready :runtime
+            else if err.contains-string(": syntax error: ") :compile else :activation
+          if w.activating and not err.starts-with("runtime error:") { err = "runtime error: $err" }
           let reason = err.split-once("\n").before.trim-ascii-space()
-          self.failures.record(w.path, w.name, reason, w.commands.as-span())
+          let commands: span[string] = if w.ready w.commands.as-span() else []
+          self.failures.record(w.path, w.name, stage, err, commands)
           self.messages.publish-issue(w.path, w.name, "quarantine", "stopped for this session: $reason", err)
           self.say("")
           w.failed = true

@@ -117,6 +117,19 @@ local function plugin_trace(result)
     return result
 end
 
+-- Preserve source frames across coroutine.resume. The loader and
+-- runner are private to this worker and are not plugin source files.
+local function protected_handler(fn)
+    return function(...)
+        local ok, value, err = xpcall(fn, traceback, ...)
+        if not ok then
+            local trace = plugin_trace(value):gsub("stack traceback:\n\t%[C%]: in %?\n", "stack traceback:\n", 1)
+            error("runtime error: " .. trace, 0)
+        end
+        return value, err
+    end
+end
+
 local function instance(package, entry)
     local red, decl, seal = bindings()
     local env = {
@@ -131,8 +144,9 @@ local function instance(package, entry)
         end
     end
     local loaded, loading, sealed = { red = red }, {}, false
+    local missing_module
     local function execute(src)
-        sources[src.path] = true
+        sources[src.path] = src.stamp or true
         local chunk, err = load(src.source, "@" .. src.path, "t", env)
         if not package.trace_errors then
             if not chunk then error(err, 0) end
@@ -142,7 +156,17 @@ local function instance(package, entry)
         local path = src == entry and package.entry.path or src.path
         if not chunk then error(path .. ": syntax error: " .. err, 0) end
         local ok, result = xpcall(chunk, traceback)
-        if not ok then error(path .. ": runtime error: " .. plugin_trace(result), 0) end
+        if not ok then
+            local trace = plugin_trace(result)
+            if missing_module and trace:sub(1, #missing_module) == missing_module then
+                -- Report the requested module and its actual lookup root.
+                -- Leave the plugin's source frames intact for navigation.
+                local caller = trace:find("\n\t" .. src.path .. ":", 1, true)
+                if caller then trace = missing_module .. "\nstack traceback:" .. trace:sub(caller) end
+                error(path .. ": " .. trace, 0)
+            end
+            error(path .. ": runtime error: " .. trace, 0)
+        end
         return result
     end
     function env.require(name)
@@ -151,7 +175,13 @@ local function instance(package, entry)
         if loaded[name] ~= nil then return loaded[name] end
         assert(not sealed, "require modules while loading the plugin")
         assert(not loading[name], "Circular module dependency: " .. name)
-        local src = assert(package.modules[name], "Unknown module: " .. name)
+        local src = package.modules[name]
+        if not src and package.trace_errors and package.module_root and package.module_root ~= "" then
+            sources[package.module_root .. "/" .. name:gsub("%.", "/") .. ".lua"] = false
+            missing_module = string.format("module %q not found under %s", name, package.module_root)
+            error(missing_module, 0)
+        end
+        assert(src, "Unknown module: " .. name)
         loading[name] = true
         local value = execute(src)
         loaded[name] = value == nil and true or value
@@ -260,4 +290,5 @@ function next_test(result)
 end
 
 return { encode = encode, decode = decode, array = array, null = null, instance = instance, bindings = bindings,
+         protected_handler = protected_handler,
          active = function() return active end, package = function() return package end }

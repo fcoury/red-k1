@@ -2,7 +2,7 @@
 -- serialize only the arguments the K1 owner is allowed to inspect.
 local array, encode, null = loader.array, loader.encode, loader.null
 local tasks, deferred, latest, dialogs, listeners = {}, {}, {}, {}, {}
-local instance, current, serial, handle, done, value, fixture
+local instance, current, serial, handle, done, value, fixture, exported
 local calls = array()
 
 local names = {}
@@ -13,6 +13,7 @@ end
 
 local function enqueue(fn, ...)
     if fn then
+        if not fixture and loader.package().trace_errors then fn = loader.protected_handler(fn) end
         tasks[#tasks + 1] = { thread = coroutine.create(fn), args = table.pack(...) }
     end
 end
@@ -93,6 +94,14 @@ local function launch(command, args)
     tasks[#tasks].command = spec
 end
 
+local function lifecycle(name, ...)
+    local hook = instance.hooks[name]
+    if hook then
+        enqueue(hook, instance.red, ...)
+        tasks[#tasks].lifecycle = name
+    end
+end
+
 local function input(frame)
     if frame.command then
         launch(frame.command, frame.args)
@@ -107,12 +116,14 @@ local function input(frame)
             end)
             tasks[#tasks].config = true
         end
-        if instance.hooks.activate then
-            enqueue(instance.hooks.activate, instance.red)
-            tasks[#tasks].lifecycle = true
+        lifecycle("activate")
+        if frame.import_state then lifecycle("state_import", frame.state) end
+        if not frame.reload then
+            event("editor:ready", {})
+            if frame.pane then event("agent:pane_state", frame.pane) end
         end
-        event("editor:ready", {})
-        if frame.pane then event("agent:pane_state", frame.pane) end
+    elseif frame.export_state then
+        lifecycle("state_export")
     elseif frame.event then
         event(frame.event, frame.payload)
     elseif frame.reply then
@@ -145,18 +156,22 @@ local function input(frame)
             enqueue(previous[frame.dialog], frame.value)
         end
     elseif frame.deactivate then
-        enqueue(instance.hooks.deactivate, instance.red)
+        lifecycle("deactivate")
     end
 end
 
 local function answer(reply)
     local task = assert(current, "Unexpected host response")
     current = nil
-    if reply.abandon then
+    if reply.abandon or reply.reject then
         -- Only these tasks belong to the active dispatch. Other events are
         -- still in the editor's queue, and deferred replies have their own IDs.
         retire(task)
         tasks = {}
+        if reply.reject then
+            calls, exported = array(), nil
+            error(reply.reject, 0)
+        end
         return
     end
     if reply.cancel then
@@ -193,13 +208,17 @@ local function advance()
         local task = table.remove(tasks, 1)
         if live(task) then
             local results = table.pack(coroutine.resume(task.thread, table.unpack(task.args,1,task.args.n)))
-            if not results[1] then error(results[2], 0) end
+            if not results[1] then
+                calls, exported = array(), nil
+                error(results[2], 0)
+            end
             if coroutine.status(task.thread) == "dead" then
                 retire(task)
                 if results[3] ~= nil and results[2] == nil then
                     local err = results[3]
                     error(type(err) == "table" and err.message or tostring(err), 0)
                 end
+                if task.lifecycle == "state_export" then exported = results[2] end
                 if task.command then
                     done = true
                     value = results[2]
@@ -217,7 +236,7 @@ local function advance()
                 assert(#calls < 4096, "Too many plugin host calls")
                 local kind, name = results[2], results[3]
                 local waiting = kind == "request" or kind == "pick" or kind == "input" or kind == "confirm"
-                assert(not task.lifecycle or not waiting, name .. " cannot suspend in a lifecycle hook")
+                assert(not task.lifecycle or not waiting, name .. " cannot suspend in a lifecycle hook; pass a callback or start it in a command")
                 if not task.config then calls[#calls + 1] = name end
                 if kind == "listen" then
                     local list = listeners[name] or {}
@@ -273,6 +292,7 @@ local function advance()
                     end
                     current = task
                     local frame = { method = name, args = args, kind = kind, id = task.id }
+                    if task.lifecycle and not fixture then frame.lifecycle = true end
                     return json_frame(frame) or encode(frame)
                 end
             end
@@ -282,8 +302,8 @@ local function advance()
     for name, list in pairs(deferred) do
         for _, task in ipairs(list) do pending[tostring(task.id)] = name end
     end
-    local report = encode({ calls = calls, finished = done, result = value, pending = pending })
-    calls = array()
+    local report = encode({calls=calls, finished=done, result=value, pending=pending, state=exported})
+    calls, exported = array(), nil
     return report
 end
 
@@ -303,7 +323,7 @@ function reset_runtime(mode)
         deferred, serial = {}, 0
     end
     tasks, latest, dialogs, listeners = {}, {}, {}, {}
-    calls, handle, current, done, value = array(), 0, nil, false, null
+    calls, handle, current, done, value, exported = array(), 0, nil, false, null, nil
     return "ok"
 end
 

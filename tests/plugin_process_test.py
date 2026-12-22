@@ -125,9 +125,57 @@ end }
         ed.sees("delivered 180 records")
         ed.quit()
 
+    def test_reload_does_not_follow_a_replaced_entry_or_reopen_an_unloaded_plugin(self):
+        entry = self.root / "local.lua"
+        other = self.root / "other.lua"
+
+        def program(label):
+            return f'''
+local red = require("red")
+red.on("editor:ready", function(ctx) ctx.ui.message("Ready {label}") end)
+red.lifecycle("activate", function(ctx) ctx.ui.message("Starting {label}") end)
+red.command {{name="Report", run=function(ctx) ctx.ui.message("Current {label}") end}}
+'''
+
+        entry.write_text(program("old"))
+        other.write_text(program("different"))
+        (self.config / "config.toml").write_text(f"[plugins]\nlocal={json.dumps(str(entry))}\n")
+        ed = Editor(self.root, ["-c", "k1_plugin_commands=true", "sample.txt"])
+        self.addCleanup(ed.close)
+        ed.sees("NORMAL")
+        ed.pump_for(0.3)
+        ed.send(":Report\r", frame=False)
+        ed.sees("Current old")
+
+        entry.unlink()
+        entry.symlink_to(other)
+        ed.pump_for(0.7)
+        ed.send(":plugin-status\r", frame=False)
+        ed.sees("active, reload rejected")
+        ed.send("\x1b", frame=False)
+        ed.wait(lambda: "Plugin status" not in ed.screen)
+        ed.send(":Report\r", frame=False)
+        ed.sees("Current old")
+
+        entry.unlink()
+        entry.write_text(program("fixed"))
+        ed.sees("Starting fixed")
+        ed.send(":Report\r", frame=False)
+        ed.sees("Current fixed")
+        ed.send(":PluginUnload local\r", frame=False)
+        ed.sees("Unloaded local")
+        entry.write_text(program("disabled"))
+        ed.pump_for(0.7)
+        ed.send(":Report\r", frame=False)
+        ed.sees('unknown command "Report"')
+        self.assertEqual(other.read_text(), program("different"))
+        ed.quit()
+
     def test_reject_program_without_launching_it(self):
         ed = self.launch('open("denied", "w").close()', grant=("git",))
-        ed.sees("not allowed to run")
+        ed.sees("stopped for this session")
+        ed.resize(168, 28)
+        ed.sees("plugin `sample` is not allowed to run `python3`")
         self.assertFalse((self.root / "work/denied").exists())
         ed.quit()
 
@@ -148,7 +196,9 @@ end }
 
     def test_reject_environment_override(self):
         ed = self.launch('open("denied", "w").close()', 'env = { PATH = "/tmp" },')
-        ed.sees("environment variable")
+        ed.sees("stopped for this session")
+        ed.resize(168, 28)
+        ed.sees("plugin process environment variable `PATH` is not allowed")
         self.assertFalse((self.root / "work/denied").exists())
         ed.quit()
 

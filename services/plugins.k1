@@ -116,6 +116,7 @@ type worker = {
   child: child/process,
   ready: bool,
   activating: bool,
+  reload,
   snapshot: ?sdk/view-state,
   automatic: bool,
   announce: bool,
@@ -217,6 +218,12 @@ fn matches(names: list[string], target: string): bool {
 }
 
 ns for worker {
+  // Explicit :PluginLoad sessions use the K1 development workflow.
+  // Configured Lua plugins follow Red's per-session failure handling.
+  fn configured-lua(*self): bool {
+    (not self.rpc) and (not self.announce) and self.path.ends-with(".lua")
+  }
+
   fn schedule-timeout(*self, delay: u64): result[string, string] {
     if self.timers.len >= 2048 return :err "too many live resources"
     let token = doc/transaction-id()
@@ -258,6 +265,7 @@ ns for worker {
 
   fn destroy(*self) {
     self.retire-prompt()
+    self.reload.clear()
     for i in 0.until(self.language-calls.len) { self.language-calls.[i].memory.release() }
     for i in 0.until(self.watches.len) { self.watches.[i].&.destroy() }
     for i in 0.until(self.processes.len) { self.processes.[i].&.destroy() }

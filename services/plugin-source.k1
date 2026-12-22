@@ -7,6 +7,7 @@ type file = { path: string, label: string, source: string }
 type package = {
   id: string,
   trace-errors: bool,
+  module-root: string,
   entry: file,
   modules: list[{ key: string, value: json }],
   tests: list[file],
@@ -23,6 +24,10 @@ fn source-file(path: string, label: string, data: string): result[file, string] 
 
 ns for package {
   fn add(*self, relative: string, entry: file): result[empty, string] {
+    self.add-module(relative, entry, :none)
+  }
+
+  fn add-module(*self, relative: string, entry: file, stamp: ?disk/stamp): result[empty, string] {
     self.bytes = self.bytes + entry.source.len()
     if self.bytes > 8388608 or self.modules.len + self.tests.len >= 255 {
       return :err "Plugin source graph exceeds limit"
@@ -37,6 +42,11 @@ ns for package {
         .{ key = "source", value = :str entry.source },
         .{ key = "path", value = :str entry.path }
       ]
+      // Keep the stamp from the same open descriptor as the source.
+      // Round-trip it as text so a Lua number never truncates an inode.
+      if stamp is :some info {
+        value = value/with-field(value, "stamp", :str std/json/to-string(info))
+      }
       self.modules.append(.{ key = name, value })
     }
     :ok
@@ -59,7 +69,7 @@ ns for package {
       } else if name.ends-with(".lua") {
         if kind != 0 return :err "Expected a regular Lua source file: $path"
         let src = disk/read(path, 4194304).try
-        let _ = self.add(part, source-file(path, path, src.content).try).try
+        let _ = self.add-module(part, source-file(path, path, src.content).try, :some src.info).try
       } else if kind == 2 and name == "tests" return :err "Invalid test directory"
     }
     :ok
@@ -70,6 +80,7 @@ ns for package {
     std/json/to-string(.{
       id      = self.id,
       trace_errors = self.trace-errors,
+      module_root = self.module-root,
       entry   = self.entry,
       modules,
       tests   = self.tests.as-span()
@@ -147,21 +158,25 @@ fn manifest-plan(data: json): result[plan, string] {
   :ok .{ id, entry, commands = declared }
 }
 
+fn package-root(dir: string): ?string {
+  let root = dir
+  while disk/os/kind("$root/red-plugin.toml".to-c()) != 0 {
+    let parent = std/files/dir-of(root)
+    if root == parent or parent.is-empty() return :none
+    root = parent
+  }
+  :some root
+}
+
 fn package-at(input: string): result[package, string] {
   if input.starts-with("@") return bundled(input.drop(1))
   let path = disk/canonical(input).try
   let dir = if disk/os/kind(path.to-c()) == 1 path else std/files/dir-of(path)
-  let root = dir
-  while disk/os/kind("$root/red-plugin.toml".to-c()) != 0 {
-    let parent = std/files/dir-of(root)
-    if root == parent or parent.is-empty() break
-    root = parent
-  }
-  let manifest = "$root/red-plugin.toml"
   let declared: span[json] = []
   let id = ""
-  if disk/os/kind(manifest.to-c()) == 0 {
+  if package-root(dir) is :some root {
     dir = root
+    let manifest = "$root/red-plugin.toml"
     let data = config/parse(disk/read(manifest, 1048576).try.content).try
     let plan = manifest-plan(data).try
     id = plan.id
@@ -187,7 +202,7 @@ fn package-at(input: string): result[package, string] {
   let kind = disk/os/kind(path.to-c())
   if kind < 0 return :err "read Lua source ${disk/basename(path)}: ${disk/message(kind)} (os error ${kind.negated()})"
   let data = disk/read(path, 4194304).try.content
-  let result = package.0 | .{ id, declared, entry = source-file(path, path, data).try, bytes = data.len() }
+  let result = package.0 | .{ id, declared, module-root = dir, entry = source-file(path, path, data).try, bytes = data.len() }
   if disk/os/kind(dir.to-c()) == 1 {
     let _ = result.scan(dir, "", 0).try
   } else if disk/os/kind(dir.to-c()) == 2 return :err "Invalid module directory"

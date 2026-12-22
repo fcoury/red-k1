@@ -1,0 +1,166 @@
+// Reload is a handoff between worker generations. Neither worker may
+// block the editor while a lifecycle hook yields to the host.
+ns editor
+use std/json/json
+use plugins/worker
+
+ns for app {
+  fn activate-lua(*self, w: *worker, state: ?json) {
+    w.reload.phase = :idle
+    let start = std/json/to-string(.{
+      activate = true,
+      reload = w.reload.candidate,
+      import_state = state.is-some(),
+      state = state ? json:null,
+      pane = .{ phase = "idle", queued = json:array [], backend = "codex" }
+    })
+    let _ = self.enqueue-at(w, start, :event, 0, :none, w.snapshot)
+  }
+
+  fn checked-source(*self, w: *worker): bool {
+    if self.source-watch(w.path) is :some inputs and inputs.current() return true
+    w.fatal = "Plugin source changed during activation"
+    w.failed = true
+    false
+  }
+
+  fn prepare-lua(*self, w: *worker, report: json) {
+    if w.configured-lua() {
+      if value/prop(report, "entry") != w.path {
+        w.fatal = "Configured Lua entry point changed"
+        w.failed = true
+        return
+      }
+      if not self.checked-source(w) return
+    }
+    for hook in value/elements(value/field(report, "hooks")) {
+      if value/str(hook, "") == "state_export" { w.reload.export-state = true }
+      if value/str(hook, "") == "deactivate" { w.reload.deactivate = true }
+    }
+    if w.reload.candidate {
+      for prior in self.workers {
+        if prior.path != w.path or (not prior.ready) or prior.failed continue
+        w.reload.peer = prior.generation
+        if prior.reload.export-state {
+          w.reload.phase = :need-state
+          return
+        }
+      }
+    }
+    self.activate-lua(w, :none)
+  }
+
+  fn advance-handoff(*self, w: *worker) {
+    if w.reload.phase is :publish { self.publish-plugin(w); return }
+    if not (w.reload.phase is :need-state or w.reload.phase is :need-teardown) return
+    for prior in self.workers {
+      if prior.generation != w.reload.peer or prior.path != w.path or prior.failed continue
+      if prior.pending != 0 or prior.inbox.non-empty() return
+      if not self.checked-source(w) return
+      if w.reload.phase is :need-state {
+        prior.reload.phase = :exporting
+        self.send-step(prior, `{"export_state":true}`, false)
+      } else if prior.reload.deactivate {
+        prior.reload.phase = :deactivating
+        self.send-step(prior, `{"deactivate":true}`, false)
+      } else self.publish-plugin(w)
+      return
+    }
+    w.fatal = "Plugin generation changed during reload"
+    w.failed = true
+  }
+
+  fn finish-handoff(*self, prior: *worker, result: json, failure: ?string) {
+    let teardown = prior.reload.phase is :deactivating
+    prior.pending = 0
+    prior.reload.phase = :idle
+    for w in self.workers {
+      if w.reload.peer != prior.generation or w.path != prior.path or w.failed continue
+      if teardown { w.reload.phase = :publish }
+      else if failure is :some reason {
+        prior.reload.clear()
+        w.fatal = reason.copied-in(w.memory.space())
+        w.failed = true
+      } else self.activate-lua(w, :some value/field(result, "state"))
+      return
+    }
+    prior.reload.clear()
+  }
+
+  fn flush-activation(*self, w: *worker) {
+    defer w.reload.clear()
+    let current = self.plugin-document-current(w) and self.clock.last-input == w.input-at-dispatch
+    for pending in w.reload.effects {
+      // Input may arrive during the old worker's teardown. Keep the
+      // plugin's own state, but never redirect that newer edit.
+      if (not current) and plugins/targets-view(pending.method) {
+        if pending.callback {
+          self.send-step(w, std/json/to-string(.{
+            reply = pending.method, request_id = pending.id, cancelled = true
+          }), false)
+        }
+        continue
+      }
+      if pending.method == "ClearSearchHighlight" and w.from-search != self.search.generation continue
+      let args = value/elements(std/json/parse[json](pending.args).!)
+      let method = pending.method
+      let id = pending.id
+      let reply = if agent-query(method) self.chat.query-agent(self, w, method, args, id)
+                  else self.live-action(w, method, args, id)
+      if not pending.callback {
+        if reply is :err why self.warn("${w.name}: $why")
+        continue
+      }
+      if deferred-request(method) and reply is :ok :null continue
+      let data = if reply is {
+        :ok value -> value,
+        :err reason -> std/json/to-value(.{ ok = false, error = reason })
+      }
+      self.send-step(w, std/json/to-string(.{ reply = method, request_id = id, value = data }), false)
+    }
+  }
+}
+
+ns for app {
+  fn source-watch(*self, path: string): ?*plugins/sources {
+    for i in 0.until(self.plugin-sources.len) {
+      if self.plugin-sources.[i].entry.path == path return :some self.plugin-sources.[i].&
+    }
+    :none
+  }
+
+  fn monitor-source(*self, path: string) {
+    if self.source-watch(path).is-some() return
+    let alloc = self.registry.space()
+    let entry = plugins/input/read(path.copied-in(alloc))
+    self.plugin-sources.append-in(alloc, .0 | .{ entry })
+  }
+
+  fn stop-monitoring(*self, path: string) {
+    for inputs in self.plugin-sources {
+      if inputs.entry.path != path continue
+      self.plugin-sources.[it-index].memory.release()
+      self.plugin-sources.remove(it-index)
+      return
+    }
+  }
+
+  fn poll-source-changes(*self) {
+    if self.plugin-sources.is-empty() return
+    if self.clock.plugin-check != 0 and std/time/elapsed-ms(self.clock.plugin-check) < 250 return
+    self.clock.plugin-check = std/time/read-cpu-counter()
+    for i in 0.until(self.plugin-sources.len) {
+      let inputs = self.plugin-sources.[i].&
+      let path = inputs.entry.path
+      if self.workers.find-index(fn[path] w. w.path == path and not w.ready).is-some() continue
+      if not inputs.changed() continue
+      // A symlink swap must not transfer this registration's permissions
+      // to an unrelated entry point.
+      if not (disk/resolve(path) is :ok file and file == path) {
+        self.failures.replace(path, disk/basename(path), "Configured Lua file is unavailable")
+        continue
+      }
+      self.load-plugin(path, false, "", announce = false)
+    }
+  }
+}

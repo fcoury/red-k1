@@ -146,6 +146,8 @@ red.command {
                 ed.send(":PluginLoad step.lua\r")
                 ed.sees("Loaded step")
                 start(ed, ":Deny<CR>" + WRITE)
+                ed.sees("step:")
+                ed.resize(168, 28)
                 ed.sees("Cannot continue")
                 self.assertEqual(path.read_bytes(), ORIGINAL)
                 start(ed, ":Allow<CR>" + WRITE)

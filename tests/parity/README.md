@@ -334,6 +334,10 @@ python3 tests/parity/settings.py .cache/reference/target/release/red --group the
 
 Run `python3 tests/parity/plugin_status.py .cache/reference/target/release/red` to check `:plugin-status`, including file and command-line settings, filters, history, selected messages, icons and resizing in both editing models. An active bundled command is registered with the editor and can start its worker when invoked. The disabled rows are the paths removed by the last configuration layer. Earlier removals still prevent activation.
 
+Run `python3 tests/parity/plugin_reload.py .cache/reference/target/release/red` to change configured Lua scripts and their imports in two private workspaces. Check activation, export, import, teardown, command state, timers, file creation and picker callbacks after success and rejection. The [lifetime tests](../plugin-reload.k1) check saves and cursor changes that arrive during activation.
+
+Run `python3 tests/parity/plugin_failures.py .cache/reference/target/release/red` to follow diagnostics from the status picker to the source. The wide preview exposes the host's Lua stack frames. The comparison reports these differences separately and checks the source frames and surrounding styled cells. Add `--strict` to fail on any difference, including host frames.
+
 Run `python3 tests/parity/plugin_commands.py .cache/reference/target/release/red` to check default command names, Lua overrides, warnings, redraw and Escape. The K1-only plugin loader and summary commands are enabled in their own tests with `k1_plugin_commands = true`. The lowercase `:plugins` catalog and `:plugin-status` remain available by default.
 
 ```fish

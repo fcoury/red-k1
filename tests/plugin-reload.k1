@@ -1,0 +1,106 @@
+#if k1/test ns test-plugin-reload {
+  use std/json/json
+
+  fn(test-runtime) the-worker-stamp-cannot-consume-a-more-recent-save() {
+    let before = lifetime/census/live
+    let tmp = disk/temporary-directory("red-k1-watch").!
+    defer { let _ = std/files/remove-dir(tmp) }
+    let root = disk/resolve(tmp).!
+    let path = "$root/watch.lua"
+    let dir = "$root/watch"
+    let part = "$dir/part.lua"
+    let missing = "$dir/new.lua"
+    let _ = std/files/make-dir(dir).!
+    let _ = std/files/write-entire-file(path, `return require("part")`).!
+    let _ = std/files/write-entire-file(part, "return 1").!
+    defer {
+      let _ = std/files/remove(missing)
+      let _ = std/files/remove(part)
+      let _ = std/files/remove-dir(dir)
+      let _ = std/files/remove(path)
+    }
+    let a = editor/new()
+    let mark = mem/current-arena().mark()
+    a.monitor-source(path.copied())
+    a.monitor-source(path)
+    mem/current-arena().pop-to-mark(mark)
+    let watch = a.source-watch(path).!
+    assert-equals(a.plugin-sources.len, 1)
+    let snapshot = std/json/to-string(disk/read(part, 100).!.info)
+    let _ = std/files/write-entire-file(part, "return 222").!
+    let _ = std/files/write-entire-file(missing, "return 0").!
+    let report: json = :object [
+      .{ key = part, value = :str snapshot },
+      .{ key = missing, value = :bool false },
+      .{ key = "$dir/../other.lua", value = :bool true },
+      .{ key = "$root/watch-extra/child.lua", value = :bool true }
+    ]
+    watch.observe(report)
+    assert-equals(watch.modules.len, 2)
+    assert(not watch.current())
+    assert(watch.changed())
+    assert(watch.current())
+    assert(not watch.changed())
+    let peak: size = 0
+    for pass in 0.until(64) {
+      let scratch = mem/current-arena().mark()
+      let data: json = :object [.{ key = part.copied(), value = :str std/json/to-string(disk/read(part, 100).!.info) }]
+      watch.observe(data)
+      mem/current-arena().pop-to-mark(scratch)
+      assert(watch.current())
+      assert-equals(watch.modules.len, 1)
+      if pass == 0 { peak = watch.memory.reserved() }
+      assert-equals(watch.memory.reserved(), peak)
+    }
+    let _ = std/files/write-entire-file(missing, "no longer required").!
+    assert(not watch.changed())
+    let _ = std/files/write-entire-file(path, "return false").!
+    assert(not watch.current())
+    assert(watch.changed())
+    a.stop-monitoring(path)
+    assert(a.source-watch(path).is-none())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) late-activation-cannot-move-a-newer-cursor() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let first = a.install("first.txt", "first\n", :none)
+    let second = a.install("second.txt", "second\n", :none)
+    let w = plugins/new-worker("stage.lua", "stage")
+    a.workers.append-in(a.registry.space(), w)
+    for pass in 0.until(64) {
+      a.switch-to(first)
+      a.view().cursor = 0
+      w.input-at-dispatch = a.clock.last-input
+      w.from-id = first.data.id
+      w.from-revision = first.data.revision
+      let mark = mem/current-arena().mark()
+      let _ = w.stage-action("SetCursorPosition".copied(), [:int 3, :int 0, :bool false], 1, false).!
+      mem/current-arena().pop-to-mark(mark)
+      if pass % 4 == 0 { a.switch-to(second) }
+      else if pass % 4 == 1 { a.clock.last-input = a.clock.last-input + 1 }
+      else if pass % 4 == 2 { w.from-revision = w.from-revision + 1 }
+      assert-equals(a.view().cursor, 0)
+      a.flush-activation(w)
+      assert-equals(a.view().cursor, if pass % 4 == 3 3 else 0)
+      assert-equals(w.reload.memory.reserved(), 0)
+      assert(w.reload.effects.is-empty())
+    }
+
+    // A callback waiting in the VM must be retired even when its
+    // request no longer targets this document.
+    w.child = child/start(["cat"]).!
+    w.from-id = second.data.id
+    let _ = w.stage-action("DocumentApply", [:null], 92, true).!
+    a.flush-activation(w)
+    let packet = std/json/parse[json](w.child.outgoing.take-line("\n").!).!
+    let params = value/field(packet, "params")
+    assert(value/yes(value/field(params, "cancelled"), false))
+    assert-equals(value/number(value/field(params, "request_id"), 0), 92)
+    assert-equals(value/prop(params, "reply"), "DocumentApply")
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

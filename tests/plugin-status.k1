@@ -37,4 +37,42 @@
     assert(failed.state is :quarantined)
     assert(a.workers.is-empty())
   }
+
+  fn(test-runtime) diagnostics-stay-within-the-failing-source-tree() {
+    let tmp = disk/temporary-directory("red-k1-errors").!
+    defer { let _ = std/files/remove-dir(tmp) }
+    let root = disk/resolve(tmp).!
+    let plugin = "$root/script.lua"
+    let modules = "$root/script"
+    let nested = "$modules/child.lua"
+    let other = "$root/script-extra.lua"
+    let _ = std/files/make-dir(modules).!
+    defer { let _ = std/files/remove-dir(modules) }
+    for path in [plugin, nested, other]: span[string] {
+      let _ = std/files/write-entire-file(path, "-- sample").!
+    }
+    defer {
+      let _ = std/files/remove(other)
+      let _ = std/files/remove(nested)
+      let _ = std/files/remove(plugin)
+    }
+    let quoted = "runtime error: $plugin:13: failure"
+    let at = plugins/source-location(plugin, quoted).!
+    assert-equals(at.path, plugin)
+    assert-equals(at.row, 12)
+    let child = plugins/source-location(plugin, "failure\n    $nested:2: in helper").!
+    assert-equals(child.path, nested)
+    assert-equals(child.row, 1)
+    assert(plugins/source-location(plugin, "$other:1: skip").is-none())
+    assert(plugins/source-location(plugin, "$modules/../script-extra.lua:4: skip").is-none())
+    assert(plugins/source-location(plugin, "$modules/missing.lua:4: skip").is-none())
+    assert(plugins/source-location(plugin, "$plugin:bad: skip").is-none())
+    assert-equals(plugins/source-location(plugin, "$other:1: skip\n$quoted").!.path, plugin)
+    #if (not params.windows) {
+      let link = "$modules/link.lua"
+      assert-equals(agent-tool-tests/unix/make-link(other.to-c(), link.to-c()), 0)
+      defer { let _ = std/files/remove(link) }
+      assert(plugins/source-location(plugin, "$link:1: skip").is-none())
+    }
+  }
 }

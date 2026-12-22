@@ -1,0 +1,78 @@
+// Plugin status uses the same wrap width in both pane arrangements.
+// Keep source byte ranges and display columns separate when splitting
+// paths and preserving the indentation of multiline diagnostics.
+ns plugins
+
+type fragment = { start: size, stop: size, left: size, right: size, cost: size, first: size }
+
+fn can-split(text: string, at: size): bool {
+  if text.[at] == '/' return true
+  if text.[at] != '-' or at == 0 or at + 1 == text.len() return false
+  let before = unicode/scalar-start(text, at)
+  let left = unicode/decode(text, before).value
+  let right = unicode/decode(text, at + 1).value
+  left != 95 and right != 95 and editor/keyword-char(left) and editor/keyword-char(right)
+}
+
+fn fragments(text: string, width: size): list[fragment] {
+  let parts: list[fragment] = []
+  let at: size = 0
+  let col: size = 0
+  while at < text.len() {
+    if text.[at] == ' ' { col = col + 1; at = at + 1; continue }
+    let start = at
+    let left = col
+    while at < text.len() and text.[at] != ' ' {
+      let glyph = unicode/next(text, at, col, 1)
+      if at > start and col + glyph.cells - left > width break
+      let split = can-split(text, at)
+      col = col + glyph.cells
+      at = glyph.end
+      if split break
+    }
+    parts.append(.{ start, stop = at, left, right = col, cost = i64/max-value, first = 0 })
+  }
+  parts
+}
+
+fn wrap-status(line: string, rows: *list[string]) {
+  if unicode/at-column(line, 38, 1) == line.len() { rows.append(line); return }
+  let leading = line.take-while(fn c. c == ' ')
+  let indent = leading.take(leading.len().min(36))
+  let width = 38 - indent.len()
+  let parts = fragments(line, width)
+  if parts.is-empty() { rows.append(""); return }
+
+  // Minimize the same squared gaps as textwrap. At most one pane's
+  // worth of fragments can fit on the final line of any prefix.
+  for end in 0.until(parts.len) {
+    let last = parts.[end].&
+    let start = end
+    while start >= 0 {
+      let length = last.right - parts.[start].left
+      if length > width break
+      let gap = width - length
+      let cost: size = 1000
+      if start > 0 { cost = cost + parts.[start - 1].cost }
+      if end + 1 < parts.len { cost = cost + gap * gap }
+      else if start == end and 4 * length < width { cost = cost + 25 }
+      if cost <= last.cost { last.cost = cost; last.first = start }
+      start = start - 1
+    }
+  }
+  let reversed: list[string] = []
+  let n = parts.len
+  while n > 0 {
+    let last = parts.[n - 1]
+    let text = line.slice(parts.[last.first].start, last.stop)
+    reversed.append(if indent.is-empty() text else indent.concat(text))
+    n = last.first
+  }
+  for i in 0.until(reversed.len) { rows.append(reversed.[reversed.len - i - 1]) }
+}
+
+fn status-preview(text: string): string {
+  let rows: list[string] = []
+  for line in text.split("\n") { wrap-status(line.drop-while(fn c. c == '\t'), rows.&) }
+  string/join(rows.as-span(), "\n")
+}

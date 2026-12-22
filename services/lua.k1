@@ -54,6 +54,7 @@ fn start(p: ptr, name: string, unchecked: bool): result[json, string] {
   let pkg = husk/plugin(p, path, unchecked).try
   // Test declarations are evaluated by the offline author tools only.
   pkg.tests.clear()
+  pkg.trace-errors = path.ends-with(".lua")
   let source = pkg.encode()
   let report = prepare(p, source).try
   let _ = pkg.validate-manifest(report).try
@@ -124,7 +125,15 @@ fn run(name: string, unchecked: bool): i32 {
   defer vm/close(p)
   let report = if start(p, name, unchecked) is {
     :ok data -> data,
-    :err reason -> { eprintln(reason); return 1 }
+    :err reason -> {
+      if not name.ends-with(".lua") { eprintln(reason); return 1 }
+      std/json/to-value(.{ load_failure = reason })
+    }
+  }
+  if name.ends-with(".lua") {
+    if invoke(p, "loaded_sources", "") is :ok paths {
+      report = value/with-field(report, "loaded_sources", paths)
+    }
   }
   child/serve-lines(fn[p, report] line. dispatch(p, report, line))
 }

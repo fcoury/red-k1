@@ -23,6 +23,7 @@ ns for app {
     let title = item.title.copied()
     let path = item.path.copied()
     let row = item.row
+    let revision = item.id
     let message = item.payload.copied()
     self.cancel-picker()
     if kind is {
@@ -33,7 +34,17 @@ ns for app {
           if not self.error self.moved(self.text().start((row - 1).min(self.text().rows() - 1)))
         } else self.notice(message)
       },
-      :plugins -> self.notice(message),
+      :plugins -> {
+        if revision != self.failures.revision {
+          self.notice("Plugin status changed. Reopen :plugin-status")
+          return
+        }
+        if self.failures.get(path) is :some failure and
+           plugins/source-location(path, failure.reason) is :some destination {
+          self.open-path(destination.path)
+          if not self.error self.land-at(destination.row, 0, false, false)
+        } else self.notice(message)
+      },
       :view -> {}
     }
   }
@@ -100,16 +111,23 @@ ns for app {
       let message = "${row.name}: $label"
       if row.reason.non-empty() {
         problems = problems + 1
-        let stage = if (row.state is :rejected) "reload" else "load"
+        let stage = if (row.state is :rejected) "reload" else if row.stage is {
+          :compile -> "compile", :activation -> "activation", :runtime -> "runtime", :load -> "load"
+        }
         let first = row.reason.split-once("\n").before
         detail = "$stage: $first"
         message = "$message ($first)"
         preview = "$preview\nStage: $stage\n\n${row.reason}"
-        if row.state is :rejected { preview = "$preview\n\nThe previous version is still running because the new one failed to load." }
+        if row.state is :rejected {
+          preview = "$preview\n\nThe previous version is still running because the new one failed to load."
+        } else {
+          preview = "$preview\n\nRed stopped this plugin for the rest of the session. Restart Red to load it again. If you are developing this plugin, saving a fix reloads it."
+        }
       }
       if row.state is :starting { preview = "$preview\n\nRed is waiting for this plugin to finish its startup handshake." }
       if row.state is :lazy { preview = "$preview\n\nThis plugin loads the first time one of its commands or events runs." }
       p.add(.0 | .{
+        id = self.failures.revision, path = row.path,
         title = row.name, category = row.state.category(), annotation = label, detail,
         inline-preview = plugins/status-preview(preview), payload = message
       })
