@@ -13,20 +13,36 @@
 | Files and search | [Find Files](#finding-files-by-name-or-path) · [Find in Files](#typing-into-find-in-files) · [Buffers](#switching-buffers-and-reopening-a-split) · [NeoTree](#opening-the-bundled-neotree-sidebar) · [Git changes](#inspecting-and-staging-local-git-changes) |
 | Language servers | [Symbols](#keeping-document-symbols-input-out-of-the-file) · [References](#finding-references-while-the-language-server-is-busy) · [Diagnostics](#jumping-to-diagnostics-in-another-file) · [Completion](#typing-while-completion-results-arrive) · [Signature help](#signature-help-in-vim-and-helix) |
 | Agent and inline assistance | [Workspace trust](#agent-conversations-and-workspace-trust) · [Approval input](#waiting-for-approval-choices-to-appear) · [Drafts](#saving-an-inline-draft-without-sending-it) · [File edits](#agent-edits-and-unsaved-work) · [History](#reverting-one-edit-from-history) |
-| Plugins and sessions | [Lua helpers](#lua-text-helpers-and-overlays) · [Panel restore](#restoring-lua-panels-after-their-rows-arrive) · [Large sessions](#reopening-large-sessions-and-preserving-the-last-split) · [Reconnect](#reconnecting-after-a-client-drops) |
+| Plugins and sessions | [Plugin activation](#starting-a-plugin-on-its-first-command-or-event) · [Lua reloads](#reloading-lua-plugins-and-opening-errors-at-their-source) · [Lua helpers](#lua-text-helpers-and-overlays) · [Panel restore](#restoring-lua-panels-after-their-rows-arrive) · [Large sessions](#reopening-large-sessions-and-preserving-the-last-split) · [Reconnect](#reconnecting-after-a-client-drops) |
 | Appearance and platforms | [Themes](#theme-previews-and-saved-preferences) · [Status line](#status-line-colors-and-labels) · [Markdown](#markdown-in-split-windows) · [Desktop accessibility](#desktop-text-input-and-accessibility) · [Windows builds](#how-the-windows-build-works) |
 
 </details>
 
 ## 22 December 2026
 
+### Starting a plugin on its first command or event
+
+At `c2da8ff`, a local Lua plugin can start when a user types a command or an event such as cursor movement occurs. A declared command can start the plugin before the command appears in the palette or Tab completion. The editor watches `red-plugin.toml` and adjacent `package.json` files for changes.
+
+The [manifest comparison](../tests/parity/plugin_manifests.py) went from eight matching checkpoints out of 42 to all 42. The expanded comparison matched 179 styled screens, including 84 in six first-use cases and 11 notice screens. The focused runs passed 115 sanitizer checks and 87 process tests, plus eight checks covering 48 resets. After `34a9394` shared command titles between the palette and shortcut help, five sanitizer checks passed and 42 first-use screens matched again.
+
+At `437a427`, all 10,788 [version comparisons](../tests/plugin-versions.k1) under the sanitizer agreed with Rust Red’s locked `semver` 1.0.28 library. These checked API version ranges, prereleases and malformed input. The focused run passed 53 sanitizer checks and 96 process tests.
+
+Since `4753698`, plugins can supply `:help` and `:h` by default. Set `k1_help_commands = true` to use the K1 guide. The new checks matched 18 screens and two callbacks.
+
 ### Reloading Lua plugins and opening errors at their source
 
 At `3990594`, editing a local Lua plugin or one of its imports starts a replacement worker. The [activation code](../services/plugin-activation.k1) keeps the old worker available until the replacement starts and accepts its state. If that fails, the editor discards the replacement’s pending actions. The focused run passed 117 sanitizer checks and 98 process tests, with two platform skips.
 
-Before the final changes to cancel stale callbacks and reorganize the files, [35 reload histories](../tests/parity/plugin_reload.py) matched 148 screens and 86 saved snapshots. They checked commands, timers, file creation and picker callbacks after successful and rejected reloads. Another 133 status screens, 163 dialog screens and 40 replies matched.
+After the final changes to cancel stale callbacks and reorganize the files, the integrated run passed all 65 comparison groups with the traceback exception below. The [35 reload histories](../tests/parity/plugin_reload.py) again matched 148 screens and 86 saved snapshots. They checked commands, timers, file creation and picker callbacks after successful and rejected reloads. Another 133 status screens, 68 command screens with four replies, 163 dialog screens with 40 replies, 17 live timer screens and 42 offline timer transcripts matched.
 
 The [failure comparison](../tests/parity/plugin_failures.py) opened the correct source line from `:plugin-status` in all 11 cases. **42 of 46 screens matched exactly.** Four wide previews showed different host stack frames for a command error or a missing module. The plugin source locations and surrounding styled cells matched. The `--strict` comparison still fails.
+
+The frozen Apple Silicon archive at `3990594` passed 449 tests in each runtime configuration, 22 keyboard protocol cases and 63 terminal replays. Of 428 process tests, 426 passed and two were skipped. Desktop verification and benchmarks passed. The Windows x64 terminal and desktop builds passed resource and import checks at this revision.
+
+The [field log](../meta/k1_fieldlog) explains why the loader sends each file stamp as JSON text. K1 reads the fields as integers without passing them through Lua numbers.
+
+**Unicode test data.** In K1 v2026.12.02 the literal `"\u{a0}"` produced six bytes starting with a backslash. Writing the Unicode code point directly produced the intended two-byte nonbreaking space. The [word object test](../tests/editor.k1) checks the length before editing.
 
 ### Vim notices during unfinished commands
 
@@ -1492,10 +1508,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `608b9b9` took **0.17 seconds to check and 0.60 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `3990594` took **0.31 seconds to check and 0.71 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `3990594` | 0.31 s | 0.71 s | 3.32 s |
 | K1 `608b9b9` | 0.17 s | 0.60 s | 3.12 s |
 | K1 `f564f53` | 0.17 s | 0.60 s | 3.23 s |
 | K1 `be85cab` | 0.18 s | 0.56 s | 3.04 s |
@@ -1511,7 +1528,7 @@ After a one-line version change, the K1 terminal at `608b9b9` took **0.17 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `608b9b9`, checking took 0.19 seconds, building took 0.58 seconds and an optimized build took 1.94 seconds. The three optimized version edits took 4.92, 3.11 and 3.12 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `3990594`, checking took 0.30 seconds, building took 0.68 seconds and an optimized build took 2.00 seconds. The three optimized version edits took 4.89, 3.32 and 3.31 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
 **Paired follow-up.** A separate trial warmed both K1 builds and alternated which ran first in seven pairs of optimized edits. The medians were 4.98 seconds at `f0bd7d1` and 5.88 seconds at `44ec59e`. Subtracting the older time from the newer time within each pair gave a median difference of **+0.23 seconds**. The newer revision was slower in four of seven pairs. Machine load also varied, so these samples cannot isolate the cost of the code changes.
 
@@ -1519,6 +1536,7 @@ These are medians of three runs on the same Apple M5 Max with normal caching. Wi
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `3990594` | 89,646 | 4,260 | 201 ms | 208 ms |
 | `608b9b9` | 87,807 | 4,260 | 202 ms | 202 ms |
 | `f564f53` | 86,322 | 4,260 | 205 ms | 202 ms |
 | `be85cab` | 83,524 | 4,260 | 196 ms | 196 ms |
