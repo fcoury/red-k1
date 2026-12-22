@@ -1,6 +1,18 @@
 ns editor
 
 ns for app {
+  // A missing picker never receives a filter. Keep its input out of
+  // the document until the user explicitly returns to editing.
+  fn unavailable-picker(*self, command: string) {
+    self.blocked-picker = if command is {
+      "ThemeBrowser" -> "Esc to resume · Theme picker unavailable",
+      "BufferPicker" -> "Esc to resume · Buffer picker unavailable",
+      _ -> return
+    }
+    self.reset-keys()
+    self.notice(self.blocked-picker)
+  }
+
   fn begin-picker(*self, kind: picker/kind, query: string) {
     let p = self.chooser.&
     p.begin(kind)
@@ -308,11 +320,10 @@ ns for app {
       "H" -> self.open-history(),
       "N" -> self.last-inline(),
       "[" or "]" -> { self.pending = if (key == "[") "Space [" else "Space ]" },
-      "C" or "X" or "v" or "x" or "w" or "k" or "g" or "b" -> {
+      "C" or "X" or "v" or "x" or "w" or "k" or "g" or "b" or "t" -> {
         let normal = value/nested(config/BUILTIN, "keys", "normal")
         self.mapped-action(value/nested(normal, " ", key), 0)
       },
-      "t" -> self.begin-picker(:themes, ""),
       "i" -> self.prepare-agent(true, ""),
       "A" -> self.agent-prompt("Agent"),
       "G" -> self.git-shortcut("GitDashboard"),

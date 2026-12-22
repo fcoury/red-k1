@@ -160,6 +160,7 @@ Helix defaults to no wrapping and five rows of scrolloff. Vim mode leaves `"` un
 
 ## Coding tools
 
+- **Unavailable pickers.** If the theme or buffer plugin is unavailable, K1 blocks keyboard edits and paste. Press **Esc** to resume editing. The plugin stays disabled.
 - **Buffers.** Press **Space b** in Vim or Helix, **Ctrl-J** in Vim, or run `:BufferPicker`. Enter switches to the selected buffer. **Ctrl-S** and **Ctrl-V** open a saved file in a horizontal or vertical split at its remembered cursor. **Alt-P** or **F4** toggles the preview. Set `k1_buffer_picker = true` for K1’s original shortcut behavior.
 - **Find Files.** Press **Ctrl-P** in Vim or **Space f** in Helix. Set `k1_file_picker_commands = true` to also enable `:find` and `:FilePicker`. Type a filename or part of a path, then add `:42` to jump to line 42. **Ctrl-E** shows hidden and ignored files, **F6** resets the filters and **Ctrl-R** refreshes the file list. Filter choices follow the Git checkout. **Ctrl-S** and **Ctrl-V** open splits in Helix. To use those split keys in Vim, set `vim_file_picker_splits = true` at the top of your configuration.
 - **Find in Files.** Press **Space g** in Vim, or run `:ProjectSearch` in either editing mode. **Alt-F** toggles following symbolic links. It starts off and the picker remembers your choice. Following links can include files outside the project. **F6** resets the filters. Lua plugins can also request this behavior per search with `red.workspace.search_content({pattern = "word", regex = false, follow = true})`.

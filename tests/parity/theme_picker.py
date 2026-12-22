@@ -76,6 +76,7 @@ CASES = {
     "mouse-slot": [OPEN, SETTINGS, " ", DOWN, ENTER, click(82, 17), ESC, ESC, ESC],
     "paste": [OPEN, ESC+"[200~gruvbox"+ESC+"[201~", ESC],
     "alias-set": [":theme red-light.json\r", ESC, ":colorscheme red-light.json\r", ESC],
+    "override": [OPEN, ESC, EX, ESC],
 }
 SIZES = {"narrow": (58, 18), "wide": (175, 44), "small": (37, 12), "tiny": (23, 8)}
 AUTOMATIC = ("automatic", "light-slot", "dark-slot", "slot-help")
@@ -102,7 +103,15 @@ def run(exe, reference, home, name):
     def prepare(root, env):
         cfg = root / ("config/red" if reference else "config/red-k1")
         cfg.mkdir(parents=True)
-        (cfg / "config.toml").write_text(source)
+        settings = source
+        if name == "override":
+            script = home / "choice.lua"
+            script.write_text("""
+local red = require("red")
+red.command { name = "ThemeBrowser", run = function(ctx) ctx.ui.message("alternate color command") end }
+""")
+            settings += f'[plugins]\ntheme_browser={json.dumps(str(script))}\n'
+        (cfg / "config.toml").write_text(settings)
         if name in ("broken", "incomplete", "fix", "user", "layered"):
             directory = cfg / "themes"
             directory.mkdir()
@@ -131,7 +140,7 @@ def run(exe, reference, home, name):
                 ed.resize(*step)
             else:
                 ed.send(step, frame=False)
-            if step in (OPEN, EX):
+            if step in (OPEN, EX) and name != "override":
                 ed.sees("Themes")
             settle(ed, 0.3 if step in (OPEN, EX, ENTER, SETTINGS) else 0.18)
             frames.append((*grid(ed), styled_cells(ed)))
