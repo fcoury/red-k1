@@ -164,7 +164,11 @@ The Debian run at `f082b91` stopped at 517 of 518 ordinary tests on the same unf
 
 At `952aac6`, the Debian guest (binary digest prefix `1c4f1a33`) passed 518 ordinary tests, 518 optimized tests and 63 terminal replays. The first process run took 592.886 seconds. Of 433 tests, 412 passed, one was skipped, 19 timed out waiting for assertions and one hit a subprocess timeout. The cause was undetermined.
 
-The 20 timed-out tests passed together in 44.978 seconds on the same Debian binary.
+The 20 timed-out tests passed together in 44.978 seconds on the same Debian binary. The first full retry took 369.400 seconds, with 431 passes, one skip and one timeout. Both full runs timed out at the first `:Report` in the reload test with `Starting old` visible.
+
+At `7bb611d`, the [reload test](../tests/plugin_process_test.py) waits for the plugin’s activation message in place of a fixed 300 ms delay. Only that test file changed in the guest. The original `952aac6` binary’s digest matched before and after the run. Six reload repeats and all 20 focused tests passed. The full process suite then took 503.617 seconds, with 432 passes and one skip.
+
+All 518 sanitizer checks, the package checksum, the installed self-check and all 63 replays before and after installation passed. The activation wait addresses the recurring reload timeout. The other initial timeouts remain unexplained.
 
 ### Undoing prompt input and updating Lua text panels
 
