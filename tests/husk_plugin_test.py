@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from terminal_test import Editor
+from terminal_test import Editor, visible_columns
 
 
 def pick_buffer(root, source):
@@ -16,6 +16,9 @@ def pick_buffer(root, source):
         editor.sees("NORMAL")
         editor.send(f":PluginLoad {source}\r")
         editor.sees("Loaded husk-buffers")
+        # The menu shows absolute names and clips at 80% of the viewport.
+        path_width = visible_columns(str(root / "two.txt"))
+        editor.resize(max(editor.cols, (path_width + 5) * 5 // 4), editor.rows)
         editor.send(":HuskBuffers\r")
         editor.sees("Open buffers")
         editor.sees("two.txt")
