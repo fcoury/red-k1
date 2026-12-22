@@ -30,6 +30,8 @@ At each milestone, record user-visible changes, differences from Rust Red, test 
 | `b50527b7` | Revide typing, cursor movement, completion limits, redraws and allocations |
 | `03f2c266` | Respect the locked Wasmtime update in full Rust builds. Standalone Husk remains excluded. |
 
+[Upstream #554](https://github.com/codersauce/red/pull/554) advanced main to [`5da5f2e1`](https://github.com/codersauce/red/commit/5da5f2e1e198b32cf39fd60a1d605699901e8971) with one test-only change. The editor and dependency inputs are identical to `8d4f5bb0`. The [Helix RPC comparison](../tests/parity/rpc_helix.py) waits for the plugin’s command reply after the document edit appears. It checks the next user edit, both saves, undo and a delayed command after switching documents. Pass `--strict` to include the extra cursor at the old column in the comparison.
+
 Keep the package versions and checksums of the full upstream build for acceptance. Record the exact omissions for any smaller comparison build. A terminal run alone cannot verify Revide or complete this update.
 
 ## K1 review at each milestone

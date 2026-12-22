@@ -120,7 +120,7 @@ CASES = {
 }
 
 
-def run(exe, reference, home, case, cases=CASES):
+def run(exe, reference, home, case, cases=CASES, *, source=SOURCE, helix=False):
     steps = cases[case]
 
     def prepare(root, env):
@@ -133,10 +133,12 @@ def run(exe, reference, home, case, cases=CASES):
     screens, replies, writes = [], [], []
     transactions = {}
     welcome = case != "syntax-setup"
-    with first_launch(exe, reference, home=home, content=SOURCE, prepare=prepare, expect_welcome=welcome) as (ed, cfg):
+    options = ["editing_model=helix"] if helix else []
+    with first_launch(exe, reference, home=home, content=source, options=options,
+                      prepare=prepare, expect_welcome=welcome) as (ed, cfg):
         if welcome:
             ed.send("q", frame=False)
-        ed.sees("NORMAL")
+        ed.sees("NOR 1/1" if helix else "NORMAL")
         for i, step in enumerate(steps):
             if isinstance(step, tuple):
                 command, method, params = step
@@ -149,6 +151,10 @@ def run(exe, reference, home, case, cases=CASES):
                     (home / f"send-{i}").touch()
                 answer = home / f"status-{i}.json"
                 ed.wait(answer.exists, timeout=10)
+                # DocumentApply can paint before command/execute returns.
+                # The host can display this marker only after both replies.
+                if isinstance(params, dict) and params.get("$settled"):
+                    ed.sees(f"reply {i} ready")
                 reply = json.loads(answer.read_bytes())
                 payload = reply.get("result")
                 if isinstance(payload, dict) and "transaction_id" in payload:

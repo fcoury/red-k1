@@ -57,6 +57,7 @@ while (msg := receive()) is not None:
         owner, method, params = cases[i]
         assert command == owner
         request = f"status-{i}"
+        settled = isinstance(params, dict) and params.pop("$settled", False)
         if method.startswith("red/Document"):
             if isinstance(params, dict) and params.pop("$during", None):
                 (root / f"waiting-{i}").touch()
@@ -81,7 +82,7 @@ while (msg := receive()) is not None:
         temp.write_text(json.dumps(response))
         temp.rename(temp.with_suffix(".json"))
         # Let the message and issue requests own the foreground row.
-        result = {"message": f"reply {i} ready"} if method.startswith("red/Statusline") else {}
+        result = {"message": f"reply {i} ready"} if method.startswith("red/Statusline") or settled else {}
         send(id=msg["id"], result=result)
         if params == {"text": "Z disconnect"} or (
             method == "red/PickerOpen" and isinstance(params, dict) and params.get("title") == "to disconnect"
