@@ -20,6 +20,12 @@
 
 ## 22 December 2026
 
+### Reporting pane divider actions to Lua
+
+At `bf0b650`, Lua receives a named action for each keyboard move of a pane divider and for leaving resize mode. Switching focus between identical views still reports the focus change and skips a duplicate `viewport:changed` event.
+
+Six of ten new histories matched initially. The expanded [file and window comparison](../tests/parity/file_events.py) matched 570 screens, 1,107 events and ten saves. The split reload checks matched another 116 screens and 28 saves, with three cursor corrections checked separately. The focused run passed 94 sanitizer checks and 80 process tests.
+
 ### Searching messages and reviewing shell jobs
 
 At `370af60`, open `:messages` or click the notification line to review issues. Use `:jobs` for shell output. In either view, `/` searches summaries and details, `f` cycles filters and `y` copies the details to the default register. On a running job, `d` marks the item read and leaves the job running. Press Ctrl-C to cancel it.
@@ -29,6 +35,10 @@ In 31 initial workflows on a development build of `b72ca36`, 184 of 259 screens 
 The cases covered F1 help, dismissal, cancellation and returning to Insert or Visual mode after a mouse click. The [job tests](../tests/jobs_test.py) changed in three places after comparison with Rust. Ordinary command errors stay out of history. The search test now uses Alt-Backspace in place of Ctrl-W to delete a word. Page Down advances five rows of details.
 
 All 25 comparison groups passed, including concurrent cancellation, a lost session connection and undo after a filter. The run passed 58 Rust tests. The Mac development build passed 117 sanitizer checks and 139 process tests, with one Linux-only skip. The Windows x64 console and desktop executables passed static checks.
+
+**Full Mac run.** At `370af60`, the archive stopped at 463 of 464 tests. Rejecting a shortcut after the picker changed added an unwanted history record. At `7b130dd`, warnings about a changed picker or prompt still appear but stay out of `:messages`. The [regression test](../tests/content-search.k1) checks both the visible notice and the empty history.
+
+Eighteen focused sanitizer checks and the paired job tests passed. The message comparison matched 354 screens and three saves again. Search matched 28 screens and 34 replies. The frozen Apple Silicon archive at `7b130dd` then passed 464 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two platform skips. The signed AppKit build and benchmarks passed.
 
 ### Ordering Lua requests across workers
 
