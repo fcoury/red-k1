@@ -20,11 +20,29 @@
 
 ## 22 December 2026
 
+### Reloading Lua plugins and opening errors at their source
+
+At `3990594`, editing a local Lua plugin or one of its imports starts a replacement worker. The [activation code](../services/plugin-activation.k1) keeps the old worker available until the replacement starts and accepts its state. If that fails, the editor discards the replacement’s pending actions. The focused run passed 117 sanitizer checks and 98 process tests, with two platform skips.
+
+Before the final changes to cancel stale callbacks and reorganize the files, [35 reload histories](../tests/parity/plugin_reload.py) matched 148 screens and 86 saved snapshots. They checked commands, timers, file creation and picker callbacks after successful and rejected reloads. Another 133 status screens, 163 dialog screens and 40 replies matched.
+
+The [failure comparison](../tests/parity/plugin_failures.py) opened the correct source line from `:plugin-status` in all 11 cases. **42 of 46 screens matched exactly.** Four wide previews showed different host stack frames for a command error or a missing module. The plugin source locations and surrounding styled cells matched. The `--strict` comparison still fails.
+
+### Vim notices during unfinished commands
+
+At `e1b524d`, a Normal-mode notice stays visible while the user enters a count or a key sequence, or presses an unbound key. The next action clears it. This fixed 16 differences in 29 new screens.
+
+The development build also contained Lua changes in progress. It matched all 68 [command screens](../tests/parity/plugin_commands.py) and four stored replies, 22 Vim and Helix notice screens, 1,263 per-key states and 365 Vim text object screens with 110 saves.
+
 ### Lua highlighting across themes
 
 At `41fefe6`, the [highlight importer](../tools/highlights.py) uses the query from `tree-sitter-lua` 0.5.0. The renderer resolves nested scope names against the active theme, falls back when styles are missing and supports the query’s `any-of?` conditions.
 
 Initially five of 38 Lua screens matched. The final [source comparison](../tests/parity/syntax_views.py) matched all 426 styled screens, including all 38 Lua screens. They covered calls, keywords, table literals, incomplete code and overlapping captures across three themes. Nineteen focused sanitizer checks passed. The Apple Silicon development build also contained diagnostic changes in progress.
+
+The frozen `41fefe6` archive passed 445 tests in each of the ordinary, optimized and sanitized builds under Debian x86-64 in QEMU. It passed 22 keyboard cases and 426 process tests, with one Mac-only skip. The package verified and all 63 terminal replays passed before and after installation.
+
+GTK under Xvfb passed input, clipboard, save, undo, resize and project tree checks with a 1080 × 655 capture. The package checksum matched and the extracted desktop executable was byte-identical to the tested build.
 
 ### Plugin status and startup
 
