@@ -293,6 +293,12 @@ function step_runtime(message)
     for key, item in pairs(frame) do
         if item == null and key ~= "payload" then frame[key] = nil end
     end
-    if current then answer(frame) else input(frame) end
+    if current then
+        answer(frame)
+    elseif frame.picker_updates then
+        for _,update in ipairs(frame.picker_updates) do input(update) end
+    else
+        input(frame)
+    end
     return advance()
 end

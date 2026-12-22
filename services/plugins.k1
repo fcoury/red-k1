@@ -23,22 +23,63 @@ let METHODS: span[string] = [
 ]
 
 type timer = { id: size, start: u64, delay: size }
-type scope = either(u8) { event, document, conversation, panel, picker, symbol-picker(size) }
+type scope = either(u8) { event, document, conversation, panel, picker, picker-input, symbol-picker(size) }
 
 ns for scope {
-  fn ui-callback(self): bool { self is :panel or self is :picker }
+  fn picker-callback(self): bool { self is :picker or self is :picker-input }
+  fn ui-callback(self): bool { self is :panel or self.picker-callback() }
 }
 
 type packet = {
   scope,
   snapshot: ?sdk/view-state,
-  storage: lifetime/bytes,
+  storage: lifetime/region,
   submission: ?*conversation/prompt,
   data: string,
+  updates: list[{ prefix: size, suffix: string }],
+  bytes: size,
+  expanded: size,
   document: size,
   revision: size,
   generation: size,
   ticket: size
+}
+
+ns for packet {
+  // A terminal read can contain hundreds of keys. Keep every query and
+  // selection change, sharing a pipe turn only within the same revision.
+  // Actions, submit and cancel always have their own place in the queue.
+  fn append-input(*self, message: string, document: size, revision: size, generation: size): bool {
+    if not self.scope is :picker-input return false
+    if self.document != document or self.revision != revision or self.generation != generation return false
+    if self.updates.len >= 63 or self.expanded + message.len() > 256 * arena/kb return false
+    // A full 4096-byte filter typed one key at a time would consume over
+    // 8 MiB. Share each update's common prefix with the immutable first row.
+    let prefix: size = 0
+    let limit = self.data.len().min(message.len())
+    while prefix < limit and self.data.[prefix] == message.[prefix] { prefix = prefix + 1 }
+    while prefix > 0 and prefix < limit and (message.[prefix].as-u8() & 0xC0) == 0x80 { prefix = prefix - 1 }
+    let a = self.storage.space()
+    let suffix = message.drop(prefix).copied-in(a)
+    self.updates.append-in(a, .{ prefix, suffix })
+    self.bytes = self.bytes + suffix.len()
+    self.expanded = self.expanded + message.len()
+    true
+  }
+
+  fn message(*self): string {
+    if self.updates.is-empty() return self.data
+    let out = string-builder/new()
+    out.write("{\"picker_updates\":[")
+    out.write(self.data)
+    for update in self.updates {
+      out.write(",")
+      out.write(self.data.take(update.prefix))
+      out.write(update.suffix)
+    }
+    out.write("]}")
+    out.build()
+  }
 }
 
 // Keystrokes following a lazy plugin command belong to its opening

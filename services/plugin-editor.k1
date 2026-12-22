@@ -326,7 +326,8 @@ ns for app {
     if close { picker.close(); self.normal(); self.sync-plugin-cursor() }
     for w in self.workers {
       if w.instance == owner and w.ready and not (w.failed or w.rpc) {
-        let _ = self.enqueue-step(w, message, :picker, 0, :none)
+        let scope: plugins/scope = if event == "query" or event == "changed" :picker-input else :picker
+        let _ = self.enqueue-step(w, message, scope, 0, :none)
         return
       }
     }
@@ -379,7 +380,7 @@ ns for app {
       w.ticket = 0
       if w.ready and (not w.rpc) and w.scope.ui-callback() {
         let message = value/prop(error, "message")
-        let cause = if (w.scope is :picker) and not message.starts-with("runtime error:") {
+        let cause = if w.scope.picker-callback() and not message.starts-with("runtime error:") {
           "runtime error: $message"
         } else message
         w.fatal = cause.copied-in(w.memory.space())

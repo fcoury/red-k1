@@ -29,20 +29,24 @@ ns for app {
     let guarded = scope is :document or scope.ui-callback()
     if w.pending > 0 {
       let bytes = data.len()
-      for item in w.inbox { bytes = bytes + item.data.len() }
+      for item in w.inbox { bytes = bytes + item.bytes }
+      let document = if guarded self.view().buffer-id else 0
+      let revision = self.active().data.revision
+      let generation = self.search.generation
+      if scope is :picker-input and w.inbox.non-empty() and bytes <= plugins/FRAME_LIMIT {
+        let prior = w.inbox.[w.inbox.len - 1].&
+        if prior.append-input(data, document, revision, generation) return true
+      }
       if w.inbox.len >= 128 or bytes > plugins/FRAME_LIMIT {
         self.cancel-playback(ticket)
         if guarded self.warn("Plugin queue full")
         return false
       }
-      let storage = lifetime/bytes.0
-      let copy = storage.store(data)
+      let storage = lifetime/region.0
+      let copy = data.copied-in(storage.space())
       w.inbox.append-in(w.memory.space(), .{
-        storage, ticket, submission, scope, snapshot,
-        data       = copy,
-        document   = if guarded self.view().buffer-id else 0,
-        revision   = self.active().data.revision,
-        generation = self.search.generation
+        storage, ticket, submission, scope, snapshot, document, revision, generation,
+        data = copy, bytes = copy.len(), expanded = copy.len(), updates = .0
       })
       return true
     }
@@ -84,7 +88,7 @@ ns for app {
       } else if self.playback-current(item.ticket) {
         if item.document == 0 or
            (item.document == self.view().buffer-id and item.revision == self.active().data.revision) {
-          accepted = self.enqueue-at(w, item.data, item.scope, item.ticket, item.submission, item.snapshot)
+          accepted = self.enqueue-at(w, item.message(), item.scope, item.ticket, item.submission, item.snapshot)
           w.from-search = item.generation
         } else {
           self.cancel-playback(item.ticket)

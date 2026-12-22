@@ -2,9 +2,11 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lua_host import BINARY, difference, frame, settle, with_plugin
@@ -67,6 +69,10 @@ CASES = {
     "legacy": [OPEN, DOWN, ENTER],
     "legacy-cancel": [OPEN, ESC],
     "legacy-action": [OPEN, "g", ACTION, ENTER],
+    "rapid": [OPEN, "x" * 192 + ENTER],
+    "full-filter": [OPEN, "x" * 4096 + ENTER],
+    "change-prefix": [OPEN, "é\x7fê\x7f雪\x7f雪\x7f", ENTER],
+    "queued-update": [OPEN, "gam", ENTER],
 }
 PLUGIN = r'''
 local red = require("red")
@@ -99,6 +105,21 @@ red.command { name="Choices", run=function(ctx)
     local function finish(event, value)
         save(event, value)
         ctx.storage.set("calls", events)
+    end
+    if name=="rapid" or name=="full-filter" then
+        -- Leave the first row selected. Check every value without retaining
+        -- quadratic amounts of text in the plugin or its preferences.
+        local count,ordered=0,true
+        ctx.ui.open_picker("Choose",rows,{external_filter=true},{
+            query=function(text)
+                count=count+1
+                ordered=ordered and text==string.rep("x",count)
+            end,
+            selected=function(row)
+                finish("selected",{id=row.id,queries=count,ordered=ordered})
+            end
+        })
+        return
     end
     if name=="pick" or name=="pick-cancel" then
         local selected = ctx.ui.pick(rows, { title="Choose", label="label" })
@@ -215,7 +236,10 @@ red.command { name="Choices", run=function(ctx)
         selected=function(row) finish("selected",row) end,
         cancelled=function() finish("cancelled",true) end,
         changed=function(row) save("changed",row) end,
-        query=function(text) save("query",text) end,
+        query=function(text)
+            save("query",text)
+            if name=="queued-update" then ctx.ui.update_picker_status(id,text) end
+        end,
         action=function(evt)
             save("action",evt)
             if name=="action-query" then
@@ -242,6 +266,24 @@ end }
 '''
 
 
+def send_burst(ed, text):
+    # One blocking PTY write can fill both directions while the editor
+    # redraws. Drain real output as the terminal accepts more key bytes.
+    pending = memoryview(text.encode())
+    deadline = time.monotonic() + 10
+    os.set_blocking(ed.master, False)
+    try:
+        while pending:
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"Terminal stalled with {len(pending)} unsent bytes")
+            try:
+                pending = pending[os.write(ed.master, pending):]
+            except BlockingIOError:
+                ed.pump()
+    finally:
+        os.set_blocking(ed.master, True)
+
+
 def run(exe, reference, root, name):
     settings = f'[picker.icons]\nstyle="{name}"\ncolor=true' if name in ("ascii", "unicode", "none") else ""
     options = ["theme=red-light.json"] if name == "light" else []
@@ -252,6 +294,10 @@ def run(exe, reference, root, name):
         for step in CASES[name]:
             if isinstance(step, tuple):
                 ed.resize(*step)
+            elif name in ("rapid", "full-filter") and step != OPEN:
+                send_burst(ed, step)
+                expected = {"id": "a", "queries": len(step) - 1, "ordered": True}
+                assert recorded("calls") == [{"kind": "selected", "value": expected}]
             else:
                 ed.send(step, frame=False)
                 if step == OPEN:
@@ -272,6 +318,8 @@ def compare(red, cases):
             root.rename(root.with_name("rust"))
             port, actual = run(BINARY, False, root, name)
             calls += len(expected)
+            if name in ("rapid", "full-filter"):
+                calls += expected[0]["value"]["queries"]
             if expected != actual:
                 print(name, "expected", expected, "got", actual)
                 mismatches += 1
