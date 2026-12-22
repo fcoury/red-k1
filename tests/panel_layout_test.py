@@ -51,6 +51,13 @@ class PanelLayoutTest(unittest.TestCase):
         e.wait(lambda: "the editor" in e.lines.get(12, "") and e.cursor is not None)
         e.resize(35, 11)
         e.wait(lambda: "the editor" in e.lines.get(6, ""))
+        # Shrinking a dock must not put a live document caret on top of
+        # the file tree. Verify both the visible target and saved bytes.
+        self.assertEqual(e.cursor, (5, 6))
+        e.send("x:w\r", frame=False)
+        e.wait(lambda: "he editor" in e.lines.get(6, "") and self.source.read_bytes() == b"he editor\n")
+        e.send("u:w\r", frame=False)
+        e.wait(lambda: "the editor" in e.lines.get(6, "") and self.source.read_bytes() == b"the editor\n")
         self.assertEqual(self.layouts()["neotree"], expected)
         e.quit()
         e = self.start()

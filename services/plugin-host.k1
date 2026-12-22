@@ -105,6 +105,8 @@ ns for app {
         "red/DocumentWatch" or "red/DocumentUnwatch" -> { return self.rpc-watch(w, method, params) },
         "red/DocumentSnapshot" -> { return self.rpc-snapshot(params) },
         "red/DocumentApply" or "red/DocumentUndo" -> { return self.rpc-mutation(w, method, params) },
+        "red/TextPanelCreate" or "red/TextPanelSetContent" or "red/TextPanelSetActions" or
+        "red/TextPanelFocus" or "red/TextPanelDispose" -> { return self.rpc-panel(w, method, params) },
         "red/ConfigGet" -> { return rpc-config(self.config, w.name, params) },
         "red/StorageGet" or "red/StorageSet" or "red/StorageDelete" -> {
           return self.plugin-storage(w, method, params)
@@ -138,20 +140,6 @@ ns for app {
     if method is {
       "red/DocumentSnapshot" or "red/DocumentApply" or "red/DocumentUndo" ->
         return self.plugin-document(w, method, params),
-      "red/TextPanelCreate" -> {
-        w.set-text(w.panel-id.&, value/prop(params, "id"))
-        w.set-text(w.panel-title.&, value/str(value/nested(params, "options", "title"), w.name))
-      },
-      "red/TextPanelSetContent" -> {
-        let lines: list[string] = []
-        for item in value/elements(value/field(params, "blocks")) { lines.append(value/prop(item, "text")) }
-        w.set-text(w.panel-text.&, string/join(lines, "\n"))
-      },
-      "red/TextPanelDispose" -> { w.set-text(w.panel-text.&, "") },
-      "red/TextPanelFocus" -> {
-        if not self.mode is :normal return :err "Editor busy"
-        self.show-info(w.panel-title, w.panel-text)
-      },
       "red/PickerOpen" -> {
         if not self.mode is :normal return :err "Editor busy"
         self.plugin-picker(w, params)

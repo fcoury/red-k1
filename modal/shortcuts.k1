@@ -12,6 +12,7 @@ type help-entry = {
   here: bool,
   action: json,
   workspace: ?workspace-action,
+  panel-action: string,
   token: string
 }
 
@@ -24,6 +25,8 @@ type shortcut-browser = {
   dialog-id: string,
   workspace-id: string,
   workspace-version: size,
+  panel-id: string,
+  panel-version: size,
   mode: mode,
   picker: picker/kind,
   picker-owner: string,
@@ -94,7 +97,7 @@ fn explore-binding(action: json): bool {
   value/field(action, "ExploreCommand") is :str _
 }
 
-type shortcut-source = either { current, explore, picker-bar }
+type shortcut-source = either { current, explore, picker-bar, reading-bar }
 
 ns for app {
   fn open-shortcuts(*self) { self.open-shortcuts-for(:current) }
@@ -153,7 +156,8 @@ ns for app {
       help.workspace-actions(target.layer)
     } else if self.input-target() is :some target and target.layer.composer.area.is-none() {
       index = -1
-      help.surface = "Panel"
+      if target.layer.shows-text() help.reading-actions(target.layer, source is :reading-bar)
+      else { help.surface = "Panel" }
     } else if self.focused-composer() is :some target {
       index = -1
       help.composer-actions(target)
@@ -206,7 +210,7 @@ ns for app {
     if help.composer-id.is-empty() and help.workspace-id.is-empty() and help.dialog-id.is-empty() help.add(.0 | .{
       group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true
     })
-    if help.picker-owner.non-empty() or (self.mode is :picker and (self.chooser.files.enabled or self.chooser.kind is :themes)) {
+    if help.panel-id.non-empty() or help.picker-owner.non-empty() or (self.mode is :picker and (self.chooser.files.enabled or self.chooser.kind is :themes)) {
       help.rows.sort-by(fn item. "${item.group}\0${item.label}\0${item.key}")
     }
     if self.rename.open {
@@ -227,6 +231,18 @@ ns for app {
     if replaced or self.mode != help.mode or (self.mode is :picker and self.chooser.kind != help.picker) {
       help.close()
       self.command-error("The active context changed")
+      return
+    }
+    if item.panel-action.non-empty() {
+      require self.input-target() is :some target and target.layer.id == help.panel-id and
+        target.layer.layer-sequence == help.panel-version else {
+        help.close()
+        self.command-error("The active context changed")
+        return
+      }
+      let action = item.panel-action.copied()
+      help.close()
+      self.text-panel-action(target.worker, target.layer, action)
       return
     }
     if item.workspace is :some selected {
@@ -354,6 +370,33 @@ ns for shortcut-browser {
     self.rows.sort-by(fn item. "${item.group}\0${item.label}\0${item.key}")
   }
 
+  // An external panel may replace its action list while this overlay
+  // is open. Retain the labels and check the surface generation on use.
+  fn reading-actions(*self, layer: *plugins/view, bar: bool) {
+    let a = self.memory.space()
+    let title = value/str(value/field(layer.options.data, "title"), "Text panel")
+    self.surface = (if bar title else "$title · READ").copied-in(a)
+    self.panel-id = layer.id.copied-in(a)
+    self.panel-version = layer.layer-sequence
+    if not bar {
+      for item in composer/TRANSCRIPT {
+        self.add(.0 | .{ group = item.group, key = item.key, label = item.label, here = true })
+      }
+    }
+    for action in value/elements(value/field(layer.options.data, "header_actions")) {
+      if not value/yes(value/field(action, "enabled"), true) continue
+      let group = value/prop(action, "group")
+      let detail = value/prop(action, "description")
+      self.add(.0 | .{
+        here = true,
+        group = if group.is-empty() self.surface else group.copied-in(a),
+        label = (if detail.non-empty() detail else value/prop(action, "label")).copied-in(a),
+        key = value/prop(action, "key").copied-in(a),
+        panel-action = if bar "" else value/prop(action, "id").copied-in(a)
+      })
+    }
+  }
+
   fn composer-actions(*self, target: composer-target) {
     let a = self.memory.space()
     self.composer-id = target.input.identity.copied-in(a)
@@ -404,7 +447,7 @@ ns for shortcut-browser {
 
 ns for help-entry {
   fn runnable(self): bool {
-    self.here and (self.workspace.is-some() or self.token.non-empty() or not self.action is :null)
+    self.here and (self.workspace.is-some() or self.panel-action.non-empty() or self.token.non-empty() or not self.action is :null)
   }
 }
 

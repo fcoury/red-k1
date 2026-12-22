@@ -20,9 +20,11 @@ def receive():
         if not raw:
             return None
         message = json.loads(raw)
-        if message.get("method") != "document/event":
+        method = message.get("method")
+        if method not in ("document/event", "panel/event"):
             return message
-        with (root / f"{command}-document-events.jsonl").open("a") as output:
+        kind = method.split("/")[0]
+        with (root / f"{command}-{kind}-events.jsonl").open("a") as output:
             print(json.dumps(message), file=output)
 
 

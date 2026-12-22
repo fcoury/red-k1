@@ -1,0 +1,102 @@
+ns rpc-panels
+use std/json/json
+use plugins/rpc-error
+
+// Red dispatches the first advertised alternative. A final +/ is a
+// literal slash. Compare the resolved keys, including modifier aliases.
+fn shortcut(text: string): ?string {
+  let key = unicode/trim-text(text)
+  if key != "/" and not key.ends-with("+/") { key = unicode/trim-text(key.split-once("/").before) }
+  for prefix in ["Ctrl", "Alt", "Shift"]: span[string] {
+    key = value/replace(key, "${prefix}-", "$prefix+")
+  }
+  key = value/replace(value/replace(key, "C-", "Ctrl+"), "A-", "Alt+")
+  let control = key.starts-with("Ctrl+")
+  if control { key = key.drop(5) }
+  let alt = key.starts-with("Alt+")
+  if alt { key = key.drop(4) }
+  let shift = key.starts-with("Shift+")
+  if shift { key = key.drop(6) }
+  if key.starts-with("^") { key = key.drop(1); control = true }
+  let special = true
+  let code = if key is {
+    "Enter" or "↵" -> "Enter", "Esc" -> "Esc", "Tab" -> "Tab", "Space" -> { special = false; " " },
+    "Backspace" -> "BS", "Delete" -> "Delete", "Home" or "End" or "PageUp" or "PageDown" -> key,
+    "↑" or "↑↓" -> "Up", "↓" -> "Down", "←" -> "Left", "→" -> "Right",
+    _ -> {
+      if key.starts-with("F") and key.len() > 1 {
+        require u64/from-string(key.drop(1)) is :ok n and n <= 255 else { return :none }
+        "F$n"
+      } else {
+        if std/utf8/count-code-points(key) != 1 return :none
+        special = false
+        if control and not shift key.to-ascii-lower() else key
+      }
+    }
+  }
+  if not (special or control or alt or shift) return :some code
+  let c = if control "C-" else ""
+  let a = if alt "A-" else ""
+  let s = if shift "S-" else ""
+  :some "<$c$a$s$code>"
+}
+
+fn invalid(message: string): rpc-error { .{ code = -32602, message } }
+
+fn bound(method: string, field: string, s: string, limit: size): result[empty, rpc-error] {
+  if s.len() > limit or unicode/trim-text(s).is-empty() {
+    return :err invalid("$method action $field must contain 1 to $limit UTF-8 bytes")
+  }
+  :ok
+}
+
+type key-binding = { token: string, action: string }
+
+fn check-actions(method: string, items: span[json]): result[span[key-binding], rpc-error] {
+  if items.len() > 16 return :err invalid("$method may contain at most 16 actions")
+  let ids: list[string] = []
+  let enabled: list[key-binding] = []
+  let duplicate: ?string = :none
+  for item in items {
+    let id = value/prop(item, "id")
+    let _ = bound(method, "id", id, 64).try
+    let _ = bound(method, "label", value/prop(item, "label"), 128).try
+    let key = value/prop(item, "key")
+    if key.non-empty() {
+      let _ = bound(method, "key", key, 64).try
+      require shortcut(key) is :some token else {
+        return :err invalid("$method action key is not a supported shortcut: $key")
+      }
+      if value/yes(value/field(item, "enabled"), true) {
+        if duplicate.is-none() and enabled.find-index(fn[token] b. b.token == token).is-some() { duplicate = :some key }
+        enabled.append(.{ token, action = id })
+      }
+    }
+    let group = value/prop(item, "group")
+    if group.non-empty() { let _ = bound(method, "group", group, 128).try }
+    let description = value/prop(item, "description")
+    if description.non-empty() { let _ = bound(method, "description", description, 512).try }
+    if item.get("compact_label") is :some :str label { let _ = bound(method, "compact_label", label, 64).try }
+    if ids.as-span().contains(id) return :err invalid("$method action id is duplicated: $id")
+    ids.append(id)
+  }
+  // Red reports invalid fields and duplicate IDs before key conflicts.
+  if duplicate is :some key return :err invalid("$method action shortcut is duplicated: $key")
+  :ok enabled.as-span()
+}
+
+// Normalize bindings once per publication. The options model releases
+// both the accepted labels and their bindings when actions change.
+fn install-keys(model: *plugins/model, keys: span[key-binding]) {
+  let alloc = model.memory.!
+  let bound: list[key-binding] = []
+  for key in keys {
+    bound.append-in(alloc, .{ token = key.token.copied-in(alloc), action = key.action.copied-in(alloc) })
+  }
+  model.keys = bound.as-span()
+}
+
+fn binding(layer: *plugins/view, key: string): ?string {
+  for item in layer.options.keys { if item.token == key return :some item.action }
+  :none
+}

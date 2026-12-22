@@ -1,0 +1,108 @@
+// Validate the entire replacement before changing a visible panel.
+// The typed request borrows the decoded frame through dispatch only.
+ns rpc-panels
+use std/json/json
+use plugins/rpc-error
+use plugins/wrong-type
+use plugins/variant-name
+
+let CREATE: string = "red/TextPanelCreate"
+let CONTENT: string = "red/TextPanelSetContent"
+let ACTIONS: string = "red/TextPanelSetActions"
+let SIDES: span[string] = ["left", "right", "top", "bottom"]
+let KINDS: span[string] = ["user", "queued", "agent", "error", "activity", "action", "text"]
+let FORMATS: span[string] = ["plain", "markdown", "code"]
+let PRIORITIES: span[string] = ["essential", "primary", "secondary", "reference"]
+let ACTION_FIELDS: span[string] = [
+  "id", "key", "label", "group", "description", "compact_label", "priority", "enabled", "show_in_header"
+]
+let BLOCK_FIELDS: span[string] = ["id", "kind", "format", "language", "text"]
+
+type request = { id: string, side: dock/side, width: size, title: ?string, actions: span[json], blocks: span[json] }
+
+fn check-keys(data: json, schema: string, keys: span[string]): result[empty, string] {
+  require data is :object entries else { return :err wrong-type(data, "struct $schema") }
+  for item in entries {
+    let key = item.key
+    if keys.contains(key) continue
+    let expected = if keys.len() == 1 "`${keys.[0]}`" else value/expected(keys)
+    return :err "unknown field `$key`, expected $expected"
+  }
+  :ok
+}
+
+fn required(data: json, key: string): result[string, string] {
+  require data.get(key) is :some v else { return :err "missing field `$key`" }
+  if v is :str s return :ok s
+  :err wrong-type(v, "a string")
+}
+
+fn optional(data: json, key: string): result[?string, string] {
+  let v = value/field(data, key)
+  if v is :null return :ok :none
+  if v is :str s return :ok :some s
+  :err wrong-type(v, "a string")
+}
+
+fn blocks(data: json): result[span[json], string] {
+  require data is :array rows else { return :err wrong-type(data, "a sequence") }
+  let result: list[json] = []
+  for row in rows {
+    let _ = check-keys(row, "TextPanelBlockWire", BLOCK_FIELDS).try
+    let id = required(row, "id").try
+    let kind = if row.get("kind") is :some k variant-name(k, KINDS).try else "text"
+    let format = if row.get("format") is :some f variant-name(f, FORMATS).try else "plain"
+    let language = optional(row, "language").try
+    let text = required(row, "text").try
+    if language.is-some() and format != "code" return :err "language requires format code"
+    result.append(std/json/to-value(.{ id, text, kind, format, language }))
+  }
+  :ok result.as-span()
+}
+
+fn actions(data: json): result[span[json], string] {
+  require data is :array rows else { return :err wrong-type(data, "a sequence") }
+  let result: list[json] = []
+  for row in rows {
+    let _ = check-keys(row, "TextPanelHeaderAction", ACTION_FIELDS).try
+    let _ = required(row, "id").try
+    let _ = required(row, "label").try
+    for key in ["key", "group", "description"]: span[string] {
+      if row.get(key) is :some text and not text is :str _ return :err wrong-type(text, "a string")
+    }
+    for key in ["enabled", "show_in_header"]: span[string] {
+      if row.get(key) is :some flag and not flag is :bool _ return :err wrong-type(flag, "a boolean")
+    }
+    let _ = optional(row, "compact_label").try
+    let item = row
+    if row.get("priority") is :some data {
+      let priority = variant-name(data, PRIORITIES).try
+      item = value/with-field(row, "priority", :str priority)
+    }
+    result.append(item)
+  }
+  :ok result.as-span()
+}
+
+fn decode(method: string, data: json): result[request, string] {
+  let schema = if method == CREATE "RpcTextPanelCreateParams"
+               else if method == ACTIONS "RpcTextPanelSetActionsParams"
+               else if method == CONTENT "RpcTextPanelSetContentParams"
+               else "RpcTextPanelParams"
+  let keys: span[string] = if method == CREATE ["id", "side", "width", "title", "actions"]
+    else if method == CONTENT ["id", "blocks"] else if method == ACTIONS ["id", "actions"] else ["id"]
+  let _ = check-keys(data, schema, keys).try
+  let req = request.0 | .{ id = required(data, "id").try, width = 30 }
+  if data.get("side") is :some side { req.side = dock/side/parse(variant-name(side, SIDES).try) }
+  if data.get("width") is :some width {
+    req.width = plugins/unsigned-index(width).try.min(65535)
+  }
+  req.title = optional(data, "title").try
+  if data.get("actions") is :some list { req.actions = actions(list).try }
+  else if method == ACTIONS return :err "missing field `actions`"
+  if method == CONTENT {
+    require data.get("blocks") is :some rows else { return :err "missing field `blocks`" }
+    req.blocks = blocks(rows).try
+  }
+  :ok req
+}

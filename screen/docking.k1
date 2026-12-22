@@ -51,9 +51,14 @@ ns for app {
   fn place-panels(*self): rect {
     let body: rect = .{ x = 0, y = 0, width = self.cols, height = (self.rows - 2).max(0) }
     let views = self.panels()
-    for edge in [dock/side:top, :bottom, :left, :right]: span[dock/side] {
+    // Top and bottom span the terminal. Allocate opposing side panels
+    // in creation order, then fit composers into the remaining space.
+    for pass in 0.until(4) {
       for p in views {
-        if p.dock.position.edge == edge p.dock.place(body.&, p.visible.*, self.zoomed, p.focused.*)
+        let order: size = if p.dock.position.edge is {
+          :top -> 0, :bottom -> 1, _ -> if p.dock.responsive 3 else 2
+        }
+        if order == pass p.dock.place(body.&, p.visible.*, self.zoomed, p.focused.*)
       }
     }
     body | .{ height = body.height + 1 }
@@ -153,6 +158,15 @@ fn draw-border(a: *app, f: *screen/frame, panel: *dock/pane, focused: bool, plai
 
 ns for app {
   fn focus-panel(*self, id: string) {
+    self.focus-panel-control(id)
+    if self.current-panel() is :some pane and pane.layer is :some layer and layer.text-panel and layer.composer.area.is-none() {
+      focus-transcript(layer, true)
+    }
+  }
+
+  // A header click directs commands to the panel without placing a
+  // text cursor. Keyboard focus also enters the scrollback above.
+  fn focus-panel-control(*self, id: string) {
     self.unzoom()
     for p in self.panels() { p.focused.* = p.visible.* and p.id == id }
     // Follow-ups still refer to the selection behind a focused draft.

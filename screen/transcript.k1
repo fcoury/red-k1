@@ -8,7 +8,7 @@ use std/json/json
 type line-style = either(u8) { normal, activity, error, top, heading, prompt, bottom }
 type transcript-line = {
   style: line-style, content: string, label: string, action: string, turn: size,
-  rich: ?text-panel/row
+  rich: ?text-panel/row, code: ?span[highlight/run]
 }
 
 ns for transcript-line {
@@ -18,7 +18,11 @@ ns for transcript-line {
   }
 
   fn paint(self, f: *frame, x: size, y: size, width: size, selected: size, action: string) {
-    if self.rich is :some row { row.paint(f, x, y, width); return }
+    if self.rich is :some row {
+      if self.code is :some runs { row.paint-code(f, x, y, width, runs) }
+      else row.paint(f, x, y, width)
+      return
+    }
     let current = self.turn != 0 and self.turn == selected
     let bg: role = if current :prompt-active-bg else :prompt-bg
     let edge: role = if current :prompt-active-edge else :prompt-edge
@@ -35,10 +39,11 @@ ns for transcript-line {
         let fg: role = if current :prompt-active-text else :prompt-text
         f.put(x, y, "│", 1, edge, :paper, false)
         f.fill-styled(x + 1, y, width - 2, fg, bg)
+        f.put(x + 1, y, " ", 1, edge, bg, current)
         if self.style is :heading {
           let _ = f.label(x + 2, y, width - 3, self.label, edge, bg, current)
         } else {
-          let _ = f.label(x + 2, y, width - 3, self.content, fg, bg, false)
+          let _ = f.label(x + 2, y, width - 3, self.content, if self.turn == 0 :prompt-muted else fg, bg, false)
         }
         f.put(x + width - 1, y, "│", 1, edge, :paper, false)
       },
@@ -52,7 +57,10 @@ ns for transcript-line {
   }
 }
 
-fn panel-lines(blocks: span[json], width: size, stream: bool): span[transcript-line] {
+fn panel-lines(
+  blocks: span[json], width: size, stream: bool, syntax: span[plugins/panel-code]
+): span[transcript-line] {
+  let next: size = 0
   let output: list[transcript-line] = []
   let prior-action = false
   for block in blocks {
@@ -72,14 +80,25 @@ fn panel-lines(blocks: span[json], width: size, stream: bool): span[transcript-l
       }
       continue
     }
-    if kind == "text" and value/prop(block, "format") == "markdown" {
+    let format = value/prop(block, "format")
+    if format == "code" or (format == "markdown" and (kind == "text" or kind == "agent")) {
       let rows: list[text-panel/row] = []
       let links: list[text-panel/link] = []
-      for part in text.split("\n") { text-panel/append(rows.&, links.&, part, 0, (width - 2).max(1), true) }
+      let code: ?span[highlight/run] = :none
+      if format == "code" {
+        while next < syntax.len() and syntax.[next].index < it-index { next = next + 1 }
+        code = :some(if next < syntax.len() and syntax.[next].index == it-index syntax.[next].runs else [])
+      }
+      let base: size = 0
+      for part in text.split("\n") {
+        if code.is-some() { text-panel/append-code(rows.&, part, base, (width - 2).max(1)) }
+        else text-panel/append(rows.&, links.&, part, base, (width - 2).max(1), true)
+        base = base + part.len() + 1
+      }
       for row in rows {
         let content = string-builder/new()
         for cell in row.cells { content.write(cell.text) }
-        output.append(.0 | .{ rich = :some row, content = content.build() })
+        output.append(.0 | .{ rich = :some row, code, content = content.build() })
       }
       continue
     }
@@ -150,7 +169,8 @@ ns for transcript-geometry {
     for line in self.lines {
       if it-index == row {
         let col = (column - line.start()).max(0)
-        let at = unicode/at-column(line.content, col, 1)
+        let end = unicode/previous(line.content, line.content.len())
+        let at = unicode/at-column(line.content, col, 1).min(end)
         return offset + unicode/grapheme-index(line.content, at)
       }
       offset = offset + unicode/grapheme-index(line.content, line.content.len())

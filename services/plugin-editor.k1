@@ -518,7 +518,7 @@ ns for app {
         return true
       }
       let text = value/prop(result, "message")
-      if text.non-empty() self.say(text)
+      if text.non-empty() self.notice(text)
       self.plugin-complete(w.ticket)
       w.ticket = 0
       w.pending = 0
@@ -709,7 +709,9 @@ ns for app {
       if w.failed or w.child.ended or w.child.failed or timeout or w.child.incoming.view().len() > plugins/FRAME_LIMIT {
         let err = if timeout "Timed out" else w.child.stderr().trim-ascii-space()
         if w.fatal.non-empty() { err = w.fatal }
-        if err.is-empty() { err = "Plugin stopped before completing its request" }
+        if err.is-empty() {
+          err = if w.ready and w.rpc "RPC connection closed" else "Plugin stopped before completing its request"
+        }
         let replacing = w.configured-lua() and (not w.ready) and self.workers.find-index(
           fn[w] prior. prior.ready and (not prior.failed) and prior.path == w.path
         ).is-some()
@@ -722,7 +724,7 @@ ns for app {
           }
           self.failures.replace(w.path, w.name, err)
         } else if w.configured-lua() or (w.automatic and w.activating) or
-                  (w.ready and (not w.rpc) and w.scope.ui-callback()) {
+                  (w.ready and (w.rpc or w.scope.ui-callback())) {
           // A failed callback can outlive the picker that requested it.
           // Only dismiss a dialog still owned by this worker generation.
           if self.mode is :picker and self.chooser.owner == w.instance {

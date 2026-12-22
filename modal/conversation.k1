@@ -86,6 +86,9 @@ ns for app {
     if layer.filter.active() { self.filter-panel(w, layer, key, paste); return }
     if self.pending == "window" {
       self.reset-keys()
+      // The owner handles panel close. A window prefix cannot dismiss
+      // a read-only plugin panel behind the connection's back.
+      if layer.composer.area.is-none() and (key == "c" or key == "q") return
       if (not paste) and self.current-panel() is :some p { self.panel-key(p, key) }
       return
     }
@@ -95,6 +98,10 @@ ns for app {
         return
       }
       if key == "<C-w>" { self.pending = "window"; return }
+      if layer.rpc-id.non-empty() and rpc-panels/binding(layer, key) is :some id {
+        self.text-panel-action(w, layer, id)
+        return
+      }
       if key.starts-with("<A-") {
         if w.path == "builtin:agent" and layer.id == "agent-conversation" and self.follow-key(layer, key) return
         if panel-binding(layer, key) is :some action {
@@ -157,18 +164,41 @@ ns for app {
   }
 }
 
+ns for app {
+  // Preserve the cursor's offset in selectable graphemes across reflow.
+  // Keep only the number while publishing. The old model owns the rows.
+  fn replace-transcript(*self, w: *worker, layer: *view, data: json): result[empty, string] {
+    let cursor: ?size = :none
+    if layer.transcript-initialized and layer.transcript-row is :some row {
+      cursor = :some transcript-layout(layer).offset-at(row, layer.transcript-column)
+    }
+    let _ = w.publish(layer.content.&, data).try
+    layer.content.index-code(self.config)
+    if layer.rows().is-empty() {
+      layer.scrollback-held = false
+      layer.top = 0
+    }
+    transcript-updated(layer, cursor)
+    :ok
+  }
+}
+
 // Updating content sets the scroll origin for the next explicit Tab.
 // Clearing the busy status later only changes how many rows can be seen.
-fn transcript-updated(layer: *view) {
+fn transcript-updated(layer: *view, cursor: ?size) {
   let bounds = transcript-layout(layer)
   layer.transcript-start = bounds.offset
   let id = layer.selected-action
   if id.non-empty() and bounds.lines.find-index(fn[id] row. row.action == id).is-none() {
     layer.select-action("")
   }
-  if bounds.lines.is-empty() {
+  if cursor is :some offset and bounds.locate(offset) is :some point {
+    layer.transcript-row = :some point.row
+    layer.transcript-column = point.column
+  } else if bounds.lines.is-empty() or cursor.is-some() {
     layer.transcript-row = :none
     layer.transcript-initialized = false
+    layer.transcript-goal = :none
   }
 }
 
@@ -190,52 +220,6 @@ fn focus-transcript(layer: *view, initialize: bool) {
     layer.transcript-column = row.start()
     return
   }
-}
-
-// Decorative dividers and the user message border have no text positions.
-fn transcript-motion(layer: *view, key: string) {
-  let bounds = transcript-layout(layer)
-  let lines = bounds.lines
-  if lines.is-empty() return
-  let row = (layer.transcript-row ? bounds.offset).min(lines.len() - 1)
-  let text = lines.[row].content
-  let start = lines.[row].start()
-  let col = (layer.transcript-column - start).max(0)
-  let at = unicode/at-column(text, col, 1).min(unicode/previous(text, text.len()))
-  let step: size = 0
-  if key is {
-    "j" or "<Down>" -> { step = 1 },
-    "k" or "<Up>" -> { step = -1 },
-    "G" or "<End>" -> { row = lines.len(); step = -1 },
-    "g" or "<Home>" -> { row = -1; step = 1 },
-    "0" or "^" -> { col = 0 },
-    "\$" -> { col = unicode/column(text, unicode/previous(text, text.len()), 1) },
-    "h" or "<Left>" -> { col = unicode/column(text, unicode/previous(text, at), 1) },
-    "l" or "<Right>" -> {
-      if at < text.len() {
-        let end = unicode/next(text, at, col, 1).end
-        if end < text.len() { col = unicode/column(text, end, 1) }
-      }
-    },
-    _ -> return
-  }
-  if step != 0 {
-    loop {
-      row = row + step
-      if row < 0 or row >= lines.len() return
-      if lines.[row].content.non-empty() break
-    }
-  }
-  let first = bounds.offset.min(row).max(row + 1 - bounds.visible)
-  layer.top = (lines.len() - bounds.visible - first).max(0)
-  layer.scrollback-held = true
-  layer.transcript-row = :some row
-  layer.transcript-start = first
-  if key == "G" {
-    let value = lines.[row].content
-    layer.transcript-column = lines.[row].start() + unicode/column(value, unicode/previous(value, value.len()), 1)
-  } else if key == "g" { layer.transcript-column = lines.[row].start() }
-  else if step == 0 { layer.transcript-column = start + col }
 }
 
 ns for app {
@@ -303,7 +287,7 @@ ns for app {
   // Only the panel owner receives this ID. Serialize it before a plugin
   // callback can replace the blocks and release their model arena.
   fn activate-row(*self, w: *worker, layer: *view, row: transcript-line) {
-    if row.action.is-empty() or self.vim.depth != 0 or self.mapping.running return
+    if w.rpc or row.action.is-empty() or self.vim.depth != 0 or self.mapping.running return
     if w.path == "builtin:agent" and row.action.starts-with("change:") self.chat.follow.clear()
     let payload = .{ id = layer.id, action = "activate_block", text = row.action }
     self.send-step(w, std/json/to-string(.{ event = "panel:event:${layer.id}", payload }), false)
@@ -315,9 +299,16 @@ ns for app {
     if w.path == "builtin:agent" {
       if action == "agent_follow" { self.toggle-follow(); return }
     }
-    self.send-step(w, std/json/to-string(.{
-      event = "panel:event:${layer.id}", payload = .{ id = layer.id, action }
-    }), false)
+    if w.rpc {
+      if layer.rpc-id.is-empty() return
+      w.notify("panel/event", std/json/to-string(.{ id = layer.rpc-id, action }))
+      // The connection decides whether to dispose a panel after close.
+      return
+    } else {
+      self.send-step(w, std/json/to-string(.{
+        event = "panel:event:${layer.id}", payload = .{ id = layer.id, action }
+      }), false)
+    }
     if action == "close" {
       self.unzoom()
       layer.focused = false

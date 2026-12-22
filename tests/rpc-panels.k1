@@ -1,0 +1,120 @@
+#if k1/test ns test-rpc-panels {
+  use std/json/json
+  use rpc-panels/CREATE
+  use rpc-panels/CONTENT
+  use rpc-panels/ACTIONS
+
+  fn connect(a: *editor/app, name: string): *plugins/worker {
+    let w = plugins/new-worker("/$name/red-plugin.toml", name)
+    w.rpc = true
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    w
+  }
+
+  fn(test-runtime) retained-blocks-and-actions-survive-replacement-and-scratch-reset() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "unchanged", :none)
+    a.surface-size(95, 28)
+    let w = connect(a, "preview")
+    let idle = lifetime/census/live
+    let high: size = 0
+    for i in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let create = std/json/to-value(.{ id = "result", title = "Preview $i", width = 35 })
+      let _ = a.rpc-host(w, CREATE, create).!
+      let action = std/json/to-value(.{ id = "start-$i", key = "x", label = "Run $i" })
+      let block = std/json/to-value(.{ id = "code", format = "code", language = "rs", text = "fn example() -> i32 { $i }" })
+      let _ = a.rpc-host(w, ACTIONS, std/json/to-value(.{ id = "result", actions = [action]: span[json] })).!
+      let _ = a.rpc-host(w, CONTENT, std/json/to-value(.{ id = "result", blocks = [block]: span[json] })).!
+      let _ = a.rpc-host(w, "red/TextPanelFocus", std/json/to-value(.{ id = "result" })).!
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(w.views.len, 1)
+      let layer = w.views.[0]
+      assert-equals(layer.rpc-id, "result")
+      assert-equals(value/prop(layer.options.data, "title"), "Preview $i")
+      assert-equals(rpc-panels/binding(layer, "x").!, "start-$i")
+      let row = editor/transcript-layout(layer).lines.[0]
+      assert-equals(row.content, "fn example() -> i32 { $i }")
+      assert(row.code.!.non-empty())
+      assert(layer.focused)
+      let bad = std/json/to-value(.{ id = "result", width = 0 })
+      assert(a.rpc-host(w, CREATE, bad) is :err _)
+      assert(a.current-panel().!.id == layer.id)
+      if i == 0 { high = lifetime/census/live }
+      assert-equals(lifetime/census/live, high)
+    }
+    let _ = a.rpc-host(w, "red/TextPanelDispose", std/json/to-value(.{ id = "result" })).!
+    assert(w.views.is-empty())
+    assert-equals(lifetime/census/live, idle)
+    assert(a.text().matches("unchanged"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) only-the-current-list-can-dispatch-a-shortcut-to-its-connection() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "unchanged", :none)
+    a.surface-size(98, 27)
+    let one = connect(a, "one")
+    let two = connect(a, "two")
+    let panel = std/json/parse[json](`{"id":"sample","actions":[{"id":"go","label":"Run task","key":"x"}]}`).!
+    let id = std/json/to-value(.{ id = "sample" })
+    for w in [one, two]: span[*plugins/worker] {
+      w.child = child/start(["cat"]).!
+      let _ = a.rpc-host(w, CREATE, panel).!
+    }
+    assert(one.views.[0].id != two.views.[0].id)
+    let _ = a.rpc-host(one, "red/TextPanelFocus", id).!
+    for method in [ACTIONS, CREATE]: span[string] {
+      let mark = mem/current-arena().mark()
+      a.open-shortcuts()
+      a.shortcuts.edit("Run task")
+      assert-equals(a.shortcuts.hits.len, 1)
+      let _ = a.rpc-host(one, method, panel).!
+      let _ = a.rpc-host(one, "red/TextPanelFocus", id).!
+      mem/current-arena().pop-to-mark(mark)
+      a.choose-shortcut()
+      assert(not a.shortcuts.open)
+      assert(one.child.outgoing.view().is-empty())
+    }
+    a.open-shortcuts()
+    a.shortcuts.edit("Run task")
+    a.choose-shortcut()
+    let event = std/json/parse[json](one.child.outgoing.view()).!
+    assert-equals(value/prop(event, "method"), "panel/event")
+    assert-equals(value/prop(value/field(event, "params"), "id"), "sample")
+    assert-equals(value/prop(value/field(event, "params"), "action"), "go")
+    assert(two.child.outgoing.view().is-empty())
+    let _ = a.rpc-host(two, "red/TextPanelDispose", id).!
+    assert-equals(one.views.len, 1)
+    assert(one.views.[0].focused)
+    assert(a.text().matches("unchanged"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) the-panel-limit-counts-live-ids-per-connection() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "unchanged", :none)
+    let one = connect(a, "one")
+    let two = connect(a, "two")
+    for i in 0.until(16) {
+      let _ = a.rpc-host(one, CREATE, std/json/to-value(.{ id = "p$i" })).!
+    }
+    let last = std/json/to-value(.{ id = "p16" })
+    let current = std/json/to-value(.{ id = "p9" })
+    assert(a.rpc-host(one, CREATE, last) is :err _)
+    let _ = a.rpc-host(two, CREATE, last).!
+    let _ = a.rpc-host(one, CREATE, current).!
+    assert-equals(one.views.len, 16)
+    let _ = a.rpc-host(one, "red/TextPanelDispose", current).!
+    let _ = a.rpc-host(one, CREATE, last).!
+    assert-equals(one.views.len, 16)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+}

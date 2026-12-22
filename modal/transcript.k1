@@ -1,0 +1,150 @@
+// Cursor positions borrow this frame's rows. Store the row and display
+// column in the panel. A byte offset is only meaningful within one row.
+ns editor
+use plugins/view
+
+type reading-point = { lines: span[transcript-line], row: size, byte: size }
+
+ns for reading-point {
+  fn text(self): string { self.lines.[self.row].content }
+
+  fn column(self): size {
+    self.lines.[self.row].start() + unicode/column(self.text(), self.byte, 1)
+  }
+
+  fn at-column(*self, goal: size) {
+    let text = self.text()
+    let x = (goal - self.lines.[self.row].start()).max(0)
+    self.byte = unicode/at-column(text, x, 1).min(unicode/previous(text, text.len()))
+  }
+
+  // Count all rendered rows, including dividers. Only the destination
+  // must have text. Look in the direction of travel for the next glyph.
+  fn seek(*self, target: size, step: size): bool {
+    let n = target.max(0).min(self.lines.len() - 1)
+    while n >= 0 and n < self.lines.len() {
+      if self.lines.[n].content.non-empty() {
+        self.row = n
+        self.byte = 0
+        return true
+      }
+      n = n + step
+    }
+    false
+  }
+
+  fn advance(*self, step: size): bool {
+    let text = self.text()
+    if step < 0 and self.byte > 0 {
+      self.byte = unicode/previous(text, self.byte)
+      return true
+    }
+    if step > 0 {
+      let end = unicode/next(text, self.byte, 0, 1).end
+      if end < text.len() { self.byte = end; return true }
+    }
+    let row = self.row + step
+    if row < 0 or row >= self.lines.len() or not self.seek(row, step) return false
+    if step < 0 { self.byte = unicode/previous(self.text(), self.text().len()) }
+    true
+  }
+
+  fn class(self): size {
+    if self.text().is-empty() return 0
+    let cp = unicode/decode(self.text(), self.byte).value
+    if unicode/whitespace(cp) 0 else if keyword-char(cp) 1 else 2
+  }
+
+  fn word(*self, key: string): bool {
+    let step: size = if key == "b" or key == "B" -1 else 1
+    let previous = self.class()
+    if not self.advance(step) return false
+    if key == "w" or key == "W" {
+      while self.class() == previous { if not self.advance(step) return false }
+    }
+    while self.class() == 0 { if not self.advance(step) return false }
+    if key == "w" or key == "W" return true
+    let kind = self.class()
+    loop {
+      let next = self.*
+      if (not next.advance(step)) or next.class() != kind break
+      self.* = next
+    }
+    true
+  }
+}
+
+fn transcript-motion(layer: *view, key: string) {
+  let counting = key != "0" or layer.motion-count > 0
+  if counting and key.len() == 1 and key.[0].to-ascii-digit() is :some digit {
+    layer.motion-count = (layer.motion-count * 10 + digit.as-size()).min(100000)
+    return
+  }
+  let count = layer.motion-count.max(1)
+  layer.motion-count = 0
+  let bounds = transcript-layout(layer)
+  let lines = bounds.lines
+  if lines.is-empty() return
+  let row = (layer.transcript-row ? bounds.offset).min(lines.len() - 1)
+  let point = reading-point.{ lines, row, byte = 0 }
+  point.at-column(layer.transcript-column)
+  let goal = point.column()
+  let step: size = 0
+  let visible = bounds.visible.max(1)
+  if key is {
+    "j" or "<Down>" -> { step = 1 },
+    "k" or "<Up>" -> { step = -1 },
+    "G" or "g" -> {
+      if not point.seek(if key == "g" 0 else lines.len() - 1, if key == "g" 1 else -1) return
+      if key == "G" { point.byte = unicode/previous(point.text(), point.text().len()) }
+    },
+    "0" or "<Home>" -> { point.byte = 0 },
+    "^" -> {
+      point.byte = 0
+      let text = point.text()
+      while point.byte < text.len() and unicode/whitespace(unicode/decode(text, point.byte).value) {
+        point.byte = unicode/next(text, point.byte, 0, 1).end
+      }
+      if point.byte == text.len() { point.byte = 0 }
+    },
+    "\$" or "<End>" -> { point.byte = unicode/previous(point.text(), point.text().len()) },
+    "h" or "<Left>" or "l" or "<Right>" -> {
+      let direction: size = if key == "h" or key == "<Left>" -1 else 1
+      for 0.until(count) { if not point.advance(direction) break }
+    },
+    "w" or "W" or "b" or "B" or "e" or "E" -> {
+      for 0.until(count) { if not point.word(key) break }
+    },
+    "<C-d>" or "<C-u>" or "<C-f>" or "<C-b>" or "<PageUp>" or "<PageDown>" -> {
+      let up = key == "<C-b>" or key == "<C-u>" or key == "<PageUp>"
+      let direction: size = if up -1 else 1
+      let amount = if key == "<C-d>" or key == "<C-u>" (visible + 1) / 2 else visible
+      let target = row + direction * amount * count
+      if not point.seek(target, direction) { let _ = point.seek(target, 0 - direction) }
+      point.at-column(goal)
+    },
+    "H" or "M" or "L" -> {
+      let target = bounds.offset + (if key == "H" 0 else if key == "M" visible / 2 else visible - 1)
+      if key == "M" {
+        let before = point
+        let above = before.seek(target, -1)
+        if (not point.seek(target, 1)) or (above and target - before.row <= point.row - target) { point = before }
+      } else {
+        let _ = point.seek(target, if key == "H" 1 else -1)
+      }
+      point.at-column(goal)
+    },
+    _ -> return
+  }
+  if step != 0 {
+    if not point.seek(row + count * step, step) return
+    layer.transcript-goal = :some (layer.transcript-goal ? goal)
+    point.at-column(layer.transcript-goal.!)
+  } else { layer.transcript-goal = :none }
+  let first = bounds.offset.min(point.row).max(point.row + 1 - visible)
+  layer.top = if key == "G" 0 else (lines.len() - visible - first).max(0)
+  layer.scrollback-held = key != "G"
+  layer.transcript-row = :some point.row
+  layer.transcript-start = first
+  layer.transcript-column = point.column()
+}

@@ -1,0 +1,97 @@
+// The host ID selects a docked surface. Only the connection-local ID
+// crosses the wire. Recreating that ID retires its previous controls.
+ns editor
+use plugins/worker
+use plugins/view
+use plugins/rpc-error
+use std/json/json
+
+fn unavailable-panel(id: string): rpc-error {
+  .{ code = -32004, message = "text panel is unavailable: $id" }
+}
+
+fn panel-error(message: string): rpc-error { .{ code = -32004, message } }
+
+ns for app {
+  fn rpc-panel(*self, w: *worker, method: string, params: json): result[string, rpc-error] {
+    let p = if rpc-panels/decode(method, params) is {
+      :ok request -> request,
+      :err why -> return :err plugins/invalid-params(method, why)
+    }
+    if p.id.len() > 128 or unicode/trim-text(p.id).is-empty() return :err rpc-panels/invalid(
+      "$method id must contain 1 to 128 UTF-8 bytes"
+    )
+    if p.width == 0 return :err rpc-panels/invalid("$method width must be greater than zero")
+    let keys = rpc-panels/check-actions(method, p.actions).try
+    let previous: ?*view = :none
+    let count: size = 0
+    for layer in w.views {
+      if layer.rpc-id.is-empty() continue
+      if layer.rpc-id == p.id { previous = :some layer }
+      count = count + 1
+    }
+    if method == rpc-panels/CREATE {
+      if count >= 16 and previous.is-none() return :err panel-error("plugin may own at most 16 text panels")
+      let _ = self.create-rpc-panel(w, p, previous, keys).try
+    } else {
+      require previous is :some layer else { return :err unavailable-panel(p.id) }
+      if method is {
+        "red/TextPanelDispose" -> {
+          if layer.focused self.unzoom()
+          w.discard(:panel, layer.id)
+        },
+        "red/TextPanelFocus" -> {
+          if not layer.visible return :err unavailable-panel(p.id)
+          self.focus-panel(layer.id)
+        },
+        "red/TextPanelSetContent" -> {
+          if not layer.visible return :err unavailable-panel(p.id)
+          if self.replace-transcript(w, layer, :array p.blocks) is :err why return :err panel-error(why)
+        },
+        "red/TextPanelSetActions" -> {
+          if not layer.visible return :err unavailable-panel(p.id)
+          let next = value/with-field(layer.options.data, "header_actions", :array p.actions)
+          if w.publish(layer.options.&, next) is :err why return :err panel-error(why)
+          rpc-panels/install-keys(layer.options.&, keys)
+          self.order-layer(layer)
+        },
+        _ -> return :err unavailable-panel(p.id)
+      }
+    }
+    self.layout()
+    :ok "null"
+  }
+
+  fn create-rpc-panel(
+    *self, w: *worker, p: rpc-panels/request, previous: ?*view, keys: span[rpc-panels/key-binding]
+  ): result[empty, rpc-error] {
+    let options = std/json/to-value(.{ title = p.title, header_actions = p.actions })
+    let released: size = 0
+    if previous is :some old { released = old.options.bytes + old.content.bytes }
+    let bytes = if w.publication-size(released, options) is {
+      :ok n -> n,
+      :err why -> return :err panel-error(why)
+    }
+    let host = "rpc-text-panel-${doc/transaction-id()}"
+    let layer = if w.surface-for(:panel, host, 0) is {
+      :ok target -> target,
+      :err why -> return :err panel-error(why)
+    }
+    if layer.options.replace(options, bytes) is :err why {
+      w.discard(:panel, host)
+      return :err panel-error(why)
+    }
+    if previous is :some old {
+      if old.focused self.unzoom()
+      w.discard(:panel, old.id)
+    }
+    layer.rpc-id = p.id.copied-in(layer.owner.space())
+    rpc-panels/install-keys(layer.options.&, keys)
+    self.order-layer(layer)
+    layer.text-panel = true
+    layer.region = :transcript
+    layer.dock.init(p.side, p.width, :null)
+    self.restack(layer.dock.&, :none)
+    :ok
+  }
+}

@@ -73,14 +73,17 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
   if width < 4 or box.height < 1 or (layer.composer.area.is-some() and box.height < 6) return
   for row in y.until(end) { f.fill(x, row, width, :paper) }
   let controls = panel-controls(a, layer)
-  if layer.options.data.get("title").is-some() {
-    let title-width = if controls.actions.text.is-empty() width - 2 else controls.available
+  if value/field(layer.options.data, "title") is :str _ {
+    let title-width = if controls.actions.buttons.is-empty() width - 2 else controls.available
     let _ = f.label(x + 1, y, title-width, spaces(title-width), :surface-text, :paper, true)
   }
   let _ = f.label(x + 1, y, controls.available, controls.title, :surface-secondary, :paper, false)
   let primary = controls.base-width.min(controls.available)
   let _ = f.label(x + 1, y, primary, controls.title, :surface-text, :paper, true)
-  let _ = f.label(controls.actions.x, y, width - 2, controls.actions.text, :surface-secondary, :paper, false)
+  for button in controls.actions.buttons {
+    let ink: role = if button.action.is-empty() :surface-muted else :surface-secondary
+    let _ = f.label(controls.actions.x + button.start + 1, y, width - 2, button.label, ink, :paper, false)
+  }
   if layer.filter.active() { draw-panel-filter(f, layer); return }
   let bounds = transcript-layout(layer)
   let line-width = bounds.width
@@ -137,6 +140,12 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
   }
   if (not focused) and layer.focused and editing {
     f.hide = true
+    if layer.region is :transcript and transcript.is-empty() and visible > 0 and layer.composer.area.is-none() {
+      f.cursor-x = x + 1
+      f.cursor-y = y + bounds.heading
+      f.hide = false
+      f.bar = false
+    }
     if layer.region is :transcript and layer.transcript-row is :some current and current >= offset and current < offset + visible and
        current < transcript.len() {
       let row = transcript.[current]
@@ -149,6 +158,11 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
       f.bar = false
     }
   }
+  if bounds.footer {
+    let bar = reading-bar(layer)
+    draw-key-bar(f, x + 1, end - 1, width - 2, bar.layout, :paper, bar.keys)
+    return
+  }
   let footer = controls.footer
   let _ = f.label(footer.x, end - 1, width - 2, footer.text, :surface-secondary, :paper, false)
   for button in footer.buttons {
@@ -159,66 +173,133 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
 
 type transcript-geometry = {
   lines: span[transcript-line], prompt: composer/layout, width: size, rows: size,
-  heading: size, top: size, visible: size, offset: size
+  heading: size, top: size, visible: size, offset: size, footer: bool
 }
 
 fn transcript-layout(layer: *view): transcript-geometry {
   let area = layer.dock.box
   let width = (area.width - 4).max(1)
   let prompt = if layer.composer.area is :some draft composer/wrap(draft, width) else composer/layout.0
-  let heading: size = if value/field(layer.options.data, "title") is :str _ or
-                        value/elements(value/field(layer.options.data, "header_actions")).non-empty() 2 else 0
+  let has-title = value/field(layer.options.data, "title") is :str _
+  let buttons = value/elements(value/field(layer.options.data, "header_actions"))
+  let heading: size = if has-title or buttons.find-index(fn item. value/yes(value/field(item, "show_in_header"), true)).is-some() 2 else 0
   let configured = value/number(value/nested(layer.options.data, "composer", "rows"), 1)
   let rows = configured.max(1).max(prompt.lines.len()).min((area.height / 2).max(1)).min((area.height - 5).max(1))
+  let footer = layer.focused and layer.region is :transcript and layer.composer.area.is-none() and
+    buttons.find-index(fn item. (not value/yes(value/field(item, "show_in_header"), true)) and
+      value/yes(value/field(item, "enabled"), true)).is-some()
   let height = if layer.composer.area.is-some() rows + 3
-               else if layer.actions.data is :array items and items.non-empty() 1 else 0
+               else if footer or (layer.actions.data is :array items and items.non-empty()) 1 else 0
   let top = area.y + area.height - height
   let reserved = if layer.busy 2 else if layer.status.non-empty() 1 else 0
   let visible = (top - area.y - heading - reserved).max(0)
-  let lines = panel-lines(layer.rows(), area.width.max(4), layer.stream)
-  let offset = (lines.len() - visible - layer.top).max(0)
-  .{ lines, prompt, width, rows, heading, top, visible, offset }
+  let lines = panel-lines(layer.rows(), area.width.max(4), layer.stream, layer.content.code ? [])
+  let limit = (lines.len() - visible).max(0)
+  // Keep the top visible row stationary while a user is reading older
+  // output. At the live end, follow the latest line as the panel resizes.
+  let offset = if layer.scrollback-held and layer.region is :transcript {
+    layer.transcript-start.min(limit)
+  } else (limit - layer.top).max(0)
+  .{ lines, prompt, width, rows, heading, top, visible, offset, footer }
 }
 
+fn action-priority(entry: json): size {
+  if value/prop(entry, "priority") is {
+    "essential" -> 0, "secondary" -> 2, "reference" -> 3, _ -> 1
+  }
+}
+
+// The focused reader lists actions omitted from its header. Header
+// buttons still count toward the number discoverable through F1.
+fn reading-bar(layer: *view): { layout: bar-layout, keys: span[string] } {
+  let items: list[bar-item] = []
+  let keys: list[string] = []
+  for item in value/elements(value/field(layer.options.data, "header_actions")) {
+    if not value/yes(value/field(item, "enabled"), true) continue
+    let key = value/prop(item, "key")
+    let prefix = if key.non-empty() "$key " else ""
+    let label = value/prop(item, "label")
+    let compact = value/str(value/field(item, "compact_label"), label)
+    let priority = if value/yes(value/field(item, "show_in_header"), true) 3 else action-priority(item)
+    keys.append(key)
+    items.append(.{ label = "$prefix$label", compact = "$prefix$compact", priority })
+  }
+  let title = value/str(value/field(layer.options.data, "title"), "Text panel")
+  .{ layout = pack-bar((layer.dock.box.width - 2).max(0), title, items.as-span()), keys = keys.as-span() }
+}
 
 // Button hit boxes use the same cell widths as the rendered labels. The
 // returned strings and spans live for this input event or frame only.
-type panel-button = { start: size, end: size, action: string, key: string }
+type panel-button = { start: size, end: size, action: string, key: string, label: string }
 type panel-strip = { text: string, x: size, buttons: span[panel-button] }
 type panel-chrome = { title: string, base-width: size, available: size, detail: panel-button, actions: panel-strip, footer: panel-strip }
 
+type header-item = { key: string, action: string, label: string, compact: string, priority: size }
+
 fn panel-buttons(a: *app, layer: *view, header: bool): panel-strip {
-  let labels: list[string] = []
-  let buttons: list[panel-button] = []
+  if (not header) and layer.composer.area.is-none() return .0
   let box = layer.dock.box
+  let choices: list[header-item] = []
   let used: size = 0
   for entry in value/elements(value/field(layer.options.data, "header_actions")) {
     if value/yes(value/field(entry, "show_in_header"), true) != header continue
     let key = value/prop(entry, "key")
     let name = value/prop(entry, "label")
     let action = value/prop(entry, "id")
-    if action == "agent_follow" and agent-follow/enabled(a) {
-      name = "Detach"
+    if action == "agent_follow" and layer.id == "agent-conversation" and agent-follow/enabled(a) { name = "Detach" }
+    let enabled = value/yes(value/field(entry, "enabled"), true)
+    if (not enabled) and not header continue
+    let label = if (not header) or (std/utf8/count-code-points(key) == 1 and display-cells(name) > 1) {
+      "$key $name"
+    } else name
+    let compact = value/str(value/field(entry, "compact_label"), label)
+    let priority = action-priority(entry)
+    if choices.non-empty() { used = used + 3 }
+    used = used + display-cells(label)
+    choices.append(.{ key, action = if enabled action else "", label, compact, priority })
+  }
+  let width = (box.width - 2).max(0)
+  if header and choices.non-empty() {
+    let title = display-cells(value/prop(layer.options.data, "title")).min(5)
+    if used + title + 3 > width {
+      for i in 0.until(choices.len) {
+        let item = choices.[i].&
+        used = used - display-cells(item.label) + display-cells(item.compact)
+        item.label = item.compact
+      }
     }
-    let label = if header name else "$key $name"
-    let start = used + (if labels.non-empty() 3 else 0)
-    let end = start + display-cells(label)
-    if end > box.width - 2 break
-    used = end
-    let padding: size = if header 1 else 0
-    if value/yes(value/field(entry, "enabled"), true) {
-      buttons.append(.{ start = start - padding, end = end + padding, action, key })
+    // Each button owns a space on either side. A separate unstyled
+    // cell between buttons must stay outside both hit regions.
+    while used + 2 > width and choices.non-empty() {
+      let remove: size = 0
+      for item in choices {
+        if item.priority > choices.[remove].priority { remove = it-index }
+      }
+      used = (used - display-cells(choices.[remove].label) - 3).max(0)
+      choices.remove(remove)
     }
-    labels.append(label)
+  }
+  let labels: list[string] = []
+  let buttons: list[panel-button] = []
+  let column: size = 0
+  for item in choices {
+    let end = column + display-cells(item.label)
+    if end > width break
+    let pad: size = if header 1 else 0
+    buttons.append(.{
+      start = column - pad, end = end + pad, action = item.action, key = item.key, label = item.label
+    })
+    if not header labels.append(item.label)
+    column = end + 3
   }
   let x = box.x + (if header (box.width - used - 2).max(1) else 1)
-  .{ x, text = string/join(labels.as-span(), if header "   " else " · "), buttons = buttons.as-span() }
+  .{ x, text = string/join(labels.as-span(), " · "), buttons = buttons.as-span() }
 }
 
 ns for panel-strip {
   fn hit(self, x: size): ?string {
     for button in self.buttons {
-      if x >= self.x + button.start and x < self.x + button.end return :some button.action
+      if button.action.non-empty() and x >= self.x + button.start and x < self.x + button.end return :some button.action
     }
     :none
   }
@@ -228,7 +309,7 @@ fn panel-controls(a: *app, layer: *view): panel-chrome {
   let actions = panel-buttons(a, layer, true)
   let footer = panel-buttons(a, layer, false)
   let x = layer.dock.box.x + 1
-  let available = (actions.x - x - 2).max(0)
+  let available = if actions.buttons.is-empty() (layer.dock.box.width - 2).max(0) else (actions.x - x - 2).max(0)
   let base = value/prop(layer.options.data, "title")
   if layer.id == "agent-conversation" and conversation/native(a.config) { base = "$base · Native" }
   let title = base
@@ -241,12 +322,13 @@ fn panel-controls(a: *app, layer: *view): panel-chrome {
   } else if value/field(header, "compact_text") is :str compact and compact.non-empty() {
     title = "$base · $compact"
   }
-  title = elide-right(title, available)
+  if primary.is-empty() { title = title.take(unicode/at-column(title, available, 1)) }
+  else { title = elide-right(title, available) }
   let base-width = display-cells(base)
   let detail: panel-button = .{
     start = x + base-width + 3,
     end = x + display-cells(title).min(available),
-    action = value/prop(header, "action"), key = value/prop(header, "shortcut")
+    action = value/prop(header, "action"), key = value/prop(header, "shortcut"), label = ""
   }
   .{ title, base-width, available, detail, actions, footer }
 }

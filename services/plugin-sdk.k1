@@ -342,9 +342,7 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
         layer.content.clear()
         layer.set-busy(false)
       }
-      if kind is :bar {
-        a.order-layer(layer)
-      }
+      if kind is :bar or kind is :panel { a.order-layer(layer) }
       layer.visible = true
       if method == "CreateTextPanel" and value/field(second, "composer") is :object _ and layer.composer.area.is-none() {
         layer.composer.begin(a.allocate-buffer-id(), "", [])
@@ -408,14 +406,14 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
         return :ok :null
       }
       let prior = if (kind is :workspace) layer.selected-key() else plugins/selection-key.0
-      let _ = w.publish(layer.content.&, if (kind is :bar) third else second).try
+      if layer.text-panel { let _ = a.replace-transcript(w, layer, second).try }
+      else { let _ = w.publish(layer.content.&, if (kind is :bar) third else second).try }
       if kind is :workspace { layer.workspace-updated(prior) }
       if kind is :gutter { layer.content.index-signs() }
       if kind is :decorations {
         a.order-layer(layer)
         layer.index-decorations(index-of(a, b.data.id))
       }
-      if layer.text-panel editor/transcript-updated(layer)
       layer.index = layer.index.min((layer.rows().len() - 1).max(0))
       if kind is :panel { a.session.pending-panels.apply(a, layer) }
     },

@@ -5,7 +5,8 @@ use std/json/json
 
 type model = {
   memory: ?*arena, data: json, bytes: size,
-  tree: span[tree-panel/node], signs: ?*sign-index, decorations: ?*decoration-index
+  tree: span[tree-panel/node], signs: ?*sign-index, decorations: ?*decoration-index,
+  code: ?span[panel-code], keys: span[rpc-panels/key-binding]
 }
 type surface = either(u8) { panel, workspace, overlay, decorations, gutter, bar }
 type text-focus = either(u8) { prompt, transcript, actions }
@@ -17,6 +18,7 @@ type view = {
   click-id: string,
   clicked: u64,
   id: string,
+  rpc-id: string,
   dock: dock/pane,
   kind: surface,
   text-panel: bool,
@@ -41,6 +43,8 @@ type view = {
   scrollback-held: bool,
   transcript-start: size,
   transcript-column: size,
+  transcript-goal: ?size,
+  motion-count: size,
   status: string,
   visible: bool,
   focused: bool,
@@ -210,5 +214,30 @@ ns for worker {
     if keep-id and layer.position(previous) is :some at { layer.index = at }
     layer.top = layer.top.min(layer.index)
     :ok
+  }
+}
+
+// Replace the syntax index with its content. Most rows are prose so
+// only retain entries for blocks where a grammar produced captures.
+type panel-code = { index: size, runs: span[highlight/run] }
+
+ns for model {
+  fn index-code(*self, config: json) {
+    require self.code.is-none() and self.memory is :some alloc else { return }
+    let blocks: list[panel-code] = []
+    let remaining: size = 100000
+    for block in value/elements(self.data) {
+      if value/prop(block, "format") != "code" continue
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let name = value/prop(block, "language")
+      require language/explicit-syntax(config, name) is :some syntax else { continue }
+      let runs = highlight/code-runs(syntax.lang, value/prop(block, "text"))
+      if runs.len() > remaining break
+      if runs.is-empty() continue
+      remaining = remaining - runs.len()
+      blocks.append-in(alloc, .{ index = it-index, runs = runs.copied-in(alloc) })
+    }
+    self.code = :some blocks.as-span()
   }
 }

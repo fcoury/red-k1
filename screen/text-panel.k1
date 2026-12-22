@@ -4,6 +4,30 @@ use editor/display-cells
 type row = { cells: span[markdown/glyph], indent: size, marker: string, heading: bool }
 type link = { first: size, start: size, end: size, url: string }
 
+// A code tab is four literal spaces, even in the middle of a line.
+// Each space retains the tab's byte offset for syntax highlighting.
+fn append-code(lines: *list[row], text: string, base: size, width: size) {
+  let line = markdown/line.0
+  let from: size = 0
+  let at: size = 0
+  let end = if text.ends-with("\r") text.len() - 1 else text.len()
+  while at < end {
+    let glyph = unicode/next(text, at, line.width, 1)
+    let tab = text.[at] == '\t'
+    let label = if tab " " else if glyph.printable text.slice(at, glyph.end) else "·"
+    for 0.until(if tab 4 else 1) {
+      if line.width > 0 and line.width + glyph.cells > width {
+        lines.append(.0 | .{ cells = line.glyphs.as-span().drop(from) })
+        from = line.glyphs.len
+        line.width = 0
+      }
+      line.add(base + at, if glyph.cells > width "…" else label, glyph.cells.min(width), :code)
+    }
+    at = glyph.end
+  }
+  lines.append(.0 | .{ cells = line.glyphs.as-span().drop(from) })
+}
+
 // Wrap by display cells while keeping source byte offsets for links,
 // syntax spans and hit testing. Plain server text never enters Markdown.
 fn append(lines: *list[row], links: *list[link], text: string, base: size, width: size, markup: bool) {
@@ -89,9 +113,29 @@ ns for row {
         _ -> plain
       }
       let face = screen/face.0 | .{
-        bold = self.heading or cell.style is :strong, italic = cell.style is :emphasis, underline = cell.style is :link
+        bold = self.heading or cell.style is :strong or cell.style is :link,
+        italic = cell.style is :emphasis, underline = cell.style is :link
       }
       editor/plugin-span(f, x + col, y, cell.width, cell.text, .{ ink, face })
+      col = col + cell.width
+    }
+  }
+}
+
+ns for row {
+  fn paint-code(self, f: *screen/frame, x: size, y: size, width: size, runs: span[highlight/run]) {
+    let col: size = 0
+    for cell in self.cells {
+      if col + cell.width > width break
+      let fallback: highlight/token = .{ color = :syntax-string, end = cell.at + cell.text.len() }
+      let color = highlight/override(f, runs, 0, cell.at, fallback).color
+      let face = f.syntax-face(color)
+      if cell.text.non-empty() {
+        f.put(x + col, y, cell.text, cell.width, color, :paper, face.bold)
+        let placed = f.cells.[y * f.cols + x + col].&
+        placed.italic = face.italic
+        placed.underline = face.underline
+      }
       col = col + cell.width
     }
   }
