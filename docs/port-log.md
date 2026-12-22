@@ -58,6 +58,8 @@ The frozen Apple Silicon archive at `1c3e294` passed 553 tests per runtime confi
 
 The Windows x64 console and desktop builds passed subsystem, system import and resource checks. The console and I/O test executables matched their copies in the guest. Wine 8 passed file and state checks, plugin workers, private console input and writes, Lua file operations, authenticated session startup and shutdown, desktop editing, undo and project tree capture. The capture was inspected visually.
 
+The Debian x86-64 guest under QEMU at `1c3e294` passed 552 tests per runtime configuration and 22 keyboard cases. The process suite took 312.840 seconds, with 443 passes and one skip. Package verification passed, including the host checksum (prefix `59e1c925826d`) and 63 terminal replays before and after installation.
+
 ### Copying or reusing a transcript turn
 
 At `d90c9a5`, press `m` in a transcript to open **Turn actions**. Copy the prompt or the answer’s source text, or load the prompt into the composer. If an unsent draft is present, Enter defaults to **Keep draft**. Pressing `y` replaces it in one undoable edit. Reusing a prompt does not submit it.
@@ -69,6 +71,8 @@ Seven related suites matched 95 Lua panel records and 224 screens, 177 dialog sc
 The 70 process tests included [editing and explicitly submitting a reused prompt](../tests/conversation_test.py) with an offline Agent fixture. The 18 sanitizer checks included [32 cycles](../tests/turn-actions.k1) that guarded against replacing a newer draft.
 
 The frozen Apple Silicon archive at `d90c9a5` passed 552 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 116.401 seconds, with 442 passes and two skips. The desktop build and benchmarks passed. A separate signed AppKit test in a hidden window covered input, menus, files, the project tree, two carets and drafts. The capture was inspected visually.
+
+**Separate check against `705bf1bd`.** All 18 keyboard reports matched. Only 63 of 160 styled screens matched exactly. The older menus and shortcuts differed, and a double-click left the picker open. The 18 reports include two interrupted keyboard histories that ran again separately. These results belong to the historical inventory.
 
 ### Waiting for an RPC edit before the next Helix command
 
@@ -2224,6 +2228,7 @@ The [evidence](../tests/parity/evidence.json) below belongs to Rust Red `705bf1b
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `5547cdb` | 6,172 | 2,709 | 3,459 | 4 |
 | `88e19a8` | 6,172 | 2,669 | 3,499 | 4 |
 | `199fb22` | 6,172 | 2,480 | 3,688 | 4 |
 | `4ab50a2` | 6,172 | 2,448 | 3,720 | 4 |
@@ -2266,6 +2271,8 @@ The [evidence](../tests/parity/evidence.json) below belongs to Rust Red `705bf1b
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
+
+At `5547cdb`, the historical inventory added 40 partial records, refreshed `GenerateCommitMessage` and kept 2,218 records unchanged. All 45 distinct test references resolved across 11 revisions. No status carried over to `8d4f5bb0`.
 
 At `88e19a8`, the inventory added 189 partial records for Vim navigation, registers, structural queries, plugin controls and RPC. All 2,030 earlier records stayed unchanged. The 45 distinct test references resolved across seven revisions.
 
