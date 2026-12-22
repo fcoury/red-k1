@@ -22,6 +22,7 @@ flowchart TB
 |---|---|
 | [main.k1](../main.k1), [build.k1](../build.k1) | Entrypoints, module boundary, compiler settings and native linking |
 | [document/storage.k1](../document/storage.k1) | UTF-8 gap, byte and scalar line starts, lazy updates to the rest of the index |
+| [document/line-ranges.k1](../document/line-ranges.k1) | Read-only line ranges for Lua, including bare CR and Unicode line separators |
 | [document/history.k1](../document/history.k1) | Saved text, content revision, ordered changes and a branching undo tree |
 | [editor.k1](../editor.k1) | Stable buffer IDs, coordinated edits, mark and view updates, active window |
 | [modal](../modal/) | Key decoding into actions, Vim operators, macros, Helix selections, prompts |
@@ -55,7 +56,7 @@ For another migration, check both native implementations and test the failure pa
 - The document is a separate K1 submodule. It cannot import the editor, the renderer or services.
 - Every text change crosses `document.replace` in an active transaction. It records absolute byte and scalar offsets and owns the old and new bytes. Undo reverses the changes. Redo traverses the selected branch.
 - Content revisions increase even on undo. Dirty state means the current bytes differ from the saved baseline. Several windows can share the same document and history.
-- Cursor movement uses graphemes. Terminal geometry uses display cells. Language servers use UTF-16 units. Plugin ranges use scalar positions. Each boundary has a conversion with explicit units.
+- Cursor movement uses graphemes. Terminal geometry uses display cells. Language servers use UTF-16 units. Plugin edit ranges use scalar positions. Lua selections report grapheme columns and inclusive endpoints. Each boundary has a conversion with explicit units.
 - A [screen row](../screen/layout.k1) keeps its source column and wrapped indent separately. The same conversion places the caret, diagnostic text and mouse targets. Indentation on continuation rows occupies screen cells without inserting bytes.
 - Scratch memory lasts through an event or frame. Retained strings, output queues, undo records and previous frame rows have explicit owners. The TOML tree has one arena for the launch.
 - Before an existing file is written, the editor checkpoints local state, locks a non-truncating descriptor and compares identity and bytes. A failed write attempts rollback. An in-place write cannot guarantee atomicity against power loss or a competing process ignoring locks.
@@ -78,6 +79,7 @@ The event loop owns the editor. A retained allocation belongs to the shortest li
 | Search | Pattern change or buffer edit | The app owns the compiled pattern. Each document caches byte ranges by pattern generation and revision. Navigation and painting borrow the same ranges across wraps, Markdown projections and split windows. |
 | [Syntax highlighting](../screen/query.k1) | One grammar on one buffer | The parser owns its full-document tree, queries and compiled predicates. A large Rust viewport can borrow the current tree or own a temporary tree for one paint. Its partial tree never serves editing commands. The theme owns the resolved colors and font styles. |
 | Document | Buffer installation through removal | Text and line capacity grow with the largest live edit. The saved baseline changes on successful writes. Selection storage belongs to its current holder. |
+| [Line reads](../document/line-ranges.k1) | One document revision | Ordinary LF and CRLF lines reuse the existing offsets. After the first other line break, a lazy index stores at most one extra checkpoint per 4 KiB. The next edit or document close releases it. |
 | Pending edit | Transaction start through commit or cancellation | Coalesce typing without retaining obsolete prefixes. Transfer only finalized changes and selection snapshots. |
 | Undo tree | Until rollover or document close | Rollover preserves the newest complete transaction, including when that transaction exceeds the usual budget. |
 | Jobs and messages | Active process or retained record | Each shell job owns its process and two independent stream decoders. Filters keep their input revision and raw stdout separate from the 60 KiB display tail. Retain up to 1,024 records and keep running jobs until they exit or are cancelled. |

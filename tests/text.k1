@@ -58,3 +58,71 @@
     assert(d.text.matches(initial))
   }
 }
+
+#if k1/test ns test-text {
+  // A flat scalar walk is deliberately independent of the incremental
+  // index. Include edits which put the gap in the middle of a CRLF.
+  fn check-ranges(t: *doc/text, text: string) {
+    let starts: list[size] = [0]
+    let at: size = 0
+    for scalar in std/utf8/code-points(text) {
+      at = unicode/decode(text, at).end
+      if scalar == 13 and at < text.len() and text.[at] == '\n' continue
+      if (scalar >= 10 and scalar <= 13) or scalar == 0x85 or scalar == 0x2028 or scalar == 0x2029 {
+        starts.append(at)
+      }
+    }
+    starts.append(text.len())
+    assert-equals(t.line-range(0, text.len() + 1), text)
+    for i in 0.until(starts.len - 1) {
+      let row = starts.len - 2 - i
+      assert-equals(t.line-range(row, row + 1), text.slice(starts.[row], starts.[row + 1]))
+      assert-equals(t.line-range(row, row), "")
+    }
+    assert-equals(t.line-range(starts.len, starts.len + 1), "")
+  }
+
+  fn(test-runtime) read-lines-follow-mixed-breaks-across-insertion-and-undo() {
+    let live = lifetime/census/live
+    let ls = terminal/codepoint(0x2028)
+    let ps = terminal/codepoint(0x2029)
+    let nel = terminal/codepoint(0x85)
+    let initial = "a\r\nb\rc\n🌊${ls}d${ps}e${nel}z"
+    let d = doc/document/new(1, initial)
+    assert-equals(d.text.line-range(3, 5), "🌊${ls}d$ps")
+    let additions: span[string] = ["x", "\r", "\n", "\r\n", "🌊", terminal/codepoint(11), terminal/codepoint(12), nel, ls, ps]
+    for i in 0.until(80) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let from = i % 7
+      let to = from + i % 2
+      let addition = additions.[i % additions.len()]
+      d.begin(from, :user)
+      let _ = d.replace(d.revision, from, to, addition)
+      if not d.commit(from + addition.len()) continue
+      let expected = "${initial.take(from)}$addition${initial.drop(to)}"
+      check-ranges(d.text.&, expected)
+      let _ = d.replay(false).!
+      check-ranges(d.text.&, initial)
+      let _ = d.replay(true).!
+      check-ranges(d.text.&, expected)
+      let _ = d.replay(false).!
+    }
+    d.destroy()
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) short-rows-need-at-most-one-extra-checkpoint-per-page() {
+    let live = lifetime/census/live
+    let text = editor/repeated("\r", 65536).concat("end")
+    let t = doc/text/new(text)
+    assert-equals(t.line-range(65536, 65537), "end")
+    for i in 0.until(129) {
+      let row = (i * 11987) % 65536
+      assert-equals(t.line-range(row, row + 1), "\r")
+    }
+    assert(t.reads.pages.len <= 1 + text.len() / doc/PAGE_BYTES)
+    t.destroy()
+    assert-equals(lifetime/census/live, live)
+  }
+}

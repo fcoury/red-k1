@@ -78,3 +78,43 @@
     assert-equals(a.buffers.len, 3)
   }
 }
+
+#if k1/test ns test-plugin-buffers {
+  fn(test-runtime) buffer-reads-use-optional-half-open-line-numbers() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let text = "a\r\nb\nc"
+    let _ = a.install("", text, :none)
+    let w = worker(a)
+    let full = sdk/host(a, w, "GetBufferText", [], 1).!
+    assert-equals(value/prop(full, "text"), text)
+    let single = sdk/host(a, w, "GetBufferText", [:str "+1", :float 2.5], 2).!
+    assert-equals(value/prop(single, "text"), "b\n")
+    let end = sdk/host(a, w, "GetBufferText", [:int 2, :int -1], 3).!
+    assert-equals(value/prop(end, "text"), "c")
+    let empty = sdk/host(a, w, "GetBufferText", [:uint u64/max-value, :int 2], 4).!
+    assert-equals(value/prop(empty, "text"), "")
+    for arg in ["-1", " 0", "18446744073709551616", "+", "1.5"]: span[string] {
+      let read = sdk/host(a, w, "GetBufferText", [:str arg, :int 1], 5).!
+      assert-equals(value/prop(read, "text"), "a\r\n")
+    }
+  }
+
+  fn(test-runtime) visual-replies-report-graphemes-in-document-order() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("", "first", :none)
+    let _ = a.install("", "a🌊éz\nnext", :none)
+    let w = worker(a)
+    assert(sdk/host(a, w, "GetSelection", [], 1).! is :null)
+    test-editor/keys(a, ["3", "l", "v", "2", "h"])
+    let reply = sdk/host(a, w, "GetSelection", [], 2).!
+    assert-equals(value/prop(reply, "mode"), "Visual")
+    assert-equals(workspace/num(reply, "buffer_index"), 1)
+    assert-equals(workspace/num(value/field(reply, "start"), "x"), 1)
+    assert-equals(workspace/num(value/field(reply, "end"), "x"), 3)
+    assert(value/field(reply, "text") is :null)
+    a.key("<Esc>")
+    assert(sdk/host(a, w, "GetSelection", [], 3).! is :null)
+  }
+}

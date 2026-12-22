@@ -347,6 +347,8 @@ python3 tests/parity/lua_coordinates.py .cache/reference/target/release/red
 python3 tools/widths.py /path/to/unicode-width-0.2.1 --check
 ```
 
+Run `python3 tests/parity/lua_reads.py .cache/reference/target/release/red` for `ctx.buffers.text` and `ctx.editor.selection`. The driver compares saved plugin results, live callback values, and styled screens. It repeats the line ranges through `plugin try`. The two file views with unusual line breaks and the six Visual Block highlights have separate assertions and remain open.
+
 [The Lua checks](lua_coordinates.py) compare callback and direct replies, the live cursor and every terminal cell. Character indices count Unicode scalars. The two conversion calls give control characters zero width. The active cursor counts graphemes and its display column uses the editing model and configured tab stops. Text width combines ligatures and joined emoji. The checks include CRLF, trailing and missing lines, variable tab stops, narrow and wide characters, and zero-width marks.
 
 [The exporter](../../tools/widths.py) uses Rust only when regenerating or checking the [Unicode tables](../../document/width-data.k1). Point it at the local Cargo source for the pinned version. It checks the table digest, enumerates each scalar across all reachable right-hand contexts, and merges identical transitions. The normal build reads K1 constants. The [width calculation](../../document/display-width.k1) walks the input without allocating a character array.

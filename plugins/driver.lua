@@ -199,6 +199,7 @@ local function advance()
                     local request = kind == "request" or kind == "start"
                     if request then serial = serial + 1 else handle = handle + 1 end
                     task.name, task.id, task.dialog = name, request and serial or handle, nil
+                    task.request = request
                     local args = array()
                     for i = 4, results.n do
                         local v = results[i]
@@ -260,10 +261,13 @@ end
 
 function step_runtime(message)
     local frame = loader.decode(message)
-    -- Absent command arguments and cancelled dialogs use nil in Lua.
-    -- Inside the payload, a JSON null is a real plugin value.
+    -- A JSON null is a value in request replies and event payloads.
+    -- Absent command arguments and cancelled dialogs use Lua nil.
+    local response = frame.reply or (current and current.request)
     for key, item in pairs(frame) do
-        if item == null and key ~= "payload" then frame[key] = nil end
+        if item == null and key ~= "payload" and not (response and key == "value") then
+            frame[key] = nil
+        end
     end
     if current then
         answer(frame)

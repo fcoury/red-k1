@@ -193,15 +193,13 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       if reverse return :ok std/json/to-value(.{ index = point.index })
       return :ok std/json/to-value(.{ column = point.column })
     },
-    "GetBufferText" -> { return :ok value/record(.{ text = t.contents() }) },
-    "GetSelection" -> {
-      if a.visual() {
-        let start = v.anchor.min(v.cursor)
-        let stop = v.anchor.max(v.cursor)
-        let end = if stop < t.len() unicode/next(t.contents(), stop, 0, 4).end else stop
-        return :ok value/record(.{ text = t.slice(start, end) })
-      }
+    "GetBufferText" -> {
+      let limit = t.len() + 1
+      let from = line-number(first, limit, 0)
+      let to = line-number(second, limit, limit)
+      return :ok std/json/to-value(.{ text = t.line-range(from, to) })
     },
+    "GetSelection" -> { return :ok selection(a) },
     "DocumentSnapshot" or "DocumentApply" or "DocumentUndo" -> {
       return document(a, w, method, first)
     },
