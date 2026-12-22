@@ -32,6 +32,8 @@ Find Files and Find in Files keep separate filters. Subdirectories share the che
 
 The first Find Files run matched 376 of 377 screens. Five repeats of the Helix `main:2` case matched all 20 screens. The optimized Mac build passed 57 comparison groups, including 377 Find Files screens, 304 Find in Files screens with nine saves, 121 RPC replies outside the purge case and 38 storage histories. Eight focused sanitizer checks, 77 process tests and 11 pinned Rust tests passed.
 
+The frozen Apple Silicon archive at `c83b5c8` passed 473 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two skips. The desktop build and benchmarks passed. Windows x64 verification at this revision covered static checks only.
+
 ### Which writes survive a failed Lua command
 
 K1 used to save pending plugin writes even when the command failed before Rust would have processed them. At `07320fb`, reads can see pending updates. Each reply commits writes up to that request’s sequence number. Successful completion commits the rest. Failure or cancellation discards writes still pending. Each [batch](../services/plugin-writes.k1) holds up to 4,096 writes and 8 MiB of keys and values.
@@ -52,6 +54,8 @@ The initial [RPC comparison](../tests/parity/rpc_storage.py) matched 37 of 122 r
 
 The frozen Apple Silicon archive at `130f479` passed 469 tests per runtime configuration and 63 terminal replays. The process suite had 427 passes and two skips. The AppKit build, benchmarks and Windows x64 cross-build passed.
 
+Wine 8 exercised the same `130f479` Windows terminal and desktop binaries after their hashes were verified. Console, file and state checks passed, along with Lua file operations, authenticated session ownership, desktop input, undo and project tree capture.
+
 ### Protecting active messages and keeping plugin issues separate
 
 Publishing a 1,025th Lua issue used to displace an active one. At `59adcff`, all 1,024 active entries survive. A new plugin issue appears briefly when history is full. Dismissing an entry frees its slot. The editor keeps its own latest error separately.
@@ -71,6 +75,8 @@ At `60abffe`, losing focus ends a resize gesture. A later drag or release can no
 The [theme comparison](../tests/parity/divider_themes.py) checked every cell in the split divider at rest, during keyboard resize and after release. All 438 columns matched across 134 bundled themes and 12 custom themes. Three fixes covered a cursor with only a background color, an invisible foreground and a translucent editor background. This comparison covered split dividers only.
 
 Nine Rust tests, 13 focused K1 sanitizer checks and 87 process tests passed. The frozen Apple Silicon archive passed 465 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two skips. The signed AppKit build and benchmarks passed.
+
+Under Debian x86-64 in QEMU, `60abffe` passed 464 tests per runtime configuration, 22 keyboard cases and 428 process tests, with one Mac-only skip. Package and installation checks passed, including 63 replays before and after installation. The verified export had SHA-256 prefix `18ce98cd`.
 
 ### Reporting pane divider actions to Lua
 
