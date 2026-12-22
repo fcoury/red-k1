@@ -6,7 +6,7 @@
 
 ## Rust Red bugs
 
-**K1 decisions for #550–#553 still need integrated verification.**
+**K1 decisions for #551–#553 still need integrated verification.**
 
 | Upstream issue | What happens in Rust Red at `705bf1bd` | K1 behavior or decision |
 | --- | --- | --- |
@@ -17,7 +17,7 @@
 | [#547](https://github.com/codersauce/red/issues/547) | Filter keys can edit the file when the theme or buffer picker is disabled. | K1 [blocks typing and paste until Escape](#protecting-the-file-when-a-picker-is-unavailable). The picker stays disabled. |
 | [#548](https://github.com/codersauce/red/issues/548) | Vim hides a NUL byte, so two edit targets can share a cursor cell. | K1 [shows a middle dot](#seeing-which-control-byte-an-edit-will-change) in Vim and Helix. |
 | [#549](https://github.com/codersauce/red/issues/549) | Vim’s `$x` can target an invisible CR or CRLF line ending. | K1 [deletes the last visible character](#editing-the-last-visible-character) and preserves the line ending. |
-| [#550](https://github.com/codersauce/red/issues/550) | A leading tab can make Visual Block delete text outside the highlight. | Use the full display width for both highlighting and editing. |
+| [#550](https://github.com/codersauce/red/issues/550) | A leading tab can make Visual Block delete text outside the highlight. | K1 [uses the same display columns](#matching-visual-block-highlights-to-edits) for highlighting and editing. |
 | [#551](https://github.com/codersauce/red/issues/551) | An attached client can exit with status 1 after a successful `:wq`. | Report success only after the session confirms the close. |
 | [#552](https://github.com/codersauce/red/issues/552) | A plugin can recover saved values after `remove --purge` and reinstall. | Remove only the specified plugin’s persisted data. |
 | [#553](https://github.com/codersauce/red/issues/553) | Resizing with NeoTree above the editor can hide a file that still accepts edits. | Shrink the panels to keep the edit cursor visible. |
@@ -37,6 +37,16 @@
 </details>
 
 ## 22 December 2026
+
+### Matching Visual Block highlights to edits
+
+At `db16e30`, Vim uses the same rectangle for highlighting, copying and editing. For example, selecting a four-column tab and extending the block down one line highlights all four columns on the next line. The [cell tests](../tests/editor.k1) checked tab widths of two, four and six. The terminal tests also covered eight-column and variable tab stops, partial tabs, wide characters and combining accents.
+
+In an early 98-workflow sample, 34 saved edits matched. Using display columns brought the count to 96. The last two cases involved `r雪` on a one-column selection. The two-column character cannot fit, so the editor fills the selected cell with a space.
+
+The final [#550 comparison](../tests/parity/vim_block_cells.py) covered 89 histories. It matched 575 screens exactly and verified 100 corrected highlights against independently specified columns. All 178 saves matched, including undo. Lua reads matched 180 shared screens, 69 live replies and 12 offline fixtures. Ten more screens verified the corrected highlights before and after Lua callbacks.
+
+The earlier block suite matched 452 screens and 102 saves. Transformations matched 676 screens and 196 saves. The focused run passed 76 sanitizer checks.
 
 ### Helix movement across mixed line endings
 
@@ -66,7 +76,7 @@ The [#549 comparison](../tests/parity/line_endings.py) covered Vim and Helix wit
 
 All 1,263 original key states matched. The movement suite matched 3,520 of 3,523 states directly and verified the three corrected columns in the editor and both session records. The `--strict` comparison still exposes the three Rust column differences.
 
-The development run passed 48 comparison groups. Lua reads matched 184 screens, 69 replies and 12 offline fixtures. Six Visual Block highlights remained open. Other checks matched 588 coordinate replies and 35 screens, 458 Vim screens and 144 saves, and 436 Helix views. The 120 focused sanitizer checks included 4,000 randomized replacements with undo and redo and a comparison against a fresh parse.
+The development run passed 48 comparison groups. Lua reads matched 184 screens, 69 replies and 12 offline fixtures. Six Visual Block highlights remained open until the [later column checks](#matching-visual-block-highlights-to-edits). Other checks matched 588 coordinate replies and 35 screens, 458 Vim screens and 144 saves, and 436 Helix views. The 120 focused sanitizer checks included 4,000 randomized replacements with undo and redo and a comparison against a fresh parse.
 
 **Typing during a guest run.** Five alternating trials used a 10 MiB file at 80 × 24 with a busy Linux guest. Each sent 64 keys and measured terminal output, excluding physical display time. The table gives the median of each measurement across runs.
 
@@ -129,6 +139,8 @@ Both changes affected tests only. The frozen Apple Silicon archive at `952aac6` 
 The Debian run at `f082b91` stopped at 517 of 518 ordinary tests on the same unfocused scrollback assertion. In the first Wine 8 run, file and plugin checks passed before the console helper exited with status 1 in console mode 152. The same binaries and test driver passed on retry, including console I/O, private state, Lua file operations, session ownership, desktop input and capture. The initial console failure remains unexplained.
 
 At `952aac6`, the Debian guest (binary digest prefix `1c4f1a33`) passed 518 ordinary tests, 518 optimized tests and 63 terminal replays. The first process run took 592.886 seconds. Of 433 tests, 412 passed, one was skipped, 19 timed out waiting for assertions and one hit a subprocess timeout. The cause was undetermined.
+
+The 20 timed-out tests passed together in 44.978 seconds on the same Debian binary.
 
 ### Undoing prompt input and updating Lua text panels
 
