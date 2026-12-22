@@ -1,0 +1,33 @@
+// Read the wall clock only when a record is created or replaced. Durations
+// and expiry still use the monotonic clock.
+ns wall
+
+#if (not params.windows) ns(lib("rk")) os {
+  fn(extern("rk_local_date")) date(out: ptr): i32
+}
+
+#if params.windows ns os {
+  // SYSTEMTIME uses eight 16-bit words on both Win32 and Win64.
+  type local = {
+    year: u16, month: u16, weekday: u16, day: u16,
+    hour: u16, minute: u16, second: u16, millis: u16
+  }
+  #static types/assert-layout[local](16, 2, [0, 2, 4, 6, 8, 10, 12, 14])
+  fn(extern("GetLocalTime")) read(out: *local)
+
+  fn pair(n: u16): string { if n < 10 "0$n" else "$n" }
+}
+
+fn timestamp(separator: char): ?string {
+  #if params.windows {
+    let t = os/local.0
+    os/read(t.&)
+    let date = "${t.year}-${os/pair(t.month)}-${os/pair(t.day)}"
+    :some "$date${separator}${os/pair(t.hour)}:${os/pair(t.minute)}:${os/pair(t.second)}"
+  } else {
+    let data: array[u8, 20] = .0
+    if os/date(data.data-ptr()) == 0 return :none
+    data.[10] = separator.as-u8()
+    :some string/wrap-raw(data.data-ptr(), 19).copied()
+  }
+}

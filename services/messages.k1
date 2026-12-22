@@ -21,6 +21,7 @@ type record = {
   details: string,
   count: size,
   changed: u64,
+  timestamp: string,
   read: bool,
   dismissed: bool,
   persistent: bool
@@ -38,7 +39,8 @@ ns for record {
   }
 
   fn attention(*self): bool {
-    (not self.dismissed) and (self.persistent or ((not self.read) and self.severity is :error))
+    self.phase is :notice and (not self.dismissed) and
+      (self.persistent or ((not self.read) and self.severity is :error))
   }
 
   fn set(*self, source: string, summary: string, details: string, level: severity, phase) {
@@ -52,6 +54,7 @@ ns for record {
     self.severity = level
     self.phase = phase
     self.changed = time/read-cpu-counter()
+    self.timestamp = mem/with-arena(storage, wall/timestamp(' ') ? "")
     self.content.release()
     self.content = next
   }
@@ -73,15 +76,6 @@ ns for store {
   }
 
   fn push(*self, source: string, summary: string, details: string, level: severity, state: phase): size {
-    if state is :notice and self.entries.len > 0 {
-      let latest = self.entries.[self.entries.len - 1].&
-      if latest.phase is :notice and latest.source == source and latest.summary == summary and
-         latest.severity == level and not latest.dismissed {
-        latest.set(source, summary, details, level, state)
-        latest.count = latest.count + 1
-        return latest.id
-      }
-    }
     if self.entries.len >= CAPACITY {
       // A running process must keep its cancellation handle until it ends.
       let victim: size = -1
@@ -110,17 +104,17 @@ ns for store {
   // Editor keys are never JSON pairs, so a plugin cannot acknowledge
   // or overwrite a warning raised by the file watcher.
   fn publish-keyed(*self, id: string, name: string, summary: string, details: string, level: severity) {
-    let state: phase = if (level is :warning) :notice else :failed
     for i in 0.until(self.entries.len) {
       let row = self.entries.[i].&
-      if row.issue != id continue
-      row.set(name, summary, details, level, state)
+      if row.issue != id or row.dismissed continue
+      row.set(name, summary, details, level, :notice)
+      row.count = row.count + 1
       row.read = false
       row.dismissed = false
       row.persistent = true
       return
     }
-    let next = self.push(name, summary, details, level, state)
+    let next = self.push(name, summary, details, level, :notice)
     if self.get(next) is :some row {
       row.issue = id.copied-in(row.content.space())
       row.persistent = true
@@ -134,7 +128,7 @@ ns for store {
   fn resolve-key(*self, id: string) {
     for i in 0.until(self.entries.len) {
       let row = self.entries.[i].&
-      if row.issue != id continue
+      if row.issue != id or row.dismissed continue
       row.dismissed = true
       row.persistent = false
       return
@@ -149,11 +143,12 @@ ns for store {
   fn update(*self, id: size, summary: string, details: string, state: phase) {
     require self.get(id) is :some row else { return }
     let level: severity = if state is {
-      :succeeded -> :success, :failed -> :error, :cancelled -> :warning, _ -> :info
+      :succeeded -> :success, :failed -> :error, _ -> :info
     }
     row.set(row.source, summary, details, level, state)
-    row.persistent = state is :failed
-    if not state is :running { row.read = false }
+    // Finished tasks stay in :jobs but stop asking for attention.
+    row.persistent = false
+    row.read = not state is :running
   }
 
   fn clear-finished(*self) {

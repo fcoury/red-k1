@@ -68,7 +68,7 @@ Use `red-k1 --help`, `red-k1 help plugin api` or `red-k1 husk help run` to disco
 | Select more occurrences | **Ctrl-N**, then **c** to edit or **d** to delete |
 | Jump back or forward | **Ctrl-O**, **Tab** |
 | Comment or change a function | **gcc**, **cif**, **daf** in supported syntax trees |
-| Run a shell command or filter | `:!command`, `:%!sort`, `:messages`, **Ctrl-C** to stop |
+| Run a shell command or filter | `:!command`, `:%!sort`, `:jobs`, **Ctrl-C** to stop the selected job |
 | Find a changed file in Helix | **Space g**, type a filter, **Ctrl-N** or **Ctrl-P** to select, **Enter** to open |
 | Inspect Git changes | **Space G** or `:GitDashboard`, **Tab** to focus the diff, **?** for actions |
 | Browse themes and set light and dark preferences | **Space t**, then **Ctrl-T** |
@@ -117,7 +117,9 @@ Use `:statusline` to preview the layout. Move between columns with **h/l**, sele
 
 Use `:config-diagnostics` to inspect ignored settings and jump to a reported line. `:plugin-status` shows current plugin activity and rejected reloads. Pick a syntax with `:ft` or restore automatic detection with `:syntax auto`.
 
-Run `:!command` for a shell job or `:%!command` to filter a document. **Esc** returns to editing while the job continues. Use `:jobs` to review captured output or cancel the selected command with **Ctrl-C**. Use `:messages` for warnings. In either view **/** searches, **f** changes the filter, and **d** acknowledges the selected item.
+Run `:!command` for a shell job or `:%!command` to filter a document. **Esc** returns to editing while the job continues. Use `:jobs` to review captured output or cancel the selected command with **Ctrl-C**. Open `:messages` for issues that need attention. You can also click the notification line.
+
+In either view, **/** searches summaries and details, **f** cycles filters and **j** or **k** selects a row. **Ctrl-D** and **Ctrl-U** scroll details five rows at a time. **y** copies the details to the default register, including the suggested remedy. **Enter** or **d** dismisses the item. On a running job it marks the item read and lets the job continue.
 
 Use `:NeoTreeDocumentDirectory` to start in the current file’s directory or `:NeoTreeFileWorkspace` to show its workspace. **Tab** marks a path. **Ctrl-R** clears the tree clipboard. Set `k1_file_tree = true` to use the original K1 sidebar with **Ctrl-E**, `:tree` and a lone directory argument.
 

@@ -271,12 +271,15 @@ ns for app {
       "PublishIssue" -> {
         let summary = value/str(value/arg(args, 1), "")
         let detail = value/str(value/arg(args, 2), "")
-        if text.is-empty() or text.len() > 512 return :err "Invalid plugin issue key"
-        self.messages.publish-issue(w.path, w.name, text, summary, detail)
+        if text.trim-ascii-space().is-empty() or text.len() > 128 return :err "PublishIssue requires a key of 1..128 bytes"
+        if summary.trim-ascii-space().is-empty() or summary.len() > 1024 return :err "PublishIssue requires a message of 1..1024 bytes"
+        if detail.trim-ascii-space().is-empty() or detail.len() > 1024 return :err "PublishIssue requires an actionable remedy of 1..1024 bytes"
+        self.messages.publish-issue(w.path, self.storage-owner(w), text, summary, "$summary\n\n$detail")
         self.say("")
         return :ok :null
       },
       "ResolveIssue" -> {
+        if text.trim-ascii-space().is-empty() or text.len() > 128 return :err "ResolveIssue requires a key of 1..128 bytes"
         self.messages.resolve-issue(w.path, text)
         return :ok :null
       },

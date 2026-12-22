@@ -168,6 +168,18 @@ ns for app {
     r.data = :multi segments.as-span()
   }
 
+  // UI copy actions set the default register without rotating the
+  // numbered registers or inheriting a pending Vim register prefix.
+  fn default-register(*self, text: string, lines: bool) {
+    self.set-register(0, text, lines, false)
+    self.sync-yank(text)
+  }
+
+  fn sync-yank(*self, text: string) {
+    if value/yes(value/nested(self.config, "clipboard", "sync_on_yank"), false) and
+       clipboard/backend(self.config) != "none" self.copy-text(text)
+  }
+
   fn remember(*self, text: string, lines: bool, block: bool, action: register-write) {
     let yank = action is :yank
     let v = self.vim.&
@@ -186,8 +198,7 @@ ns for app {
     self.set-register(0, value, lines, block)
     // A local yank still succeeds with the system clipboard disabled.
     // An explicit clipboard register should report a disabled backend.
-    let sync = yank and value/yes(value/nested(self.config, "clipboard", "sync_on_yank"), false)
-    if v.target == 38 or (sync and clipboard/backend(self.config) != "none") self.copy-text(value)
+    if v.target == 38 self.copy-text(value) else if yank self.sync-yank(value)
   }
 
   fn keep-change(*self) {

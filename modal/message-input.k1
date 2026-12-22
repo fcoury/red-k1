@@ -8,41 +8,50 @@ ns for app {
     browser.open = true
     browser.jobs = jobs
     browser.selected = selected
-    let _ = browser.view(self.messages.&)
+    browser.refresh(self.messages.&)
   }
 
   fn browser-input(*self, s: editor/stroke) {
     let b = self.browser.&
     let key = s.value
+    defer { if b.open b.refresh(self.messages.&) }
+    // Ctrl-C cancels the selected process without changing the last
+    // browser action. Unbound control keys have no effect.
+    if (not s.paste) and key == "<C-c>" {
+      if b.jobs and not b.filtering self.cancel-job(b.selected)
+      return
+    }
     b.show("")
     if s.paste {
-      if b.filtering { b.find(b.query.concat(key.take-while(fn c. c != '\n' and c != '\r'))) }
+      if b.filtering { b.find(b.query.concat(messages/one-line(key))) }
       return
     }
     if b.filtering {
       if key is {
-        "<Esc>" or "<C-c>" -> { b.filtering = false; b.find("") },
+        "<Esc>" -> { b.filtering = false; b.find("") },
         "<Enter>" -> { b.filtering = false },
-        "<C-u>" -> b.find(""),
-        "<C-w>" -> b.find(b.query.take(editor/previous-word(b.query, b.query.len()))),
+        "<A-BS>" or "<C-BS>" -> b.find(b.query.take(editor/previous-word(b.query, b.query.len()))),
         "<BS>" -> {
-          if b.query.non-empty() b.find(b.query.take(unicode/previous(b.query, b.query.len())))
+          if b.query.non-empty() {
+            let at = b.query.len() - 1
+            while at > 0 and b.query.[at].as-u8() & 192 == 128 { at = at - 1 }
+            b.find(b.query.take(at))
+          }
         },
         _ -> { if editor/literal(key) b.find(b.query.concat(key)) }
       }
       return
     }
     let log = self.messages.&
-    let _ = b.view(log)
+    b.refresh(log)
     if key is {
       "q" or "<Esc>" -> b.close(),
       "j" or "<Down>" -> b.move(log, 1),
       "k" or "<Up>" -> b.move(log, -1),
       "/" -> { b.filtering = true },
-      "f" -> { b.filter = (b.filter + 1) % FILTERS.len(); b.selected = 0; b.scroll = 0 },
-      "<PageUp>" or "<C-u>" -> { b.scroll = (b.scroll - (self.rows - 8).max(1)).max(0) },
-      "<PageDown>" or "<C-d>" -> { b.scroll = (b.scroll + (self.rows - 8).max(1)).min(b.limit) },
-      "<C-c>" -> { if b.jobs self.cancel-job(b.selected) },
+      "f" -> { b.filter = (b.filter + 1) % FILTERS.len(); b.selected = 0; b.viewed-attention = 0; b.scroll = 0 },
+      "<PageUp>" or "<C-u>" -> { b.scroll = (b.scroll - 5).max(0) },
+      "<PageDown>" or "<C-d>" -> { b.scroll = b.scroll + 5 },
       "D" -> {
         if b.jobs {
           let previous = log.entries.len
@@ -54,7 +63,8 @@ ns for app {
       "d" or "<Enter>" -> {
         if log.get(b.selected) is :some entry {
           entry.read = true
-          if entry.phase is :running { b.show("Marked read. Operation is still running") }
+          b.viewed-attention = 0
+          if entry.phase is :running { b.show("Marked read; operation is still running") }
           else { entry.dismissed = true; entry.persistent = false; b.show("Acknowledged") }
           if b.filter == 2 { b.selected = 0 }
         }
@@ -62,11 +72,73 @@ ns for app {
       "y" -> {
         if log.get(b.selected) is :some entry {
           let contents = if entry.details.is-empty() entry.summary else entry.details
-          self.copy-text(contents)
+          self.default-register(contents, false)
           b.show("Copied message")
         }
       },
       _ -> {}
     }
+  }
+}
+
+ns for app {
+  fn message-click(*self, m: terminal/mouse) {
+    if m.release return
+    let b = self.browser.&
+    let log = self.messages.&
+    let view = b.view(log)
+    require message-box(self.cols, self.rows, view.index) is :some layout else { return }
+    let list = layout.list
+    if m.button == 0 and m.y == layout.box.y + layout.box.height - 2 {
+      let end = layout.box.x + layout.box.width - 1
+      let bar = message-bar(self, layout.box.width - 2)
+      if m.x >= end - bar.suffix.len() and m.x < end self.open-shortcuts()
+      return
+    }
+    if m.button & 64 != 0 {
+      let down = m.button & 1 != 0
+      if contains(list, m.x, m.y) {
+        b.move(log, if down 1 else -1)
+      } else if contains(layout.detail, m.x, m.y) {
+        let lines = messages/rows(view, b.jobs, layout.detail.width)
+        let limit = (lines.len() - layout.detail.height).max(0)
+        // Keyboard paging may have overshot the end of the detail pane.
+        let at = b.scroll.min(limit)
+        b.scroll = if down (at + 5).min(limit) else (at - 5).max(0)
+      } else return
+    } else if m.button == 0 and contains(list, m.x, m.y) {
+      let offset = (m.y - list.y) / 2
+      if offset >= layout.visible or layout.first + offset >= view.entries.len() return
+      b.selected = view.entries.[layout.first + offset].id
+      b.scroll = 0
+    } else return
+    b.show("")
+    b.refresh(log)
+  }
+}
+
+ns for app {
+  // The footer and the shortcut browser advertise the same actions.
+  fn message-actions(*self): list[dialog-action] {
+    let b = self.browser.&
+    if b.filtering {
+      return [
+        .{ key = "Enter", label = "done", token = "<Enter>", priority = 0 },
+        .{ key = "Esc", label = "clear", token = "<Esc>", priority = 0 }
+      ]
+    }
+    let items: list[dialog-action] = []
+    if b.jobs and self.jobs.find-index(fn[b] job. job.task == b.selected).is-some() {
+      items.append(.{ key = "Ctrl-c", label = "cancel command", token = "<C-c>", priority = 0 })
+    }
+    items.append(.{ key = "j/k", label = "browse", token = "j", priority = 1 })
+    items.append(.{ key = "/", label = "search", token = "/", priority = 1 })
+    items.append(.{ key = "f", label = "filter", token = "f", priority = 1 })
+    items.append(.{ key = "Enter", label = "dismiss", token = "<Enter>", priority = 0 })
+    items.append(.{ key = "y", label = "copy", token = "y", priority = 1 })
+    items.append(.{ key = "Ctrl-d/u", label = "details", token = "<C-d>", priority = 2 })
+    items.append(.{ key = "Esc", label = "return", token = "<Esc>", priority = 0 })
+    if b.jobs items.append(.{ key = "D", label = "clear completed", token = "D", priority = 2 })
+    items
   }
 }

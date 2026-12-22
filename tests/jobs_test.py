@@ -75,7 +75,7 @@ class JobsTest(unittest.TestCase):
         self.assertNotIn(b"DO_NOT_EMIT", e.raw)
         e.send("/absent")
         e.sees("No matching messages")
-        e.send("\x17stderr\r")
+        e.send("\x1b\x7fstderr\r")
         e.sees("stderr example")
         e.send("fff")
         e.sees("warnings/errors")
@@ -87,15 +87,33 @@ class JobsTest(unittest.TestCase):
         self.close_panel()
         e.quit()
 
-    def test_regular_messages_can_be_filtered_and_dismissed(self):
-        e = self.e
+    def test_command_errors_are_transient_and_issues_can_be_filtered_and_dismissed(self):
+        self.e.quit()
+        script = self.root / "sample.lua"
+        script.write_text("""
+local red = require("red")
+red.on("editor:ready", function(ctx) ctx.ui.message("Issue publisher ready") end)
+red.command{name="Problem", run=function(ctx)
+    ctx.ui.publish_issue("build", "Build failed", "See the compiler output")
+end}
+""")
+        e = Editor(self.root, ["-c", f'plugins.sample="{script}"', "original.txt"])
+        self.addCleanup(e.close)
+        e.sees("Issue publisher ready")
         e.send(":UnknownThing\r")
         e.sees('× unknown command "UnknownThing"')
         e.send(":messages\r")
-        e.sees("Messages · all")
-        e.sees("UnknownThing")
-        e.send("/unkno\r")
-        e.sees("UnknownThing")
+        e.sees("No matching messages")
+        self.assertNotIn("UnknownThing", e.screen)
+        e.send("q")
+        e.send(":Problem\r")
+        e.sees("Build failed")
+        e.send(":messages\r")
+        e.sees("See the compiler output")
+        e.send("/absent")
+        e.sees("No matching messages")
+        e.send("\x1b\x7fcompiler\r")
+        e.sees("Build failed")
         e.send("d")
         e.sees("No matching messages")
         e.send("q")
@@ -123,7 +141,9 @@ class JobsTest(unittest.TestCase):
         e.send(":!sh long.sh\r")
         e.sees("Shell finished")
         e.sees("Earlier output truncated")
-        e.send("\x1b[6~" * 80)
+        # PageDown advances five detail rows. At 54 columns, the
+        # retained 60 KiB tail takes over 1,100 rows to display.
+        e.send("\x1b[6~" * 240)
         e.sees("last-line")
         self.close_panel()
         e.quit()

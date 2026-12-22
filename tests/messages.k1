@@ -1,0 +1,57 @@
+#if k1/test ns test-messages {
+  fn(test-runtime) a-resolved-key-can-return-without-reusing-a-dismissed-id() {
+    let live = lifetime/census/live
+    let log = messages/store.0
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      log.publish-issue("alpha", "sample", "check", "Build failed", "attempt $i")
+      mem/current-arena().pop-to-mark(mark)
+    }
+    let original = log.entries.[0].id
+    assert-equals(log.entries.len, 1)
+    assert-equals(log.entries.[0].count, 32)
+    assert-equals(log.entries.[0].details, "attempt 31")
+    assert-equals(log.entries.[0].timestamp.len(), 19)
+    assert(log.entries.[0].timestamp.[10] == ' ')
+    log.publish-issue("beta", "sample", "check", "Build failed", "other")
+    assert-equals(log.entries.len, 2)
+    log.resolve-issue("alpha", "check")
+    log.publish-issue("alpha", "sample", "check", "Build failed", "again")
+    assert(log.get(original).!.dismissed)
+    assert-equals(log.entries.len, 3)
+    assert-equals(log.entries.[2].count, 1)
+    log.resolve-issue("alpha", "check")
+    assert(log.entries.[2].dismissed and not log.entries.[1].dismissed)
+    log.release()
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) selection-follows-an-id-and-paint-cannot-read-a-new-issue() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("", "unchanged", :none)
+    a.messages.publish-issue("one", "sample", "first", "First", "")
+    a.open-messages(false, 0)
+    let before = a.browser.selected
+    a.messages.publish-issue("two", "sample", "second", "Newer", "")
+    a.browser.refresh(a.messages.&)
+    let _ = editor/paint(a)
+    assert-equals(a.browser.selected, before)
+    assert(not a.messages.entries.[1].read)
+    a.key("k")
+    assert(a.messages.entries.[1].read)
+    assert(a.messages.entries.[1].&.attention())
+    a.key("d")
+    assert(a.messages.entries.[1].dismissed)
+    assert-equals(a.browser.selected, before)
+    a.key("<Esc>")
+    assert(not a.browser.open)
+    assert(a.text().matches("unchanged"))
+  }
+
+  fn(test-runtime) the-detail-pane-keeps-controls-out-of-rendered-text() {
+    let raw = "tab\there\n\0next"
+    assert-equals(messages/display-detail(raw), "tab    here\n�next")
+    assert-equals(messages/one-line(raw), "tab here  next")
+  }
+}

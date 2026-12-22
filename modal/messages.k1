@@ -5,16 +5,15 @@ type browser = {
   open: bool,
   jobs: bool,
   selected: size,
-  first: size,
+  viewed-attention: size,
   scroll: size,
-  limit: size,
   filtering: bool,
   filter: size,
   query: string,
   draft: lifetime/bytes,
   feedback: lifetime/bytes,
   message: string,
-  last-paint: u64
+  refreshed: u64
 }
 
 type visible = { entries: span[*record], index: size, active: size, total: size }
@@ -23,9 +22,9 @@ fn severity-label(level: severity): string {
   if level is { :info -> "info", :success -> "success", :warning -> "warning", :error -> "error" }
 }
 
-fn phase-label(status: phase): string {
-  if status is {
-    :notice -> "notice", :running -> "running", :succeeded -> "succeeded",
+fn phase-label(item: *record): string {
+  if item.phase is {
+    :notice -> if item.active() "active" else "history", :running -> "running", :succeeded -> "succeeded",
     :failed -> "failed", :cancelled -> "cancelled"
   }
 }
@@ -38,17 +37,17 @@ ns for browser {
   }
 
   fn find(*self, query: string) {
-    self.query = self.draft.store(bounded(query, SUMMARY_LIMIT))
+    if query.len() <= SUMMARY_LIMIT { self.query = self.draft.store(query) }
     self.scroll = 0
-    self.first = 0
-    self.selected = 0
   }
 
   fn show(*self, message: string) { self.message = self.feedback.store(message) }
 
   fn matches(*self, item: *record, query: string): bool {
     if self.filter == 1 and not item.active() return false
-    if self.filter == 2 and (not item.attention()) and self.selected != item.id return false
+    if self.filter == 2 and not item.attention() {
+      if item.dismissed or item.id != self.viewed-attention or item.id != self.selected return false
+    }
     if self.filter == 3 and not (item.severity is :warning or item.severity is :error) return false
     if query.is-empty() return true
     let mark = mem/current-arena().mark()
@@ -69,9 +68,7 @@ ns for browser {
     while i > 0 {
       i = i - 1
       let row = log.entries.[i].&
-      // A failed check can be an editor issue or a completed job.
-      let notification = row.phase is :notice or row.issue.non-empty()
-      if notification == self.jobs continue
+      if (row.phase is :notice) == self.jobs continue
       if row.dismissed and not self.jobs continue
       total = total + 1
       let live = row.active()
@@ -82,16 +79,67 @@ ns for browser {
     rows.append-span(older.as-span())
     let index: size = 0
     for row in rows { if row.id == self.selected { index = it-index; break } }
-    self.selected = if rows.len == 0 { 0 } else rows.[index].id
     .{ entries = rows.as-span(), index, active, total }
+  }
+
+  // Resolve selection here and after service updates. Painting can then
+  // read both panes without acknowledging a notification.
+  fn refresh(*self, log: *store) {
+    self.refreshed = std/time/read-cpu-counter()
+    let view = self.view(log)
+    if view.entries.is-empty() { self.selected = 0; return }
+    let entry = view.entries.[view.index]
+    self.selected = entry.id
+    if self.filter == 2 and not entry.read { self.viewed-attention = entry.id }
+    entry.read = true
   }
 
   fn move(*self, log: *store, delta: size) {
     let view = self.view(log)
     if view.entries.is-empty() return
     let index = (view.index + delta).max(0).min(view.entries.len() - 1)
-    self.selected = view.entries.[index].id
-    self.scroll = 0
+    let id = view.entries.[index].id
+    if id != self.selected { self.selected = id; self.scroll = 0 }
     self.show("")
   }
+}
+
+// The display may replace control codes, but y copies the original details.
+fn one-line(text: string): string {
+  let out = string-builder/new()
+  for cp in std/utf8/code-points(text) {
+    if unicode/is-control(cp.i()) out.write(" ")
+    else std/utf8/write-codepoint(out.&, cp)
+  }
+  out.build()
+}
+
+fn display-detail(text: string): string {
+  let out = string-builder/new()
+  for cp in std/utf8/code-points(text) {
+    if cp == 9 out.write("    ")
+    else if cp != 10 and unicode/is-control(cp.i()) out.write("�")
+    else std/utf8/write-codepoint(out.&, cp)
+  }
+  out.build()
+}
+
+fn details(view: visible, jobs: bool): string {
+  if view.entries.is-empty() {
+    if jobs return "Shell and update output appears here. Use :jobs to reopen it."
+    return "No unresolved issues. Routine feedback stays in the status line; :jobs opens command output."
+  }
+  let entry = view.entries.[view.index]
+  let heading = "${entry.source} · ${severity-label(entry.severity)} · ${phase-label(entry)}"
+  let body = if entry.details.is-empty() entry.summary else entry.details
+  let count = if (entry.count == 1) "1 occurrence" else "${entry.count} occurrences"
+  "$heading\n${entry.timestamp} · $count\n\n${display-detail(body)}"
+}
+
+fn rows(view: visible, jobs: bool, width: size): span[string] {
+  let rows: list[string] = []
+  for line in details(view, jobs).split("\n") {
+    rows.append-span(editor/cell-rows(line, width.max(1)))
+  }
+  rows.as-span()
 }

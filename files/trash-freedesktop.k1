@@ -6,7 +6,6 @@
   use std/url/percent
 
   ns(lib("rk")) os {
-    fn(extern("rk_local_date")) date(out: ptr): i32
     fn(extern("rk_directory_attributes")) attributes(fd: i32, owner: *u32, mode: *u32): i32
   }
   fn(extern("geteuid")) user-id(): u32
@@ -81,17 +80,11 @@
     places.as-span()
   }
 
-  fn local-date(): ?string {
-    let data: array[u8, 20] = .0
-    if os/date(data.data-ptr()) == 0 return :none
-    :some string/wrap-raw(data.data-ptr(), 19).copied()
-  }
-
   ns for bin {
     fn put(self, ws: workspace, name: string): result[empty, string] {
       let absolute = ws.absolute(name)
       if inside(self.area.root, absolute) return :err "A directory cannot contain its own trash destination"
-      require local-date() is :some date and folder/open(ws, parent(name)) is :some source else {
+      require wall/timestamp('T') is :some date and folder/open(ws, parent(name)) is :some source else {
         return :err "Source directory unavailable"
       }
       defer source.close()
