@@ -10,7 +10,13 @@
 
 ### Capturing the editor state from Lua
 
-At `b91a2c3`, `ctx.editor.state()` reports file and window metadata, including cursor positions and the top row of a hidden viewport. The [live comparison](../tests/parity/lua_state.py) improved from 16 mismatches to 16 matching snapshots and 16 matching styled screens. It covered unsaved text, unnamed buffers, splits and the project tree. The checks validated each capture time against the corresponding editor’s clock. The focused run passed 33 sanitizer checks and 72 process tests. Restoring the snapshots remained a separate task.
+At `b91a2c3`, `ctx.editor.state()` reports file and window metadata, including cursor positions and the top row of a hidden viewport. The [live comparison](../tests/parity/lua_state.py) improved from 16 mismatches to 16 matching snapshots and 16 matching styled screens. It covered unsaved text, unnamed buffers, splits and the project tree. The checks validated each capture time against the corresponding editor’s clock. The focused run passed 33 sanitizer checks and 72 process tests.
+
+**Restoring a live layout.** At `be85cab`, `ctx.editor.restore()` preserves open drafts and their undo history. It skips missing files and cannot reconstruct a closed draft from disk. Multiple links to the same open file share one buffer. K1 refuses to open an unseen file outside the workspace and rejects a late restore after further input.
+
+All 30 added restore cases failed at `b91a2c3`. During development, 17 mismatched window IDs in restore events were corrected. The final 37 groups matched 104 Lua snapshots, replies and events, 102 styled screens and eight saves. These counts include the 16 original captures.
+
+The rerun matched 126 navigation screens, 39 history checks, five list replies, 12 movement histories and 87 window-bar screens. Forty-seven sanitizer checks and 91 process tests passed, with two skips. The [ownership test](../tests/plugin-state.k1) repeated 48 restores. Two [guard checks](../tests/plugin_test.py) passed five times each.
 
 ### Theme previews and saved preferences
 
@@ -36,6 +42,8 @@ Each document tracks [requested diagnostics](../services/lsp-pull.k1) separately
 The optimized Mac comparison used local fixtures. All 39 [navigation cases](../tests/parity/lua_navigation.py) matched across 126 grids, 39 data and history checks and five buffer-list replies. The 18 [language-server workflows](../tests/parity/lua_language.py) matched 56 styled screens and 51 records of the method, parameters and input step. Two saves checked the edit and undo. The focused run passed 59 sanitizer checks and 120 process tests.
 
 The frozen Apple Silicon build at `3ff61fa` passed 392 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 145.401 seconds, with 410 passes and two skips. Desktop signing and benchmarks passed. The Windows x64 executables passed format checks and Wine smoke tests for the console, Lua, session owner and desktop capture.
+
+On Debian x86-64 under QEMU, `3ff61fa` passed 391 tests per runtime configuration, 22 keyboard cases and 63 replays before and after installation. The package checksums matched. The process suite took 270.526 seconds, with 411 passes and one skip.
 
 ### Lua character counts and terminal cells
 
