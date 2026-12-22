@@ -85,7 +85,26 @@ int sum(int left, int right) {
 static const char *name = "demo";
 """
 C_STEPS = ["l", "j", "w", "j", "2w", "ciwtotal", ESC, "u", "G", "gg"]
+LUA = r'''-- A module that emits an event.
+local red = require("red")
+local LIMIT <const> = 3
+local values = { limit = 42, name = "line\nvalue", valid = true }
+function values:run(a, b, ...)
+    if self.valid and b ~= nil then
+        for i = 1, LIMIT do print(i, a) end
+    elseif not a then
+        return false
+    end
+    return self.name .. " 🌊"
+end
+red.command { name = "Go", run = function(ctx)
+    ctx.ui.message(values:run("é", 1))
+end }
+'''
+LUA_EDITS = ["j", "w", "j", "0x", "u", "j", "w", "3j", "$", "4j", "gg"]
 CASES = {
+    **{"lua" + variant: ("sample.lua", LUA, LUA_EDITS) for variant in ("", "-light", "-nord")},
+    "lua-error": ("broken.lua", "local red=require('red')\nlocal thing =\n", ["j", "$", "A1", ESC, "u"]),
     "c": ("sample.c", C_SOURCE, C_STEPS),
     "c-light": ("sample.c", C_SOURCE, C_STEPS),
     "cpp": ("sample.cpp", C_SOURCE, C_STEPS),

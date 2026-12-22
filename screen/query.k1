@@ -6,6 +6,7 @@ type run = { first: size, last: size, color: role }
 
 let RUST: string = catalog/read("queries/highlights/rust.scm")
 let TOML: string = catalog/read("queries/highlights/toml.scm")
+let LUA: string = catalog/read("queries/highlights/lua.scm")
 
 // Raw Markdown keeps its source markers. Only the document projection
 // may conceal them. Diff and location previews use this same query.
@@ -17,6 +18,7 @@ fn prepare(s: *syntax/state) {
   if s.highlights != ptr/null or s.library != ptr/null or s.language == ptr/null return
   let query = if s.lang == "rust" and s.language == ts/rust() RUST
               else if s.lang == "toml" and s.language == ts/toml() TOML
+              else if s.lang == "lua" and s.language == ts/lua() LUA
               else if s.lang == "markdown" and s.language == ts/markdown() MARKDOWN
               else { return }
   require grammar/compile(s.language, query, "highlight") is :ok result else { return }
@@ -108,14 +110,14 @@ fn runs(s: *syntax/state, src: source, t: *doc/text, start: size, end: size): sp
   found.as-span()
 }
 
-fn override(ranges: span[run], base: size, at: size, fallback: token): token {
-  resolve(ranges, base, at, fallback, preview = false)
+fn override(f: *screen/frame, ranges: span[run], base: size, at: size, fallback: token): token {
+  resolve(f, ranges, base, at, fallback, preview = false)
 }
 
 // Document text uses the narrowest capture. Previews paint successive
 // spans ordered by start and then end. A TOML property can cover its key
 // when the two captures begin together and the property ends later.
-fn resolve(ranges: span[run], base: size, at: size, fallback: token, preview: bool): token {
+fn resolve(f: *screen/frame, ranges: span[run], base: size, at: size, fallback: token, preview: bool): token {
   if ranges.is-empty() return fallback
   let width = disk/LIMIT
   let first: size = -1
@@ -123,6 +125,7 @@ fn resolve(ranges: span[run], base: size, at: size, fallback: token, preview: bo
   for r in ranges {
     if r.last <= base + at continue
     if r.first > base + at { result.end = result.end.min(r.first - base); break }
+    if not f.styled-capture(r.color) continue
     let length = r.last - r.first
     // A dotted TOML key carries both @type and @property over the
     // same bytes. Keep the semantic capture regardless of query order.

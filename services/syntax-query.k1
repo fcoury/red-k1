@@ -126,24 +126,38 @@ fn accepts(s: *state, query: ptr, t: *doc/text, hit: query-match, base: size): b
   let steps = ts/predicates(query, hit.pattern.as[u32], count.&)
   let i: size = 0
   while i < count.as-size() {
-    if i + 3 >= count.as-size() return false
+    // A zero step ends one predicate. Lua's list of built-in functions
+    // has many arguments, while an ordinary equality test has just two.
+    let stop = i
+    while stop < count.as-size() and steps.ref-at[predicate-step](stop).kind != 0 { stop = stop + 1 }
+    if stop == count.as-size() or stop == i return false
     let op = steps.ref-at[predicate-step](i).*
-    let field = steps.ref-at[predicate-step](i + 1).*
-    let val = steps.ref-at[predicate-step](i + 2).*
-    if op.kind == 2 and constant(query, op.id) == "set!" { i = i + 4; continue }
-    if op.kind != 2 or field.kind != 1 or val.kind != 2 return false
+    if op.kind != 2 return false
     let name = constant(query, op.id)
-    let expected = constant(query, val.id)
+    let first = i + 2
+    i = stop + 1
+    if name == "set!" continue
+    if first >= stop return false
+    let field = steps.ref-at[predicate-step](first - 1).*
+    if field.kind != 1 return false
+    let choices = name == "any-of?" or name == "not-any-of?"
+    let regex = name == "match?" or name == "not-match?"
+    if not (choices or regex or name == "eq?" or name == "not-eq?") continue
+    if (not choices) and first + 1 != stop return false
     for n in 0.until(hit.count.as-size()) {
       let c = hit.captures.ref-at[capture](n).*
       if c.index != field.id continue
       let text = t.slice(base + start(c.node), base + end(c.node))
-      if name == "eq?" and text != expected return false
-      if name == "not-eq?" and text == expected return false
-      if name == "not-match?" and test-regex(s, query, val.id, text) return false
-      if name == "match?" and not test-regex(s, query, val.id, text) return false
+      let matched = false
+      for k in first.until(stop) {
+        let val = steps.ref-at[predicate-step](k).*
+        if val.kind != 2 return false
+        if regex {
+          matched = test-regex(s, query, val.id, text)
+        } else if text == constant(query, val.id) { matched = true; break }
+      }
+      if matched == name.starts-with("not-") return false
     }
-    i = i + 4
   }
   true
 }

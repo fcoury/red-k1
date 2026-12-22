@@ -37,8 +37,19 @@ let CAPTURES: span[{ name: string, role }] = [
 ]
 
 fn syntax-role(name: string): role {
-  for item in CAPTURES { if item.name == name return item.role }
-  if name.starts-with("string.") :syntax-string else :text
+  // A theme may style the parent of a dotted capture. Prefer the most
+  // specific available role, e.g. function.method before function.
+  let best: role = :text
+  let length: size = 0
+  for item in CAPTURES {
+    if item.name == name return item.role
+    let n = item.name.len()
+    if n > length and n < name.len() and name.[n] == '.' and name.starts-with(item.name) {
+      best = item.role
+      length = n
+    }
+  }
+  best
 }
 
 fn scope-name(name: string): string {
@@ -111,6 +122,14 @@ fn syntax-color(r: role, light: bool): string {
 }
 
 ns for frame {
+  // Keep an absent style distinct from an explicit text color. A
+  // cached capture can outlive the theme under which it was parsed.
+  fn styled-capture(*self, r: role): bool {
+    let i = r.enum-value().as-size()
+    if i < role:syntax-heading.enum-value().as-size() return true
+    if self.palette is :some p p.styled.[i] else default-token(r, self.light).rank > 0
+  }
+
   fn syntax-face(*self, r: role): face {
     if self.palette is :some p p.faces.[r.enum-value().as-size()] else default-token(r, self.light).face
   }
@@ -122,6 +141,7 @@ ns for palette {
     for capture in CAPTURES {
       let index = capture.role.enum-value().as-size()
       let style = matches.[index]
+      self.styled.[index] = style.rank > 0
       self.faces.[index] = style.face
       self.rgb.[index] = if style.rgb.non-empty() style.rgb.copied-in(self.memory.space())
                          else self.rgb.[role:text.enum-value().as-size()]

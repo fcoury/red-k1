@@ -21,10 +21,11 @@
       if view.tree != ptr/null {
         parsed = true
         let runs = highlight/runs(s, view, t, start, end)
+        let frame = screen/frame.0
         assert(runs.non-empty())
         for run in runs { assert(run.first >= start and run.last <= end) }
-        assert-equals(highlight/override(runs, start, 0, .0 | .{ end = 10 }).color, screen/role:syntax-keyword)
-        assert-equals(highlight/override(runs, start, 3, .0 | .{ end = 10 }).color, screen/role:syntax-function)
+        assert-equals(highlight/override(frame.&, runs, start, 0, .0 | .{ end = 10 }).color, screen/role:syntax-keyword)
+        assert-equals(highlight/override(frame.&, runs, start, 3, .0 | .{ end = 10 }).color, screen/role:syntax-function)
       }
       view.release()
       mem/current-arena().pop-to-mark(mark)
@@ -55,5 +56,36 @@
     b.syntax.lang = "rust"
     a.moved(closing)
     assert-equals(brackets/visible(a, b).!.last, 0)
+  }
+}
+
+#if k1/test ns test-source-render {
+  fn(test-runtime) bundled-lua-predicates-and-theme-fallback() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("sample.lua", "print(a)\nother(b)\nrequire(c)\n", :none)
+    let s = b.syntax.&
+    let t = b.data.text.&
+    s.sync(b.data.&)
+    let view = highlight/visible(s, b.data.&, 0, t.len())
+    defer view.release()
+    let ranges = highlight/runs(s, view, t, 0, t.len())
+    let palette = screen/palette.0
+    defer palette.clear()
+    let f = screen/frame.0 | .{ palette = :some palette.& }
+    let _ = palette.load("nord", catalog/read("themes/nord.json")).!
+    assert(not f.styled-capture(:syntax-variable))
+    assert-equals(highlight/override(f.&, ranges, 0, 0, .0 | .{ end = 5 }).color, screen/role:syntax-function)
+    let _ = palette.load("red", catalog/read("themes/red.json")).!
+    assert(f.styled-capture(:syntax-variable))
+    assert-equals(screen/syntax-role("keyword.function"), screen/role:syntax-keyword)
+    assert-equals(screen/syntax-role("function.method.call"), screen/role:syntax-function-method)
+    let query = grammar/compile(s.language,
+      `((identifier) @keyword (#any-of? @keyword "print" "require") (#not-eq? @keyword "require"))`, "highlight").!
+    syntax/ts/free-query(s.highlights)
+    s.highlights = query
+    let filtered = highlight/runs(s, view, t, 0, t.len())
+    assert-equals(filtered.len(), 1)
+    assert-equals(t.slice(filtered.[0].first, filtered.[0].last), "print")
   }
 }
