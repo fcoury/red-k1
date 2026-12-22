@@ -36,6 +36,10 @@ All 88 groups passed on the final development build. The [request comparison](..
 | Typing p50 | 0.107 ms | 0.119 ms | +0.017 ms |
 | Typing p95 | 0.160 ms | 0.196 ms | +0.026 ms |
 
+The frozen Apple Silicon archive at `b72ca36` passed 461 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two skips. The AppKit build passed strict signature verification. The benchmark completed 100,000 moves and redraws in 1,972 ms.
+
+The Windows x64 terminal and desktop cross-builds (digest prefixes `ef382944` and `11ea8258`) passed under Wine 8. Checks included writing from a private console, session ownership, desktop input, undo and project tree capture.
+
 ### Checking plugin prerelease versions
 
 At `b7cd4f2`, the [version check](../services/semver.k1) compares the major, minor and patch numbers together. A [small reproducer](../meta/k1_wishlist.md#language-gaps) shows why K1 first binds both arrays to local variables. On Apple Silicon, K1 v2026.12.02 accepted a comparison using spans taken directly from array parameters, then panicked during code generation.
@@ -59,6 +63,8 @@ The benchmark completed 100,000 moves and redraws in 2,100 ms, using 70,336 byte
 **Debian retry at `c442c48`.** The first guest run passed 458 ordinary and 458 optimized tests and 63 replays. The process suite had 427 passes, one skip and one failure. After accepting a Copilot suggestion, the test read a pending repaint before Escape took effect. It sent `:wq` while still in Insert mode. The screen showed `nextwq` and the original CRLF bytes on disk remained intact.
 
 Holding that repaint reproduced the failure four times on Debian and three times on a Mac development build. At `33c2458`, five [Copilot tests](../tests/copilot_test.py) began waiting for Normal mode before saving. The frozen Mac binary passed eight forced trials and all 14 Copilot tests. The same Debian binary (digest prefix `95bd1362`) passed eight forced and eight ordinary trials with exact file bytes.
+
+The full Debian rerun used that same binary, verified against the export, with only `tests/copilot_test.py` from `33c2458`. The process suite took 278.631 seconds, with 428 passes and one skip. All 458 sanitizer checks, the package checksum and 63 terminal replays both before and after installation passed.
 
 ### Saving Lua plugin state on exit
 
