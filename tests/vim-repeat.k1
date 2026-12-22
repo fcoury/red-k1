@@ -1,0 +1,87 @@
+#if k1/test ns test-vim-repeat {
+  fn(test-runtime) a-backward-selection-repeats-forward-and-preserves-the-gv-marks() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("lines.txt", "abcd\nefgh\nijkl\nmnop\n", :none)
+    test-editor/keys(a, ["l", "v", "h", "U", "3", "G", "0", "."])
+    assert(b.data.text.matches("ABcd\nefgh\nIJkl\nmnop\n"))
+    assert-equals(b.data.nodes.[b.data.current].before, 10)
+    test-editor/keys(a, ["g", "v"])
+    assert(a.mode is :visual)
+    assert(not b.last-area.!.forward)
+    assert-equals(a.view().cursor, 0)
+    test-editor/keys(a, ["<Esc>", "u"])
+    assert-equals(a.view().cursor, 10)
+    assert(b.data.text.matches("ABcd\nefgh\nijkl\nmnop\n"))
+  }
+
+  fn(test-runtime) counted-dot-sets-indent-depth-without-replaying-the-original-movement() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "a\nb\nc\nd\n", :none)
+    test-editor/keys(a, ["j", "V", "k", ">", "2", "j", "2", "."])
+    assert(b.data.text.matches("    a\n    b\n        c\n        d\n"))
+    test-editor/keys(a, ["u", "u"])
+    assert(not b.data.dirty)
+  }
+
+  fn(test-runtime) after-a-shift-only-vertical-movement-uses-the-old-column() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "  abcd\n   efghij\n", :none)
+    test-editor/keys(a, ["2", "l", ">", ">"])
+    assert-equals(a.view().cursor, 0)
+    test-editor/keys(a, ["j", "r", "X"])
+    assert(b.data.text.matches("      abcd\n  Xefghij\n"))
+    test-editor/keys(a, ["u", "u", ">", ">", "r", "Z"])
+    assert(b.data.text.matches("Z     abcd\n   efghij\n"))
+  }
+
+  fn(test-runtime) counted-open-and-backspace-repeat-the-text-that-was-inserted() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "abc\ndef", :none)
+    test-editor/keys(a, ["2", "a", "<BS>", "h", "i", "<Esc>", "j", "."])
+    assert(b.data.text.matches("hihibc\ndehihi"))
+    test-editor/keys(a, ["u", "u", "2", "o", "雪", "<Esc>", "j", "."])
+    assert(b.data.text.matches("abc\n雪\n雪\ndef\n雪\n雪"))
+    test-editor/keys(a, ["u", "u"])
+    assert(not b.data.dirty)
+  }
+
+  fn(test-runtime) a-missed-erase-contributes-nothing-to-the-insert-tail() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "abc\ndef", :none)
+    test-editor/keys(a, ["i", "<BS>", "X", "<Esc>", "j", "."])
+    assert(b.data.text.matches("Xabc\nXdef"))
+    test-editor/keys(a, ["u", "u", "i", "a", "<Right>", "z", "<Esc>", "j", "."])
+    assert(b.data.text.matches("aazbc\ndezf"))
+    test-editor/keys(a, ["u", "u", "u"])
+    assert(not b.data.dirty)
+  }
+
+  fn(test-runtime) held-text-survives-growth-while-replacing-the-last-edit() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("", "a\n  b\n    c\n", :none)
+    let reserved: size = 0
+    for pass in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      test-editor/keys(a, ["g", "g", "j", "A", "<Enter>"])
+      // Vary the contents at a fixed length so arena sizes are comparable.
+      let draft = editor/repeated("雪", 2048).concat("${10 + pass}")
+      a.paste(draft)
+      test-editor/keys(a, ["<Esc>", "j", "."])
+      assert(b.data.text.matches("a\n  b\n  $draft\n    c\n  $draft\n"))
+      test-editor/keys(a, ["u", "u"])
+      assert(not b.data.dirty)
+      let size = a.vim.last.keys.memory.reserved() + a.vim.capture.keys.memory.reserved()
+      if pass == 1 { reserved = size }
+      if pass > 1 assert-equals(size, reserved)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

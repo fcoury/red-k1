@@ -269,9 +269,11 @@ ns for app {
       "<F1>" -> self.open-shortcuts(),
       _ -> {}
     }
-    if (self.mode is :insert) and (key == "i" or key == "a" or key == "I" or key == "A") {
-      self.vim.insert-at = self.view().cursor
-      self.vim.insert-count = count
+    let open = key == "o" or key == "O"
+    if (self.mode is :insert) and (open or key == "i" or key == "a" or key == "I" or key == "A") {
+      self.vim.insertion.count = count
+      self.vim.insertion.open = open
+      if not self.vim.repeating { self.vim.capture.input-start = self.vim.capture.keys.strokes.len }
     }
     self.reset-keys()
   }
@@ -280,6 +282,9 @@ ns for app {
   // Vim counts and unfinished keymaps do not dispatch an action.
   fn keeps-notice(*self, key: string): bool {
     if self.message-style is :ordinary return false
+    // Replaying one command can deliver several keys. Only the outer
+    // command should decide whether an existing notice is retired.
+    if self.vim.repeating return true
     // A plugin picker retires the notice when the selected ID or the
     // filter changes, or when it closes. A key at the list edge does none.
     if self.mode is :picker and self.chooser.rpc-instance.non-empty() return true
@@ -296,7 +301,11 @@ ns for app {
     if key == "0" and self.count > 0 return true
     let map = if prefix.is-empty() value/field(commands/configured-keys(self), "normal")
               else commands/continuations(self, prefix)
-    require map.get(setting-key(key)) is :some bound else { return true }
+    require map.get(setting-key(key)) is :some bound else {
+      // Vim's character arguments start an action outside the key map.
+      return prefix.non-empty() or not (key == "r" or key == "f" or key == "F" or key == "t" or key == "T")
+    }
+    if self.count > 0 and bound is :str action and action == "RepeatLastChange" return true
     bound is :object _ and not bindings/single(bound)
   }
 

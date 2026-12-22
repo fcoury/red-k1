@@ -75,19 +75,21 @@ fn backward-word(t: *doc/text, at: size, big: bool): size {
 }
 
 ns for app {
+  fn column-for-motion(*self): column-goal {
+    let w = self.view()
+    if not w.preferred is :unset return w.preferred
+    let t = self.text()
+    let row = t.row(w.cursor)
+    :cells unicode/column(t.line(row), w.cursor - t.start(row), self.indent-options().tabs())
+  }
+
   fn at-row(*self, row: size): size {
     let t = self.text()
     let w = self.view()
     let r = row.max(0).min(t.rows() - 1)
-    if w.preferred is :line-end return t.end(r)
-    let tabs = self.indent-options().tabs()
-    let column = if w.preferred is :cells goal goal else {
-      let current = t.row(w.cursor)
-      let col = unicode/column(t.line(current), w.cursor - t.start(current), tabs)
-      w.preferred = :cells col
-      col
-    }
-    t.start(r) + unicode/at-column(t.line(r), column, tabs)
+    w.preferred = self.column-for-motion()
+    require w.preferred is :cells column else { return t.end(r) }
+    t.start(r) + unicode/at-column(t.line(r), column, self.indent-options().tabs())
   }
 
   fn vertical(*self, delta: size) {

@@ -55,8 +55,8 @@ ns for register {
 }
 
 type vim = {
-  capture: tape,
-  last: tape,
+  capture: vim-change,
+  last: vim-change,
   recording: size,
   recent: size,
   draft: tape,
@@ -72,10 +72,8 @@ type vim = {
   budget: size,
   repeating: bool,
   suppress: bool,
-  insert-at: size,
-  insert-count: size,
+  insertion: { entry: doc/caret, count: size, open: bool, resumed: bool },
   block: ?block-insert,
-  number: ?number-change,
   find: string,
   find-storage: lifetime/bytes,
   find-dir: string
@@ -115,8 +113,8 @@ ns for tape {
 }
 
 fn free-vim(v: *vim) {
-  v.capture.release()
-  v.last.release()
+  v.capture.keys.release()
+  v.last.keys.release()
   v.draft.release()
   v.macro-memory.release()
   v.waiting.clear()
@@ -202,16 +200,6 @@ ns for app {
     if v.target == 38 self.copy-text(value) else if yank self.sync-yank(value)
   }
 
-  fn keep-change(*self) {
-    let v = self.vim.&
-    if v.repeating or v.suppress or v.capture.truncated or v.capture.strokes.len == 0 return
-    v.number = :none
-    let old = v.last
-    v.last = v.capture
-    v.capture = old
-    v.capture.clear()
-  }
-
   fn play(*self, seq: span[stroke], count: size) {
     let v = self.vim.&
     if seq.len() == 0 { self.say("Nothing to replay"); return }
@@ -239,30 +227,6 @@ ns for app {
         if self.pause-playback(:keys seq, j + 1, count - i) return
       }
     }
-  }
-
-  fn repeat(*self, count: size) {
-    let v = self.vim.&
-    if v.repeating or self.visual() return
-    if v.number is :some plan {
-      v.repeating = true
-      defer { v.repeating = false }
-      self.reset-keys()
-      let amount = if (plan.shape is :normal) number-step(plan.amount, count) else plan.amount
-      self.apply-number(plan | .{ amount })
-      return
-    }
-    let seq = v.last.snapshot()
-    if seq.len() == 0 { self.say("No previous change"); return }
-    v.repeating = true
-    defer { v.repeating = false }
-    self.reset-keys()
-    let start: size = 0
-    if count > 0 {
-      while start < seq.len() and terminal/number(seq.[start].value, -1) >= 0 { start = start + 1 }
-      self.count = count
-    }
-    self.play(seq.drop(start), 1)
   }
 
   fn finish-recording(*self) {
@@ -385,8 +349,11 @@ ns for app {
       if not s.paste v.draft.push(s)
     }
     if not v.repeating {
-      if ready and self.count == 0 and v.target == 0 { v.capture.clear() }
-      v.capture.push(s)
+      // Selection motions have already determined the range. Retain
+      // only the operation (including its count) and any Insert input.
+      let selected = self.visual() and (not self.hx.enabled) and self.pending.is-empty() and self.op.is-empty()
+      if (ready or selected) and self.count == 0 and v.target == 0 { v.capture.clear() }
+      v.capture.keys.push(s)
     }
     let id = self.view().buffer-id
     let revision = self.active().data.revision

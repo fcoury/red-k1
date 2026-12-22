@@ -1,0 +1,131 @@
+ns editor
+
+// Dot applies the selected extent at the new cursor. A single-line
+// width is relative. A multiline character range ends at a fixed column.
+type visual-extent = { shape: mode, rows: size, columns: size }
+type vim-change = { keys: tape, extent: visual-extent, number: ?number-change, input-start: size }
+
+ns for vim-change {
+  fn clear(*self) {
+    self.keys.clear()
+    self.input-start = 0
+    self.extent = .0
+    self.number = :none
+  }
+
+  // Only replace a physical keystroke from this change. An action may
+  // also arrive directly from a mapping or an embedded prompt.
+  fn take-last-key(*self, key: string): bool {
+    require self.keys.strokes.last() is :some input else { return false }
+    if input.paste or input.value != key return false
+    let _ = self.keys.strokes.pop()
+    true
+  }
+
+  // An Insert count multiplies just the typed part. A backspace can
+  // also remove existing text, which must never become part of a copy.
+  fn inserted(*self): string {
+    if self.keys.truncated return ""
+    let out = string-builder/new()
+    for s in self.keys.strokes.as-span().drop(self.input-start) {
+      if s.paste or literal(s.value) out.write(s.value)
+      else if s.value == "<BS>" {
+        let text = out.peek()
+        out.list.len = unicode/previous(text, text.len())
+      }
+    }
+    out.build()
+  }
+}
+
+ns for visual-extent {
+  fn capture(a: *app): visual-extent {
+    if not a.visual() return .0
+    let t = a.text()
+    let w = a.view()
+    let tabs = a.indent-options().tabs()
+    let start = block-edge(t, w.cursor.min(w.anchor), tabs)
+    let last = block-edge(t, w.cursor.max(w.anchor), tabs)
+    let rows = last.row - start.row
+    let columns = if a.mode is {
+      :lines -> 0,
+      :block -> start.end.max(last.end) - start.col.min(last.col) - 1,
+      _ -> last.end - 1 - (if rows == 0 start.col else 0)
+    }
+    .{ shape = a.mode, rows, columns }
+  }
+
+  fn endpoint(self, t: *doc/text, at: size, tabs: unicode/stops): size {
+    let start = block-edge(t, at, tabs)
+    let last = start.row + self.rows
+    let col = self.columns
+    if self.shape is :block { col = col + start.col }
+    else if self.rows == 0 {
+      // Vim starts a characterwise repeat on the final cell of a tab.
+      col = col + (if at < t.len() and t.byte-at(at) == 9 start.end - 1 else start.col)
+    }
+    let end = if last >= t.starts.len t.len()
+      else t.start(last) + unicode/at-column(t.line(last), col, tabs)
+    // Only a one-line character selection can include the end boundary.
+    if self.rows == 0 and self.shape is :visual return end
+    let row = t.row(end)
+    if end == t.end(row) and end > t.start(row) prev-byte(t, end) else end
+  }
+}
+
+ns for app {
+  fn before-user-edit(*self): size {
+    let w = self.view()
+    if self.visual() and not self.hx.enabled {
+      // A repeated range starts at the actual cursor. Its synthetic
+      // far end must never become the destination of undo.
+      if self.vim.repeating return w.anchor
+      self.vim.capture.extent = visual-extent/capture(self)
+    }
+    self.keep-visual()
+    w.cursor
+  }
+
+  fn keep-change(*self) {
+    let v = self.vim.&
+    if v.repeating or v.suppress or v.capture.keys.truncated or v.capture.keys.strokes.len == 0 return
+    let old = v.last
+    v.last = v.capture
+    v.capture = old
+    v.capture.clear()
+  }
+
+  fn repeat(*self, count: size) {
+    let v = self.vim.&
+    if v.repeating or self.visual() return
+    self.reset-keys()
+    let extent = v.last.extent
+    let selected = not extent.shape is :normal
+    if selected {
+      let w = self.view()
+      w.anchor = w.cursor
+      w.cursor = extent.endpoint(self.text(), w.cursor, self.indent-options().tabs())
+      self.mode = extent.shape
+    }
+    v.repeating = true
+    defer {
+      if selected and self.visual() self.normal()
+      v.repeating = false
+    }
+    if v.last.number is :some plan {
+      let amount = if selected plan.amount else number-step(plan.amount, count)
+      self.apply-number(plan | .{ amount })
+      return
+    }
+    let seq = v.last.keys.snapshot()
+    if seq.len() == 0 return
+    let start: size = 0
+    if count > 0 {
+      while start < seq.len() and terminal/number(seq.[start].value, -1) >= 0 { start = start + 1 }
+      self.count = count
+    }
+    self.play(seq.drop(start), 1)
+    // An uncounted RepeatLastChange refreshes the goal after dispatch.
+    if count == 0 { self.view().preferred = :unset }
+  }
+}

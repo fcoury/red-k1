@@ -8,6 +8,21 @@ fn literal(key: string): bool {
   key.non-empty() and (key.len() == 1 or key.[0] != '<')
 }
 
+// Tab and Enter can expand to generated whitespace. Dot inserts the
+// bytes they produced at the source, even at a different indentation.
+fn inserted-part(old: string, new: string): string {
+  let shared = old.len().min(new.len())
+  let left: size = 0
+  while left < shared and old.[left] == new.[left] { left = left + 1 }
+  while left > 0 and left < new.len() and (new.[left].as-u8() & 0xC0) == 0x80 { left = left - 1 }
+  let right: size = 0
+  while right < shared - left and old.[old.len() - right - 1] == new.[new.len() - right - 1] {
+    right = right + 1
+  }
+  while right > 0 and (new.[new.len() - right].as-u8() & 0xC0) == 0x80 { right = right - 1 }
+  new.slice(left, new.len() - right)
+}
+
 ns for app {
   fn start-insert(*self, at: size) {
     if self.block-edit(self.active(), "Buffer is read-only") return
@@ -15,6 +30,8 @@ ns for app {
     self.vim.block = :none
     self.mode = :insert
     self.moved(at)
+    self.vim.insertion = .0
+    self.vim.insertion.entry = self.text().caret-at(self.view().cursor)
   }
 
   fn type-text(*self, value: string) {
@@ -31,15 +48,18 @@ ns for app {
     // the normal-mode cursor to the counted or rectangular result.
     let original = self.view().cursor
     let text = self.text()
-    let after = if original > text.start(text.row(original)) prev-byte(text, original) else original
-    let repeats = self.vim.insert-count - 1
-    self.vim.insert-count = 0
+    let insertion = self.vim.insertion
+    let entry = insertion.entry
+    let pos = text.caret-at(original)
+    let advanced = pos.y > entry.y or (pos.y == entry.y and pos.x > entry.x)
+    let after = if pos.x > 0 and (advanced or original == text.end(pos.y)) prev-byte(text, original) else original
+    self.vim.insertion = .0
+    let repeats = insertion.count - 1
     if repeats > 0 {
-      let t = self.text()
-      let start = self.vim.insert-at
-      let stop = self.view().cursor
-      if stop > start and t.is-boundary(start) and repeats <= (disk/LIMIT - t.len()) / (stop - start) {
-        self.type-text(repeated(t.slice(start, stop), repeats))
+      let typed = if self.vim.repeating self.vim.last.inserted() else self.vim.capture.inserted()
+      let unit = if insertion.open "\n".concat(typed) else typed
+      if typed.non-empty() and repeats <= (disk/LIMIT - text.len()) / unit.len() {
+        self.type-text(repeated(unit, repeats))
       }
     }
     let origin = self.finish-block()
@@ -51,7 +71,8 @@ ns for app {
     if t.row(w.cursor) >= t.rows() { w.cursor = t.start(t.rows() - 1) }
     self.normal()
     let changed = self.commit-at(after.min(t.len()))
-    if (not changed) and self.vim.capture.strokes.len > 0 self.keep-change()
+    let empty-tail = insertion.resumed and self.vim.capture.keys.strokes.len <= 2
+    if (not changed) and not empty-tail self.keep-change()
   }
 
   fn open-line(*self, below: bool) {
@@ -72,6 +93,57 @@ ns for app {
       self.moved(start + indent.len())
     }
     self.adjust-indent(row + (if below 1 else 0), false)
+    self.vim.insertion.entry = self.text().caret-at(self.view().cursor)
+  }
+
+  fn insert-whitespace(*self, key: string) {
+    let t = self.text()
+    let row = t.row(self.view().cursor)
+    let first = t.start(row)
+    let length = t.len()
+    let capture = self.vim.capture.&
+    let record = (not self.vim.repeating) and capture.take-last-key(key)
+    // A tab can only rewrite the whitespace before the cursor. Enter
+    // can also trim or reindent the rest of the current line.
+    let end = if key == "<Tab>" self.view().cursor else t.end(row)
+    let old = if record t.slice(first, end).copied() else ""
+    if key == "<Tab>" self.edit-tab(false) else self.insert-line()
+    if not record return
+    let last = end + (t.len() - length)
+    if last < first or (not t.is-boundary(first)) or not t.is-boundary(last) return
+    let inserted = inserted-part(old, t.slice(first, last))
+    if inserted.non-empty() capture.keys.push(.{ value = inserted, paste = true })
+  }
+
+  fn erase-input(*self, backspace: bool) {
+    let t = self.text()
+    let at = self.view().cursor
+    let version = self.active().data.revision
+    if not backspace { let _ = self.edit(at, next-byte(t, at), "") }
+    else if self.vim.repeating {
+      let start = prev-byte(t, at)
+      if self.edit(start, at, "") self.moved(start)
+    } else self.edit-tab(true)
+    // A missed deletion at the start or end of the buffer must not
+    // become a real deletion when dot runs at a different position.
+    if (not self.vim.repeating) and version == self.active().data.revision {
+      let _ = self.vim.capture.take-last-key(if backspace "<BS>" else "<Delete>")
+    }
+  }
+
+  // An arrow closes one undo step. Dot keeps the change before the
+  // move until the user actually edits again at the new position.
+  fn split-insert(*self, key: string) {
+    let v = self.vim.&
+    let keys = v.capture.keys.&
+    if v.repeating or not v.capture.take-last-key(key) return
+    if (not v.insertion.resumed) or keys.strokes.len > 1 {
+      keys.push(.{ value = "<Esc>", paste = false })
+      self.keep-change()
+    }
+    v.capture.clear()
+    v.capture.keys.push(.{ value = "i", paste = false })
+    v.capture.input-start = 1
   }
 
   fn insert-key(*self, key: string) {
@@ -85,19 +157,18 @@ ns for app {
     if motion {
       self.active().generated-indent = :none
       let _ = self.active().data.commit(w.cursor)
-      self.vim.insert-count = 0
+      self.split-insert(key)
     }
     if key is {
       "<Esc>" or "<C-c>" or "<C-[>" -> self.finish-insert(),
       "<BS>" -> {
-        self.edit-tab(true)
+        self.erase-input(true)
         self.update-completion(key)
       },
       "<C-k>" -> self.invoke-signature(),
       "<C-Space>" -> self.request-language(:completion, ""),
-      "<Delete>" -> { let _ = self.edit(w.cursor, next-byte(t, w.cursor), "") },
-      "<Enter>" -> self.insert-line(),
-      "<Tab>" -> self.edit-tab(false),
+      "<Delete>" -> self.erase-input(false),
+      "<Enter>" or "<Tab>" -> self.insert-whitespace(key),
       "<Up>" -> self.vertical(-1),
       "<Down>" -> self.vertical(1),
       "<Left>" -> self.moved(prev-byte(t, w.cursor)),
@@ -118,6 +189,11 @@ ns for app {
         }
       }
     }
-    if motion self.begin-labeled(:user, "insert")
+    if motion {
+      self.begin-labeled(:user, "insert")
+      self.vim.insertion = .0
+      self.vim.insertion.entry = t.caret-at(w.cursor)
+      self.vim.insertion.resumed = true
+    }
   }
 }
