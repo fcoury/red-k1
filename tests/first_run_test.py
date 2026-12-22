@@ -196,8 +196,11 @@ class FirstRunTest(unittest.TestCase):
         self.assertEqual(self.source.read_text(), "untouched\n")
         e.send(":only\r")
         e.send("u")
-        e.sees("untouched")
+        # A split or resize frame can arrive before the undo. The old
+        # line already contains "untouched", so wait for the exact row.
+        e.wait(lambda: "  1 untouched" in e.lines.values())
         self.assertNotIn("work untouched", e.screen)
+        self.assertNotIn("[+]", e.screen)
         e.quit()
 
     def test_quick_tour_resumes_in_a_new_process_and_honors_mappings(self):
