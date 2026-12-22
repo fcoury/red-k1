@@ -20,6 +20,20 @@
 
 ## 22 December 2026
 
+### Delivering each edit to Lua and undoing a whole insertion
+
+In a 300-character typing burst, Lua initially received 132 changes. A 256-byte buffer limit split the insertion and undo reached revision 302. At `24b302f`, K1 grows the buffer as needed. Lua saw all 300 changes in order, and one undo restored the original text at revision 301.
+
+Vim now keeps the cursor’s row and grapheme column across a reload and redo when the new text allows it. The [file event comparison](../tests/parity/file_events.py) matched 144 screens, 430 events and four saves. A [queue test](../tests/plugin-changes.k1) held the worker busy while K1 queued 512 edits in eight packets. Every edit retained its revision and cursor column. The run passed 140 sanitizer tests, 78 process tests and 26 lifetime and queue checks.
+
+The [Helix reload test](../tests/parity/helix_reload.py) initially expected a final LF where Rust had preserved CRLF. At `c372bfd`, the test keeps the original line endings in its final byte check. All 32 screens and ten saves matched.
+
+### Sharing Lua dialog and watch IDs across workers
+
+At `409ab7b`, two live Lua workers shared one sequence for pickers, confirmations and directory watches. Input fields used a separate sequence. All ten IDs matched, including watches `-5` and `-6`, picker `7` and watch `-8`. Closing a watch releases its listener.
+
+The [watch comparison](../tests/parity/plugin_watches.py) matched 85 screens and 26 records, including rejection of an offline subscription. The [process stream comparison](../tests/parity/plugin_streams.py) matched 22 screens, 316 live events and one offline fixture. The run covered 63 comparison groups and passed 120 sanitizer tests and 85 process tests, with two skips. Eleven final checks included reserving an ID during activation.
+
 ### Reloading plugins that depend on each other
 
 At `d0ae8a7`, K1 [starts each dependency](../services/plugin-dependencies.k1) before the plugins that need it. When a script changes, the editor uses the last accepted dependencies to decide which plugins to restart. If a replacement fails, it restores the previous declarations.
@@ -29,6 +43,12 @@ The [comparison](../tests/parity/plugin_dependencies.py) registered three plugin
 Initially 58 of 128 screens matched across 12 histories. Before the cycle handling cleanup, 127 matched. After the driver waited for each command’s reply, all 256 screens matched across 24 histories. The [lifetime test](../tests/plugin-metadata.k1) alternated accepting and rejecting 64 replacements, then released a pending one and verified that the live allocation count returned to its starting value.
 
 The focused run passed 119 sanitizer checks and 109 process tests, with one filesystem skip. The 51 comparison groups included the earlier Lua reload cases. Four wide error previews still differed in the host tracebacks.
+
+The frozen Apple Silicon archive at `d0ae8a7` passed 454 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two skips. The desktop build and benchmarks passed.
+
+**Debian filesystem timing.** At `d0ae8a7`, the Debian x86-64 guest stopped at 452 of 453 ordinary tests. In 43 of 48 instrumented trials, the first two metadata writes had the same inode, timestamps and 96-byte length. Vim repeat counts of zero and one both meant one space. The watcher could not distinguish the two writes using that metadata.
+
+At `573863d`, only the test changed to give all 48 replacements distinct lengths. Both focused tests passed in the guest.
 
 ### Starting a plugin on its first command or event
 
