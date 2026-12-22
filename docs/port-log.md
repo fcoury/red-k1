@@ -36,6 +36,14 @@
 
 ## 22 December 2026
 
+### Wrapping dialogs and showing keyboard shortcuts
+
+At `0373f39`, the Mac development build was compared with the [isolated Rust terminal at `8d4f5bb0`](#testing-the-updated-rust-editor). An earlier run passed 28 of 31 groups, with differences in confirmation wrapping, input scrolling and F1 labels. All 21 groups in the focused rerun passed.
+
+The [plugin dialogs](../tests/parity/plugin_dialogs.py) matched 177 styled screens and 42 replies. [F1 help](../tests/parity/shortcut_help.py) matched 136 styled screens, including 20 new checks for paging, Home and End, empty lists and clicks on wrapped entries. Lua pickers matched 219 screens and 4,454 callbacks. All ten Agent launch cases passed. An earlier development build matched 88 draft and 55 conversation screens.
+
+The first sanitizer run passed 79 of 80 checks. The compact picker test expected the caret on row 15. Both running editors placed it on row 14, with Enter and Escape shortcuts on row 15. All 80 checks passed after correcting the assertion.
+
 ### Checking the original text before an Agent edit
 
 At `4ba8231`, the Agent’s [edit schema](../runtime/agent-tools.json) requires `old_text` for every replacement. K1 compares the expected text with the selected range before applying the batch. One mismatch rejects the whole batch. Older calls that omit `old_text` or send `null` still get only the revision check for that range.
@@ -46,7 +54,7 @@ The Apple Silicon development build used the [terminal reference at `8d4f5bb0`](
 
 **Other interface checks before the final diagnostic wording change.** All 53 approval screens, including 35 styled dialogs, matched with 49 replies. The session browser matched 54 screens. Tool activity matched all 176 screens after a partial capture in the first run. The shared dialog changes passed 66 sanitizer checks.
 
-Keyboard help and command picker differences remained. Drafts matched 86 of 88 screens, conversation matched 51 of 55 and launch policy matched eight of ten.
+At this point, keyboard help and command picker differences remained. Drafts matched 86 of 88 screens, conversation matched 51 of 55 and launch policy matched eight of ten. The [later dialog and shortcut checks](#wrapping-dialogs-and-showing-keyboard-shortcuts) repeated these workflows.
 
 **Apple Silicon archive.** The frozen K1 build at `4ba8231` passed its self-check, 22 keyboard cases, 541 ordinary tests, 541 optimized tests and 63 terminal replays. The process suite had 438 passes, two skips and one error. A synthetic catalog lacked the Rust revision field.
 
