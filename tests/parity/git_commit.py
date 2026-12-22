@@ -15,7 +15,7 @@ WRITE, AMEND, KEEP, CANCEL = [DOWN * n + ENTER for n in range(1, 5)]
 DRAFT = [*MENU, WRITE]
 SUBJECT = "Update café and 🌊"
 TYPE = "i" + SUBJECT
-SAVE, QUIT, CONFIRM = ":w\r", ":q\r", DOWN + ENTER
+SAVE, QUIT, CONFIRM = ":w\r", ":q\r", "\x1b[D" + ENTER
 CASES = {
     "menu": [*MENU, DOWN, DOWN, DOWN, DOWN, ESC, "q"],
     "filter": [*MENU, "write", ENTER, QUIT],
@@ -87,7 +87,9 @@ def run(exe, reference, root, name):
                 if (step in (WRITE, AMEND) and not sent) or (name == "filter" and step == ENTER):
                     ed.sees("[Git Commit].gitcommit")
                 if step == KEEP or (step == SAVE and name.startswith("amend")):
-                    ed.sees("Proceed")
+                    ed.sees("[ Amend commit ]  [ Cancel ]")
+                    ed.sees("Rewrite HEAD")
+                    assert git(root, ed.env, "rev-parse", "HEAD").strip() == before
                     sent = True
                 if (step.startswith(":w") and name in CREATE) or (sent and step == CONFIRM):
                     ed.wait(lambda: git(root, ed.env, "rev-parse", "HEAD").strip() != before, timeout=6)

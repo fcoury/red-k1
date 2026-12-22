@@ -212,6 +212,9 @@ def run(exe, reference, root, case):
         options.append("disable_ai=false")
 
     def setup(folder, env):
+        # The stand-in provider runs inside the repository. Its Python
+        # cache should never become a row in the Git dashboard.
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         prepare(folder, env, "one")
         git(folder, env, "config", "user.name", "Test")
         git(folder, env, "config", "user.email", "local@example.invalid")
@@ -240,6 +243,10 @@ def run(exe, reference, root, case):
                 root, ed.env, "log", "--no-merges", "-n", "20", "--format=%H%n%B%x1e").decode(),
         }
         for step in CASES[case]:
+            if case == "repeat" and step == OPEN and frames:
+                # Reopening under the previous 2.5 second success notice
+                # can split the next frame across the timer boundary.
+                ed.wait(lambda: "Commit message generated" not in ed.screen, timeout=6)
             ed.send(step, frame=False)
             if step == OPEN:
                 ed.sees("Hunk 1 of 1")
@@ -257,6 +264,8 @@ def run(exe, reference, root, case):
                 assert "not in the index" not in ed.screen
                 if case == "timeout":
                     assert "timed out after 45 seconds" in ed.screen
+                if case == "repeat":
+                    ed.sees("Commit message generated")
             frames.append(frame(ed))
             assert git(root, ed.env, "ls-files", "--stage", "-z") == index
             assert working_files(root) == files and not (root / "[Git Commit].gitcommit").exists()
