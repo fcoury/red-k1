@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Formatting a file under its new name
+
+At `be522be`, Save As uses the destination’s language server and indentation settings. Each document can have one [pending save](../services/format-save.k1). Editing the text again cancels that write. A server error saves unformatted text with a warning. A malformed reply cancels Save As. External formatter behavior stayed unchanged.
+
+The first [comparison](../tests/parity/format_save.py) matched five of 23 workflows. The final development build matched all 29, including `:enew`, `:saveas`, ordinary saves, `:wq` and undo. The driver compared 211 `textDocument` messages across local Rust and Python server fixtures, checking versions, paths, edits and formatting options. When another process created the destination first, its bytes stayed intact. A subsequent `:w!` confirmed that the buffer still pointed to the original file.
+
+The servers share a one-second shutdown window. Both replied after a 350 ms delay without receiving an early exit. The [lifetime test](../tests/lsp-save.k1) repeated rejection and cancellation across 48 rounds after resetting temporary storage. The first assertion counted retained warnings, so the test now releases message history before checking the pending saves and checks full teardown separately.
+
+The focused run passed 18 sanitizer checks, 103 process tests and 20 pinned Rust tests.
+
 ### Separating workspace history and sharing checkout filters
 
 At `c83b5c8`, Agent transcripts and prompt histories follow both the workspace and the provider. K1 leaves older unscoped Agent files untouched and does not load them. Session restore checks the saved working directory before applying an older snapshot.
