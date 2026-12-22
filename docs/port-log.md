@@ -59,7 +59,7 @@ An earlier combined run passed 22 of 24 groups. The following results came from 
 - The [commit comparison](../tests/parity/git_commit.py) now checks HEAD before confirmation and waits for **Amend commit** and **Cancel**. The rerun matched 119 screens and index checks and nine local commits, including amends.
 - The [draft comparison](../tests/parity/git_generation.py) initially matched 104 of 105 screens. After waiting for the previous success notice to clear before a second draft, it matched 105 screens, 178 local provider records and three disposable commits.
 
-The frozen Apple Silicon archive at `053d024` passed 545 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 119.160 seconds, with 441 passes and two skips. The desktop build and benchmarks passed. Windows x64 verification at this revision covered static checks only.
+The frozen Apple Silicon archive at `053d024` passed 545 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 119.160 seconds, with 441 passes and two skips. The desktop build and benchmarks passed. Both Windows x64 builds passed static checks and the Wine 8 smoke test. The captured desktop showed the expected text and project tree.
 
 ### Picker icons and early plugin replies
 
@@ -2241,10 +2241,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `56996ff` took **0.19 seconds to check and 0.62 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `b875916` took **0.19 seconds to check and 0.62 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `b875916` | 0.19 s | 0.62 s | 3.54 s |
 | K1 `56996ff` | 0.19 s | 0.62 s | 5.21 s |
 | K1 `cc18d5c` | 0.18 s | 0.62 s | 3.54 s |
 | K1 `b129ec7` | 0.18 s | 0.61 s | 3.35 s |
@@ -2265,7 +2266,9 @@ After a one-line version change, the K1 terminal at `56996ff` took **0.19 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `56996ff`, checking took 0.19 seconds, building took 0.61 seconds and an optimized build took 3.08 seconds. The three optimized version edits took 6.66, 5.21 and 3.91 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `b875916`, checking took 0.20 seconds, building took 0.60 seconds and an optimized build took 2.09 seconds. The three optimized version edits took 5.43, 3.50 and 3.54 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+
+For `b875916`, the Windows guest was idle and no other builds were running. Each edited build reported the expected new version.
 
 **Paired follow-up.** A separate trial warmed both K1 builds and alternated which ran first in seven pairs of optimized edits. The medians were 4.98 seconds at `f0bd7d1` and 5.88 seconds at `44ec59e`. Subtracting the older time from the newer time within each pair gave a median difference of **+0.23 seconds**. The newer revision was slower in four of seven pairs. Machine load also varied, so these samples cannot isolate the cost of the code changes.
 
@@ -2275,6 +2278,7 @@ With test code included, desktop checks at `b129ec7` took 215, 322, 414, 349 and
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `b875916` | 98,362 | 4,260 | 212 ms | 213 ms |
 | `56996ff` | 96,698 | 4,260 | 230 ms | 236 ms |
 | `cc18d5c` | 95,180 | 4,260 | 212 ms | 211 ms |
 | `b129ec7` | 92,745 | 4,260 | 206 ms | 212 ms |
