@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Lua picker selections, previews and callbacks
+
+In the initial 28 cases, 72 of 96 screens and four callback histories matched. At `f43ae11`, the [expanded comparison](../tests/parity/lua_picker.py) matched all 201 styled screens and 143 callbacks across 56 cases. One picker selected row 601 from 610 items. Other cases checked icons, clipped and filtered paths, supplied previews, marks and delivery of numeric events to the plugin that opened the picker.
+
+The focused run passed 22 sanitizer checks, including 32 [preview replacements](../tests/plugin-dialog.k1). Of 48 process tests, 47 passed and one was skipped. All 74 regression groups matched, including Buffers, project search, symbols, Git commits, dialogs, themes and configuration screens.
+
+The frozen Apple Silicon archive passed 411 runtime tests per mode, 22 keyboard cases and 63 terminal replays. Of 420 process tests, 418 passed and two were skipped. Desktop signing and benchmarks passed. The Windows x64 cross-build passed executable checks.
+
+**Limits at this revision.** Longer typing trials exposed missing callbacks. A separate attempt to generate 52,000 rows exceeded the Lua encoder’s instruction budget.
+
 ### Writing and amending a Git commit
 
 At `870b01f`, press `c` in the Git dashboard to open the commit menu. The [local comparison](../tests/parity/git_commit.py) used 19 disposable repositories without remotes. It exercised Unicode messages, an unsaved buffer, unstaged changes, undo and an amend that kept the original message. It did not generate commit messages.
@@ -30,6 +40,10 @@ Fifty comparison groups passed, including 208 dashboard screens, 58 hunk screens
 
 **Long labels.** The first process run passed 27 of 28 tests. Both editors clipped the right edge of a long path but could still filter on its hidden filename. After the [test](../tests/plugin_test.py) checked both the clipping and the selected result, all 28 passed with the same binary.
 
+**Frozen Apple Silicon archive at `870b01f`.** The ordinary and optimized builds each passed 409 runtime tests. All 22 keyboard cases and 63 terminal replays passed. In the process suite, 417 passed, two were skipped and another picker test expected a filename beyond the clipped edge of the temporary path.
+
+At `d41c612`, only the test changed to size its window for the full path. The unchanged `870b01f` executable (digest prefix `a1575d17`) passed 16 isolated retries, then 418 process tests with two skips in 140.076 seconds. All 409 sanitizer tests, desktop signature verification and benchmarks passed.
+
 ### Highlighting changed words
 
 At `0f2a0df`, press `H` in a range diff to toggle Smart Words. The renderer compares words in aligned lines and falls back to line colors for [oversized comparisons](../tests/workspace-words.k1). The first 150 screens improved from 35 matches to 142, then all 150 after a tab fix. Five more cases exposed a tab wrapping error.
@@ -39,6 +53,8 @@ The final [range suite](../tests/parity/git_range.py) matched 527 styled screens
 **Process retry.** The initial run passed 62 of 63 tests. One test sent undo before Helix left Insert mode. The old check passed 24 isolated repeats. At `5ca750e`, the [driver](../tests/plugin_git_test.py) waits for Insert, then Normal, then a clean buffer after undo. The same development binary passed 32 repeats and all 63 process tests.
 
 **Frozen Apple Silicon archive.** At `0f2a0df`, 409 tests passed per runtime configuration, along with 22 keyboard cases and 63 terminal replays. Of 420 process tests, 418 passed and two were skipped. Desktop signing and benchmarks passed. The Windows x64 build passed under Wine 8, including private state, console, Lua files, session ownership, desktop input, undo, tree and capture.
+
+**Debian x86-64 under QEMU.** At `0f2a0df`, each build passed 408 runtime tests and all 22 keyboard cases passed. The process suite took 272.279 seconds, with 419 passes and one skip. The export digest (prefix `1461e343`), package checksum and self-checks passed. Both the build and the installed terminal passed all 63 replays.
 
 ### Reviewing both sides of a Git change
 
