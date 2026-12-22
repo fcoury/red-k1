@@ -44,6 +44,10 @@ Before the final shared hover adjustment, the Mac development build matched 766 
 
 The final focused checks covered six Markdown hover cases, 155 matching hover screens, three [Rust #535](https://github.com/codersauce/red/issues/535) cursor corrections, 44 requests, six saves and 54 process tests. A clean clone passed `make check`.
 
+The frozen Apple Silicon archive at `1c3e294` passed 553 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 111.680 seconds, with 442 passes and two skips. The desktop build and benchmarks passed.
+
+The Windows x64 console and desktop builds passed subsystem, system import and resource checks. The console and I/O test executables matched their copies in the guest. Wine 8 passed file and state checks, plugin workers, private console input and writes, Lua file operations, authenticated session startup and shutdown, desktop editing, undo and project tree capture. The capture was inspected visually.
+
 ### Copying or reusing a transcript turn
 
 At `d90c9a5`, press `m` in a transcript to open **Turn actions**. Copy the prompt or the answer’s source text, or load the prompt into the composer. If an unsent draft is present, Enter defaults to **Keep draft**. Pressing `y` replaces it in one undoable edit. Reusing a prompt does not submit it.
