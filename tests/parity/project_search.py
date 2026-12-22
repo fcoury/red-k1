@@ -126,6 +126,16 @@ def run(exe, reference, case, home):
                 saves.append((home / "demo.txt").read_bytes())
                 assert saves[-1] == b"untouched\n"
             settle(ed, 0.21 if isinstance(step, str) and len(step) <= 2 else 0.13)
+            if case == "rapid" and step in ("z", "\x7f"):
+                # Record the in-flight state at the original sample time.
+                # Compare only once this exact query has produced its rows.
+                if "Searching (" in ed.screen:
+                    print("Rust" if reference else "K1", "search pending at 210 ms", repr(step))
+                if step == "z":
+                    ed.wait(lambda: "orchidz" in ed.screen and "0 matches" in ed.screen)
+                else:
+                    ed.wait(lambda: "orchidz" not in ed.screen and "orchid" in ed.screen
+                            and "sample.rs" in ed.screen and "Searching (" not in ed.screen)
             frames.append((*grid(ed), styled_cells(ed)))
         if case in ("choose", "vertical", "horizontal", "preview-off"):
             token = b"Orchid" if case == "choose" else b"orchid blossom"
