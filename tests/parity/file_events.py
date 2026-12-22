@@ -37,6 +37,16 @@ DISTANT = "updated\nnex\nmore\n"
 SHORT = "hi\n"
 WIN = "\x17"
 WINDOWS = {
+    "ctrl-cycle": [WIN + "v", WIN + "s", WIN + WIN, WIN + WIN, WIN + WIN, WIN + "o"],
+    "bar": [WIN + "|", WIN + "h", WIN + "|", WIN + "w", WIN + "o"],
+    "duplicate": [WIN + "d", WIN + "l", WIN + "d", WIN + "h", WIN + "o"],
+    "new-blank": [WIN + "n", WIN + "w", WIN + "n", WIN + "o"],
+    "increase": [WIN + "s", WIN + "+", WIN + "-", WIN + "=", WIN + "w", WIN + "+", WIN + "-"],
+    "shift": [WIN + "v", WIN + "s", WIN + ">", WIN + "+", WIN + "<", WIN + "-", WIN + "="],
+    "resize-horizontal": [WIN + "s", WIN + "rjj" + ESC, WIN + "rk\r", WIN + "w", WIN + "rjj\r"],
+    "resize-vertical": [WIN + "v", WIN + "rll" + ESC, WIN + "rh\r", WIN + "w", WIN + "rlll\r"],
+    "resize-corner": [WIN + "s", WIN + "v", WIN + "rllj\r", WIN + "rkjh" + ESC, WIN + "="],
+    "resize-one": [WIN + "+", WIN + "-", WIN + ">", WIN + "<", WIN + "=", WIN + "r" + ESC],
     "focus": [":vs two.txt\r", WIN + "h", WIN + "w", WIN + "p", WIN + "l", WIN + "c"],
     "close": [":split\r", WIN + "s", WIN + "k", ":only\r"],
     "bnav": [":e two.txt\r", ":bn\r", ":bp\r", "  ", ":b 2\r", ":b#\r"],

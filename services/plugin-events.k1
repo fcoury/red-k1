@@ -144,7 +144,7 @@ type observed-views = {
   motion: ?{ point: event-point, window: size, document: size, revision: size },
   count: size, windows: array[window-sample, 32],
   columns: size, rows: size,
-  focus: size, document: size, revision: size, height: size,
+  focus: size, document: size, revision: size, width: size, height: size,
   top: size, left: size, skip: size, wrap: bool
 }
 
@@ -199,10 +199,14 @@ ns for app {
       }
     }
     let height = window-rows(self, b, self.focus, v.area, true).height
-    let layout = focused or resized or previous.height != height
-    let viewport = layout or switched or v.top != previous.top or
+    // Switching between two identical views changes focus and the window
+    // list. Only publish a viewport if the visible range or buffer changed.
+    let dimensions = previous.width != v.area.width or previous.height != height
+    let layout = focused or resized or dimensions
+    let top = b.data.text.row(v.top)
+    let viewport = dimensions or switched or top != previous.top or
                    v.left != previous.left or v.skip != previous.skip or wrap != previous.wrap
-    if not (first or viewport or changed) return
+    if not (first or layout or viewport or changed) return
     if focused or switched or changed { previous.motion = :none }
     let closed: list[size] = []
     if resized {
@@ -218,13 +222,14 @@ ns for app {
         previous.windows.[it-index] = .{ id = view.public-id(), area = view.area }
       }
     }
+    previous.width = v.area.width
     previous.height = height
     previous.columns = self.cols
     previous.rows = self.rows
     previous.focus = id
     previous.document = b.data.id
     previous.revision = b.data.revision
-    previous.top = v.top
+    previous.top = top
     previous.left = v.left
     previous.skip = v.skip
     previous.wrap = wrap
@@ -263,7 +268,7 @@ ns for app {
       if viewport {
         self.plugin-event("viewport:changed", std/json/to-string(.{
           window_id = id, buffer_index = index, cause, wrap,
-          vtop = b.data.text.row(v.top), vleft = v.left, skipcol = v.skip, width = v.area.width, height
+          vtop = top, vleft = v.left, skipcol = v.skip, width = v.area.width, height
         }))
       }
     }
