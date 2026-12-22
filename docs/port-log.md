@@ -20,6 +20,14 @@
 
 ## 22 December 2026
 
+### Lua event recorders and command arguments
+
+At `f281c6d`, the [event recorder comparison](../tests/parity/lua_records.py) improved from five matching screens out of 22 to all 22. It checked the messages shown for cursor movement, mode changes and searches. For eight offline rejections, both editors returned the same JSON, standard error and exit code. The run passed 20 comparison groups, 33 sanitizer checks and 36 process tests.
+
+At `385a08e`, K1 validates Lua command arguments before dispatch from the editor, test fixtures or the Agent. The [live comparison](../tests/parity/lua_arguments.py) improved from 13 of 25 matching screens to all 25. It checked duplicate, missing and mistyped arguments and the next valid command after rejection.
+
+All 36 comparison groups and 41 sanitizer checks passed at `385a08e`. Of 54 process tests, 53 passed and one was skipped. The Windows x64 cross-build passed. Both milestones repeated the 13 bundled scenarios and 39 plugin tests in each editor.
+
 ### Lua picker selections, previews and callbacks
 
 In the initial 28 cases, 72 of 96 screens and four callback histories matched. At `f43ae11`, the [expanded comparison](../tests/parity/lua_picker.py) matched all 201 styled screens and 143 callbacks across 56 cases. One picker selected row 601 from 610 items. Other cases checked icons, clipped and filtered paths, supplied previews, marks and delivery of numeric events to the plugin that opened the picker.
@@ -37,6 +45,8 @@ The expanded 60 workflows matched all 211 screens and 4,451 callbacks. The 47 re
 The three additional cases checked which ID reached the plugin. The initial selection returned `52000` from 52,000 rows. Filtering 21,000 choices returned `20555`. Replacing the list returned `21000`. All 63 cases matched 219 screens and 4,454 callbacks.
 
 The paired rerun passed 90 groups including 75 JSON checks. On Mac, 44 focused sanitizer checks passed, including 32 [JSON fallback cycles](../tests/plugin-json.k1). Of 52 process tests, 50 passed and two were skipped.
+
+The full Apple Silicon archive at `56ea234` passed 412 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 143.95 seconds, with 418 passes and two skips. Desktop signature verification and benchmarks passed.
 
 ### Writing and amending a Git commit
 
