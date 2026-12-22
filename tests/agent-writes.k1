@@ -2,6 +2,30 @@
   use agent-tools/preserves
   use std/json/json
 
+  fn(test-runtime) text-preconditions-ignore-only-crlf-and-keep-original-ranges() {
+    assert(agent-tools/same-text("a\r\nb\n", "a\nb\r\n"))
+    assert(not agent-tools/same-text("a\r", "a\n"))
+    assert(not agent-tools/same-text("a\r\r\n", "a\n"))
+    assert(not agent-tools/same-text("a \n", "a\n"))
+    assert(not agent-tools/same-text("é", "é"))
+    let t = doc/text/new("👋\r\nfirst\rsecond\n")
+    defer t.destroy()
+    let start: lsp/position = .{ line = 1, character = 6 }
+    let stop: lsp/position = .{ line = 2, character = 0 }
+    let change = std/json/to-value(.{ start, end = stop, old_text = "second\r\n", new_text = "last\n" })
+    let insert = std/json/to-value(.{ start = stop, end = stop, old_text = "", new_text = "end" })
+    let wrong = std/json/to-value(.{ start = stop, end = stop, old_text = "x", new_text = "!" })
+    let at = mem/current-arena().mark()
+    for 0.until(32) {
+      require agent-tools/apply-edits(t.&, [change, wrong]) is :err error else { crash("expected a mismatched insertion") }
+      assert(error.message.contains-string("edit 1 old_text"))
+      let result = agent-tools/apply-edits(t.&, [insert, change]).!
+      assert-equals(result, "👋\r\nfirst\rlast\nend")
+      mem/current-arena().pop-to-mark(at)
+      assert(t.matches("👋\r\nfirst\rsecond\n"))
+    }
+  }
+
   fn(test-runtime) user-deletions-and-insertions-have-distinct-boundaries() {
     let original = "first\nsecond\n"
     let current = "human first\nsecond\n"

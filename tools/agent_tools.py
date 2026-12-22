@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests/parity"))
 from conversation import messages, setup, terminal, wait
 from git_generation import run as generate_commit
-from inventory import RED
+from inventory import EDITOR_UPDATE
 
 
 def capture(red, native):
@@ -35,8 +35,8 @@ def capture(red, native):
 
 def export(checkout, check):
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=checkout, text=True).strip()
-    if sha != RED:
-        raise SystemExit(f"Expected the pinned Red checkout at {RED}")
+    if sha != EDITOR_UPDATE:
+        raise SystemExit(f"Expected the pinned Red checkout at {EDITOR_UPDATE}")
     exe = checkout / "target/release/red"
     editor = capture(exe, False)
     native = capture(exe, True)

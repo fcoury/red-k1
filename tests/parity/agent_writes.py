@@ -11,14 +11,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agent_tools import BINARY, messages, prepare, replies, terminal, wait
 from agent_writes_test import (
     NOTES, ORIGINAL, WITH_USER, empty_and_unicode, existing, invalid, malformed,
-    new_file, overwrite, ranges, separate_hunks, unsaved,
+    guarded_text, new_file, overwrite, ranges, same_page, separate_hunks, unsaved, wrong_page,
 )
 
 
 WRITES = {
     "new": new_file, "existing": existing, "invalid": invalid, "ranges": ranges,
     "overwrite": overwrite, "unicode": empty_and_unicode, "hunks": separate_hunks,
-    "malformed": malformed,
+    "malformed": malformed, "wrong-page": wrong_page, "same-page": same_page, "checked": guarded_text,
 }
 DECISIONS = {
     "keep": ["u"], "save": ["Right", "Enter"], "decline": ["Escape"],
@@ -38,7 +38,7 @@ def normalize_time(row):
 
 def files(root):
     paths = [NOTES, "demo.txt", "a/b/new.txt", "empty.txt", "blank.txt", "placeholder.txt",
-             "emoji.txt", "made.txt", "file-2", "n.txt", "new.txt", "red.toml", "hidden.txt",
+             "checked.txt", "excerpt.txt", "quoted.txt", "emoji.txt", "made.txt", "file-2", "n.txt", "new.txt", "red.toml", "hidden.txt",
              ".git/config", "notes.pem", "dir/leaf"]
     assert not any((root / name).exists() for name in ("control", "retired", "other"))
     assert not list(root.rglob(".red-lsp-*.tmp"))
@@ -54,6 +54,8 @@ def check_files(root, case):
         "save": WITH_USER.encode(),
         "changed": b"another writer\n",
         "existing": b"hello\nb\nlast",
+        "same-page": b"intro hello\r\nmiddle\r\nend",
+        "checked": "Hello\r\nsecond 東京\r\nTail".encode(),
         "ranges": "hola\r\nsecond 雪\r\ntail".encode(),
         "hunks": "hpreAllo\r\nsecond 東京\r\nBail".encode(),
     }.get(case, ORIGINAL)
@@ -66,6 +68,10 @@ def check_files(root, case):
         assert snapshot["placeholder.txt"] == (b"\n", 0o600)
         assert snapshot["made.txt"][0] == b"hello\n"
         assert snapshot["emoji.txt"][0] == "X😀Z\nend".encode()
+    if case == "checked":
+        assert snapshot["checked.txt"][0] == "new\n雪\rright\u2028ok\n".encode()
+        assert snapshot["excerpt.txt"][0] == ("雪" * 399 + "👩λz\n").encode()
+        assert snapshot["quoted.txt"][0] == "a\t\u001b'\"\\\r\n".encode()
     if case == "invalid":
         assert not {"n.txt", "new.txt", "dir/leaf", ".git/config", "red.toml"} & set(snapshot)
     return snapshot
@@ -115,7 +121,7 @@ def trial(exe, reference, case):
         data = replies(root)
         assert len(data) == len(calls)
         snapshot = check_files(root, case)
-        if deciding:
+        if deciding or case in ("wrong-page", "same-page"):
             for key in ("Tab", "q", "u", "C-r"):
                 send(key)
                 time.sleep(0.14)

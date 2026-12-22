@@ -60,6 +60,68 @@ def invalid():
     ]
 
 
+def checked(start, end, old, new="BAD"):
+    return dict(edit(start, end, new), old_text=old)
+
+
+def wrong_page():
+    # The page begins at one-based line 2. A valid first edit must not
+    # leak through when the next range is one line too late.
+    row = checked((2, 0), (2, 4), "tail", "end")
+    miss = checked((2, 0), (2, 4), "seco")
+    return [
+        request("open_file", path=NOTES),
+        request("read_file", path=NOTES, start_line=2, line_count=1),
+        apply(NOTES, [checked((0, 0), (0, 5), "hello", "hi"), miss]),
+        apply(NOTES, [miss, row]),
+        apply(NOTES, [checked((0, 0), (0, 0), "h")]),
+        apply(NOTES, [checked((1, 0), (2, 0), "second 東京")]),
+        apply(NOTES, [checked((0, 0), (0, 5), "Hello")]),
+        apply(NOTES, [checked((0, 0), (0, 5), 5)]),
+        apply(NOTES, [checked((0, 0), (0, 5), False)]),
+        apply(NOTES, [checked((0, 0), (0, 5), [])]),
+        apply(NOTES, [checked((0, 0), (0, 5), {})]),
+        apply(NOTES, [miss], 7),
+        request("read_file", path=NOTES), request("get_editor_state"),
+    ]
+
+
+def same_page():
+    return [
+        request("read_file", path=NOTES, start_line=2, line_count=1),
+        {**apply(NOTES, [
+            checked((1, 0), (2, 0), "second 東京\n", "middle\r\n"),
+            checked((0, 0), (0, 0), "", "intro "),
+            checked((2, 0), (2, 4), "tail", "end"),
+        ]), "from_read": 0},
+        request("read_file", path=NOTES), request("open_file", path=NOTES),
+        request("get_editor_state"),
+    ]
+
+
+def guarded_text():
+    # Each fixture starts in its own private workspace. Only the synthetic
+    # files below can be changed. Exercise the 400-scalar diagnostic boundary.
+    excerpt = "雪" * 399 + "👩"
+    return [
+        write("checked.txt", "👋e\u0301\n雪\rplain\u2028ok\n"),
+        apply("checked.txt", [checked((0, 1), (0, 2), "👋")], 1),
+        apply("checked.txt", [checked((0, 0), (0, 4), "👋é")], 1),
+        apply("checked.txt", [checked((1, 0), (1, 10), "not the row")], 1),
+        apply("checked.txt", [checked((0, 0), (1, 0), "👋e\u0301\r\n", "new\n"),
+                              checked((1, 2), (1, 7), "plain", "right")], 1),
+        request("read_file", path="checked.txt"),
+        write("excerpt.txt", excerpt + "λz\n"),
+        apply("excerpt.txt", [checked((0, 0), (0, 401), "")], 1),
+        apply("excerpt.txt", [checked((0, 0), (0, 403), "")], 1),
+        write("quoted.txt", "a\t\u001b'\"\\\r\n"),
+        apply("quoted.txt", [checked((0, 0), (1, 0), "")], 1),
+        # Older callers may still omit the field or encode it as null.
+        apply(NOTES, [checked((0, 0), (0, 1), None, "H"), edit((2, 0), (2, 1), "T")]),
+        request("read_file", path=NOTES),
+    ]
+
+
 def ranges():
     first = edit((0, 1), (0, 5), "ola")
     second = edit((1, 7), (1, 9), "雪")
@@ -128,6 +190,56 @@ def unsaved(repeat=False):
 
 
 class AgentWritesTest(AgentFixture):
+    def test_wrong_page_refuses_every_hunk_and_leaves_no_undo_node(self):
+        result = self.ask(wrong_page())
+        self.assertEqual(result[1]["start_line"], 2)
+        self.assertEqual(result[1]["content"], "second 東京\r\n")
+        self.assertTrue(all(not row["ok"] for row in result[2:12]))
+        reason = result[2]["error"]["message"]
+        self.assertIn("edit 1 old_text", reason)
+        self.assertIn('2:0-2:4 (zero-based lines); nothing was applied. That range contains: "tail"', reason)
+        self.assertEqual(result[11]["error"]["code"], "stale_revision")
+        self.assertEqual(result[12]["revision"], result[1]["revision"])
+        self.assertEqual(result[12]["content"].encode(), ORIGINAL)
+        self.assertFalse(result[13]["dirty"])
+        ed = self.editor
+        ed.send("\tq", frame=False)
+        ed.wait(lambda: "Agent ·" not in ed.screen and "second 東京" in ed.screen)
+        ed.send("u")
+        ed.sees("second 東京")
+        self.assertNotIn("[+]", ed.screen)
+        self.assertEqual((self.root / NOTES).read_bytes(), ORIGINAL)
+
+    def test_guarded_edits_use_the_original_page_and_share_one_undo(self):
+        result = self.ask(same_page())
+        self.assertTrue(result[1]["applied"])
+        expected = b"intro hello\r\nmiddle\r\nend"
+        self.assertEqual(result[2]["content"].encode(), expected)
+        ed = self.editor
+        ed.send("\tq", frame=False)
+        ed.wait(lambda: "Agent ·" not in ed.screen and "intro hello" in ed.screen)
+        ed.send("u")
+        ed.sees("second 東京")
+        ed.sees("tail")
+        ed.sees("[+]")
+        self.assertNotIn("intro hello", ed.screen)
+        ed.send("\x12")
+        ed.sees("intro hello")
+        ed.sees("middle")
+        self.assertEqual((self.root / NOTES).read_bytes(), expected)
+
+    def test_guarded_unicode_offsets_do_not_count_bytes_or_display_rows(self):
+        result = self.ask(guarded_text())
+        self.assertTrue(all(not row["ok"] for row in result[1:4]))
+        self.assertEqual(result[4]["revision"], 3)
+        self.assertEqual(result[5]["content"], "new\n雪\rright\u2028ok\n")
+        for i in (7, 8):
+            self.assertFalse(result[i]["ok"])
+            suffix = "" if i == 7 else "… (2 more characters)"
+            self.assertTrue(result[i]["error"]["message"].endswith('"' + "雪" * 399 + '👩"' + suffix))
+        self.assertIn(r'''"a\t\u{1b}'\"\\\r\n"''', result[10]["error"]["message"])
+        self.assertEqual(result[12]["content"], "Hello\r\nsecond 東京\r\nTail")
+
     def test_nested_file_creation_keeps_focus_and_rejects_a_stale_second_write(self):
         result = self.ask(new_file())
         self.assertTrue(result[1]["created"])

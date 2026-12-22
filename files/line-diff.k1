@@ -22,6 +22,21 @@ ns for view {
     :some .{ data, starts = offsets.as-span() }
   }
 
+  // Red's line diff groups CRLF and splits a bare CR. Keep the
+  // separate LF-only view for protocol positions and file reads.
+  fn for-hunks(data: string): ?view {
+    if not data.contains('\r') return new(data)
+    let offsets: list[size] = [0]
+    for c in data {
+      let next = it-index + 1
+      if next == data.len() or c == '\n' or (c == '\r' and data.[next] != '\n') {
+        if offsets.len > MAX_LINES return :none
+        offsets.append(next)
+      }
+    }
+    :some .{ data, starts = offsets.as-span() }
+  }
+
   fn len(self): size { self.starts.len() - 1 }
   fn line(self, index: size): string { self.data.slice(self.starts.[index], self.starts.[index + 1]) }
 }

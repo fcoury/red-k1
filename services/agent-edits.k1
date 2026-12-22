@@ -3,6 +3,21 @@
 ns agent-tools
 use std/json/json
 
+// read_file counts LF-delimited lines. The ordinary document index
+// agrees unless a standalone CR or another display break split a row.
+fn write-offset(t: *doc/text, lines: ?line-diff/view, pos: lsp/position): result[size, failure] {
+  if lines is :some view {
+    if pos.line > view.len() or (pos.line == view.len() and not view.data.ends-with("\n")) {
+      return :err invalid("editor position line is out of bounds")
+    }
+    let body = if pos.line == view.len() "" else view.line(pos.line)
+    if body.ends-with("\n") { body = body.take(body.len() - 1) }
+    if body.ends-with("\r") { body = body.take(body.len() - 1) }
+    return :ok(view.starts.[pos.line] + edit-column(body, pos.character).try)
+  }
+  edit-offset(t, pos)
+}
+
 fn edit-offset(t: *doc/text, pos: lsp/position): result[size, failure] {
   // Unlike a selection, an edit may insert after the final newline.
   if pos.line == t.rows() and pos.line < t.starts.len {
@@ -12,20 +27,69 @@ fn edit-offset(t: *doc/text, pos: lsp/position): result[size, failure] {
   offset(t, pos)
 }
 
+// Only CRLF and LF are interchangeable. Compare borrowed bytes so a
+// rejected edit never needs two normalized copies of the file.
+fn same-text(actual: string, expected: string): bool {
+  if actual == expected return true
+  let a: size = 0
+  let b: size = 0
+  while a < actual.len() and b < expected.len() {
+    if actual.[a] == '\r' and actual.drop(a).starts-with("\r\n") { a = a + 1 }
+    if expected.[b] == '\r' and expected.drop(b).starts-with("\r\n") { b = b + 1 }
+    if actual.[a] != expected.[b] return false
+    a = a + 1
+    b = b + 1
+  }
+  a == actual.len() and b == expected.len()
+}
+
+fn excerpt(actual: string): string {
+  let end: size = 0
+  for 0.until(400) {
+    if end == actual.len() break
+    end = unicode/decode(actual, end).end
+  }
+  let quoted = unicode/escaped(actual.take(end), true)
+  if end == actual.len() return quoted
+  "$quoted… (${std/utf8/count-code-points(actual.drop(end))} more characters)"
+}
+
 fn apply-edits(t: *doc/text, rows: span[json]): result[string, failure] {
   if rows.is-empty() return :err failed("editor edit list cannot be empty")
   if rows.len() > 128 return :err limit("editor edit list exceeds 128 entries")
+  let source = t.contents()
+  let lines: ?line-diff/view = :none
+  if t.other-breaks > 0 {
+    lines = line-diff/view/new(source)
+    if lines.is-none() return :err limit("File exceeds line comparison limit")
+  }
   let edits: list[lsp/patch] = []
   for item in rows {
-    let _ = keys("apply_edits", item, ["start", "end", "new_text"]).try
+    let _ = keys("apply_edits", item, ["start", "end", "new_text", "old_text"]).try
     let first = point("apply_edits", item, "start").try
     let last = point("apply_edits", item, "end").try
     require item.get("new_text") is :some raw else { return :err missing("apply_edits", "new_text") }
-    require raw is :str text else { return :err invalid("invalid apply_edits arguments: expected a string") }
+    require raw is :str text else {
+      return :err invalid("invalid apply_edits arguments: ${value/mismatch(raw, "a string")}")
+    }
+    // The advertised schema requires old_text. Older callers may omit
+    // it or send null, which leaves the revision check in force.
+    let old = value/field(item, "old_text")
+    if not (old is :null or old is :str _) {
+      return :err invalid("invalid apply_edits arguments: ${value/mismatch(old, "a string")}")
+    }
     if text.contains-string("\0") return :err failed("editor edit text cannot contain NUL bytes")
-    let start = edit-offset(t, first).try
-    let stop = edit-offset(t, last).try
+    let start = write-offset(t, lines, first).try
+    let stop = write-offset(t, lines, last).try
     if start > stop return :err failed("editor edit end precedes its start")
+    if old is :str expected {
+      let actual = source.slice(start, stop)
+      if not same-text(actual, expected) {
+        let range = "${first.line}:${first.character}-${last.line}:${last.character}"
+        let why = "edit $it-index old_text does not match the text at $range (zero-based lines)"
+        return :err failed("$why; nothing was applied. That range contains: ${excerpt(actual)}")
+      }
+    }
     edits.append(.{ start, stop, text })
   }
   // An insertion at the left edge precedes a replacement there. Two
@@ -42,7 +106,7 @@ fn apply-edits(t: *doc/text, rows: span[json]): result[string, failure] {
     previous = patch.stop
     last-start = patch.start
   }
-  :ok lsp/patched(t.contents(), edits.as-span())
+  :ok lsp/patched(source, edits.as-span())
 }
 
 type proposal = {

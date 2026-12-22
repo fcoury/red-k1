@@ -20,6 +20,19 @@ A shared entry such as `theme/*` can record partial evidence for a check that ru
 
 Use `python3 tests/parity/plugins.py path/to/red` to verify the plugin scenarios with the reference binary. Use the same command with `bin/red-k1` for the port. See [testing](../../docs/testing.md#compare-plugin-runs) for the scope of these comparisons.
 
+## Compare the updated editor
+
+The frozen catalog and its evidence use `705bf1bd`. Compare new Agent and interface work against [`8d4f5bb0`](https://github.com/codersauce/red/tree/8d4f5bb0a05c16494cd1f8001247fc011853cbb8) in a second checkout. The comparison counts repeated test names, ignores line-number changes and leaves the original evidence in place. It does not detect changes inside a test body, so review the [source changes](../../docs/port-plan.md#december-22-update) too.
+
+```fish
+git clone https://github.com/codersauce/red.git .cache/editor-update
+git -C .cache/editor-update checkout --detach 8d4f5bb0a05c16494cd1f8001247fc011853cbb8
+python3 tests/parity/inventory.py .cache/reference --compare .cache/editor-update
+cargo build --manifest-path .cache/editor-update/Cargo.toml --locked --release -p red --bin red
+```
+
+The new tool schema and dialog checks need the updated executable. Keep earlier results dated to their own revision. The final check still requires the full locked build and native workflows.
+
 ## Compare every key with recovery state
 
 The original [per-key corpus](../reference.json) checks 734 events in 138 sequences. [The extended check](editor.py) adds [47 editing sequences](editing.json), [13 window sequences](windows.json) and [12 quote-key sequences](register-compat.json). All 1,263 steps run with the default bindings. The [live editor tests](../workspace_test.py) also check named and clipboard registers with `vim_register_prefix=true`. The pinned Rust binary supplies fresh expectations for the added inputs. It asks both editors for live schema 2 snapshots without closing the current insert or writing a recovery file. It also compares pending input, command prompt, viewport and rendered caret. Both drivers disable plugins, clipboard, AI, LSP and format-on-save.
@@ -298,23 +311,23 @@ python3 tests/parity/settings.py .cache/reference/target/release/red --group the
 Run these tests with tmux installed. The commands start the regular terminal editors with separate homes, private sockets and a disposable project. A local executable stands in for Codex. Consent applies only to that temporary directory.
 
 ```fish
-python3 tests/parity/agent_prompt.py .cache/reference/target/release/red
-python3 tests/parity/conversation.py .cache/reference/target/release/red
-python3 tests/parity/agent_policy.py .cache/reference/target/release/red
-python3 tests/parity/agent_native.py .cache/reference/target/release/red
-python3 tests/parity/agent_activity.py .cache/reference/target/release/red
-python3 tests/parity/agent_tool_activity.py .cache/reference/target/release/red
-python3 tests/parity/agent_follow.py .cache/reference/target/release/red
-python3 tests/parity/agent_changes.py .cache/reference/target/release/red
-python3 tests/parity/agent_history.py .cache/reference/target/release/red
-python3 tests/parity/agent_models.py .cache/reference/target/release/red
-python3 tests/parity/agent_lifecycle.py .cache/reference/target/release/red
-python3 tests/parity/agent_sessions.py .cache/reference/target/release/red
-python3 tools/agent_tools.py .cache/reference --check
-python3 tests/parity/agent_tools.py .cache/reference/target/release/red
-python3 tests/parity/annotations.py .cache/reference/target/release/red
-python3 tests/parity/agent_writes.py .cache/reference/target/release/red
-python3 tests/parity/agent_language.py .cache/reference/target/release/red
+python3 tests/parity/agent_prompt.py .cache/editor-update/target/release/red
+python3 tests/parity/conversation.py .cache/editor-update/target/release/red
+python3 tests/parity/agent_policy.py .cache/editor-update/target/release/red
+python3 tests/parity/agent_native.py .cache/editor-update/target/release/red
+python3 tests/parity/agent_activity.py .cache/editor-update/target/release/red
+python3 tests/parity/agent_tool_activity.py .cache/editor-update/target/release/red
+python3 tests/parity/agent_follow.py .cache/editor-update/target/release/red
+python3 tests/parity/agent_changes.py .cache/editor-update/target/release/red
+python3 tests/parity/agent_history.py .cache/editor-update/target/release/red
+python3 tests/parity/agent_models.py .cache/editor-update/target/release/red
+python3 tests/parity/agent_lifecycle.py .cache/editor-update/target/release/red
+python3 tests/parity/agent_sessions.py .cache/editor-update/target/release/red
+python3 tools/agent_tools.py .cache/editor-update --check
+python3 tests/parity/agent_tools.py .cache/editor-update/target/release/red
+python3 tests/parity/annotations.py .cache/editor-update/target/release/red
+python3 tests/parity/agent_writes.py .cache/editor-update/target/release/red
+python3 tests/parity/agent_language.py .cache/editor-update/target/release/red
 env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test agent_activity_test agent_tool_activity_test agent_follow_test agent_native_test agent_tools_test agent_writes_test agent_plugins_test agent_language_test
 ```
 
@@ -338,11 +351,11 @@ env PYTHONPATH=tests python3 -m unittest agent_prompt_test conversation_test age
 
 [Pane lifecycle tests](agent_lifecycle.py) compare Clear, Close, New, queued messages and mouse edits. [Session browser tests](agent_sessions.py) compare query and preview requests, scope changes, keyboard and mouse selection, resizing and text carried over to a fresh thread. [K1 lifetime tests](../agent-sessions.k1) cover scratch resets, separate draft ownership and omission of tool calls from history transfers.
 
-Run `python3 tests/parity/agent_tools.py .cache/reference/target/release/red plugin_commands --timings` for the 17-call plugin workflow. The local provider clocks the interval from receiving `turn/start` until sending `turn/completed`. The timer excludes startup and rendering. Each run still checks the reply data and the final screen.
+Run `python3 tests/parity/agent_tools.py .cache/editor-update/target/release/red plugin_commands --timings` for the 17-call plugin workflow. The local provider clocks the interval from receiving `turn/start` until sending `turn/completed`. The timer excludes startup and rendering. Each run still checks the reply data and the final screen.
 
 [Editor tool comparisons](agent_tools.py) verify the advertised schemas, reply envelopes, source bytes, selection ranges, window identities and final screens. They check each generated annotation link and reference before substituting comparable names for fresh UUIDs. [Comment workflows](annotations.py) replay keys through the same terminal and fixture, compare the screen and cursor after each step and verify that the file on disk stayed unchanged. The filtered workspace case distinguishes recursive discovery from explicitly named reads. A child whitelist can allow a direct read even when the search walk prunes its directory. The [lifetime checks](../annotations.k1) exercise repeated dismissal, overlap order, private context, undo and redo.
 
-[Write comparisons](agent_writes.py) use the local fixture to change temporary files. They compare saved bytes and permissions, rejection reasons, edit receipts, the approval dialog and the buffers after undo and redo. The comparison normalizes the temporary root, spinner and elapsed time. It waits for the file watcher in the external-change case. [Process tests](../agent_writes_test.py) also change the file immediately before accepting, to exercise the save-time check. [K1 tests](../agent-writes.k1) inspect the transaction’s origin, hidden buffers, scalar boundaries and the lifetime of answers.
+[Write comparisons](agent_writes.py) use the local fixture to change temporary files. The `wrong-page`, `same-page` and `checked` cases exercise the `old_text` precondition, single-transaction undo, zero-based UTF-16 positions in a one-based page, non-LF display breaks and a quoted 400-scalar mismatch report. They compare saved bytes and permissions, rejection reasons, edit receipts, the approval dialog and the buffers after undo and redo. The comparison normalizes the temporary root, spinner and elapsed time. It waits for the file watcher in the external-change case. [Process tests](../agent_writes_test.py) also change the file immediately before accepting, to exercise the save-time check. [K1 tests](../agent-writes.k1) inspect the transaction’s origin, hidden buffers, scalar boundaries and the lifetime of answers.
 
 [Lua tool fixtures](../agent_plugins_test.py) check API lookups, examples and an isolated package with real tests. The comparison preserves source names, revisions, line numbers and Lua traceback frames. It accounts for each worker’s temporary directory and the executable name in bundled guides (`red` or `red-k1`). The unsaved overlay check compares disk bytes before and after the request. The granted-command case changes the plugin on disk after loading and verifies that the existing commands retain their original behavior. It tests argument checks, denied effects, symbol ancestry and exact generation IDs.
 

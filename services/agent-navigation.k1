@@ -64,8 +64,12 @@ fn offset(t: *doc/text, p: position): result[size, failure] {
   if p.line >= t.starts.len or (p.line >= t.rows() and t.len() > 0) {
     return :err invalid("editor position line is out of bounds")
   }
-  if p.byte(t) is :some at return :ok at
-  if p.character <= unicode/utf16-length(t.line(p.line)) {
+  :ok(t.start(p.line) + edit-column(t.line(p.line), p.character).try)
+}
+
+fn edit-column(line: string, character: size): result[size, failure] {
+  if unicode/from-utf16(line, character) is :some at return :ok at
+  if character <= unicode/utf16-length(line) {
     return :err failed("editor position splits a UTF-16 surrogate pair")
   }
   :err invalid("editor position character is out of bounds")
