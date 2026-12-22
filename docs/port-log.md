@@ -8,6 +8,7 @@
 
 | Upstream issue | What happens in Rust Red at `705bf1bd` | How K1 handles it |
 | --- | --- | --- |
+| [#533](https://github.com/codersauce/red/issues/533) · Request | Vim leaves `"` unbound in Normal mode. Typing `"ap` appends a literal `p`. | K1 matches the default. Set [`vim_register_prefix = true`](#matching-rust-reds-default-keys) to use named registers. |
 | [#535](https://github.com/codersauce/red/issues/535) | Following a type link from hover can put Vim’s cursor on the wrong character. | The cursor marks [the character that `x` deletes](#hover-help-and-the-vim-edit-position). |
 | [#536](https://github.com/codersauce/red/issues/536) | After wheel scrolling in Helix, the cursor can show line 10 while edits land on line 7. | K1 [keeps the selection](#where-helix-edits-after-wheel-scrolling) and hides the cursor when the target scrolls offscreen. |
 | [#546](https://github.com/codersauce/red/issues/546) | Typing `dd` just after Ctrl-T can delete a line before Document Symbols opens. | K1 [queues the filter for the picker](#keeping-document-symbols-input-out-of-the-file). Escape cancels the request. |
