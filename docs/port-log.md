@@ -6,7 +6,7 @@
 
 ## Rust Red bugs
 
-**K1 decisions for #549–#553 still need integrated verification.**
+**K1 decisions for #550–#553 still need integrated verification.**
 
 | Upstream issue | What happens in Rust Red at `705bf1bd` | K1 behavior or decision |
 | --- | --- | --- |
@@ -16,7 +16,7 @@
 | [#546](https://github.com/codersauce/red/issues/546) | Typing `dd` just after Ctrl-T can delete a line before Document Symbols opens. | K1 [queues the filter for the picker](#keeping-document-symbols-input-out-of-the-file). Escape cancels the request. |
 | [#547](https://github.com/codersauce/red/issues/547) | Filter keys can edit the file when the theme or buffer picker is disabled. | K1 [blocks typing and paste until Escape](#protecting-the-file-when-a-picker-is-unavailable). The picker stays disabled. |
 | [#548](https://github.com/codersauce/red/issues/548) | Vim hides a NUL byte, so two edit targets can share a cursor cell. | K1 [shows a middle dot](#seeing-which-control-byte-an-edit-will-change) in Vim and Helix. |
-| [#549](https://github.com/codersauce/red/issues/549) | Vim’s `$x` can target an invisible CR or CRLF line ending. | Delete the last visible character and preserve the line ending. |
+| [#549](https://github.com/codersauce/red/issues/549) | Vim’s `$x` can target an invisible CR or CRLF line ending. | K1 [deletes the last visible character](#editing-the-last-visible-character) and preserves the line ending. |
 | [#550](https://github.com/codersauce/red/issues/550) | A leading tab can make Visual Block delete text outside the highlight. | Use the full display width for both highlighting and editing. |
 | [#551](https://github.com/codersauce/red/issues/551) | An attached client can exit with status 1 after a successful `:wq`. | Report success only after the session confirms the close. |
 | [#552](https://github.com/codersauce/red/issues/552) | A plugin can recover saved values after `remove --purge` and reinstall. | Remove only the specified plugin’s persisted data. |
@@ -37,6 +37,24 @@
 </details>
 
 ## 22 December 2026
+
+### Editing the last visible character
+
+At `ee55d4c`, editing and Lua reads share a [line index](../document/line-ranges.k1). Each line start uses eight bytes for the byte and Unicode scalar offsets. In Vim, `$x` deletes the last visible character and leaves the line break intact.
+
+The [#549 comparison](../tests/parity/line_endings.py) covered Vim and Helix with LF, CRLF, CR, vertical tab, form feed, NEL and the Unicode line and paragraph separators. Across 16 cases, 77 screens matched directly. Another 35 Vim screens matched a second Rust run that used `jlx0` to delete the visible letter and return to the start of the line. The test verified all 32 saves, including undo, with formatting disabled.
+
+All 1,263 original key states matched. The movement suite matched 3,520 of 3,523 states directly and verified the three corrected columns in the editor and both session records. The `--strict` comparison still exposes the three Rust column differences.
+
+The development run passed 48 comparison groups. Lua reads matched 184 screens, 69 replies and 12 offline fixtures. Six Visual Block highlights remained open. Other checks matched 588 coordinate replies and 35 screens, 458 Vim screens and 144 saves, and 436 Helix views. The 120 focused sanitizer checks included 4,000 randomized replacements with undo and redo and a comparison against a fresh parse.
+
+**Typing during a guest run.** Five alternating trials used a 10 MiB file at 80 × 24 with a busy Linux guest. Each sent 64 keys and measured terminal output, excluding physical display time. The table gives the median of each measurement across runs.
+
+| Build | Launch | Typing p50 | Typing p95 |
+| --- | ---: | ---: | ---: |
+| `853189d` | 22.03 ms | 0.154 ms | 0.686 ms |
+| Intermediate | 37.75 ms | 0.157 ms | 0.351 ms |
+| `ee55d4c` | 16.45 ms | 0.144 ms | 0.261 ms |
 
 ### Seeing which control byte an edit will change
 
@@ -130,7 +148,7 @@ The earlier `adb77c0` build matched five of the first 62 workflows. The expanded
 
 The [Vim paste comparison](../tests/parity/vim_put.py) matched 183 styled screens and 54 saves across 27 histories, including 12 with shared windows. Five cases involving half-page scrolling and switching back to a split had failed before `890665b`. All 43 screens in the rerun matched.
 
-Four more differences came from measuring the gutter before the first draw. Rendering both initial views before sending keys resolved them. The original 1,263 states still matched. The expanded [movement comparison](../tests/parity/movement.py) matched 3,399 of 3,402 states across 904 histories. The same [three CRLF states](#vim-navigation-and-crlf-line-endings) remain open.
+Four more differences came from measuring the gutter before the first draw. Rendering both initial views before sending keys resolved them. The original 1,263 states still matched. The expanded [movement comparison](../tests/parity/movement.py) matched 3,399 of 3,402 states across 904 histories. The same [three CRLF states](#vim-navigation-and-crlf-line-endings) remained open at this revision.
 
 All 158 development comparison groups passed at `56044ab`. These included 239 pane screens, 466 scrolling screens and 22 saves, 187 selection screens and 82 saves, and 87 Insert selection screens and 39 saves. Long lines matched 254 screens and 26 saves, with seven viewport and nine wheel corrections checked separately.
 
@@ -148,7 +166,7 @@ None of the first 33 Bash screens matched. The [syntax comparison](../tests/pari
 
 At `adb77c0`, counted paragraph and sentence motions preserve intermediate jumps. Word edits distinguish an empty line from a single character. The original 1,263 per-key checks still matched. Across [736 additional histories](../tests/parity/movement.py), 2,750 of 2,753 states matched, including recovery, pending keys, marks and the cursor.
 
-**Three states remain open.** In the `crlf-word` cases for `$w` and `$3w`, Rust’s line-end column can include the hidden carriage return. K1 puts the cursor on the last visible character.
+Three states differed in the `crlf-word` cases for `$w` and `$3w`. Rust’s line-end column can include the hidden carriage return. K1 puts the cursor on the last visible character. The [later line-ending comparison](#editing-the-last-visible-character) checked these corrections explicitly.
 
 The [terminal comparison](../tests/parity/vim_navigation.py) matched 458 styled screens and 144 exact saves across 72 workflows, including undo. The focused runs passed 147 Rust movement tests and 70 K1 sanitizer checks.
 
@@ -615,7 +633,7 @@ The full Debian rerun used the same binary with only the `5adf47e` test update. 
 
 At `66f926e`, `ctx.buffers.text` uses zero-based line numbers, includes the starting line, excludes the ending line and preserves line endings. For example, `ctx.buffers.text(1, 3)` reads the second and third lines. `ctx.editor.selection()` reports inclusive endpoints in grapheme columns or JSON `null` when there is no selection.
 
-The Mac development build combined `66f926e` with `8d53d5e`. Its 38 [Lua read workflows](../tests/parity/lua_reads.py) matched 181 styled screens, 68 live replies and 11 offline fixtures. **Eight display differences remain open.** Two views contain a bare carriage return or Unicode separator. Six involve Visual Block highlighting. The comparison checks these separately.
+The Mac development build combined `66f926e` with `8d53d5e`. Its 38 [Lua read workflows](../tests/parity/lua_reads.py) matched 181 styled screens, 68 live replies and 11 offline fixtures. Eight display differences remained at this revision. Two views contained a bare carriage return or Unicode separator, later covered by the [shared line index](#editing-the-last-visible-character). Six involved Visual Block highlighting.
 
 Two pinned Rust tests and 19 sanitizer checks passed, including 80 edit, undo and redo sequences and a file with 65,536 carriage returns. All 74 regression groups passed, including 588 coordinate replies. The existing control-byte display and cursor exceptions remained separate checks.
 
