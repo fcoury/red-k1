@@ -1,0 +1,40 @@
+#if k1/test ns test-plugin-config {
+  use std/json/json
+
+  fn(test-runtime) only-public-settings-reach-lua() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/parse(`
+      theme = "demo.json"
+      [plugin_config.example]
+      enabled = true
+      [plugin_permissions.example]
+      process = ["private"]
+      [future_field]
+      value = "private"
+    `).!
+    a.options.relative = true
+    a.startup.file-count = 2
+    let _ = a.install("first", "hello", :none)
+    let worker = plugins/new-worker("example.lua", "example")
+    a.workers.append-in(a.registry.space(), worker)
+    let reply = sdk/host(a, worker, "GetConfig", [], 1).!
+    require value/field(reply, "value") is :object settings else { crash("Expected plugin configuration") }
+    assert-equals(settings.len(), 14)
+    for field in settings {
+      let keyed = sdk/host(a, worker, "GetConfig", [:str field.key], 2).!
+      assert-equals(std/json/to-string(value/field(keyed, "value")), std/json/to-string(field.value))
+    }
+    let all = value/field(reply, "value")
+    assert-equals(value/prop(all, "theme"), "demo.json")
+    assert(value/field(all, "relative_line_numbers") is :bool true)
+    assert-equals(value/number(value/field(all, "startup_file_count"), 0), 2)
+    assert(value/field(value/nested(all, "plugin_config", "example"), "enabled") is :bool true)
+    assert(not std/json/to-string(all).contains-string("private"))
+    for key in ["", "plugin_permissions", "future_field", "executable_path"]: span[string] {
+      assert(all.get(key).is-none())
+      let keyed = sdk/host(a, worker, "GetConfig", [:str key], 3).!
+      assert(keyed.get("value") is :some :null)
+    }
+  }
+}

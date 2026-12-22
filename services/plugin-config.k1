@@ -1,0 +1,50 @@
+ns sdk
+use std/json/json
+use editor/app
+
+// Newly introduced editor settings must stay private until the plugin
+// protocol exposes them. Share this list across named and bulk reads.
+let CONFIG_KEYS: span[string] = [
+  "theme", "plugins", "plugin_config", "log_file", "mouse_scroll_lines", "scrolloff",
+  "relative_line_numbers", "diagnostics", "show_diagnostics", "startup_file_count",
+  "startup_session_resumed", "cwd", "executable", "keys"
+]
+
+fn setting(a: *app, key: string): json {
+  if key is {
+    // :set rnu changes the session, leaving the saved setting alone.
+    "relative_line_numbers" -> :bool a.options.relative,
+    "startup_file_count" -> :int a.startup.file-count,
+    "startup_session_resumed" -> :bool a.session.resumed,
+    "cwd" -> :str a.root,
+    "executable" -> :str std/sys/exe-path(),
+    _ -> value/field(a.config, key)
+  }
+}
+
+fn plugin-config(a: *app, request: json): json {
+  if request is :str key {
+    // Workspace resolution depends on the active file and is opt-in.
+    if key == "file_workspace" return file-workspace(a)
+    if not CONFIG_KEYS.contains(key) return :null
+    return setting(a, key)
+  }
+  let fields: list[{ key: string, value: json }] = list/new(CONFIG_KEYS.len())
+  for key in CONFIG_KEYS { fields.append(.{ key, value = setting(a, key) }) }
+  :object fields.as-span()
+}
+
+// A checkout, including a worktree, takes precedence over an inner
+// language project. The language fallback may be a different workspace.
+fn file-workspace(a: *app): json {
+  let b = a.active()
+  let file = b.file.path
+  if file.is-empty() return :null
+  let dir = std/files/dir-of(file)
+  let root = if editor/git-root(dir) is :some checkout checkout else {
+    let route = lsp/resolve(a, b)
+    if route.spec is :object _ and lsp/enabled(route, a.config) and
+       (route.root == "/" or file-op/inside(dir, route.root)) route.root else dir
+  }
+  std/json/to-value(.{ file, root, cwd = a.root })
+}

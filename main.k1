@@ -167,10 +167,13 @@ fn main(argc: u32, argv: ptr): i32 {
               disk/os/kind("$dir/preferences.json".to-c()) == -2
       if preferences/read(dir) is :ok data { prefs = data }
       if (not loaded.restricted) and cfg.get("log_file") is :some :str file {
-        if config/check-log(file) is :err why {
-          cfg = config/without(cfg, "log_file")
-          loaded.report("CFG303", ["log_file"], "configured log file could not be opened: $why",
-                        "disabled logging")
+        if config/check-log(file) is {
+          :ok path -> { cfg = value/with-field(cfg, "log_file", :str path) },
+          :err why -> {
+            cfg = config/without(cfg, "log_file")
+            loaded.report("CFG303", ["log_file"], "configured log file could not be opened: $why",
+                          "disabled logging")
+          }
         }
       }
     }
@@ -269,10 +272,11 @@ fn main(argc: u32, argv: ptr): i32 {
   defer editor/destroy(a)
   a.config = cfg
   a.startup = .{
-    file = loaded.file,
-    problems = loaded.issues.as-span(),
-    flags = opts.overrides.as-span(),
-    disabled = loaded.disabled
+    file       = loaded.file,
+    file-count = names.len,
+    problems   = loaded.issues.as-span(),
+    flags      = opts.overrides.as-span(),
+    disabled   = loaded.disabled
   }
   a.prompts.load(prefs)
   a.copilot.hint-seen = value/yes(value/field(prefs, "copilot_setup_hint_seen"), false)
