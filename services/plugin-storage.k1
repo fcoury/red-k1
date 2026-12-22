@@ -3,6 +3,7 @@
 ns editor
 use std/json/json
 use plugins/worker
+use plugins/storage-slot
 use plugins/rpc-error
 
 let RPC_VALUE_LIMIT: size = 1024 * 1024
@@ -48,7 +49,7 @@ fn storage-key(method: string, owner: string, params: json): result[string, rpc-
   :ok key
 }
 
-fn storage-file(root: string, owner: string, key: string): result[string, rpc-error] {
+fn shared-file(root: string, owner: string, key: string): result[string, rpc-error] {
   if not plugins/permitted(owner) return :err storage-error("Invalid plugin storage owner")
   let prefix = "plugin-$owner."
   // Preserve existing simple names. realpath reports the entry's actual
@@ -75,6 +76,22 @@ fn storage-file(root: string, owner: string, key: string): result[string, rpc-er
   :ok encoded
 }
 
+fn storage-file(dir: string, owner: string, slot: storage-slot): result[string, rpc-error] {
+  if slot.scope is :shared return shared-file(dir, owner, slot.key)
+  // A separate domain keeps a caller-supplied key containing a path
+  // or a NUL from colliding with an internal workspace slot.
+  let digest = grammar/sha256("workspace:$owner\0${slot.key}\0${slot.root}")
+  let path = "$dir/plugin-$owner.@$digest.json"
+  let kind = disk/os/kind(path.to-c())
+  if kind != -2 and kind != 0 return :err storage-error("Invalid plugin storage entry")
+  :ok path
+}
+
+fn content-filters(raw: string): string {
+  if std/json/parse[json](raw) is :ok :object fields return std/json/to-string(json:object fields)
+  "null"
+}
+
 fn rpc-config(cfg: json, owner: string, params: json): result[string, rpc-error] {
   let method = "red/ConfigGet"
   require params is :object fields else {
@@ -98,11 +115,42 @@ ns for app {
     w.name
   }
 
+  // Only Rust's named slots follow a workspace. An unrelated plugin
+  // may use the same key for an ordinary preference.
+  fn storage-slot(*self, w: *worker, owner: string, key: string): storage-slot {
+    let history = if key is {
+      "transcript" or "prompt_history" or "claude.transcript" or "claude.prompt_history" -> true,
+      _ -> false
+    }
+    if owner == "agent" and history {
+      let claude = value/prop(value/field(self.config, "agent"), "backend") == "claude"
+      let name = if claude and not key.starts-with("claude.") "claude.$key" else key
+      return .{ key = name, scope = :workspace, root = self.root }
+    }
+    if owner == "session_restore" and key == "latest" {
+      return .{ key, scope = :workspace, root = self.root }
+    }
+    if (not w.rpc) and owner == "project_search" and key == "filters" {
+      return .{ key, scope = :filters, root = self.root }
+    }
+    .{ key, scope = :shared, root = "" }
+  }
+
   fn plugin-storage(*self, w: *worker, method: string, params: json): result[string, rpc-error] {
     let owner = self.storage-owner(w)
     let key = if w.rpc storage-key(method, owner, params).try else value/prop(params, "key")
-    if (not w.rpc) and method == "red/StorageGet" and w.writes.latest(key) is :some held return :ok held
-    if recovery/prepare(self.state-dir) is :err why return :err storage-error(why)
+    let slot = self.storage-slot(w, owner, key)
+    if method == "red/StorageGet" {
+      let held = w.writes.latest(slot)
+      if slot.scope is :filters {
+        let raw = held ? (picker-filters/read(slot.root, :content, plugins/LUA_STORAGE_LIMIT) ? "null")
+        return :ok content-filters(raw)
+      }
+      if (not w.rpc) and held is :some data return :ok data
+    }
+    if not slot.scope is :filters {
+      if recovery/prepare(self.state-dir) is :err why return :err storage-error(why)
+    }
     // Leave space in the Lua frame for the envelope. RPC counts the
     // serialized value alone, including quotes and escape sequences.
     let limit = if w.rpc RPC_VALUE_LIMIT else plugins/LUA_STORAGE_LIMIT
@@ -111,10 +159,23 @@ ns for app {
       if data.len() > limit return :err .{
         code = -32602, message = "$method value may not exceed $limit serialized bytes"
       }
-      let _ = write-slot(self.state-dir, owner, key, data).try
+      let _ = self.write-slot(owner, slot, data).try
       return :ok "null"
     }
-    let file = storage-file(self.state-dir, owner, key).try
+    let file = storage-file(self.state-dir, owner, slot).try
+    // Old session records carry the original cwd and the restore plugin
+    // checks it before applying the snapshot. Agent transcripts do not.
+    if owner == "session_restore" and key == "latest" {
+      let legacy = shared-file(self.state-dir, owner, key).try
+      if disk/os/kind(legacy.to-c()) == 0 {
+        if method == "red/StorageDelete" {
+          // Hide the fallback only in this workspace.
+          let _ = self.write-slot(owner, slot, "null").try
+          return :ok "null"
+        }
+        if disk/os/kind(file.to-c()) == -2 { file = legacy }
+      }
+    }
     if method == "red/StorageGet" {
       if disk/os/kind(file.to-c()) == -2 return :ok "null"
       let contents = if disk/read(file, limit) is {
@@ -140,7 +201,7 @@ ns for app {
     let batch = w.writes.&
     if batch.items.is-empty() return true
     if w.stopping is :discard { batch.clear(); return true }
-    if recovery/prepare(self.state-dir) is :err reason { w.reject-call(reason); return false }
+    let prepared = false
     let owner = self.storage-owner(w)
     while batch.first < batch.items.len {
       let entry = batch.items.[batch.first]
@@ -150,11 +211,15 @@ ns for app {
       // reader. Checkpoint just the value visible at this boundary.
       if batch.first < batch.items.len {
         let next = batch.items.[batch.first]
-        if next.serial <= through and next.key == entry.key continue
+        if next.serial <= through and next.slot.same(entry.slot) continue
       }
       let mark = mem/current-arena().mark()
       defer mem/current-arena().pop-to-mark(mark)
-      if write-slot(self.state-dir, owner, entry.key, entry.data) is :err problem {
+      if (not prepared) and not entry.slot.scope is :filters {
+        if recovery/prepare(self.state-dir) is :err reason { w.reject-call(reason); return false }
+        prepared = true
+      }
+      if self.write-slot(owner, entry.slot, entry.data) is :err problem {
         w.reject-call(problem.message)
         return false
       }
@@ -162,12 +227,18 @@ ns for app {
     batch.clear()
     true
   }
-}
 
-fn write-slot(root: string, owner: string, key: string, data: string): result[empty, rpc-error] {
-  let file = storage-file(root, owner, key).try
-  if disk/os/checkpoint(file.to-c(), data.data-ptr(), data.len()) < 0 {
-    return :err storage-error("Could not write plugin storage")
+  fn write-slot(*self, owner: string, slot: storage-slot, data: string): result[empty, rpc-error] {
+    if slot.scope is :filters {
+      if (not picker-filters/save(slot.root, :content, data)) and self.config.get("log_file") is :some :str file {
+        let _ = log-line(file, "failed to save picker filters")
+      }
+      return :ok
+    }
+    let file = storage-file(self.state-dir, owner, slot).try
+    if disk/os/checkpoint(file.to-c(), data.data-ptr(), data.len()) < 0 {
+      return :err storage-error("Could not write plugin storage")
+    }
+    :ok
   }
-  :ok
 }

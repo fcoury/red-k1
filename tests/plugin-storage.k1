@@ -69,6 +69,8 @@
 }
 
 #if k1/test ns test-plugin-storage {
+  fn shared(key: string): plugins/storage-slot { .{ key, scope = :shared, root = "" } }
+
   fn(test-runtime) only-the-serviced-prefix-survives-an-error-or-cancellation() {
     let live = lifetime/census/live
     let dir = disk/temporary-directory("red-batch").!
@@ -83,7 +85,7 @@
     for pass in 0.until(32) {
       let scratch = mem/current-arena().mark()
       for i in 0.until(64) {
-        let _ = w.writes.hold(i + 1, [:str "count".copied(), :str "write-${pass}-$i"]).!
+        let _ = w.writes.hold(i + 1, shared("count".copied()), :str "write-${pass}-$i").!
       }
       mem/current-arena().pop-to-mark(scratch)
       let last = value/quote("write-${pass}-63")
@@ -104,14 +106,14 @@
       }
       assert-equals(w.writes.memory.reserved(), 0)
       assert-equals(a.plugin-storage(w, "red/StorageGet", key).!, committed)
-      let _ = w.writes.hold(66, [:str "count", :str "replacement"]).!
+      let _ = w.writes.hold(66, shared("count"), :str "replacement").!
       assert(a.flush-writes(w, 67))
       assert-equals(a.plugin-storage(w, "red/StorageGet", key).!, `"replacement"`)
       assert-equals(w.writes.memory.reserved(), 0)
     }
     let _ = a.plugin-storage(w, "red/StorageDelete", key).!
     let _ = std/files/remove-dir(dir).!
-    let _ = other.writes.hold(1, [:str "count", :int 77]).!
+    let _ = other.writes.hold(1, shared("count"), :int 77).!
     editor/destroy(a)
     assert-equals(lifetime/census/live, live)
   }
@@ -120,17 +122,82 @@
     let batch: plugins/storage-batch = .0
     defer batch.clear()
     for i in 0.until(4096) {
-      let _ = batch.hold(i + 1, [:str "id", :int i]).!
+      let _ = batch.hold(i + 1, shared("id"), :int i).!
     }
-    assert(batch.hold(4097, [:str "id", :int 0]) is :err _)
-    assert-equals(batch.latest("id").!, "4095")
+    assert(batch.hold(4097, shared("id"), :int 0) is :err _)
+    assert-equals(batch.latest(shared("id")).!, "4095")
     batch.clear()
     let large = editor/spaces(plugins/LUA_STORAGE_LIMIT - 2)
-    let _ = batch.hold(1, [:str "large", :str large]).!
-    assert(batch.hold(2, [:str "extra", :str editor/spaces(1024)]) is :err _)
-    assert-equals(batch.latest("large").!.len(), plugins/LUA_STORAGE_LIMIT)
+    let _ = batch.hold(1, shared("large"), :str large).!
+    assert(batch.hold(2, shared("extra"), :str editor/spaces(1024)) is :err _)
+    assert-equals(batch.latest(shared("large")).!.len(), plugins/LUA_STORAGE_LIMIT)
     batch.clear()
-    assert(batch.hold(1, [:str "large", :str large.concat("x")]) is :err _)
+    assert(batch.hold(1, shared("large"), :str large.concat("x")) is :err _)
     assert(batch.items.is-empty())
+  }
+}
+
+#if k1/test ns test-plugin-storage {
+  fn dispose(dir: string) {
+    for name in std/files/list-dir(dir).! { let _ = std/files/remove("$dir/$name").! }
+    let _ = std/files/remove-dir(dir).!
+  }
+
+  fn(test-runtime) a-pending-transcript-retains-its-workspace-and-provider-through-dispatch() {
+    let dir = disk/temporary-directory("red-history").!
+    defer dispose(dir)
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.state-dir = dir
+    let w = plugins/new-worker("builtin:agent", "agent")
+    defer w.destroy()
+    let read = std/json/to-value(.{ key = "transcript" })
+    let alias = std/json/to-value(.{ key = "claude.transcript" })
+    let old = "$dir/plugin-agent.transcript.json"
+    let _ = std/files/write-entire-file(old, `"old"`).!
+    a.root = a.project-root.store("/one")
+    assert-equals(a.plugin-storage(w, "red/StorageGet", read).!, "null")
+    a.config = std/json/to-value(.{ agent = .{ backend = "claude" } })
+    let scratch = mem/current-arena().mark()
+    let slot = a.storage-slot(w, "agent", "transcript")
+    let _ = w.writes.hold(1, slot, :str "first").!
+    mem/current-arena().pop-to-mark(scratch)
+    assert-equals(a.plugin-storage(w, "red/StorageGet", alias).!, `"first"`)
+    a.root = a.project-root.store("/two")
+    assert-equals(a.plugin-storage(w, "red/StorageGet", read).!, "null")
+    assert(a.flush-writes(w, 1))
+    assert-equals(a.plugin-storage(w, "red/StorageGet", read).!, "null")
+    a.root = a.project-root.store("/one")
+    w.rpc = true
+    assert-equals(a.plugin-storage(w, "red/StorageGet", read).!, `"first"`)
+    a.config = std/json/to-value(.{ agent = .{ backend = "codex" } })
+    assert-equals(a.plugin-storage(w, "red/StorageGet", read).!, "null")
+    assert-equals(a.plugin-storage(w, "red/StorageGet", alias).!, `"first"`)
+    assert-equals(std/files/read-to-string(old).!, `"old"`)
+  }
+
+  fn(test-runtime) deleting-a-scoped-session-does-not-resurrect-the-legacy-snapshot() {
+    let dir = disk/temporary-directory("red-sessions").!
+    defer dispose(dir)
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.state-dir = dir
+    let w = plugins/new-worker("session", "session_restore")
+    defer w.destroy()
+    w.rpc = true
+    let legacy = `{"cwd":"/one"}`
+    let _ = std/files/write-entire-file("$dir/plugin-session_restore.latest.json", legacy).!
+    let read = std/json/to-value(.{ key = "latest" })
+    let update = std/json/to-value(.{ key = "latest", value = 12 })
+    a.root = a.project-root.store("/one")
+    assert-equals(a.plugin-storage(w, "red/StorageGet", read).!, legacy)
+    let _ = a.plugin-storage(w, "red/StorageSet", update).!
+    a.root = a.project-root.store("/two")
+    let _ = a.plugin-storage(w, "red/StorageDelete", read).!
+    assert-equals(a.plugin-storage(w, "red/StorageGet", read).!, "null")
+    a.root = a.project-root.store("/one")
+    assert-equals(a.plugin-storage(w, "red/StorageGet", read).!, "12")
+    let _ = a.plugin-storage(w, "red/StorageDelete", read).!
+    assert-equals(a.plugin-storage(w, "red/StorageGet", read).!, "null")
   }
 }

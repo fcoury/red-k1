@@ -139,30 +139,14 @@ ns for cache {
   }
 }
 
-// Visibility follows the checkout, so opening the picker from a nested
-// folder uses the same setting while a linked worktree stays independent.
-fn preference-path(root: string, save: bool): ?string {
-  let project = editor/git-root(root) ? root
-  let dir = preferences/directory().as-ok().try
-  let folder = "$dir/picker-filters"
-  if save and assets/ensure-dir(folder) is :err _ return :none
-  if disk/os/kind(folder.to-c()) != 1 return :none
-  :some "$folder/${workspace/project-key(project)}-files.json"
-}
-
 fn load(root: string): filters {
-  require preference-path(root, false) is :some path and disk/os/kind(path.to-c()) == 0 else { return .0 }
-  require disk/read(path, 65536) is :ok image else { return .0 }
-  require std/json/parse[{ hidden: ?bool, ignored: ?bool }](image.content) is :ok flags else { return .0 }
+  require picker-filters/read(root, :files, 65536) is :some data else { return .0 }
+  require std/json/parse[{ hidden: ?bool, ignored: ?bool }](data) is :ok flags else { return .0 }
   .{ hidden = flags.hidden ? false, ignored = flags.ignored ? false }
 }
 
 fn save(root: string, filters) {
-  require preference-path(root, true) is :some path else { return }
-  let kind = disk/os/kind(path.to-c())
-  if kind != -2 and kind != 0 return
-  let data = std/json/to-string(filters)
-  let _ = disk/os/checkpoint(path.to-c(), data.data-ptr(), data.len())
+  let _ = picker-filters/save(root, :files, std/json/to-string(filters))
 }
 
 ns for filters {

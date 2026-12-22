@@ -1,0 +1,31 @@
+ns picker-filters
+
+// Visibility follows the checkout, so opening the picker from a nested
+// folder uses the same setting while a linked worktree stays independent.
+type kind = either(u8) { files, content }
+
+fn preference-path(root: string, which: kind, save: bool): ?string {
+  let project = editor/git-root(root) ? root
+  let dir = preferences/directory().as-ok().try
+  let folder = "$dir/picker-filters"
+  if save and assets/ensure-dir(folder) is :err _ return :none
+  let kind = disk/os/kind(folder.to-c())
+  if kind != 1 return :none
+  let suffix = if (which is :content) "content" else "files"
+  :some "$folder/${workspace/project-key(project)}-$suffix.json"
+}
+
+// These are optional per-checkout preferences. An unreadable or unsafe
+// entry must leave the picker usable with its default flags.
+fn read(root: string, which: kind, limit: size): ?string {
+  let path = preference-path(root, which, false).try
+  if disk/os/kind(path.to-c()) != 0 return :none
+  :some disk/read(path, limit).as-ok().try.content
+}
+
+fn save(root: string, which: kind, data: string): bool {
+  require preference-path(root, which, true) is :some path else { return false }
+  let kind = disk/os/kind(path.to-c())
+  if kind != -2 and kind != 0 return false
+  disk/os/checkpoint(path.to-c(), data.data-ptr(), data.len()) >= 0
+}

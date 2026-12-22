@@ -6,7 +6,22 @@ use std/json/json
 
 let LUA_STORAGE_LIMIT: size = FRAME_LIMIT - 1024
 
-type pending-write = { serial: size, key: string, data: string }
+// A workspace can change while a handler is suspended. Capture the
+// destination when the write is issued, including the provider's key.
+type storage-scope = either(u8) { shared, workspace, filters }
+type storage-slot = { key: string, scope: storage-scope, root: string }
+
+ns for storage-slot {
+  fn same(self, other: storage-slot): bool {
+    self.scope == other.scope and self.key == other.key and self.root == other.root
+  }
+
+  fn copied-in(self, alloc: *arena): storage-slot {
+    self | .{ key = self.key.copied-in(alloc), root = self.root.copied-in(alloc) }
+  }
+}
+
+type pending-write = { serial: size, slot: storage-slot, data: string }
 type storage-batch = {
   memory: lifetime/region, items: list[pending-write],
   first: size, bytes: size
@@ -18,25 +33,24 @@ ns for storage-batch {
     self.* = .0
   }
 
-  fn hold(*self, serial: size, args: span[json]): result[json, string] {
-    let key = value/str(value/arg(args, 0), "")
-    let data = std/json/to-string(value/arg(args, 1))
+  fn hold(*self, serial: size, slot: storage-slot, item: json): result[json, string] {
+    let data = std/json/to-string(item)
     if data.len() > LUA_STORAGE_LIMIT return :err "red/StorageSet value may not exceed $LUA_STORAGE_LIMIT serialized bytes"
-    let bytes = self.bytes + key.len() + data.len()
+    let bytes = self.bytes + slot.key.len() + slot.root.len() + data.len()
     if bytes > FRAME_LIMIT or self.items.len >= 4096 return :err "Plugin storage batch exceeds size limit"
     let alloc = self.memory.space()
-    self.items.append-in(alloc, .{ serial, key = key.copied-in(alloc), data = data.copied-in(alloc) })
+    self.items.append-in(alloc, .{ serial, slot = slot.copied-in(alloc), data = data.copied-in(alloc) })
     self.bytes = bytes
     :ok :null
   }
 
   // Serve the read when Lua asks, even if its callback runs after a
   // later write. Other workers can see only checkpointed values.
-  fn latest(*self, key: string): ?string {
+  fn latest(*self, slot: storage-slot): ?string {
     let i = self.items.len
     while i > self.first {
       i = i - 1
-      if self.items.[i].key == key return :some self.items.[i].data
+      if self.items.[i].slot.same(slot) return :some self.items.[i].data
     }
     :none
   }
