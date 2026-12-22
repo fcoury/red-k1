@@ -20,6 +20,22 @@
 
 ## 22 December 2026
 
+### Ordering Lua requests across workers
+
+At `b72ca36`, the [editor assigns request IDs](../services/plugin-requests.k1) in registration order during activation, then handles `editor:ready` and replies. Only the issuing worker can complete or cancel a request. The bundled symbol listener now starts at launch and reports a missing `lsp_symbols` entry when a replacement `plugin_config` omits it. Other on-demand plugins keep their existing startup behavior.
+
+An intermediate build passed 72 of 73 groups, missing one settings case. Running the listener removed the need to reserve an ID for it. The first configuration request took ID 1 and the test plugin received IDs 2, 3 and 4.
+
+All 88 groups passed on the final development build. The [request comparison](../tests/parity/plugin_requests.py) matched 16 histories and 54 styled screens, including three delayed-reply trials with six language server requests. All 14 settings histories, the offline and restore trials and symbol input checks passed. The focused run passed 92 sanitizer tests, 149 process tests with two skips and four final unit checks.
+
+**Timing with bundled plugins enabled.** Twelve pairs alternated the reservation prototype and the final development build. Each trial used 64 keys in a 1 MiB plain text file at 96 × 26 and checked the saved bytes. Language servers and providers were off. A Debian guest was running. The timer measured terminal output and excluded display time.
+
+| Metric | Prototype median | Final median | Median change within each pair |
+| --- | ---: | ---: | ---: |
+| Startup | 9.05 ms | 9.765 ms | +0.515 ms |
+| Typing p50 | 0.107 ms | 0.119 ms | +0.017 ms |
+| Typing p95 | 0.160 ms | 0.196 ms | +0.026 ms |
+
 ### Checking plugin prerelease versions
 
 At `b7cd4f2`, the [version check](../services/semver.k1) compares the major, minor and patch numbers together. A [small reproducer](../meta/k1_wishlist.md#language-gaps) shows why K1 first binds both arrays to local variables. On Apple Silicon, K1 v2026.12.02 accepted a comparison using spans taken directly from array parameters, then panicked during code generation.
@@ -32,13 +48,17 @@ At `c442c48`, [Lua configuration reads](../services/plugin-config.k1) expose the
 
 The [configuration comparison](../tests/parity/plugin_config.py) matched replies and styled screens for all 14 histories. Two offline trials, automatic reopen and `--resume` also matched. The driver verified the executable and log paths before comparing the other fields.
 
-Opening another file preserved the launch count. The reply reflected `:set rnu` and `:set nornu`, while previewing a theme left the saved theme unchanged. The tests disabled the bundled symbol listener to isolate callback order. Numbering across multiple workers remains open.
+Opening another file preserved the launch count. The reply reflected `:set rnu` and `:set nornu`, while previewing a theme left the saved theme unchanged. The tests at `c442c48` disabled the bundled symbol listener to isolate callback order. The [later comparison](#ordering-lua-requests-across-workers) kept it enabled.
 
 Before the final whitespace change, the Mac development run passed 82 sanitizer checks and 94 process tests with two skips. Ten additional checks covered settings inspection. The 26 comparison groups included 256 dependency screens, 48 workspace screens with 12 replies and 26 shutdown records. The final compiler check passed.
 
 The frozen Apple Silicon archive at `c442c48` passed 459 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two platform skips. The signed AppKit build and benchmarks passed.
 
 The benchmark completed 100,000 moves and redraws in 2,100 ms, using 70,336 bytes of scratch space and retaining 3,641 bytes. With a guest running, a 64-key sample on a 10 MiB file measured median and 95th percentile times of 0.094 and 0.139 ms at 80 × 24, and 0.143 and 0.203 ms at 160 × 50. These measure time to terminal output and exclude physical display time.
+
+**Debian retry at `c442c48`.** The first guest run passed 458 ordinary and 458 optimized tests and 63 replays. The process suite had 427 passes, one skip and one failure. After accepting a Copilot suggestion, the test read a pending repaint before Escape took effect. It sent `:wq` while still in Insert mode. The screen showed `nextwq` and the original CRLF bytes on disk remained intact.
+
+Holding that repaint reproduced the failure four times on Debian and three times on a Mac development build. At `33c2458`, five [Copilot tests](../tests/copilot_test.py) began waiting for Normal mode before saving. The frozen Mac binary passed eight forced trials and all 14 Copilot tests. The same Debian binary (digest prefix `95bd1362`) passed eight forced and eight ordinary trials with exact file bytes.
 
 ### Saving Lua plugin state on exit
 
