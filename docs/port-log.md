@@ -6,7 +6,7 @@
 
 ## Rust Red bugs
 
-**K1 decisions for #548–#553 still need integrated verification.**
+**K1 decisions for #549–#553 still need integrated verification.**
 
 | Upstream issue | What happens in Rust Red at `705bf1bd` | K1 behavior or decision |
 | --- | --- | --- |
@@ -15,7 +15,7 @@
 | [#536](https://github.com/codersauce/red/issues/536) | After wheel scrolling in Helix, the cursor can show line 10 while edits land on line 7. | K1 [keeps the selection](#where-helix-edits-after-wheel-scrolling) and hides the cursor when the target scrolls offscreen. |
 | [#546](https://github.com/codersauce/red/issues/546) | Typing `dd` just after Ctrl-T can delete a line before Document Symbols opens. | K1 [queues the filter for the picker](#keeping-document-symbols-input-out-of-the-file). Escape cancels the request. |
 | [#547](https://github.com/codersauce/red/issues/547) | Filter keys can edit the file when the theme or buffer picker is disabled. | K1 [blocks typing and paste until Escape](#protecting-the-file-when-a-picker-is-unavailable). The picker stays disabled. |
-| [#548](https://github.com/codersauce/red/issues/548) | Vim hides a NUL byte, so two edit targets can share a cursor cell. | Show control characters as dots in Vim and Helix. |
+| [#548](https://github.com/codersauce/red/issues/548) | Vim hides a NUL byte, so two edit targets can share a cursor cell. | K1 [shows a middle dot](#seeing-which-control-byte-an-edit-will-change) in Vim and Helix. |
 | [#549](https://github.com/codersauce/red/issues/549) | Vim’s `$x` can target an invisible CR or CRLF line ending. | Delete the last visible character and preserve the line ending. |
 | [#550](https://github.com/codersauce/red/issues/550) | A leading tab can make Visual Block delete text outside the highlight. | Use the full display width for both highlighting and editing. |
 | [#551](https://github.com/codersauce/red/issues/551) | An attached client can exit with status 1 after a successful `:wq`. | Report success only after the session confirms the close. |
@@ -38,6 +38,12 @@
 
 ## 22 December 2026
 
+### Seeing which control byte an edit will change
+
+The [#548 comparison](../tests/parity/control_targets.py) at `65b60c0` checked the existing `853189d` development binary. Vim and Helix both displayed `·` for NUL, bell, Escape, unit separator and DEL. Ten histories edited each control byte and its neighbor. All 40 saves matched exactly, including undo.
+
+Twenty screens matched Rust directly. The other 80 checked the marker against a separate Rust run with a literal middle dot, retaining the actual file’s notice and accounting for the marker’s dim color. The Lua context rerun matched all 34 replies and 33 shared screens. It checked every styled cell in the corrected NUL row separately. All 42 focused sanitizer checks passed.
+
 ### Generating commit messages from an enabled Lua plugin
 
 At `853189d`, any enabled Lua plugin can call `agent.generate_commit_message` with its own text when AI is enabled. The request can run at startup and uses the configured Codex provider. Set `disable_ai = true` to block these requests.
@@ -45,6 +51,8 @@ At `853189d`, any enabled Lua plugin can call `agent.generate_commit_message` wi
 The [generation comparison](../tests/parity/git_generation.py) used a local provider fixture. Across 26 workflows, 105 styled screens, 178 provider records and three commits in temporary repositories matched. The separate timeout test matched four screens and nine records. No live provider account was used.
 
 After a transient notice was missed in Rust, the startup, command and disabled cases checked saved callback results across six repeats each. The [ownership tests](../tests/agent-commit.k1) covered two workers using callback number 1. The focused run passed 13 sanitizer checks and 49 process tests. The manual Git comparison matched 119 screens, 119 index checks and nine commits.
+
+The Windows x64 console and desktop builds at `853189d` passed static checks.
 
 ### Restoring a panel’s own draft
 
@@ -697,7 +705,7 @@ At `2d82cf3`, the frozen Apple Silicon archive passed 417 tests per runtime conf
 
 At `3e79ea7`, a local Lua plugin can read filtered context with `ctx.agent.context()`. K1 checks the entire selected source for a NUL byte before applying the 40,000-scalar limit. A NUL beyond the limit still causes omission. In a block selection, only the selected columns count. For omitted content, local plugins retain the filename they can already see. The [provider payload](../services/agent-context.k1) uses a null file label.
 
-The [local comparison](../tests/parity/lua_context.py) started no provider. All 34 Lua replies and 33 of 34 styled screens matched. **One display difference remains.** Rust hides the NUL byte and K1 shows a dot. The replies also included two diagnostics that began on lines 5 and 29 but extended into the excerpt on lines 30–110. The run matched 42 diagnostic screens and 12 event histories and passed 84 sanitizer checks and 59 process tests.
+The [local comparison](../tests/parity/lua_context.py) started no provider. All 34 Lua replies and 33 of 34 styled screens matched. Rust hid the NUL byte where K1 showed a dot. The [later marker check](#seeing-which-control-byte-an-edit-will-change) verified this row separately. The replies also included two diagnostics that began on lines 5 and 29 but extended into the excerpt on lines 30–110. The run matched 42 diagnostic screens and 12 event histories and passed 84 sanitizer checks and 59 process tests.
 
 **Platform checks at `3e79ea7`.** The Apple Silicon archive passed 416 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 117.087 seconds, with 418 passes and two skips. Desktop signature verification and benchmarks passed.
 
