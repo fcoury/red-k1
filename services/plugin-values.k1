@@ -1,0 +1,61 @@
+// Lua sees the same JSON field and type errors for editor inputs and
+// language server replies. Preserve the public wire names in messages.
+ns plugin-value
+use std/json/json
+
+fn mismatch(data: json, expected: string): string {
+  if (data is :null) "invalid type: null, expected $expected" else value/mismatch(data, expected)
+}
+
+fn integer(data: json, kind: string): result[empty, string] {
+  require data is :int _ or data is :uint _ else { return :err mismatch(data, kind) }
+  let n = value/number(data, 0)
+  let valid = if kind is {
+    "i32" -> n >= -2147483648 and n <= 2147483647,
+    "u8" -> n >= 0 and n <= 255,
+    _ -> n >= 0
+  }
+  if not valid return :err "invalid value: integer `${std/json/to-string(data)}`, expected $kind"
+  :ok
+}
+
+// Red converts arbitrary LSP data too. Keep an initialism together
+// unless the last capital starts a new word (URLValue -> url_value).
+fn snake-key(key: string): string {
+  let out = string-builder/with-capacity(key.len())
+  for c in key {
+    if c.is-ascii-upper() and it-index > 0 {
+      let next = it-index + 1
+      if key.[it-index - 1].is-ascii-lower() or (next < key.len() and key.[next].is-ascii-lower()) {
+        out.write-char('_')
+      }
+    }
+    out.write-char(c.to-ascii-lower())
+  }
+  out.build()
+}
+
+fn snake-keys(data: json): json {
+  if data is {
+    :array values -> {
+      let items = mem/current-arena().alloc-list[json](values.len())
+      for item in values { items.append(snake-keys(item)) }
+      :array items.as-span()
+    },
+    :object fields -> {
+      let items: list[{ key: string, value: json }] = []
+      for field in fields { items.append(.{ key = snake-key(field.key), value = snake-keys(field.value) }) }
+      :object items.as-span()
+    },
+    _ -> data
+  }
+}
+
+fn required(data: json, key: string): result[json, string] {
+  if data.get(key) is :some field :ok field else :err "missing field `$key`"
+}
+
+fn text(data: json, key: string): result[string, string] {
+  let field = required(data, key).try
+  if field is :str s :ok s else :err mismatch(field, "a string")
+}

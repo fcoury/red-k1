@@ -139,6 +139,7 @@ ns for app {
   fn live-action(*self, w: *worker, method: string, args: span[json], id: size): result[json, string] {
     let first = value/arg(args, 0)
     let text = value/str(first, "")
+    if plugin-lsp/handles(method) return :ok plugin-lsp/start(self, w, id, first, method)
     // A callback can move the cursor without a key. Let sibling plugins
     // observe the resolved destination, including jumps from a bar.
     let navigation = method == "OpenLocation" or method == "SetCursorPosition"
@@ -154,9 +155,6 @@ ns for app {
           let _ = sdk/open-composer(self, w, text, args.drop(2), id, :some event).try
         }
         return :ok :null
-      },
-      "DocumentSymbols" or "WorkspaceSymbols" or "References" -> {
-        return :ok plugin-symbols/start(self, w, id, first, method)
       },
       "FilePicker" or "Hover" or "ShowLineDiagnostics" or "ListPlugins" or "ViewLogs" -> {
         let _ = self.editor-action(method, :null)
@@ -379,7 +377,10 @@ ns for app {
       "editor_info" or "viewport_layout" or "windows" or "GetViewportLayout" -> true,
       "CreateWindowBar" or "UpdateWindowBar" or "CloseWindowBar" or "DocumentSymbols" or
       "document_symbol_chain" or "is_light_color" or "lower" -> w.path == "builtin:barbecue",
-      "SetDecorations" or "ClearDecorations" or "trim" or "blend_color" -> w.path == "builtin:indent_guides",
+      "InlayHints" -> w.path == "builtin:inlay_hints",
+      "SetDecorations" or "ClearDecorations" or "trim" or "blend_color" -> {
+        w.path == "builtin:indent_guides" or w.path == "builtin:inlay_hints"
+      },
       "SpawnProcess" or "KillProcess" or "WatchDirectory" or "UnwatchDirectory" -> w.path == "builtin:git",
       _ -> false
     }
@@ -451,7 +452,7 @@ ns for app {
     }
     let deferred = agent-query or method == "GetGitStatus" or method == "ListDirectory" or
                    method == "SearchWorkspacePaths" or method == "SearchWorkspaceContent" or
-                   method == "DocumentSymbols" or method == "WorkspaceSymbols" or method == "References"
+                   plugin-lsp/handles(method)
     if deferred and reply is :ok :null { message = "{\"wait\":true}" }
     if method == "CancelWorkspaceSearch" or method == "CancelGitStatus" {
       let target = if (method == "CancelGitStatus") "GetGitStatus" else "SearchWorkspaceContent"

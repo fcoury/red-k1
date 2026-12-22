@@ -1,7 +1,7 @@
-// Symbol requests use the same server as completion and navigation, but
+// Plugin requests use the same server as completion and navigation, but
 // belong to the Lua worker that issued them. A later request in a different
 // window cannot take the first worker's callback or cancel a foreground edit.
-ns plugin-symbols
+ns plugin-lsp
 use std/json/json
 use plugins/worker
 use editor/app
@@ -10,27 +10,37 @@ use editor/item
 let UNAVAILABLE: string = "no language server is available for this file"
 let STALE: string = "document symbol response is no longer current"
 
-type search = either {
+fn handles(method: string): bool {
+  method == "DocumentSymbols" or method == "WorkspaceSymbols" or method == "References" or method == "InlayHints"
+}
+
+type operation = either {
   document,
   workspace(string),
+  hints(lsp/extent),
   references({ position: lsp/position, include-declaration: bool })
 }
 
-ns for search {
+ns for operation {
   fn method(self): string {
     if self is {
-      :document -> "DocumentSymbols", :workspace _ -> "WorkspaceSymbols", :references _ -> "References"
+      :document -> "DocumentSymbols", :workspace _ -> "WorkspaceSymbols",
+      :references _ -> "References", :hints _ -> "InlayHints"
     }
   }
 
   fn stale(self): string {
-    if (self is :references _) "references response is no longer current" else STALE
+    if self is {
+      :references _ -> "references response is no longer current",
+      :hints _ -> "inlay hint response is no longer current",
+      _ -> STALE
+    }
   }
 
   fn capability(self): string {
     if self is {
       :document -> "documentSymbolProvider", :workspace _ -> "workspaceSymbolProvider",
-      :references _ -> "referencesProvider"
+      :references _ -> "referencesProvider", :hints _ -> "inlayHintProvider"
     }
   }
 }
@@ -46,7 +56,7 @@ type call = {
   generation: size,
   revision: size,
   file: string,
-  search
+  operation
 }
 
 fn failure(message: string): json { std/json/to-value(.{ ok = false, error = message }) }
@@ -55,19 +65,21 @@ ns for call {
   fn current(self, a: *app): ?*item {
     let b = a.lookup(self.document).try
     if b.generation != self.generation or b.file.path != self.file return :none
-    if (not self.search is :workspace _) and b.data.revision != self.revision return :none
+    if (not self.operation is :workspace _) and b.data.revision != self.revision return :none
     let s = b.language.server.try
     if s.started != self.server or s.failed return :none
     :some b
   }
 
   fn issue(*self, b: *item, s: *lsp/server): result[empty, string] {
-    if not lsp/capability(s.capabilities, self.search.capability()) return :err UNAVAILABLE
+    if not lsp/capability(s.capabilities, self.operation.capability()) return :err UNAVAILABLE
     b.language.publish(b.data.&, b.file.path)
+    if self.operation is :hints _ { self.started = std/time/read-cpu-counter() }
     let doc = .{ uri = b.language.uri }
-    self.wire = if self.search is {
+    self.wire = if self.operation is {
       :document -> s.request("textDocument/documentSymbol", std/json/to-string(.{ textDocument = doc })),
       :workspace query -> s.request("workspace/symbol", std/json/to-string(.{ query })),
+      :hints range -> s.request("textDocument/inlayHint", std/json/to-string(.{ textDocument = doc, range })),
       :references origin -> s.request("textDocument/references",
         lsp/reference-params(b.language.uri, origin.position, origin.include-declaration))
     }
@@ -76,14 +88,18 @@ ns for call {
 
   fn response(self, a: *app, msg: json): result[json, string] {
     if msg.get("error") is :some error return :err value/prop(error, "message")
-    require self.current(a) is :some b else { return :err self.search.stale() }
+    require self.current(a) is :some b else { return :err self.operation.stale() }
     let file = editor/display-name(a.root, b.file.path)
     let data = value/field(msg, "result")
-    if self.search is :references origin {
+    if self.operation is :hints _ {
+      let hints = inlay/normalize(data).try
+      return :ok std/json/to-value(.{ ok = true, file, hints })
+    }
+    if self.operation is :references origin {
       let references = locations(a.root, data).try
       return :ok std/json/to-value(.{ ok = true, file, position = origin.position, total = references.len(), references })
     }
-    let workspace = self.search is :workspace _
+    let workspace = self.operation is :workspace _
     let symbols = normalize(a.root, file, data, workspace).try
     if workspace {
       return :ok std/json/to-value(.{ ok = true, total = symbols.len(), symbols })
@@ -99,7 +115,7 @@ ns for call {
 }
 
 fn start(a: *app, w: *worker, id: size, arg: json, method: string): json {
-  if w.symbols.len >= 128 return failure("Too many pending symbol requests")
+  if w.language-calls.len >= 128 return failure("Too many pending symbol requests")
   let b = a.active()
   if method == "DocumentSymbols" and not arg is :null {
     let index = value/number(arg, -1)
@@ -110,6 +126,12 @@ fn start(a: *app, w: *worker, id: size, arg: json, method: string): json {
     return failure(if (method == "DocumentSymbols") "requested buffer is not file-backed" else "current buffer is not file-backed")
   }
   require b.language.server is :some s and not s.failed else { return failure(UNAVAILABLE) }
+  let range = lsp/extent.0
+  if method == "InlayHints" {
+    if arg is :null { range.end = lsp/locate(b.data.text.&, b.data.text.len()) }
+    else if inlay/range(arg) is :ok requested { range = requested }
+    else return failure("Invalid inlay hint range")
+  }
   let memory = lifetime/region.0
   let alloc = memory.space()
   let pending: call = .{
@@ -123,8 +145,9 @@ fn start(a: *app, w: *worker, id: size, arg: json, method: string): json {
     generation = b.generation,
     revision   = b.data.revision,
     file       = b.file.path.copied-in(alloc),
-    search     = if method is {
+    operation  = if method is {
       "WorkspaceSymbols" -> :workspace value/str(arg, "").copied-in(alloc),
+      "InlayHints" -> :hints range,
       "References" -> :references .{
         position            = lsp/locate(b.data.text.&, a.view().cursor),
         include-declaration = value/yes(arg, true)
@@ -136,16 +159,19 @@ fn start(a: *app, w: *worker, id: size, arg: json, method: string): json {
     memory.release()
     return failure(reason)
   }
-  w.symbols.append-in(w.memory.space(), pending)
+  w.language-calls.append-in(w.memory.space(), pending)
   :null
 }
 
 fn finish(a: *app, w: *worker, index: size, result: json) {
-  let pending = w.symbols.[index]
-  w.symbols.remove(index)
+  let pending = w.language-calls.[index]
+  w.language-calls.remove(index)
   defer pending.memory.release()
-  let method = pending.search.method()
-  let frame = .{ reply = method, request_id = pending.callback, value = result }
+  let method = pending.operation.method()
+  let data = if pending.operation is :hints _ and pending.wire != 0 {
+    value/with-field(result, "request_id", :int pending.callback)
+  } else result
+  let frame = .{ reply = method, request_id = pending.callback, value = data }
   let message = std/json/to-string(frame)
   if message.len() >= plugins/FRAME_LIMIT - 256 {
     message = std/json/to-string(frame | .{ value = failure("symbol response exceeds plugin limits") })
@@ -157,10 +183,10 @@ fn finish(a: *app, w: *worker, index: size, result: json) {
 // Retire only the user-initiated symbol request. The breadcrumbs and
 // other plugins may have pending work on the very same language server.
 fn cancel-picker(a: *app, w: *worker) {
-  for i in 0.until(w.symbols.len) {
-    let call = w.symbols.[i]
+  for i in 0.until(w.language-calls.len) {
+    let call = w.language-calls.[i]
     if call.picker == 0 or call.picker != w.symbol-sequence continue
-    w.symbols.remove(i)
+    w.language-calls.remove(i)
     defer call.memory.release()
     if call.wire != 0 and a.lookup(call.document) is :some b and
        b.language.server is :some s and s.started == call.server and not s.failed {
@@ -176,12 +202,14 @@ fn cancel-picker(a: *app, w: *worker) {
 fn reply(a: *app, server: *lsp/server, id: size, msg: json): bool {
   if id <= 0 return false
   for w in a.workers {
-    for pending in w.symbols {
+    for pending in w.language-calls {
       if pending.wire != id or pending.server != server.started continue
       // Rust handles a completed plugin request as a new action. A save
       // notice is visible until that action, even without another key.
       if a.message-style is :success and a.view().buffer-id == pending.document { a.say("") }
-      let result = if pending.response(a, msg) is {
+      let result = if pending.operation is :hints _ and msg.get("error") is :some error {
+        inlay/failure(value/prop(error, "message"))
+      } else if pending.response(a, msg) is {
         :ok data -> data,
         :err reason -> failure(reason)
       }
@@ -193,17 +221,21 @@ fn reply(a: *app, server: *lsp/server, id: size, msg: json): bool {
 }
 
 // Plugins can ask before initialize has returned. Send didOpen before
-// the first symbol request, and retire requests when the server disappears.
+// the first request, and retire requests when the server disappears.
 fn poll(a: *app, w: *worker) {
   let i: size = 0
-  while i < w.symbols.len {
-    let pending = w.symbols.[i].&
+  while i < w.language-calls.len {
+    let pending = w.language-calls.[i].&
     require pending.current(a) is :some b else {
-      finish(a, w, i, failure(pending.search.stale()))
+      let reason = pending.operation.stale()
+      finish(a, w, i, if (pending.operation is :hints _) inlay/failure(reason) else failure(reason))
       continue
     }
-    if std/time/elapsed-ms(pending.started) > 20000 {
-      finish(a, w, i, failure("language server request timed out"))
+    let hints = pending.operation is :hints _
+    let elapsed = std/time/elapsed-nanos(pending.started)
+    if elapsed > (if hints 30_000_000_000 else 20_000_000_000) {
+      let error = if hints inlay/timeout(elapsed) else failure("language server request timed out")
+      finish(a, w, i, error)
       continue
     }
     let s = b.language.server.!

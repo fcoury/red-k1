@@ -1,0 +1,118 @@
+// Inlay labels and commands are display data. Translate the LSP record
+// before Lua sees it. Neither a command nor a text edit runs here.
+ns inlay
+use std/json/json
+use plugin-value/required
+use plugin-value/text
+use plugin-value/mismatch
+use plugin-value/integer
+use plugin-value/snake-keys
+
+fn position(data: json): result[lsp/position, string] {
+  if not data is :object _ return :err mismatch(data, "struct Position")
+  let line = required(data, "line").try
+  let character = required(data, "character").try
+  let _ = integer(line, "usize").try
+  let _ = integer(character, "usize").try
+  :ok .{ line = value/number(line, 0), character = value/number(character, 0) }
+}
+
+fn range(data: json): result[lsp/extent, string] {
+  if not data is :object _ return :err mismatch(data, "struct Range")
+  :ok .{ start = position(required(data, "start").try).try, end = position(required(data, "end").try).try }
+}
+
+fn tooltip(data: json): result[json, string] {
+  if data is :str _ return :ok data
+  let kind = value/prop(data, "kind")
+  let supported = kind == "plaintext" or kind == "markdown"
+  if supported and value/field(data, "value") is :str content {
+    return :ok std/json/to-value(.{ kind, value = content })
+  }
+  :err "data did not match any variant of untagged enum Documentation"
+}
+
+fn label-part(data: json): result[json, string] {
+  let part = std/json/to-value(.{ value = text(data, "value").try })
+  let tip = value/field(data, "tooltip")
+  if not tip is :null { part = value/with-field(part, "tooltip", tooltip(tip).try) }
+  let loc = value/field(data, "location")
+  if not loc is :null {
+    let place = std/json/to-value(.{ uri = text(loc, "uri").try, range = range(required(loc, "range").try).try })
+    part = value/with-field(part, "location", place)
+  }
+  let cmd = value/field(data, "command")
+  if not cmd is :null {
+    let args = value/field(cmd, "arguments")
+    if not (args is :null or args is :array _) return :err mismatch(args, "a sequence")
+    let command = std/json/to-value(.{
+      title = text(cmd, "title").try, command = text(cmd, "command").try, arguments = snake-keys(args)
+    })
+    part = value/with-field(part, "command", command)
+  }
+  :ok part
+}
+
+fn label(data: json): result[json, string] {
+  if data is :str _ return :ok data
+  let error = "data did not match any variant of untagged enum InlayHintLabel"
+  require data is :array parts else { return :err error }
+  let items: list[json] = []
+  for raw in parts {
+    require label-part(raw) is :ok part else { return :err error }
+    items.append(part)
+  }
+  :ok :array items.as-span()
+}
+
+fn edits(data: json): result[json, string] {
+  require data is :array rows else { return :err mismatch(data, "a sequence") }
+  let result: list[json] = []
+  for row in rows {
+    if not row is :object _ return :err mismatch(row, "struct TextEdit")
+    result.append(std/json/to-value(.{
+      range = range(required(row, "range").try).try, new_text = text(row, "newText").try
+    }))
+  }
+  :ok :array result.as-span()
+}
+
+fn normalize(data: json): result[span[json], string] {
+  if data is :null return :ok []
+  require data is :array rows else { return :err mismatch(data, "a sequence") }
+  let result: list[json] = []
+  for row in rows {
+    if not row is :object _ return :err mismatch(row, "struct InlayHint")
+    let entry = std/json/to-value(.{
+      position = position(required(row, "position").try).try,
+      label = label(required(row, "label").try).try
+    })
+    for name in ["kind", "textEdits", "tooltip", "paddingLeft", "paddingRight", "data"]: span[string] {
+      let input = value/field(row, name)
+      if input is :null continue
+      let field = if name is {
+        "kind" -> { let _ = integer(input, "i32").try; input },
+        "textEdits" -> edits(input).try,
+        "tooltip" -> tooltip(input).try,
+        "data" -> snake-keys(input),
+        _ -> {
+          if not input is :bool _ return :err mismatch(input, "a boolean")
+          input
+        }
+      }
+      entry = value/with-field(entry, plugin-value/snake-key(name), field)
+    }
+    result.append(entry)
+  }
+  :ok result.as-span()
+}
+
+fn timeout(elapsed: u64): json {
+  let seconds = elapsed / 1_000_000_000
+  let remainder = elapsed % 1_000_000_000
+  let digits = "${remainder + 1_000_000_000}".drop(1).drop-right-while(fn c. c == '0')
+  let duration = if digits.is-empty() "$seconds" else "${seconds}.$digits"
+  failure("LSP request timed out after ${duration}s")
+}
+
+fn failure(error: string): json { std/json/to-value(.{ ok = false, error, hints = json:array [] }) }

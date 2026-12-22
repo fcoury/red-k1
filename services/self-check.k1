@@ -52,6 +52,12 @@ fn activate(name: string, unchecked: bool): result[empty, string] {
   // An activation hook can yield multiple requests. Drive each one with
   // the same editor snapshots and isolated host used by plugin tests.
   let input = std/json/to-value(.{ processes = ["git"]: span[string] })
+  if name == "inlay_hints" {
+    // Exercise the callback without starting a language server.
+    let reply = std/json/to-value(.{ reply = "InlayHints", value = .{ ok = true, hints = std/json/json:array [] } })
+    input = value/with-field(input, "defer", :array [:str "InlayHints"])
+    input = value/with-field(input, "steps", :array [reply])
+  }
   let report = author/run-fixture(vm, name, input, value/field(declarations, "commands")).try
   // The driver's "finished" flag belongs to a user command. Here the
   // activation queue must have drained without waiting for a host reply.

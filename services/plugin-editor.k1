@@ -69,7 +69,7 @@ ns for app {
     if self.session.sidebar.restoring self.load-plugin(workspace/TREE, false, "", announce = false)
     // These plugins supply persistent window content before any command
     // runs. Explicit user replacements are loaded below.
-    for name in ["barbecue", "git", "indent_guides"]: span[string] {
+    for name in ["barbecue", "git", "indent_guides", "inlay_hints"]: span[string] {
       if name == "git" and self.extra-git-commands() continue
       if self.plugin-path(name) is :some path and path == "builtin:$name" self.load-plugin(path, false, "", announce = false)
     }
@@ -524,7 +524,7 @@ ns for app {
       w.announce = false
       w.set-text(w.launch.&, "")
     }
-    plugin-symbols/cancel-picker(self, w)
+    plugin-lsp/cancel-picker(self, w)
     if self.mode is :picker and self.chooser.owner == w.instance self.cancel-picker()
     if self.msg == "Loading ${w.name}…" self.say("")
   }
@@ -532,7 +532,7 @@ ns for app {
   fn finish-picker-opening(*self, w: *worker) {
     if w.opening is :document-symbols {
       if not w.symbol-origin.current(self) { self.cancel-symbol-picker(w); return }
-      for call in w.symbols { if call.picker == w.symbol-sequence return }
+      for call in w.language-calls { if call.picker == w.symbol-sequence return }
     }
     if (not w.ready) or w.pending != 0 or w.inbox.non-empty() or w.launch.non-empty() return
     w.opening = :idle
@@ -587,7 +587,7 @@ ns for app {
         }
       }
       if self.drain-plugin(w) { changed = true }
-      if (not w.failed) and w.symbols.non-empty() plugin-symbols/poll(self, w)
+      if (not w.failed) and w.language-calls.non-empty() plugin-lsp/poll(self, w)
       if w.opening is :tree and (not w.failed) self.finish-tree-opening(w)
       if (not w.failed) and w.directories.non-empty() and not (w.opening is :tree and w.pending != 0) {
         directory/poll(self, w)
