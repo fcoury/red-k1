@@ -70,8 +70,8 @@ STEPS = [
 ]
 
 
-def install(exe, root, env):
-    (root / "statusline-cases.json").write_text(json.dumps(STEPS))
+def install(exe, root, env, steps=STEPS):
+    (root / "statusline-cases.json").write_text(json.dumps(steps))
     for name, command in [("zulu-status", ZULU), ("alpha-status", ALPHA)]:
         package = root / name
         package.mkdir()

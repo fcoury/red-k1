@@ -18,6 +18,7 @@ for line in sys.stdin:
     msg = json.loads(line)
     method = msg.get("method")
     if method == "initialize":
+        (root / f"{command}-methods.json").write_text(json.dumps(msg["params"]["host_methods"]))
         send(
             id=msg["id"],
             result={
@@ -37,7 +38,9 @@ for line in sys.stdin:
         temp = root / (request + ".tmp")
         temp.write_text(json.dumps(response))
         temp.rename(temp.with_suffix(".json"))
-        send(id=msg["id"], result={"message": f"reply {i} ready"})
+        # Let the message and issue requests own the foreground row.
+        result = {"message": f"reply {i} ready"} if method.startswith("red/Statusline") else {}
+        send(id=msg["id"], result=result)
         if params == {"text": "Z disconnect"}:
             stop = time.monotonic() + 5
             while not (root / "disconnect").is_file() and time.monotonic() < stop:

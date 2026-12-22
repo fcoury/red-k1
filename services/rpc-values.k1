@@ -1,0 +1,45 @@
+// RPC decoders share Red's parameter errors and single-line limits.
+ns plugins
+use std/json/json
+
+type rpc-error = { code: i32, message: string }
+
+fn invalid-params(method: string, reason: string): rpc-error {
+  .{ code = -32602, message = "invalid $method params: $reason" }
+}
+
+fn wrong-type(v: json, expected: string): string {
+  if (v is :null) "invalid type: null, expected $expected" else value/mismatch(v, expected)
+}
+
+fn variant-name(v: json, allowed: span[string]): result[string, string] {
+  let name = if v is {
+    :str s -> s,
+    :object fields -> {
+      if fields.len() != 1 return :err "invalid value: map, expected map with a single key"
+      fields.[0].key
+    },
+    _ -> { return :err wrong-type(v, "string or map") }
+  }
+  let _ = value/variant(name, allowed).try
+  if v is :object fields {
+    let tag = fields.[0].value
+    if not tag is :null return :err wrong-type(tag, "unit")
+  }
+  :ok name
+}
+
+fn single-line(method: string, field: string, text: string, limit: size): result[empty, rpc-error] {
+  let content = false
+  let control = false
+  for cp in std/utf8/code-points(text) {
+    if not unicode/whitespace(cp.i()) { content = true }
+    if unicode/is-control(cp.i()) { control = true }
+    if content and (control or text.len() > limit) break
+  }
+  let issue = if not content "must contain a non-whitespace character"
+              else if text.len() > limit "may not exceed $limit UTF-8 bytes"
+              else if control "may not contain control characters"
+              else { return :ok }
+  :err .{ code = -32602, message = "$method $field $issue" }
+}

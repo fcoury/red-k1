@@ -127,8 +127,25 @@ ns for app {
   }
 
   fn rpc-host(*self, w: *worker, method: string, params: json): result[string, plugins/rpc-error] {
-    if w.ready and (method == "red/StatuslineSet" or method == "red/StatuslineClear") {
-      return w.update-status(method, params)
+    if w.ready {
+      if method is {
+        "red/StatuslineSet" or "red/StatuslineClear" -> { return w.update-status(method, params) },
+        "red/MessageShow" or "red/IssuePublish" or "red/IssueResolve" -> {
+          let item = plugins/rpc-notice/checked(method, params).try
+          if method == "red/IssuePublish" {
+            self.report-plugin-issue(w.path, w.name, item.key, item.message, "${item.message}\n\n${item.remedy}")
+          } else if method == "red/IssueResolve" {
+            self.messages.resolve-issue(w.path, item.key)
+          } else if item.level is {
+            :info -> self.notice(item.message),
+            :success -> self.success(item.message),
+            :warning -> self.routine-warning(item.message),
+            :error -> self.command-error("× ${item.message}")
+          }
+          return :ok "null"
+        },
+        _ -> {}
+      }
     }
     if self.plugin-host(w, method, params) is {
       :ok data -> :ok data,
@@ -141,7 +158,6 @@ ns for app {
     if method is {
       "red/DocumentSnapshot" or "red/DocumentApply" or "red/DocumentUndo" ->
         return self.plugin-document(w, method, params),
-      "red/MessageShow" -> self.say(value/prop(params, "message")),
       "red/ConfigGet" -> {
         let settings = value/nested(self.config, "plugin_config", w.name)
         return :ok(if (settings is :null) "{}" else std/json/to-string(settings))

@@ -1,0 +1,52 @@
+ns plugins
+use std/json/json
+
+// Strings borrow one request frame. Validate all fields before publishing
+// or clearing an issue. The connection supplies the owner in either case.
+type rpc-notice = {
+  key: string, message: string, remedy: string, level: messages/severity
+}
+
+ns for rpc-notice {
+  fn parse(data: json, show: bool): result[rpc-notice, string] {
+    require data is :object fields else {
+      return :err wrong-type(data, if show "struct RpcMessageShowParams" else "struct RpcIssueParams")
+    }
+    let item = rpc-notice.0
+    let keys: span[string] = if show ["message", "severity"] else ["key", "message", "remedy"]
+    for field in fields {
+      let key = field.key
+      if not keys.contains(key) return :err "unknown field `$key`, expected ${value/expected(keys)}"
+      if key == "severity" {
+        let name = variant-name(field.value, ["info", "success", "warning", "error"]).try
+        item.level = if name is {
+          "success" -> :success, "warning" -> :warning, "error" -> :error, _ -> :info
+        }
+        continue
+      }
+      require field.value is :str text else { return :err wrong-type(field.value, "a string") }
+      if key is {
+        "key" -> { item.key = text },
+        "message" -> { item.message = text },
+        _ -> { item.remedy = text }
+      }
+    }
+    let required = if show "message" else "key"
+    if data.get(required).is-none() return :err "missing field `$required`"
+    :ok item
+  }
+
+  fn checked(method: string, params: json): result[rpc-notice, rpc-error] {
+    let show = method == "red/MessageShow"
+    let item = if parse(params, show) is {
+      :ok result -> result,
+      :err reason -> { return :err invalid-params(method, reason) }
+    }
+    if not show { let _ = single-line(method, "key", item.key, 128).try }
+    if method != "red/IssueResolve" {
+      let _ = single-line(method, "message", item.message, 1024).try
+      if not show { let _ = single-line(method, "remedy", item.remedy, 1024).try }
+    }
+    :ok item
+  }
+}

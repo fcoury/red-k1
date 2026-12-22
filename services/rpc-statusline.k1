@@ -5,32 +5,6 @@ use std/json/json
 
 type status-side = either { right, left }
 type contribution = { side: status-side, text: string }
-type rpc-error = { code: i32, message: string }
-
-fn invalid-params(method: string, reason: string): rpc-error {
-  .{ code = -32602, message = "invalid $method params: $reason" }
-}
-
-fn wrong-type(v: json, expected: string): string {
-  if (v is :null) "invalid type: null, expected $expected" else value/mismatch(v, expected)
-}
-
-fn side-of(v: json): result[status-side, string] {
-  let name = if v is {
-    :str s -> s,
-    :object fields -> {
-      if fields.len() != 1 return :err "invalid value: map, expected map with a single key"
-      fields.[0].key
-    },
-    _ -> { return :err wrong-type(v, "string or map") }
-  }
-  let _ = value/variant(name, ["left", "right"]).try
-  if v is :object fields {
-    let tag = fields.[0].value
-    if not tag is :null return :err wrong-type(tag, "unit")
-  }
-  :ok(if (name == "left") :left else :right)
-}
 
 ns for contribution {
   fn parse(data: json, clear: bool): result[contribution, string] {
@@ -43,7 +17,10 @@ ns for contribution {
       let key = field.key
       if clear return :err "unknown field `$key`, there are no fields"
       if key is {
-        "side" -> { item.side = side-of(field.value).try },
+        "side" -> {
+          let side = variant-name(field.value, ["left", "right"]).try
+          item.side = if (side == "left") :left else :right
+        },
         "text" -> {
           require field.value is :str text else { return :err wrong-type(field.value, "a string") }
           present = true
@@ -55,21 +32,6 @@ ns for contribution {
     if not (present or clear) return :err "missing field `text`"
     :ok item
   }
-}
-
-fn single-line(method: string, field: string, text: string, limit: size): result[empty, rpc-error] {
-  let content = false
-  let control = false
-  for cp in std/utf8/code-points(text) {
-    if not unicode/whitespace(cp.i()) { content = true }
-    if unicode/is-control(cp.i()) { control = true }
-    if content and (control or text.len() > limit) break
-  }
-  let issue = if not content "must contain a non-whitespace character"
-              else if text.len() > limit "may not exceed $limit UTF-8 bytes"
-              else if control "may not contain control characters"
-              else { return :ok }
-  :err .{ code = -32602, message = "$method $field $issue" }
 }
 
 ns for worker {

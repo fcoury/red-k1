@@ -1,0 +1,40 @@
+#if k1/test ns test-rpc-messages {
+  use std/json/json
+
+  fn(test-runtime) the-connection-owns-an-issue-across-replacements() {
+    let baseline = lifetime/census/live
+    let a = editor/new()
+    let one = plugins/new-worker("/one/red-plugin.toml", "one")
+    let two = plugins/new-worker("/two/red-plugin.toml", "two")
+    for w in [one, two]: span[*plugins/worker] {
+      w.rpc = true
+      w.ready = true
+      a.workers.append-in(a.registry.space(), w)
+    }
+    let key = std/json/to-value(.{ key = "build" })
+    for i in 0.until(64) {
+      let mark = mem/current-arena().mark()
+      let data = std/json/to-value(.{ key = "build", message = "Failure $i", remedy = "Retry $i" })
+      assert-equals(a.rpc-host(one, "red/IssuePublish", data).!, "null")
+      assert-equals(a.rpc-host(two, "red/IssueResolve", key).!, "null")
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(a.messages.entries.len, 1)
+      let record = a.messages.entries.[0].&
+      assert(record.attention())
+      assert-equals(record.source, "one")
+      assert-equals(record.count, i + 1)
+      assert-equals(record.details, "Failure $i\n\nRetry $i")
+    }
+    let invalid = std/json/to-value(.{ key = "build", message = "reject", remedy = "invalid\nremedy" })
+    require a.rpc-host(one, "red/IssuePublish", invalid) is :err problem else { crash("Invalid remedy accepted") }
+    assert-equals(problem.code, -32602)
+    assert-equals(a.messages.entries.[0].summary, "Failure 63")
+    let claimed = std/json/to-value(.{ key = "build", owner = "one" })
+    assert(a.rpc-host(two, "red/IssueResolve", claimed) is :err _)
+    assert(a.messages.entries.[0].&.attention())
+    assert-equals(a.rpc-host(one, "red/IssueResolve", key).!, "null")
+    assert(a.messages.entries.[0].dismissed)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, baseline)
+  }
+}
