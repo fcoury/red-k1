@@ -53,21 +53,24 @@ ns for app {
     let shift: size = 0
     let last: size = -1
     for r in s.ranges {
-      let first = t.row(r.lo())
-      let stop = t.row((r.hi() - 1).max(r.lo())).max(first + 1)
+      let first = hx-first-row(t, t.row(r.lo()))
+      let stop = hx-first-row(t, t.row((r.hi() - 1).max(r.lo()))).max(first + 1)
       let comment = token.non-empty() and t.line(first).trim-ascii-space().starts-with(token)
-      for row in first.max(last + 1).until(stop.min(t.starts.len - 1)) {
-        last = row
-        let from = t.end(row)
-        let to = first-text(t, row + 1)
-        if token.non-empty() and t.line(row + 1).trim-ascii-space().starts-with(token) {
+      let row = first.max(last + 1)
+      while row < stop {
+        last = hx-last-row(t, row)
+        if last + 1 >= t.starts.len break
+        let from = t.end(last)
+        row = last + 1
+        let to = first-text(t, row)
+        if token.non-empty() and t.line(row).trim-ascii-space().starts-with(token) {
           if comment {
             to = to + token.len()
-            while to < t.end(row + 1) and (t.byte-at(to) == 32 or t.byte-at(to) == 9) { to = to + 1 }
+            while to < t.end(row) and (t.byte-at(to) == 32 or t.byte-at(to) == 9) { to = to + 1 }
           }
           comment = true
         }
-        let space = if to == t.end(row + 1) "" else " "
+        let space = if to == hx-line-end(t, row) "" else " "
         if select-spaces and space.non-empty() plan.ranges.append(.{ anchor = from + shift, head = from + shift })
         plan.add(from, to, space)
         shift = shift + space.len() - (to - from)
@@ -86,9 +89,10 @@ ns for app {
     let token = filetype/comment(self.active().syntax.lang)
     if count > 10000 / s.ranges.len { self.warn("Too many selections"); return }
     for r in s.ranges {
-      let row = t.row(if below (r.hi() - 1).max(r.lo()) else r.lo())
+      let edge = if below (r.hi() - 1).max(r.lo()) else r.lo()
+      let row = hx-first-row(t, t.row(edge))
       let top = (not below) and row == 0
-      let pos = if below t.end(row) else prev-byte(t, t.start(row))
+      let pos = if below hx-line-end(t, row) else prev-byte(t, t.start(row))
       let lead = t.slice(t.start(row), first-text(t, row))
       let indent = if token.non-empty() and t.line(row).drop(lead.len()).starts-with(token) {
         "$lead$token "

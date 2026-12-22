@@ -3,13 +3,15 @@ use doc/directed
 
 fn hx-column(t: *doc/text, at: size, tabs: unicode/stops): size {
   let row = t.row(at)
-  let line = t.line(row)
-  let lo = (at - t.start(row)).min(line.len())
+  let start = t.start(hx-first-row(t, row))
+  let line = t.slice(start, hx-line-end(t, row))
+  let lo = (at - start).min(line.len())
   unicode/source-column(line, lo, tabs, true)
 }
 
 fn hx-offset(t: *doc/text, row: size, goal: size, tabs: unicode/stops): size {
-  t.start(row) + unicode/source-offset(t.line(row), goal, tabs, true)
+  let line = t.slice(t.start(row), hx-line-end(t, row))
+  t.start(row) + unicode/source-offset(line, goal, tabs, true)
 }
 
 fn hx-bounds(r: directed, start: size, stop: size): directed {
@@ -31,22 +33,20 @@ ns for app {
     for r in s.ranges {
       let anchor = if r.reversed() prev-byte(t, r.anchor) else r.anchor
       let head = caret(t, r)
-      let first = t.row(anchor)
-      let last = t.row(head)
-      let height = 1 + first.max(last) - first.min(last)
+      let first = hx-first-row(t, t.row(anchor))
+      let last = hx-first-row(t, t.row(head))
+      let height = hx-height-between(t, first, last)
       let x = hx-column(t, anchor, tabs)
       let y = hx-column(t, head, tabs)
       let selected = it-index == s.primary
       let added: size = 0
       while added < count {
-        if below {
-          first = first + height
-          last = last + height
-          if first >= t.starts.len or last >= t.starts.len break
-        } else {
-          first = (first - height).max(0)
-          last = (last - height).max(0)
-        }
+        let delta = if below height else 0 - height
+        let left = hx-advance(t, first, delta)
+        let right = hx-advance(t, last, delta)
+        if below and (left.crossed < height or right.crossed < height) break
+        first = left.row
+        last = right.row
         let a = hx-offset(t, first, x, tabs)
         let b = hx-offset(t, last, y, tabs)
         // Skip short lines rather than silently moving either edge to the left.
@@ -82,7 +82,7 @@ ns for app {
       } else if op == "<A-s>" {
         let start = r.lo()
         while start < r.hi() {
-          let row = t.row(start)
+          let row = hx-last-row(t, t.row(start))
           let stop = t.end(row).min(r.hi())
           out.append(hx-aligned(t, .{ anchor = start, head = stop }))
           start = t.after(row)

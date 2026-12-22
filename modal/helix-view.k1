@@ -4,38 +4,6 @@ use doc/directed
 type goal = { row: size, column: size }
 type travel = { at: size, goal }
 
-// Felix navigation uses LF-delimited lines, even when the editor
-// displays more rows for standalone CR and Unicode separators.
-fn hx-first-row(t: *doc/text, row: size): size {
-  let first = row
-  if t.other-breaks == 0 return first
-  while first > 0 and t.byte-at(t.start(first) - 1) != 10 { first = first - 1 }
-  first
-}
-
-fn hx-last-row(t: *doc/text, row: size): size {
-  let last = row
-  if t.other-breaks == 0 return last
-  while last + 1 < t.starts.len and t.byte-at(t.after(last) - 1) != 10 { last = last + 1 }
-  last
-}
-
-fn hx-shift-row(t: *doc/text, start: size, delta: size): size {
-  if t.other-breaks == 0 return (start + delta).max(0).min(t.starts.len - 1)
-  let row = start
-  for 0.until(delta.abs()) {
-    if delta < 0 {
-      if row == 0 break
-      row = hx-first-row(t, row - 1)
-    } else {
-      let next = hx-last-row(t, row) + 1
-      if next >= t.starts.len break
-      row = next
-    }
-  }
-  row
-}
-
 ns for app {
   fn hx-height(*self): size {
     (self.view().area.height - 1).max(1)
@@ -45,7 +13,7 @@ ns for app {
     let area = self.view().area
     let gutter = self.gutter(area.width, self.active())
     let t = self.text()
-    let end = t.end(hx-last-row(t, row))
+    let end = hx-line-end(t, row)
     source-rows/through(self, self.view(), self.active(), row, (area.width - gutter).max(1), end)
   }
 
@@ -69,7 +37,7 @@ ns for app {
     }
     let goal-row: size = 0
     if logical {
-      row = hx-shift-row(t, row, delta)
+      row = hx-advance(t, row, delta).row
       goal-row = index.max(target.row)
       index = goal-row
     } else {
@@ -125,10 +93,10 @@ ns for app {
     if not (self.view().wrap ? self.options.wrap) {
       let first = hx-first-row(t, t.row(at))
       if delta > 0 {
-        let last = hx-shift-row(t, first, delta - 1)
-        return t.after(hx-last-row(t, last))
+        let last = hx-advance(t, first, delta - 1).row
+        return hx-after-line(t, last)
       }
-      return t.start(hx-shift-row(t, first, delta))
+      return t.start(hx-advance(t, first, delta).row)
     }
     self.hx-travel(at, delta, :some .0, false).at
   }

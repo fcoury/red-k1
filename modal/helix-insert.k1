@@ -87,7 +87,6 @@ ns for app {
     self.hx.append = key == "a"
     let _ = self.hx-unit()
     for r in s.ranges {
-      let row = t.row(caret(t, r))
       if key == "i" { plan.ranges.append(.{ anchor = r.hi(), head = r.lo() }) }
       else if key == "a" {
         let head = next-byte(t, r.hi())
@@ -98,8 +97,10 @@ ns for app {
         }
         plan.ranges.append(.{ anchor = r.lo(), head })
       } else {
-        let pos = if (key == "A") t.end(row) else first-text(t, row)
-        if key == "I" and pos == t.end(row) { pos = t.start(row) }
+        let row = hx-first-row(t, t.row(caret(t, r)))
+        let end = hx-line-end(t, row)
+        let pos = if (key == "A") end else hx-nonblank(t, row)
+        if key == "I" and pos == end { pos = t.start(row) }
         plan.ranges.append(point(t, pos))
       }
     }
@@ -180,7 +181,7 @@ ns for app {
     let newline = hx-newline(t)
     for r in s.ranges {
       let pos = caret(t, r)
-      let row = t.row(pos)
+      let row = hx-first-row(t, t.row(pos))
       let start = t.start(row)
       let prefix = t.slice(start, pos)
       let trimmed = prefix.drop-right-while(fn c. c.is-ascii-space())
@@ -191,7 +192,7 @@ ns for app {
         from = start
         stop = start
       } else {
-        let leading = t.slice(start, first-text(t, row))
+        let leading = t.slice(start, hx-nonblank(t, row))
         let token = filetype/comment(self.active().syntax.lang)
         if token.non-empty() and prefix.drop(leading.len()).starts-with(token) {
           insert = "$newline$leading$token "
@@ -225,13 +226,13 @@ ns for app {
     let append = false
     for r in s.ranges {
       let pos = caret(t, r)
-      let row = t.row(pos)
+      let row = hx-first-row(t, t.row(pos))
       let start = t.start(row)
-      let end = t.end(row)
+      let end = hx-line-end(t, row)
       let back = key == "<BS>" or key == "<C-h>" or key == "<S-BS>"
       let other = if key is {
         "<C-u>" -> {
-          let first = first-text(t, row)
+          let first = hx-nonblank(t, row)
           if pos == start prev-byte(t, start) else if first < pos first else start
         },
         "<C-k>" -> if pos == end next-byte(t, end) else end,
@@ -241,7 +242,7 @@ ns for app {
       }
       let lo = pos.min(other)
       let hi = pos.max(other)
-      if back and pos > start and pos <= first-text(t, row) and t.byte-at(pos - 1) == 32 {
+      if back and pos > start and pos <= hx-nonblank(t, row) and t.byte-at(pos - 1) == 32 {
         let unit = self.hx-unit()
         let width = if (unit == "\t") self.indent-options().tabs().at(0).width else unit.len()
         let drop = (hx-column(t, pos, self.indent-options().tabs()) - 1) % width.max(1) + 1
@@ -274,7 +275,7 @@ ns for app {
     let indent = true
     for r in s.ranges {
       let at = caret(t, r)
-      let start = t.start(t.row(at))
+      let start = t.start(hx-first-row(t, t.row(at)))
       for cp in std/utf8/code-points(t.slice(start, at)) {
         if not unicode/whitespace(cp.i()) { indent = false; break }
       }
@@ -311,7 +312,7 @@ ns for app {
         let s = self.hx-set()
         let t = self.text()
         let out: list[directed] = []
-        for r in s.ranges { out.append(point(t, t.end(t.row(caret(t, r))))) }
+        for r in s.ranges { out.append(point(t, hx-line-end(t, t.row(caret(t, r))))) }
         s.set(out.as-span(), s.primary)
         self.hx-cursor()
       },

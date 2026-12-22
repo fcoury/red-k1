@@ -41,6 +41,13 @@ PATHS = {
     "empty": "     \n",
 }
 NOTICES = [":w!\r", ESC, "u", ESC, ":bogus\r", ESC, ":w!\r", ESC]
+MIXED = {
+    "mixed-home": "ab\vcd\u2028ef\rgh\r\n\t世界ok\u0085qr\nlast",
+    "mixed-lines": "p\u2028abcdef\r\tq\v\u2029z\u0085last\r\nend\n",
+    "mixed-copy": "a\u2028bc\r\nz\n12\r34\nXYZ\npqr",
+    "mixed-insert": "a\u2028bc\rde\r\nf\u0085gh\n",
+    "mixed-edit": "one\rtwo\r\nthree\u2028four\nlast\n",
+}
 FEEDBACK = {
     "vim-notices": NOTICES,
     "helix-notices": [*NOTICES, "Q", "Q", ESC, "G", (80, 20), ESC],
@@ -54,6 +61,11 @@ FEEDBACK = {
     "unbound": ["Y", ESC, "G", ESC, "\x1b[24~", "l", "v", "Y", ESC, "\x1b,", ESC],
 }
 CASES = {
+    "mixed-home": ["4l", "gh", "gl", "2gg", "gs", "gl", "gj", "gk", "ge", "gg"],
+    "mixed-lines": ["2gg", "x", "X", "x", "3x", "gg", "3l", "x", "gj", "gk", "gh", "x"],
+    "mixed-copy": ["ll", "2C", "y", "\x1b;", "3\x1bC", "y"],
+    "mixed-insert": ["2l", "i", "\x1b[F", "\x1b[H", "\x1b[B", "\x1b[A", ESC, "gg", "2l", "A!", ESC, "u"],
+    "mixed-edit": ["2l", "o!", ESC, "u", "gg", "J", "u", "gl", "i", "\x0b", ESC, "u"],
     "history": HISTORY,
     "pages": ["".join(f"/qa{i:02d}\r" for i in range(35)), "/", "\t" * 30, "\t", "\t" * 4,
               "\t", "\x1b[Z", "1", ESC, "/qa2", "\t", ESC],
@@ -149,6 +161,7 @@ def prepare_paths(root, _env):
 
 def trial(exe, reference, case):
     text = "abcdefghijklmnopqrstuvwxyz" * 6 + "\n" if case in ("wrap", "eof") else TEXT
+    text = MIXED.get(case, text)
     options = ["key_hints.delay_ms=0"]
     if case != "vim-notices":
         options.append("editing_model=helix")

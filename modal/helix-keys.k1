@@ -1,36 +1,33 @@
 ns editor
 use doc/directed
 
-fn hx-motion(t: *doc/text, r: directed, key: string, n: size, select: bool, tabs: unicode/stops): directed {
+fn hx-motion(t: *doc/text, r: directed, key: string, n: size, select: bool): directed {
   let at = caret(t, r)
-  let row = t.row(at)
+  let row = hx-first-row(t, t.row(at))
   let p = at
   if key is {
     "h" or "<Left>" -> { for 0.until(n) { p = prev-byte(t, p); if p == 0 break } },
     "l" or "<Right>" -> { for 0.until(n) { p = next-byte(t, p); if p == t.len() break } },
-    "j" or "<Down>" or "k" or "<Up>" -> {
-      let delta = if key == "j" or key == "<Down>" n else 0 - n
-      let dest = (row + delta).max(0).min(t.starts.len - 1)
-      let col = unicode/column(t.line(row), at - t.start(row), tabs)
-      p = t.start(dest) + unicode/at-column(t.line(dest), col, tabs)
+    "gg" or "ge" -> {
+      let last = hx-first-row(t, t.rows() - 1)
+      let dest = if key == "ge" last else hx-advance(t, 0, n - 1).row.min(last)
+      p = t.start(dest)
     },
-    "gg" -> { p = t.start((n - 1).min(t.rows() - 1)) },
-    "ge" -> { p = t.start(t.rows() - 1) },
     "gh" or "<Home>" -> { p = t.start(row) },
-    "gs" -> { p = first-text(t, row); if p == t.end(row) return r },
-    "gl" or "<End>" -> { p = prev-byte(t, t.end(row)).max(t.start(row)) },
+    "gs" -> { p = hx-nonblank(t, row); if p == hx-line-end(t, row) return r },
+    "gl" or "<End>" -> { p = prev-byte(t, hx-line-end(t, row)).max(t.start(row)) },
     "x" or "X" or "<A-x>" -> {
-      let base = t.row(r.lo())
-      let top = t.row((r.hi() - 1).max(r.lo()))
+      let base = hx-first-row(t, t.row(r.lo()))
+      let top = hx-first-row(t, t.row((r.hi() - 1).max(r.lo())))
       let first = t.start(base)
-      let stop = t.after(top)
+      let stop = hx-after-line(t, top)
       if key == "x" {
         let extra = if r.hi() == stop and r.lo() == first n else n - 1
-        return .{ anchor = first, head = t.after((top + extra).min(t.starts.len - 1)) }
+        return .{ anchor = first, head = hx-after-line(t, hx-advance(t, top, extra).row) }
       }
       if key == "<A-x>" {
         if base == top return r
-        if r.lo() != first { first = t.after(base) }
+        if r.lo() != first { first = hx-after-line(t, base) }
         if r.hi() != stop { stop = t.start(top) }
       }
       let range: directed = .{ anchor = first, head = stop }
@@ -39,7 +36,8 @@ fn hx-motion(t: *doc/text, r: directed, key: string, n: size, select: bool, tabs
     "w" or "W" or "b" or "B" or "e" or "E" -> { return hx-word(t, r, key, n, select) },
     "g|" -> {
       p = t.start(row)
-      for 1.until(n) { if p >= t.end(row) break; p = next-byte(t, p) }
+      let end = hx-line-end(t, row)
+      for 1.until(n) { if p >= end break; p = next-byte(t, p) }
     },
     "<A-:>" -> { return .{ anchor = r.lo(), head = r.hi() } },
     "<A-;>" -> { return r.flip() },
@@ -59,7 +57,7 @@ ns for app {
     let out: list[directed] = []
     let select = self.mode is :visual
     for r in s.ranges {
-      out.append(hx-motion(self.text(), r, key, count, select, self.indent-options().tabs()))
+      out.append(hx-motion(self.text(), r, key, count, select))
     }
     s.set(out.as-span(), s.primary)
     self.hx-cursor()

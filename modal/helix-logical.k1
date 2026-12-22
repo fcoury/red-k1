@@ -1,0 +1,60 @@
+ns editor
+
+// Felix navigation uses LF-delimited lines, even when the editor
+// displays more rows for standalone CR and Unicode separators.
+fn hx-first-row(t: *doc/text, row: size): size {
+  let first = row
+  if t.other-breaks == 0 return first
+  while first > 0 and t.byte-at(t.start(first) - 1) != 10 { first = first - 1 }
+  first
+}
+
+fn hx-last-row(t: *doc/text, row: size): size {
+  let last = row
+  if t.other-breaks == 0 return last
+  while last + 1 < t.starts.len and t.byte-at(t.after(last) - 1) != 10 { last = last + 1 }
+  last
+}
+
+fn hx-line-end(t: *doc/text, row: size): size { t.end(hx-last-row(t, row)) }
+
+fn hx-after-line(t: *doc/text, row: size): size { t.after(hx-last-row(t, row)) }
+
+fn hx-advance(t: *doc/text, start: size, delta: size): { row: size, crossed: size } {
+  if t.other-breaks == 0 {
+    let row = (start + delta).max(0).min(t.starts.len - 1)
+    return .{ row, crossed = (row - start).abs() }
+  }
+  let row = start
+  let crossed: size = 0
+  while crossed < delta.abs() {
+    if delta < 0 {
+      if row == 0 break
+      row = hx-first-row(t, row - 1)
+    } else {
+      let next = hx-last-row(t, row) + 1
+      if next >= t.starts.len break
+      row = next
+    }
+    crossed = crossed + 1
+  }
+  .{ row, crossed }
+}
+
+fn hx-height-between(t: *doc/text, a: size, b: size): size {
+  if t.other-breaks == 0 return 1 + (a - b).abs()
+  let row = a.min(b)
+  let height: size = 1
+  while row < a.max(b) {
+    row = hx-last-row(t, row) + 1
+    height = height + 1
+  }
+  height
+}
+
+fn hx-nonblank(t: *doc/text, first: size): size {
+  let at = t.start(first)
+  let end = hx-line-end(t, first)
+  while at < end and hx-space(code-at(t, at)) { at = next-scalar(t, at) }
+  at
+}
