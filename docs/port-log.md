@@ -36,6 +36,16 @@
 
 ## 22 December 2026
 
+### Repeating Visual edits and undoing Insert changes
+
+At `6d1b377`, Vim’s `.` repeats the size of a Visual edit. For example, uppercasing two characters selected backward and pressing `.` on a new line uppercases two characters forward. Pressing `gv` still reselects the original range.
+
+The [per-key comparison](../tests/parity/vim_repeat.py) covered 195 histories. It matched 1,612 of 1,638 states directly and checked 26 [Rust #535](https://github.com/codersauce/red/issues/535) cursor positions separately. Pasted-text repeat and Backspace behavior remained open at this revision.
+
+The initial [live comparison](../tests/parity/vim_repeat_writes.py) passed 28 of 32 histories. The investigation found a previous save notice still visible after a count, a column reset after `:w` and two incorrect expectations involving erasure counts and Unicode.
+
+Before the final refactor, the 32 histories matched 277 screens against each Rust reference, with one additional cursor check. Each history saved the first edit, the follow-up edit and both undo steps. All 128 saves matched each reference. Another 20 notice checks matched the isolated `8d4f5bb0` terminal. The focused run passed 67 sanitizer checks, including [48 replacement cycles](../tests/vim-repeat.k1) with different strings of equal length.
+
 ### Changing numbers in Vim
 
 At `266830a`, Ctrl-A and Ctrl-X adjust decimal, binary and hexadecimal numbers. For example, incrementing `0X09` gives `0X0A`. In a Visual selection, `g` before the adjustment increases the step on successive matching rows. The [editing tests](../tests/vim-numbers.k1) cover padding, 64-bit boundaries, mapped keys, repeating with `.`, reselecting with `gv` and undo.
@@ -45,6 +55,8 @@ In the first 122 histories, matching key states rose from 383 of 734 to 688 and 
 Across 23 [live histories](../tests/parity/vim_number_writes.py), all 127 screens matched the isolated `8d4f5bb0` terminal. On `705bf1bd`, 124 matched and three used a different foreground color for the oldest-change warning. Both references matched all 46 saves, including undo.
 
 All 69 comparison groups against `8d4f5bb0` passed, including text objects, blocks and transformations. Five Rust number tests and 63 focused K1 sanitizer checks passed. The frozen Apple Silicon archive passed 557 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 115.244 seconds, with 442 passes and two skips. The desktop build and benchmarks passed.
+
+The hidden AppKit test at `266830a` passed. The Debian x86-64 guest under QEMU (digest prefix `197cdb43844a`) passed 556 tests per runtime configuration and 22 keyboard cases. The process suite took 308.234 seconds, with 443 passes and one skip. Package verification and 63 replays before and after installation passed.
 
 ### Keeping the right turn selected after text wraps
 
