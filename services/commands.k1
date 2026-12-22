@@ -83,26 +83,6 @@ fn bindings-for(keys: json): span[binding] {
   entries.as-span()
 }
 
-// The palette supplies a sentence-style title only when the plugin
-// leaves it out. Keep an acronym together at the start of a name.
-fn humanize(name: string): string {
-  if name.is-empty() return ""
-  let out = string-builder/new()
-  let start: size = 0
-  for at in 1.until(name.len() + 1) {
-    if at < name.len() {
-      let next = at + 1 < name.len() and name.[at + 1].is-ascii-lower()
-      if (not name.[at].is-ascii-upper()) or not (name.[at - 1].is-ascii-lower() or next) continue
-    }
-    let word = name.slice(start, at)
-    if start > 0 out.write(" ")
-    if word == "Lsp" or word == "LSP" out.write("LSP")
-    else out.write(if start == 0 word else word.to-ascii-lower())
-    start = at
-  }
-  out.build()
-}
-
 fn plugin(a: *app, owner: string, spec: json): definition {
   let name = value/prop(spec, "name")
   let title = value/prop(spec, "title")
@@ -113,7 +93,7 @@ fn plugin(a: *app, owner: string, spec: json): definition {
   }
   .{
     id          = "plugin.$owner.$name",
-    title       = if title.non-empty() title else humanize(name),
+    title       = if title.non-empty() title else action-name(name),
     category    = if category.non-empty() category else owner,
     description = value/prop(spec, "description"),
     colon       = if ex/built-in(a, name) :none else :some ":$name",
