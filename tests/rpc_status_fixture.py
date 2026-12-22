@@ -56,6 +56,13 @@ while (msg := receive()) is not None:
         assert command == owner
         request = f"status-{i}"
         if method.startswith("red/Document"):
+            if isinstance(params, dict) and params.pop("$during", None):
+                (root / f"waiting-{i}").touch()
+                deadline = time.monotonic() + 8
+                while not (root / f"send-{i}").exists():
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(i)
+                    time.sleep(0.01)
             params = resolve(params)
         send(id=request, method=method, params=params)
         response = receive()

@@ -600,18 +600,25 @@ ns for app {
     changed
   }
 
+  // The transaction may belong to a background document. Move marks,
+  // selections and reports without borrowing the focused pane's cursor.
+  fn replay-document(*self, b: *item, redo: bool): ?size {
+    let previous = b.data.current
+    let result = b.data.replay(redo).try
+    self.track(b, result.deltas)
+    self.reports.forget(b)
+    let tx = b.data.nodes.[if redo b.data.current else previous]
+    if tx.origin is :agent { self.inline-history.replayed(self, b, tx.id, redo, result.deltas) }
+    :some result.cursor
+  }
+
   fn undo(*self, redo: bool) {
     let b = self.active()
     if self.block-edit(b, "Buffer is read-only") return
-    let previous = b.data.current
-    if b.data.replay(redo) is {
-      :some result -> {
-        self.track(b, result.deltas)
-        self.reports.forget(b)
-        let tx = b.data.nodes.[if redo b.data.current else previous]
-        if tx.origin is :agent { self.inline-history.replayed(self, b, tx.id, redo, result.deltas) }
+    if self.replay-document(b, redo) is {
+      :some at -> {
         if self.hx.enabled and b.hx-selection(self.view().identity).is-some() self.restore-hx-cursor()
-        else self.moved(result.cursor)
+        else self.moved(at)
         if b.conflict and not b.data.dirty { let _ = self.poll-file(b) }
       },
       :none -> self.routine-warning(if redo "already at newest change" else "already at oldest change")

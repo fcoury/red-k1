@@ -120,8 +120,8 @@ CASES = {
 }
 
 
-def run(exe, reference, home, case):
-    steps = CASES[case]
+def run(exe, reference, home, case, cases=CASES):
+    steps = cases[case]
 
     def prepare(root, env):
         (root / "other.txt").write_text("other\n")
@@ -131,6 +131,7 @@ def run(exe, reference, home, case):
             (cfg / "config.toml").write_text('[languages.local]\naliases=["local-alias"]\nextensions=["example"]\n')
 
     screens, replies, writes = [], [], []
+    transactions = {}
     welcome = case != "syntax-setup"
     with first_launch(exe, reference, home=home, content=SOURCE, prepare=prepare, expect_welcome=welcome) as (ed, cfg):
         if welcome:
@@ -138,11 +139,26 @@ def run(exe, reference, home, case):
         ed.sees("NORMAL")
         for i, step in enumerate(steps):
             if isinstance(step, tuple):
-                command, method, _ = step
+                command, method, params = step
                 ed.send(f":{command} {i}\r", frame=False)
+                if isinstance(params, dict) and params.get("$during"):
+                    ed.wait((home / f"waiting-{i}").exists)
+                    for keys in params["$during"]:
+                        ed.send(keys, frame=False)
+                        settle(ed, 0.11)
+                    (home / f"send-{i}").touch()
                 answer = home / f"status-{i}.json"
                 ed.wait(answer.exists, timeout=10)
-                replies.append((i, json.loads(answer.read_bytes())))
+                reply = json.loads(answer.read_bytes())
+                payload = reply.get("result")
+                if isinstance(payload, dict) and "transaction_id" in payload:
+                    # The plugin passes back the original opaque ID. Normalize
+                    # only after the reply reaches this independent observer.
+                    token = payload["transaction_id"]
+                    assert isinstance(token, str) and token and token not in transactions
+                    transactions[token] = i
+                    payload["transaction_id"] = i
+                replies.append((i, reply))
             else:
                 ed.send(step, frame=False)
             settle(ed, 0.13)
@@ -167,15 +183,15 @@ def run(exe, reference, home, case):
     return replies, screens, writes, advertised, events
 
 
-def compare(red, names, show=False):
+def compare(red, names, show=False, cases=CASES):
     failures = count = grids = files = events = 0
     for name in names:
-        steps = CASES[name]
+        steps = cases[name]
         with tempfile.TemporaryDirectory(prefix="rk-docs-", dir="/tmp") as folder:
             home = Path(folder).resolve() / "project"
-            before, expected, saved, offered, old_events = run(red, True, home, name)
+            before, expected, saved, offered, old_events = run(red, True, home, name, cases)
             home.rename(home.with_name("original"))
-            after, actual, written, methods, new_events = run(BINARY, False, home, name)
+            after, actual, written, methods, new_events = run(BINARY, False, home, name, cases)
             used = {s[1] for s in steps if isinstance(s, tuple)}
             assert used <= offered
             if used - methods:

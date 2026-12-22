@@ -61,3 +61,76 @@
     assert-equals(watch.pending.!, 2050)
   }
 }
+
+#if k1/test ns test-rpc-documents {
+  fn(test-runtime) another-document-can-be-edited-and-undone-without-interrupting-typing() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let other = a.install("other.txt", "👋abc\n", :none)
+    let current = a.install("current.txt", "sample\n", :none)
+    let one = plugins/new-worker("writer", "writer")
+    let two = plugins/new-worker("observer", "observer")
+    let id = "${other.data.id}"
+    a.key("i")
+    a.key("X")
+    let pane = a.window-identity()
+    let scratch = mem/current-arena().mark()
+    let request = std/json/parse[json](`{
+      "document_id":"$id", "expected_revision":"0", "allow_inactive":true,
+      "label":"replace the letters",
+      "edits":[{"range":{"start":{"line":0,"character":1},"end":{"line":0,"character":4}},
+                "expected_text":"abc","text":"def"}]
+    }`).!
+    let reply = a.rpc-mutation(one, "red/DocumentApply", request).!
+    let handle = value/prop(std/json/parse[json](reply).!, "transaction_id").copied-in(a.registry.space())
+    mem/current-arena().pop-to-mark(scratch)
+    assert(other.data.text.matches("👋def\n"))
+    let latest = other.data.nodes.[other.data.current]
+    assert-equals(latest.label, "replace the letters")
+    assert-equals(latest.author, "writer")
+    assert-equals(handle, latest.id)
+    let undo = std/json/to-value(.{ document_id = id, transaction_id = handle, allow_inactive = true })
+    assert(a.rpc-mutation(two, "red/DocumentUndo", undo) is :err _)
+    assert(other.data.text.matches("👋def\n"))
+    let _ = a.rpc-mutation(one, "red/DocumentUndo", undo).!
+    assert(other.data.text.matches("👋abc\n"))
+    assert(not other.data.dirty)
+    assert(a.mode is :insert and current.data.recording)
+    assert-equals(a.window-identity(), pane)
+    assert-equals(a.active().data.id, current.data.id)
+    a.key("Y")
+    a.key("<Esc>")
+    assert(current.data.text.matches("XYsample\n"))
+    a.key("u")
+    assert(current.data.text.matches("sample\n"))
+    one.destroy()
+    two.destroy()
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) a-rejected-edit-cannot-open-an-undo-step-or-advance-the-revision() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("source.txt", "original\n", :none)
+    let w = plugins/new-worker("example", "example")
+    defer w.destroy()
+    let bad: span[string] = [
+      `{"range":{"start":[0,2],"end":[0,3]},"text":"x","unexpected":true}`,
+      `{"range":{"start":[0,0],"end":[0,1]},"text":"overlap"}`,
+      `{"range":{"start":[0,2],"end":[0,3]},"text":"x","expected_text":"mismatch"}`,
+      `[[[0,2],[0,3]],"short tuple"]`,
+      `{"range":{"start":[0,2],"end":[1,2]},"text":"past end"}`
+    ]
+    for edit in bad {
+      let params = std/json/parse[json](`{"expected_revision":"0","edits":[
+        {"range":{"start":[0,0],"end":[0,1]},"text":"x"},$edit]}`).!
+      assert(a.rpc-mutation(w, "red/DocumentApply", params) is :err _)
+      assert-equals(b.data.current, 0)
+      assert-equals(b.data.revision, 0)
+      assert(not b.data.dirty)
+      assert(not b.data.recording)
+      assert(b.data.text.matches("original\n"))
+    }
+  }
+}

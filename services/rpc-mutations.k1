@@ -1,0 +1,80 @@
+// Resolve both selectors before touching history. An explicit path
+// targets an open document. A stable ID additionally needs allow_inactive
+// when it no longer names the current document.
+ns editor
+use std/json/json
+use plugins/worker
+use plugins/rpc-error
+use rpc-documents/rejected
+
+ns for app {
+  fn rpc-mutation(*self, w: *worker, method: string, params: json): result[string, rpc-error] {
+    let request = rpc-documents/read(method, params).try
+    let by-id = value/field(params, "document_id") is :str _
+    let implicit = (not by-id) and value/field(params, "path") is :null
+    if implicit and w.pending != 0 and w.from-id != self.view().buffer-id {
+      return :err rejected("current document changed during RPC command; use document_id or path")
+    }
+    let b = self.rpc-document(params).try
+    let active = b.data.id == self.view().buffer-id
+    if by-id and (not active) and not value/yes(value/field(params, "allow_inactive"), false) {
+      return :err rejected("document_id is not the current document")
+    }
+    if request is :apply batch and batch.revision != b.data.revision.u() return :err .{
+      code = -32002, message = "document revision changed: expected ${batch.revision}, found ${b.data.revision}"
+    }
+    let typing = active and self.mode is :insert and b.data.recording
+    if self.prompt-buffer or b.readonly or b.directory.is-some() or b.preview.is-some() or
+       (b.data.recording and not typing) return :err rejected("Document is busy or read-only")
+    let changes: span[doc/patch] = if request is :apply batch rpc-documents/patches(b.data.text.&, batch.edits).try
+                                    else []
+    // Pending Insert changes count as the latest edit for ownership
+    // checks. Keep subsequent typing out of the plugin transaction.
+    if typing { let _ = self.commit() }
+    defer { if typing self.begin(:user) }
+    let result = self.rpc-change(b, w.name, request, changes, active).try
+    self.follow-plugin-edit(w.ticket, b.data.&)
+    self.notify-buffer-change(b, false)
+    :ok result
+  }
+
+  fn rpc-change(
+    *self, b: *item, owner: string, request: rpc-documents/mutation, changes: span[doc/patch], active: bool
+  ): result[string, rpc-error] {
+    let cursor = if active self.view().cursor else b.cursor
+    let point = b.data.text.caret-at(cursor)
+    if request is :apply _ {
+      b.data.begin(cursor, :plugin)
+      for i in 0.until(changes.len()) {
+        let patch = changes.[changes.len() - 1 - i]
+        let _ = self.change(b, b.data.revision, patch.start, patch.stop, patch.text)
+      }
+    } else if request is :undo token {
+      if b.data.current == 0 return :err rejected("document has no transaction to undo")
+      let tx = b.data.nodes.[b.data.current].&
+      if tx.id != token return :err rejected("plugin transaction is no longer the document's latest change")
+      if (not tx.origin is :plugin) or tx.author != owner {
+        return :err rejected("plugin cannot undo a transaction owned by another actor")
+      }
+      if self.replay-document(b, false).is-none() return :err rejected("document has no transaction to undo")
+    }
+
+    // RPC restores the initiating view after both apply and undo. Keep
+    // its row and grapheme column when text was inserted before it.
+    let at = workspace/byte-for(b.data.text.&, point.y, point.x)
+    if active {
+      self.view().cursor = at
+      self.clamp(self.hx.enabled or self.mode is :insert)
+      self.restore-hx-cursor()
+    } else { b.cursor = at }
+    let revision = "${b.data.revision}"
+    if request is :apply batch {
+      if not b.data.commit(if active self.view().cursor else b.cursor) {
+        return :err rejected("document transaction made no changes")
+      }
+      let transaction = attribute-plugin-edit(b, owner, batch.label)
+      return :ok std/json/to-string(.{ revision, transaction_id = transaction })
+    }
+    :ok std/json/to-string(.{ revision })
+  }
+}

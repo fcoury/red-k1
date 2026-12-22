@@ -1,0 +1,127 @@
+// RPC ranges use Unicode scalars. Decode the whole request before
+// resolving any offsets so malformed fields cannot leave partial edits.
+ns rpc-documents
+use std/json/json
+use plugins/rpc-error
+use plugins/invalid-params
+use plugins/wrong-type
+
+let APPLY: string = "red/DocumentApply"
+let APPLY_KEYS: span[string] = ["path", "document_id", "allow_inactive", "expected_revision", "label", "edits"]
+let UNDO_KEYS: span[string] = ["path", "document_id", "allow_inactive", "transaction_id"]
+
+type edit = { start: doc/position, end: doc/position, text: string, expected: ?string }
+
+fn rejected(why: string): rpc-error { .{ code = -32003, message = why } }
+
+// Nested request fields also accept arrays in declaration order.
+// Read and validate each element before checking for the next one.
+// In an array even a nullable final field must occupy its own slot.
+fn part(data: json, kind: string, key: string, at: size, count: size): result[json, string] {
+  if data is :array items {
+    if at >= items.len() return :err "invalid length ${items.len()}, expected struct $kind with $count elements"
+    return :ok items.[at]
+  }
+  if not data is :object _ return :err wrong-type(data, "struct $kind")
+  if data.get(key) is :some member return :ok member
+  :err "missing field `$key`"
+}
+
+fn finish-array(data: json, count: size): result[empty, string] {
+  if data is :array items and items.len() > count return :err "invalid length ${items.len()}, expected fewer elements in array"
+  :ok
+}
+
+fn index(n: json): result[size, string] {
+  if n is :int x {
+    if x < 0 return :err "invalid value: integer `$x`, expected usize"
+    return :ok x
+  }
+  if n is :uint u return :ok u.i()
+  :err wrong-type(n, "usize")
+}
+
+fn point(data: json): result[doc/position, string] {
+  let row = index(part(data, "TextPosition", "line", 0, 2).try).try
+  let scalar = index(part(data, "TextPosition", "character", 1, 2).try).try
+  let _ = finish-array(data, 2).try
+  :ok .{ row, scalar }
+}
+
+fn parse-edit(data: json): result[edit, string] {
+  if data is :object parts {
+    for member in parts {
+      if member.key != "range" and member.key != "text" and member.key != "expected_text" {
+        return :err "unknown field `${member.key}`, expected one of `range`, `text`, `expected_text`"
+      }
+    }
+  }
+  let range = part(data, "DocumentEdit", "range", 0, 3).try
+  let start = point(part(range, "TextRange", "start", 0, 2).try).try
+  let end = point(part(range, "TextRange", "end", 1, 2).try).try
+  let _ = finish-array(range, 2).try
+  let replacement = part(data, "DocumentEdit", "text", 1, 3).try
+  require replacement is :str text else { return :err wrong-type(replacement, "a string") }
+  let old = if data is :array _ part(data, "DocumentEdit", "expected_text", 2, 3).try
+            else value/field(data, "expected_text")
+  let expected: ?string = if old is {
+    :str s -> :some s,
+    :null -> :none,
+    _ -> return :err wrong-type(old, "a string")
+  }
+  let _ = finish-array(data, 3).try
+  :ok .{ start, end, text, expected }
+}
+
+fn parsed(params: json): result[span[edit], rpc-error] {
+  require params.get("edits") is :some :array items else { return :err invalid-params(APPLY, "missing field `edits`") }
+  if items.len() > 10000 return :err rejected("Too many edits")
+  let edits: list[edit] = []
+  for item in items {
+    if parse-edit(item) is {
+      :ok e -> edits.append(e),
+      :err reason -> return :err invalid-params(APPLY, reason)
+    }
+  }
+  :ok edits.as-span()
+}
+
+fn patches(t: *doc/text, edits: span[edit]): result[span[doc/patch], rpc-error] {
+  if edits.is-empty() return :err rejected("document transaction contains no edits")
+  let changes: list[doc/patch] = []
+  for e in edits {
+    require t.byte-offset(e.start) is :some start and t.byte-offset(e.end) is :some stop else {
+      return :err rejected("document edit range is out of bounds")
+    }
+    if start > stop return :err rejected("document edit range is reversed")
+    if e.expected is :some text and t.slice(start, stop) != text {
+      return :err rejected("document edit preimage no longer matches")
+    }
+    changes.append(.{ start, stop, text = e.text })
+  }
+  if lsp/validate(t, changes.&) is :err why {
+    if why == "Overlapping edits" return :err rejected("document transaction contains overlapping edits")
+    return :err rejected(why)
+  }
+  :ok changes.as-span()
+}
+
+// Strings in a request borrow its frame. The history owner copies a
+// label only after a successful transaction.
+type batch = { revision: u64, label: string, edits: span[edit] }
+type mutation = either { apply(batch), undo(string) }
+
+fn read(method: string, params: json): result[mutation, rpc-error] {
+  if method == "red/DocumentUndo" {
+    let _ = fields(method, params, UNDO_KEYS).try
+    return :ok :undo required(method, params, "transaction_id").try
+  }
+  let _ = fields(method, params, APPLY_KEYS).try
+  let token = required(method, params, "expected_revision").try
+  let edits = parsed(params).try
+  require sdk/unsigned(:str token) is :some revision else {
+    return :err .{ code = -32602, message = "$method expected_revision must be a decimal u64 string" }
+  }
+  let label = value/str(value/field(params, "label"), "plugin edit")
+  :ok :apply .{ revision, label, edits }
+}

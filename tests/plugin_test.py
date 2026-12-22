@@ -588,7 +588,7 @@ end}
         e.send("i!")
         e.send("\x1b")
         e.send(":RpcUndo\r")
-        e.sees("no longer the most recent")
+        e.sees("plugin transaction is no longer the document's latest change")
         e.sees("more")
         e.quit()
 
