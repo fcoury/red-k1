@@ -36,22 +36,22 @@ def dialog_styles(tmux):
     colors = []
     inside = False
     for plain, cells in tmux_rows(raw):
-        if "┌" in plain and "Agent approval" in plain:
-            start = plain.index("┌")
+        if "╭" in plain and "Agent approval" in plain:
+            start = plain.index("╭")
             inside = True
         if not inside:
             continue
         edge = plain[start]
-        assert edge in "┌│└"
-        end = plain.rindex({"┌": "┐", "│": "│", "└": "┘"}[edge], start + 1)
+        assert edge in "╭│╰"
+        end = plain.rindex({"╭": "╮", "│": "│", "╰": "╯"}[edge], start + 1)
         # At narrow widths the editor divider can be to the right of the box.
-        if edge == "┌":
+        if edge == "╭":
             width = end - start + 1
         if edge == "│":
             end = next(i for i in range(start + 1, end + 1)
                        if plain[i] == "│" and visible_columns(plain[start:i + 1]) == width)
         colors.append(cells[start:end + 1])
-        if edge == "└":
+        if edge == "╰":
             break
     assert len(colors) >= 4 and all(38 in dict(cell) and 48 in dict(cell) for row in colors for cell in row)
     return colors

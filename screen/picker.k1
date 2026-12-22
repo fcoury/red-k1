@@ -1,19 +1,14 @@
 ns editor
 
-type corners = either(u8) { square, rounded }
-
-fn bordered-box(f: *screen/frame, area: rect, fg: screen/role, bg: screen/role, edge: screen/role, corners) {
+fn bordered-box(f: *screen/frame, area: rect, fg: screen/role, bg: screen/role, edge: screen/role) {
+  if area.width < 2 or area.height < 2 return
   let bottom = area.y + area.height - 1
   let last = area.x + area.width - 1
   for y in area.y.until(bottom + 1) {
     f.fill-styled(area.x, y, area.width, fg, bg)
     if y == area.y or y == bottom {
-      let left = if y == bottom "└" else "┌"
-      let right = if y == bottom "┘" else "┐"
-      if corners is :rounded {
-        left = if y == bottom "╰" else "╭"
-        right = if y == bottom "╯" else "╮"
-      }
+      let left = if y == bottom "╰" else "╭"
+      let right = if y == bottom "╯" else "╮"
       for x in (area.x + 1).until(last) { f.put(x, y, "─", 1, edge, bg, false) }
       f.put(area.x, y, left, 1, edge, bg, false)
       f.put(last, y, right, 1, edge, bg, false)
@@ -25,18 +20,13 @@ fn bordered-box(f: *screen/frame, area: rect, fg: screen/role, bg: screen/role, 
 }
 
 fn box-title(f: *screen/frame, area: rect, title: string, fg: screen/role, bg: screen/role) {
-  let heading = " $title "
-  let x = area.x + ((area.width - display-cells(heading)) / 2).max(1)
-  let _ = f.label(x, area.y, area.x + area.width - 1 - x, heading, fg, bg, true)
+  if area.width < 3 or area.height < 2 return
+  let _ = f.label(area.x + 1, area.y, area.width - 2, " $title ", fg, bg, true)
 }
 
 fn picker-box(f: *screen/frame, area: rect, title: string) {
-  bordered-box(f, area, :text, :active, :edge, :square)
+  bordered-box(f, area, :text, :active, :edge)
   box-title(f, area, title, :cyan, :active)
-}
-
-fn rounded-box(f: *screen/frame, rect, fg: screen/role, bg: screen/role, edge: screen/role) {
-  bordered-box(f, rect, fg, bg, edge, :rounded)
 }
 
 fn overlay(f: *screen/frame, rect, label: string, footer: string) {
@@ -44,7 +34,7 @@ fn overlay(f: *screen/frame, rect, label: string, footer: string) {
   let y = rect.y
   let w = rect.width
   let h = rect.height
-  rounded-box(f, rect, :text, :active, :edge)
+  bordered-box(f, rect, :text, :active, :edge)
   if label.non-empty() { let _ = f.label(x + 2, y, w - 4, " $label ", :accent, :active, true) }
   if footer.non-empty() {
     let _ = f.label(x + 2, y + h - 1, w - 4, " $footer ", :dim, :active, false)

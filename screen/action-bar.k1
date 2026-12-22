@@ -34,7 +34,12 @@ fn status-bar(width: size, mode: string, short: string, items: span[bar-item], s
   let minimum: size = 0
   let preferred: size = 0
   let full: size = 0
+  // Only count actions a wider bar could display. Reference entries
+  // belong to F1 help at every width.
+  let available: size = 0
   for item in items {
+    if item.priority > 2 continue
+    available = available + 1
     if item.priority > 1 continue
     let n = display-cells(item.compact)
     preferred = preferred + n + (if preferred == 0 0 else 3)
@@ -48,6 +53,7 @@ fn status-bar(width: size, mode: string, short: string, items: span[bar-item], s
   let first: ?bar-item = :none
   if mode.non-empty() and minimum == 0 {
     for item in items {
+      if item.priority > 2 continue
       if first.is-none() or item.priority < first.!.priority { first = :some item }
     }
   }
@@ -107,7 +113,7 @@ fn status-bar(width: size, mode: string, short: string, items: span[bar-item], s
       let end = unicode/at-column(status, (limit - used - display-cells(sep)).max(0), 1)
       if end > 0 { text = text.concat(sep).concat(status.take(end)) }
     }
-    let next = overflow-label(items.len() - count, help)
+    let next = overflow-label(available - count, help)
     if next == suffix break
     suffix = next
   }

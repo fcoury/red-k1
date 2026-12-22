@@ -118,25 +118,16 @@ fn draw-inline-history(a: *app, f: *frame) {
   if l.width < 2 or l.height < 2 return
   let y = l.y
   let bottom = y + l.height + 1
-  for line in y.until(bottom + 1) {
-    f.fill(0, line, f.cols, :panel)
-    if line == y or line == bottom {
-      for col in 1.until(f.cols - 1) { f.put(col, line, "─", 1, :edge, :panel, false) }
-      f.put(0, line, if line == y "┌" else "└", 1, :edge, :panel, false)
-      f.put(f.cols - 1, line, if line == y "┐" else "┘", 1, :edge, :panel, false)
-    } else {
-      f.put(0, line, "│", 1, :edge, :panel, false)
-      f.put(f.cols - 1, line, "│", 1, :edge, :panel, false)
-      if l.wide and line < bottom - 1 f.put(l.list-width + 1, line, "│", 1, :edge, :panel, false)
-    }
+  let box: rect = .{ x = 0, y, width = f.cols, height = l.height + 2 }
+  bordered-box(f, box, :text, :panel, :edge)
+  if l.wide {
+    for line in (y + 1).until(bottom - 1) { f.put(l.list-width + 1, line, "│", 1, :edge, :panel, false) }
   }
   let scope = if browser.workspace "workspace" else "current file"
   let title = if browser.searching "Inline history /${browser.query}"
     else if (not l.wide) and rows.non-empty() "Inline history · ${browser.index + 1}/${rows.len()}"
     else "Inline history · $scope · ${inline-log/VIEWS.[browser.view]}"
-  let heading = " $title "
-  let x = ((l.width - display-cells(heading)) / 2).max(0) + 1
-  let _ = f.label(x, y, f.cols - x - 1, heading, :cyan, :panel, true)
+  box-title(f, box, title, :cyan, :panel)
   for i in l.first.until((l.first + l.page).min(rows.len())) {
     let selected = i == browser.index
     let line = y + 1 + (i - l.first) * (if l.wide 2 else 1)

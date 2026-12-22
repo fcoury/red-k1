@@ -12,7 +12,7 @@ from welcome import BINARY, first_launch
 
 
 TEXT = "alpha\nsecond\nthird\nfour\nfive\nsix\nseven\neight\nnine\nten\n"
-BOX = re.compile(r"┌[^┐]*┐|│[^│]*│|└[^┘]*┘")
+BOX = re.compile(r"╭[^╮]*╮|│[^│]*│|╰[^╯]*╯")
 WINDOW = "\x17"
 ESC = "\x1b"
 MOVE = "\x1b[<35;9;2M"
