@@ -26,6 +26,10 @@ At `3e79ea7`, a local Lua plugin can read filtered context with `ctx.agent.conte
 
 The [local comparison](../tests/parity/lua_context.py) started no provider. All 34 Lua replies and 33 of 34 styled screens matched. **One display difference remains.** Rust hides the NUL byte and K1 shows a dot. The replies also included two diagnostics that began on lines 5 and 29 but extended into the excerpt on lines 30–110. The run matched 42 diagnostic screens and 12 event histories and passed 84 sanitizer checks and 59 process tests.
 
+**Platform checks at `3e79ea7`.** The Apple Silicon archive passed 416 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 117.087 seconds, with 418 passes and two skips. Desktop signature verification and benchmarks passed.
+
+The GTK app passed under Xvfb before and after package extraction. The screenshot was inspected, the checksum matched and both executables were identical (digest prefix `d7971ac9`). The Windows x64 console and desktop builds passed under Wine 8, including file, Lua, console, session owner, desktop input and capture checks.
+
 ### Keeping the edit target visible on long wrapped lines
 
 At `817d914`, the [long-line comparison](../tests/parity/long_lines.py) expanded from 35 matching screens out of 152 and six of eight saves to 40 cases with 254 identical screens and 26 matching saves. Sixteen additional frames checked deliberate display corrections separately.
@@ -1223,6 +1227,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `5631549` | 6,172 | 2,161 | 4,007 | 4 |
 | `8637cbb` | 6,172 | 2,091 | 4,077 | 4 |
 | `3dbf9c6` | 6,172 | 2,008 | 4,160 | 4 |
 | `6611929` | 6,172 | 1,927 | 4,241 | 4 |
@@ -1257,6 +1262,8 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
+
+At `5631549`, 70 new partial records preserved all 1,641 earlier records. All 26 distinct test references resolved at the cited revisions.
 
 At `8637cbb`, 83 additional partial records preserved all 1,558 prior records. The 39 distinct test references resolved at the cited revisions. At `3dbf9c6`, the inventory added 81 partial records and refreshed seven existing records. All 50 distinct test references in those changes resolved at their cited revisions.
 
