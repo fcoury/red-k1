@@ -36,6 +36,16 @@
 
 ## 22 December 2026
 
+### Changing numbers in Vim
+
+At `266830a`, Ctrl-A and Ctrl-X adjust decimal, binary and hexadecimal numbers. For example, incrementing `0X09` gives `0X0A`. In a Visual selection, `g` before the adjustment increases the step on successive matching rows. The [editing tests](../tests/vim-numbers.k1) cover padding, 64-bit boundaries, mapped keys, repeating with `.`, reselecting with `gv` and undo.
+
+In the first 122 histories, matching key states rose from 383 of 734 to 688 and then all 734. The [expanded comparison](../tests/parity/vim_numbers.py) against Rust `705bf1bd` matched 1,105 of 1,118 states across 180 histories. For the other 13, a second Rust run used `2l` in place of `$` to target the visible digit on CRLF lines, following [Rust #549](https://github.com/codersauce/red/issues/549).
+
+Across 23 [live histories](../tests/parity/vim_number_writes.py), all 127 screens matched the isolated `8d4f5bb0` terminal. On `705bf1bd`, 124 matched and three used a different foreground color for the oldest-change warning. Both references matched all 46 saves, including undo.
+
+All 69 comparison groups against `8d4f5bb0` passed, including text objects, blocks and transformations. Five Rust number tests and 63 focused K1 sanitizer checks passed. The frozen Apple Silicon archive passed 557 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 115.244 seconds, with 442 passes and two skips. The desktop build and benchmarks passed.
+
 ### Keeping the right turn selected after text wraps
 
 At `1c3e294`, selecting turn 12 returns its own prompt where the editor previously returned turn 10. A space consumed by word wrapping still counts toward the saved position. The [offset test](../tests/agent-activity.k1) checks wrapped text and Markdown list markers. One saved position changed from 107 to the expected 110.
