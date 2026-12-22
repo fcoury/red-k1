@@ -20,6 +20,25 @@
 
 ## 22 December 2026
 
+### Rectangular edits and Unicode case changes
+
+At `bae52e8`, Vim block Insert and Change skip short lines that end before the left edge. Append pads those lines. Copy and paste preserve spaces beyond the line ends. The first comparison found differences in 12 of 48 cases. After the fix, all 430 frames and 96 saves matched. The focused run passed 41 sanitizer checks and 23 process tests.
+
+The Mac development build at `baaaaa1` applied case changes and replacements to complete graphemes. The initial transformation check found 30 differences in 56 cases. The expanded runs matched the following results against Rust Red.
+
+| Workflow | Cases | Styled screens | Exact saves including undo |
+| --- | ---: | ---: | ---: |
+| [Word objects](../tests/parity/vim_objects.py) | 55 | 365 | 110 |
+| [Rectangular selections](../tests/parity/vim_blocks.py) | 51 | 452 | 102 |
+| [Case changes and replacements](../tests/parity/vim_transform.py), including six Helix cases | 98 | 676 | 196 |
+| **Total** | **204** | **1,493** | **408** |
+
+The bundled utf8proc data differed from Rust’s Unicode 17 case tables on 143 mappings. With the [K1 corrections](../services/case-data.k1), uppercase, lowercase and toggle output matched byte for byte for all 1,112,064 Unicode scalars. Rectangles crossing tabs or wide source characters still need separate checks.
+
+**Large selections.** Local edits no longer inherit the language server’s 10,000-edit limit. Changes and undo matched the expected bytes at 9,999, 10,001 and 12,001 rows. The [server limit](../tests/unicode-case.k1) remains in place. The focused run passed 1,263 per-key comparisons, 76 sanitizer checks and 79 process tests. Pointer comparisons matched 274 screens and 121 saves.
+
+The Windows x64 build at `bae52e8` passed under Wine 8. The checks covered private files and state, workers, console input and saving, Lua file operations, authenticated sessions, desktop input, undo and a project tree capture.
+
 ### Reading text and selections from Lua
 
 At `66f926e`, `ctx.buffers.text` uses zero-based line numbers, includes the starting line, excludes the ending line and preserves line endings. For example, `ctx.buffers.text(1, 3)` reads the second and third lines. `ctx.editor.selection()` reports inclusive endpoints in grapheme columns or JSON `null` when there is no selection.
@@ -27,6 +46,8 @@ At `66f926e`, `ctx.buffers.text` uses zero-based line numbers, includes the star
 The Mac development build combined `66f926e` with `8d53d5e`. Its 38 [Lua read workflows](../tests/parity/lua_reads.py) matched 181 styled screens, 68 live replies and 11 offline fixtures. **Eight display differences remain open.** Two views contain a bare carriage return or Unicode separator. Six involve Visual Block highlighting. The comparison checks these separately.
 
 Two pinned Rust tests and 19 sanitizer checks passed, including 80 edit, undo and redo sequences and a file with 65,536 carriage returns. All 74 regression groups passed, including 588 coordinate replies. The existing control-byte display and cursor exceptions remained separate checks.
+
+The frozen Apple Silicon archive at `66f926e` passed 436 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 103.586 seconds, with 422 passes and two skips. The desktop build and benchmark passed. Under load, 100,000 redraws took 2,718 ms.
 
 ### Vim word edits and window-local columns
 
@@ -45,6 +66,8 @@ Each test can yield up to 63 fixtures and use its 64th resume to return. The [li
 Three runs of each development build on the same Mac measured peak resident memory for 126 small fixtures through `plugin test`. The median fell from 17,694,720 bytes to 7,421,952 bytes. The focused run also passed 51 comparison groups, 28 sanitizer checks and 78 process tests with two skips.
 
 The frozen Apple Silicon archive at `c575c49` passed 427 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 101.798 seconds, with 422 passes and two skips. Desktop signing and benchmarks passed.
+
+The Debian x86-64 guest at `c575c49` (binary digest prefix `a736a4db`) passed 426 tests per configuration and 22 keyboard cases. The process suite took 276.366 seconds, with 423 passes and one skip. The archive checksum and installed self-check passed. Both the build and installed terminal passed all 63 replays.
 
 ### Inlay hints and files without a syntax provider
 
