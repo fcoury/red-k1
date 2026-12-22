@@ -8,6 +8,16 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Restoring Lua panels after their rows arrive
+
+At `9716c21`, a restored panel can wait for its selected row to appear. The layout keeps hidden panels in order and can reopen a closed tree. Transcript positions use selectable graphemes, including Unicode text and Markdown headings. The [panel comparison](../tests/parity/lua_panels.py) excluded unsent composer drafts.
+
+The initial run matched one of 20 workflows. The focused Mac development build matched all 37 expanded workflows, 95 panel records and 224 styled screens. Two [lifetime tests](../tests/plugin-panels.k1) ran 48 cycles each, covering delayed rows, focus and replacement.
+
+Two of 111 process tests initially expected no cursor in a focused text panel. Adding the [sample panel](../tests/panel.lua) to the paired comparison also exposed heading and title styling differences. The corrected tests wait for the first selectable character. Three affected tests passed seven times each on the preceding development build. The final focused build passed 40 sanitizer checks and 124 process tests.
+
+All 27 comparison groups passed, including 101 tree screens, 100 tree events and 16 dock checks. The Agent runs matched 88 draft, 55 conversation, 54 session, 63 activity, 176 tool and 77 Follow screens. The Lua state comparison matched 102 screens.
+
 ### Capturing the editor state from Lua
 
 At `b91a2c3`, `ctx.editor.state()` reports file and window metadata, including cursor positions and the top row of a hidden viewport. The [live comparison](../tests/parity/lua_state.py) improved from 16 mismatches to 16 matching snapshots and 16 matching styled screens. It covered unsaved text, unnamed buffers, splits and the project tree. The checks validated each capture time against the corresponding editor’s clock. The focused run passed 33 sanitizer checks and 72 process tests.
