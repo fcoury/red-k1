@@ -41,20 +41,26 @@ fn message-bar(a: *app, width: size): bar-layout {
 }
 
 fn draw-message-row(f: *frame, area: rect, y: size, entry: *messages/record, selected: bool) {
-  let marker = if selected "> " else "  "
+  let x = area.x + ROW_PREFIX
+  let width = (area.width - ROW_PREFIX).max(0)
+  let colors = dialog-row(f, area.x, y, area.width, selected, true)
   let icon = if entry.severity is { :info -> "i", :success -> "✓", :warning -> "!", :error -> "×" }
-  let text = "$marker$icon ${messages/one-line(entry.summary)}"
-  let fg: role = if selected :chosen-text else :choice
-  let bg: role = if selected :chosen else :popup
-  f.fill-styled(area.x, y, area.width, fg, bg)
-  let _ = f.label(area.x, y, area.width, text, fg, bg, false)
+  let text = "$icon ${messages/one-line(entry.summary)}"
+  let _ = f.label(x, y, width, text, colors.fg, colors.bg, false)
+  // A selected row keeps one foreground. On other rows, only the
+  // marker changes color with severity.
+  if (not selected) and width > 0 {
+    let tone: role = if (entry.severity is :info) :diagnostic-info else severity-ink(entry.severity)
+    contrast-text(f, x, y, 1, tone, colors.bg)
+  }
   if y + 1 >= area.y + area.height return
   let count = if entry.count > 1 " · ×${entry.count}" else ""
   let stamp = if entry.timestamp.len() >= 11 entry.timestamp.drop(11) else ""
-  let tag = "  ${entry.source} · $stamp · ${messages/phase-label(entry)}$count"
-  let muted: role = if selected fg else :hint
-  f.fill-styled(area.x, y + 1, area.width, muted, bg)
-  let _ = f.label(area.x, y + 1, area.width, tag, muted, bg, false)
+  let tag = "${entry.source} · $stamp · ${messages/phase-label(entry)}$count"
+  let _ = dialog-row(f, area.x, y + 1, area.width, selected, false)
+  f.fill-styled(x, y + 1, width, :hint, colors.bg)
+  let _ = f.label(x, y + 1, width, tag, :hint, colors.bg, false)
+  if selected contrast-text(f, x, y + 1, width, :hint, colors.bg)
 }
 
 fn draw-messages(a: *app, f: *frame) {
@@ -72,7 +78,8 @@ fn draw-messages(a: *app, f: *frame) {
   box-title(f, area, title.take(unicode/at-column(title, limit, 1)), :dialog-text, :dialog)
   let list = layout.list
   if view.entries.is-empty() {
-    let _ = f.label(list.x, list.y, list.width, "No matching messages", :hint, :popup, false)
+    let _ = f.label(list.x + ROW_PREFIX, list.y, (list.width - ROW_PREFIX).max(0),
+                    "No matching messages", :dialog-hint, :dialog, false)
   }
   for i in layout.first.until((layout.first + layout.visible).min(view.entries.len())) {
     draw-message-row(f, list, list.y + 2 * (i - layout.first), view.entries.[i], i == view.index)
@@ -156,8 +163,9 @@ fn draw-issue(
       },
       :succeeded -> "✓ ", :failed -> "× ", _ -> ""
     }
-    let ink: role = if (task.phase is :succeeded) :added else :text
-    let _ = f.label(0, y, room, elide-right(prefix.concat(task.summary), room), ink, :paper, false)
+    let ink: role = if task.phase is { :succeeded -> :added, :failed -> :diagnostic-error, _ -> :text }
+    let n = f.label(0, y, room, elide-right(prefix.concat(task.summary), room), ink, :paper, false)
+    if not ink is :text { contrast-text(f, 0, y, n, ink, :paper) }
     return true
   }
   // A foreground command result takes the text slot. The badge still
@@ -167,7 +175,7 @@ fn draw-issue(
               else if (issue.severity is :warning) "! ${issue.summary}" else "× ${issue.source}: ${issue.summary}"
   let ink: role = if style is {
     :success -> :added, :warning -> :diagnostic-warning,
-    _ -> if message.is-empty() or issue.issue == "config" severity-ink(issue.severity) else :text
+    _ -> if error :diagnostic-error else if message.is-empty() or issue.issue == "config" severity-ink(issue.severity) else :text
   }
   draw-attention(f, y, room, label, ink, count)
   true

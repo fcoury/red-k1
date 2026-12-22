@@ -101,6 +101,7 @@ CASES = {
     "job-word": [BAD, "/absent", "\x17", "trouble", ENTER, "q"],
     "paste": [FIRST, SECOND, OPEN, "/", ESC+"[200~Use\n:build"+ESC+"[201~", ESC, "q"],
     "preserve": [FIRST, SECOND, OPEN, DOWN, "/", "observe", "d", "\x7f", ENTER, "k", ESC],
+    "ends": [MANY, OPEN, "G", "g", ESC+"[F", ESC+"[H", "/", "g", "G", ESC, ESC],
     "list": [MANY, OPEN, "10j", "jjjjjjjjjjjjjj", "j", "k", UP, DOWN, "f", ESC],
     "mouse": [FIRST, SECOND, OPEN, mouse(0, 10, 4), mouse(64, 8, 4), mouse(65, 9, 3),
               mouse(0, 77, 5), mouse(0, 10, 2), ESC],
