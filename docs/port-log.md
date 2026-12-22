@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Applying and undoing edits from RPC plugins
+
+At `6db2fc6`, `DocumentApply` checks the expected revision and the [entire edit list](../services/rpc-edits.k1) before changing text. Up to 10,000 edits form one unsaved transaction. `DocumentUndo` can reverse only the latest transaction, and only for the plugin that made it. Requests with an unknown field or a missing tuple member previously changed text. K1 now rejects them.
+
+If the user switches documents during a request with no explicit target, K1 rejects the request. A plugin can name another open file by path. Targeting a background document by ID also requires `allow_inactive: true`. The current pane keeps focus.
+
+The Mac development build matched 208 replies, 242 styled screens, three saves and three watch events in [36 workflows](../tests/parity/rpc_edits.py), including eight delayed commands. The fixture sent real transaction IDs back to the editor. Only the comparison step checked uniqueness and replaced IDs with the steps that produced them.
+
+The 39 regression groups included the earlier macro safety exception for denied or busy plugin commands. The run passed 127 process tests and 23 sanitizer checks after the stale transaction test was updated to expect the actual error wording.
+
 ### Creating and watching documents from RPC plugins
 
 At `36f3762`, `DocumentCreate` creates an editable buffer without changing focus. `DocumentShow` opens it. The editor keeps the document, its syntax and the initial undo entry after the creating plugin disconnects. Plugins can request snapshots by ID or path, including selections.
@@ -29,6 +39,8 @@ Each connection can watch two documents. Within a 50 ms window, the [watch](../s
 All 19 initial workflows failed with 166 differences. The [expanded comparison](../tests/parity/rpc_documents.py) used two isolated local packages. Across 33 workflows it matched 238 document replies, 282 styled screens, 13 events and two exact saves. Cases included aliases, CRLF, splits, renames, invalid requests and separate event streams for each plugin.
 
 The 26 sanitizer checks included [tests](../tests/rpc-documents.k1) for 1,024 revisions on one watch and the 8 MiB response limit. The size includes the encoded request ID and string quotes. A response exactly at the limit succeeded and one extra byte produced an error. Another 73 process tests and 11 pinned Rust tests passed.
+
+The frozen Apple Silicon archive at `36f3762` passed 480 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 429 passes and two skips. The desktop build and benchmarks passed. Windows x64 verification covered static checks.
 
 ### JSON highlighting and built-in shortcuts
 
