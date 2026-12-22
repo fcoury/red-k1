@@ -152,6 +152,11 @@ ns for palette {
     self.set-color(:popup-frame, surface.rgb)
     self.set-color(:popup, popup)
     self.set-color(:popup-edge, edge.over(paper))
+    let inactive = channels(color(:divider, false))
+    // A translucent split sits on the editor's own composited canvas.
+    let canvas = theme-swatch(colors, ["editor.background"]) ? base
+    let split = canvas.over(canvas.over(.0))
+    self.set-color(:active-divider, divider-ink(colors, split, inactive, prompt, edge))
     self.set-color(:choice, label.over(paper))
     self.set-color(:chosen, focus)
     self.set-color(:chosen-text, chosen)
@@ -220,4 +225,46 @@ ns for palette {
   }
   p.clear()
   assert-equals(lifetime/census/live, baseline)
+}
+
+ns for channel-color {
+  fn same(self, other: channel-color): bool {
+    self.r == other.r and self.g == other.g and self.b == other.b
+  }
+}
+
+// The drag and keyboard controls identify the same divider. Use the
+// first theme accent that stays visible on the actual background.
+fn divider-ink(
+  colors: json, paper: channel-color, inactive: channel-color,
+  prompt: theme-color, edge: theme-color
+): channel-color {
+  // A terminal cursor is the fallback for an absent editor cursor
+  // style. Even a background-only editor cursor supplies that style.
+  let cursor = theme-swatch(colors, ["editorCursor.foreground"])
+  if cursor.is-none() and theme-swatch(colors, ["editorCursor.background"]).is-none() {
+    cursor = theme-swatch(colors, ["terminalCursor.foreground"])
+  }
+  let candidates: span[?theme-color] = [
+    theme-swatch(colors, ["sash.hoverBorder"]),
+    theme-swatch(colors, ["panelTitle.activeBorder"]),
+    theme-swatch(colors, ["focusBorder"]),
+    :some prompt,
+    cursor,
+    :some edge
+  ]
+  let base = paper.level()
+  for candidate in candidates {
+    require candidate is :some tint and tint.opacity != 0 else { continue }
+    let visible = tint.over(paper)
+    if (not visible.same(inactive)) and visible.ratio(base) >= 3.0 return visible
+  }
+  let adjusted = inactive.contrast(paper, 3.0)
+  if not adjusted.same(inactive) return adjusted
+  let black = channel-color.0
+  let white = channel-color.{ r = 255, g = 255, b = 255 }
+  let strongest = if black.ratio(base) >= white.ratio(base) black else white
+  if not strongest.same(inactive) return strongest
+  let alternative = if strongest.same(black) white else black
+  alternative.contrast(paper, 3.0)
 }

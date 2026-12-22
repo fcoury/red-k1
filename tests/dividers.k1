@@ -1,0 +1,35 @@
+#if k1/test ns test-dividers {
+  fn(test-runtime) focus-loss-retires-keyboard-and-pointer-resizing() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.config = config/BUILTIN
+    let _ = a.install("", "left\nright\n", :none)
+    a.layout()
+    assert(a.split(true))
+    let original = a.boundary(0)
+    let press = terminal/mouse.{ button = 0, x = original, y = 3, release = false }
+    for i in 0.until(16) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      a.key("<C-w>")
+      a.key("r")
+      assert(a.resize.active)
+      a.event(:focus false)
+      assert(not a.resize.active)
+      a.event(:focus true)
+      a.event(:mouse press)
+      assert(a.resize.drag is :some 0)
+      if i % 2 == 0 {
+        a.event(:focus false)
+        a.event(:focus true)
+      } else {
+        a.surface-size(a.cols, a.rows + 1)
+        a.layout()
+      }
+      assert(a.resize.drag.is-none())
+      a.event(:mouse (press | .{ button = 32, x = original + 7 }))
+      a.event(:mouse (press | .{ release = true, x = original + 7 }))
+      assert-equals(a.boundary(0), original)
+    }
+  }
+}

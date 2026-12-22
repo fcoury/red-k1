@@ -54,7 +54,9 @@ Run `python3 tests/parity/helix_clipboard.py .cache/reference/target/release/red
 
 Run `python3 tests/parity/helix_filters.py .cache/reference/target/release/red` on Unix to test late filter results after the cursor moves away and back. Closing the originating split and keeping only a different split both stop the child process. The driver checks that a new filter can run and that undo restores the file.
 
-Use `python3 tests/parity/windows.py .cache/reference/target/release/red` to compare 29 entire text grids and both drawn and native cursor positions. The script includes dragging a divider with the mouse, terminal resize, window zoom, edge moves, balancing and focus changes.
+Use `python3 tests/parity/windows.py .cache/reference/target/release/red` for keyboard and mouse divider changes, nested splits, zoom and balance. Compare the full styled grid and both cursor positions through focus loss, an interrupted drag and terminal resizing. The [callback comparison](file_events.py) also checks the order of individual divider moves within a single input batch.
+
+Use `python3 tests/parity/divider_themes.py .cache/reference/target/release/red` for the split divider at rest, during keyboard resize and after release. Check every cell across all bundled themes and 12 fixtures with transparency, low contrast and accent fallbacks.
 
 Run `python3 tests/parity/panels.py .cache/reference/target/release/red` to compare the saved NeoTree size on each axis, the source position after moves, resize mode, zoom and resetting preferences. [Additional tests](../panel_layout_test.py) cover restart, dragging, an external Lua panel and isolated workspace preferences.
 
