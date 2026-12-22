@@ -20,6 +20,14 @@
 
 ## 22 December 2026
 
+### Lua timers and plugin command names
+
+At `5629d9e`, each plugin worker owns its timers. Cancelling one timer preserves the order of the others. Starting a replacement Git status request stops the previous child process. The [offline comparison](../tests/parity/lua_timers.py) matched 42 `plugin try` transcripts. The [live comparison](../tests/parity/lua_timer_live.py) matched 17 event histories and styled screens, including a burst of 160 callbacks and a case with 80 cancellations.
+
+The [lifetime checks](../tests/plugin-timers.k1) repeated 160 callbacks across 32 cycles. Git status matched 24 screens and 21 replies, and plugin dialogs matched 163 screens and 40 replies. The focused run passed 65 sanitizer checks and 60 process tests with two skips.
+
+At `e2c1727`, Lua plugins can define their own commands named `:Plugins`, `:PluginLoad`, `:PluginUnload` and `:RpcLoad`. Set `k1_plugin_commands = true` to enable K1’s versions. Before the final configuration schema formatting change, the [command comparison](../tests/parity/plugin_commands.py) matched 39 screens and four Lua overrides. Afterward, 81 sanitizer checks and 137 process tests passed, with two skips.
+
 ### Rectangular edits and Unicode case changes
 
 At `bae52e8`, Vim block Insert and Change skip short lines that end before the left edge. Append pads those lines. Copy and paste preserve spaces beyond the line ends. The first comparison found differences in 12 of 48 cases. After the fix, all 430 frames and 96 saves matched. The focused run passed 41 sanitizer checks and 23 process tests.
@@ -43,7 +51,9 @@ The Windows x64 build at `bae52e8` passed under Wine 8. The checks covered priva
 
 **Debian at `bae52e8`.** The first process run had 422 passes, one skip and one guided-tour failure. The [test](../tests/first_run_test.py) accepted `work untouched` while waiting for `untouched`. At `5adf47e`, the driver waits for the exact restored row and checks that the modified marker is gone.
 
-Forcing a resize before undo reproduced the stale frame three times on Mac. The revised test passed 20 repeats and all 11 first-run checks. On the unchanged Debian binary (digest prefix `f855f480`), three failures showed the correct text one frame later. The new driver passed 12 trials including nine forced resizes, then eight more retries. The full Debian rerun was still pending.
+Forcing a resize before undo reproduced the stale frame three times on Mac. The revised test passed 20 repeats and all 11 first-run checks. On the unchanged Debian binary (digest prefix `f855f480`), three failures showed the correct text one frame later. The new driver passed 12 trials including nine forced resizes, then eight more retries.
+
+The full Debian rerun used the same binary with only the `5adf47e` test update. The process suite took 264.778 seconds, with 423 passes and one skip. All 436 sanitizer tests passed. The package checksum matched and the installed self-check passed. The build and installed terminal each passed 63 replays.
 
 ### Reading text and selections from Lua
 
