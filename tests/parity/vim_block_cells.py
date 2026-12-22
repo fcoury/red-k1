@@ -91,6 +91,31 @@ for label, source, steps, bounds in (
         BOUNDS[name] = bounds
 
 
+# These start with an existing register. Paste must replace one range
+# per row rather than the contiguous bytes between opposite corners.
+PASTE = "cat one\nDOG two\nabcdE\nABCDE\n12345\nlast\n"
+PASTE_TAB = PASTE.replace("ABCDE", "\tword")
+PASTE_LONG = PASTE.replace("abcdE", "bird\nabcdE").removesuffix("last\n")
+PAIR = [BLOCK, "l", "j", "y"]
+for label, source, yank, target in (
+    ("word", PASTE, ["yiw"], ["2j", "l", BLOCK, "l", "2j"]),
+    ("count", PASTE, ["yiw"], ["2j", "l", BLOCK, "l", "2j", "2"]),
+    ("two", PASTE, PAIR, ["2j", "l", BLOCK, "l", "2j"]),
+    ("wide", PASTE.replace("ABCDE", "x🌊yz"), ["yiw"], ["2j", "2l", BLOCK, "2j"]),
+    ("tab", PASTE_TAB, ["yiw"], ["2j", "2l", BLOCK, "2j"]),
+    ("tabblock", PASTE_TAB, PAIR, ["2j", "2l", BLOCK, "2j"]),
+    ("short", PASTE.replace("ABCDE", "X").removesuffix("last\n"), PAIR, ["2j", "2l", BLOCK, "2j"]),
+    ("three", PASTE_LONG, [BLOCK, "l", "2j", "y"], ["3j", "2l", BLOCK, "j"]),
+    ("past", PASTE_LONG.rstrip(), [BLOCK, "l", "2j", "y"], ["4j", "2l", BLOCK, "j"]),
+    ("one", PASTE, [BLOCK, "l", "y"], ["2j", "l", BLOCK, "2j"]),
+):
+    for key in ("p", "P"):
+        name = f"put-{label}-{key}"
+        steps = [*yank, *target, key]
+        CASES[name] = source, steps
+        BOUNDS[name] = {len(steps) - 2: (3, 5, 2, 3)} if label in ("tab", "wide", "tabblock") else {}
+
+
 def correction(name, step, old, new):
     bounds = BOUNDS[name].get(step)
     return bounds is not None and check_cells(old, new, bounds)

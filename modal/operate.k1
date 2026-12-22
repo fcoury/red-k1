@@ -104,12 +104,16 @@ ns for app {
   }
 
   fn put-register(*self, after: bool, count: size) {
-    let reg = self.vim.registers.[self.vim.target]
+    let reg = self.vim.registers.[self.vim.target].&
     if reg.value.is-empty() and self.active().preview.is-some() return
     if self.block-edit(self.active(), "Read-only buffer") return
     if reg.value.is-empty() { self.say("Empty register"); return }
     if count > disk/LIMIT / reg.value.len() {
       self.warn("Paste exceeds size limit")
+      return
+    }
+    if (self.mode is :block and not reg.lines) or (reg.block and not self.visual()) {
+      self.put-block(reg, after, count)
       return
     }
     let w = self.view()
@@ -132,8 +136,6 @@ ns for app {
       let value = if end nl.concat(repeated.drop-right(if repeated.ends-with("\r\n") 2 else 1)) else repeated
       let start = if after t.after(row) else t.start(row)
       if self.edit(start, start, value) self.moved(start + (if end nl.len() else 0))
-    } else if reg.block {
-      self.put-block(reg.value, row, at, count)
     } else {
       let text = repeated(reg.value, count)
       if self.edit(at, at, text) {

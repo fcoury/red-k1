@@ -1,0 +1,107 @@
+// A rectangular paste is one transaction. Plan against unchanged bytes
+// and keep the source register alive until every row has been copied.
+ns editor
+
+type block-put = {
+  edits: list[doc/patch],
+  extra: string-builder,
+  remaining: size
+}
+
+ns for block-put {
+  fn add(*self, r: block-row, text: string, pad: size): bool {
+    let growth = (r.before + pad + text.len() + r.after - (r.to - r.from)).max(0)
+    if growth > self.remaining return false
+    self.remaining = self.remaining - growth
+    let value = if r.before + pad + r.after == 0 text
+                else spaces(r.before + pad).concat(text).concat(spaces(r.after))
+    self.edits.append(.{ start = r.from, stop = r.to, text = value })
+    true
+  }
+
+  fn extend(*self, column: size, text: string): bool {
+    self.remaining = self.remaining - 1 - column - text.len()
+    if self.remaining < 0 return false
+    self.extra.write("\n")
+    self.extra.write(spaces(column))
+    self.extra.write(text)
+    true
+  }
+
+  fn finish(*self, length: size) {
+    if self.extra.peek().is-empty() return
+    let n = self.edits.len
+    if n > 0 and self.edits.[n - 1].stop == length {
+      let last = self.edits.[n - 1].&
+      last.text = last.text.concat(self.extra.build())
+    } else self.edits.append(.{ start = length, stop = length, text = self.extra.build() })
+  }
+}
+
+ns for app {
+  fn put-block(*self, reg: *register, after: bool, count: size) {
+    let t = self.text()
+    let tabs = self.indent-options().tabs()
+    let replacing = self.mode is :block
+    let shape = if replacing self.rectangle() else block-shape.0
+    let first = if replacing shape.first else t.row(self.view().cursor)
+    let at = if replacing shape.range(t, first, tabs).from
+             else if after self.sideways(true, 1) else self.view().cursor
+    let column = unicode/column(t.line(first), at - t.start(first), tabs)
+    let limit = if self.prompt-buffer composer/LIMIT else disk/LIMIT
+    let plan = block-put.0 | .{ remaining = limit - t.len(), extra = string-builder/new() }
+    let removed = string-builder/new()
+    let end = if replacing shape.last + 1 else first
+    let value = if reg.block "" else repeated(reg.value, count)
+    // A block register stores a final LF even when the last row is empty.
+    let rows: ?string = :none
+    if reg.block {
+      rows = :some(if reg.value.ends-with("\n") reg.value.drop-right(1) else reg.value)
+    }
+    let row = first
+    while row < end or rows.is-some() {
+      let text = value
+      if rows is :some rest {
+        let next = rest.split-once("\n")
+        text = repeated(next.before, count)
+        rows = next.after
+      }
+      if row >= t.starts.len {
+        if not plan.extend(column, text) { self.warn("Paste exceeds size limit"); return }
+      } else {
+        let r = block-row.0
+        let pad: size = 0
+        if row < end {
+          r = shape.range(t, row, tabs)
+          if after and not shape.copy-row(removed.&, t, r, tabs) {
+            self.warn("Block exceeds the 64 MiB register limit")
+            return
+          }
+        } else {
+          let pos = t.start(row) + unicode/at-column(t.line(row), column, tabs)
+          r.from = pos
+          r.to = pos
+        }
+        if reg.block and text.non-empty() and r.from == t.end(row) {
+          let line = t.line(row)
+          pad = (column - unicode/column(line, line.len(), tabs)).max(0)
+        }
+        if not plan.add(r, text, pad) { self.warn("Paste exceeds size limit"); return }
+      }
+      row = row + 1
+    }
+    plan.finish(t.len())
+    if t.check-patches(plan.edits.as-span(), limit) is :err reason { self.warn(reason); return }
+    self.begin(:user)
+    for i in 0.until(plan.edits.len) {
+      let edit = plan.edits.[plan.edits.len - 1 - i]
+      let _ = self.edit(edit.start, edit.stop, edit.text)
+    }
+    if replacing {
+      if after self.remember(removed.build(), false, true, :remove)
+      self.normal()
+    }
+    self.moved(at)
+    self.commit-vim-edit()
+  }
+}

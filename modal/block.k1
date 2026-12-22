@@ -60,6 +60,16 @@ ns for block-shape {
     }
   }
 
+  fn copy-row(self, out: *string-builder, t: *doc/text, row: block-row, tabs: unicode/stops): bool {
+    // A row ending exactly on the left edge contributes an empty
+    // string. A shorter row yanks a full row of virtual spaces.
+    let selected = self.selected-text(t, row, tabs)
+    let bytes = if row.short self.right - self.left else selected.len()
+    if out.peek().len() + bytes + 1 > disk/LIMIT return false
+    out.writeln(if row.short spaces(bytes) else selected)
+    true
+  }
+
   fn selected-text(self, t: *doc/text, row: block-row, tabs: unicode/stops): string {
     let text = t.slice(row.from, row.to)
     if row.before == 0 and row.after == 0 return text
@@ -113,15 +123,10 @@ ns for app {
       }
       if inserting break
 
-      // A row ending exactly on the left edge contributes an empty
-      // string. A shorter row yanks a full row of virtual spaces.
-      let selected = shape.selected-text(t, r, tabs)
-      let bytes = if r.short shape.right - shape.left else selected.len()
-      if out.peek().len() + bytes + 1 > disk/LIMIT {
+      if not shape.copy-row(out.&, t, r, tabs) {
         self.warn("Block exceeds the 64 MiB register limit")
         return
       }
-      out.writeln(if r.short spaces(bytes) else selected)
       if op != "y" and r.to > r.from {
         changes.append(.{ start = r.from, stop = r.to, text = spaces(r.before + r.after) })
       }
@@ -192,40 +197,5 @@ ns for app {
       let _ = self.edit(entry.start, entry.stop, entry.text)
     }
     :some plan.origin
-  }
-
-  fn put-block(*self, text: string, row: size, at: size, count: size) {
-    let t = self.text()
-    let tabs = self.indent-options().tabs()
-    let width = unicode/column(t.line(row), at - t.start(row), tabs)
-    let rows = if text.ends-with("\n") text.drop-right(1) else text
-    let insertions: list[{ pos: size, text: string }] = []
-    let extra = string-builder/new()
-    let budget = disk/LIMIT - t.len()
-    for chunk in rows.split("\n") {
-      let r = row + it-index
-      let missing = r >= t.starts.len
-      let line = if missing "" else t.line(r)
-      let offset = unicode/at-column(line, width, tabs)
-      let actual = unicode/column(line, offset, tabs)
-      let pad = if missing width else if chunk.non-empty() and offset == line.len() (width - actual).max(0) else 0
-      budget = budget - pad - chunk.len() * count - (if missing 1 else 0)
-      if budget < 0 { self.warn("Paste exceeds size limit"); return }
-      let bytes = spaces(pad).concat(repeated(chunk, count))
-      if missing { extra.write("\n"); extra.write(bytes) }
-      else insertions.append(.{ pos = t.start(r) + offset, text = bytes })
-    }
-    if extra.peek().non-empty() {
-      let n = insertions.len
-      if n > 0 and insertions.[n - 1].pos == t.len() {
-        let last = insertions.[n - 1].&
-        last.text = last.text.concat(extra.build())
-      } else insertions.append(.{ pos = t.len(), text = extra.build() })
-    }
-    for i in 0.until(insertions.len) {
-      let item = insertions.[insertions.len - 1 - i]
-      let _ = self.edit(item.pos, item.pos, item.text)
-    }
-    self.moved(at)
   }
 }
