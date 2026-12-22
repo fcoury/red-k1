@@ -76,6 +76,8 @@ The configuration comparison went from 118 matches to all 122 screens. Message h
 
 The GTK desktop at `b875916` passed under Xvfb on Debian x86-64. Checks covered native keys, menus, drafts, directory input, clipboard, save, undo and redo. The 1080 × 655 capture showed the text and project tree. The archive checksum matched and the extracted desktop executable was byte-identical to the tested binary (digest prefix `b1905930fca3`).
 
+The separate `b875916` terminal run under Debian x86-64 in QEMU (digest prefix `791c93ebe879`) passed 544 tests per runtime configuration and 22 keyboard cases. The process suite took 400.206 seconds, with 442 passes and one skip. The package checksum and all 63 terminal replays before and after installation passed.
+
 ### Confirming Git changes and creating worktrees
 
 At `053d024`, K1 imported six Git plugin files from [Rust Red’s dialog update](https://github.com/codersauce/red/pull/540). All 199 runtime assets were checked. Discard and `:GitHunkReset` default to **Cancel**. A confirmed discard changes the working file outside the editor’s undo history.
