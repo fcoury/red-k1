@@ -140,6 +140,22 @@ results in the [port log](../docs/port-log.md).
   The [Lua checks](../tests/parity/lua_state.py) compare the actual keys
   before and after a counted scroll.
 
+## 2026-12-22 · Generic diffs and Lua bindings at f564f53
+
+- **An ability can describe a borrowed view.** The [diff algorithm](../files/line-diff.k1)
+  needs only a count and indexed access to a string. Both a file view and
+  a `span[string]` implement `sequence`. The [word comparison](../services/workspace-words.k1)
+  can pass slices from different lines without joining them into a new
+  document. Both callers share the same search budget and fallback.
+- **A partial enum keeps C tags readable.** The [Lua request encoder](../services/lua-frame.k1)
+  declares just the `lua_type` values it can encode as an `either(i32, partial)`.
+  An unhandled tag falls back to Lua. K1 can express the tag, but the
+  type of the string returned by `lua_tolstring` does not express how long
+  the VM keeps it alive. The encoder borrows keys while their table is
+  on the stack and copies the encoded result before releasing scratch.
+  The [tests](../tests/plugin-json.k1) keep the result in Lua across 32
+  rounds of scratch reuse, including calls that fall back.
+
 ## Source size and compile time
 
 | Revision | K1 lines | Native C/ObjC lines |
@@ -155,6 +171,7 @@ results in the [port log](../docs/port-log.md).
 | f0bd7d1 | 77,943 | 4,260 |
 | 44ec59e | 80,483 | 4,260 |
 | be85cab | 83,524 | 4,260 |
+| f564f53 | 86,322 | 4,260 |
 
 Count physical lines, including comments, blanks and tests. Use
 `git grep -c '^' REV -- '*.k1'` and sum the counts. For native code use
@@ -186,6 +203,8 @@ Count physical lines, including comments, blanks and tests. Use
 | 44ec59e | Desktop | 255 ms | 251 ms |
 | be85cab | Terminal | 196 ms | 205 ms |
 | be85cab | Desktop | 196 ms | 203 ms |
+| f564f53 | Terminal | 205 ms | 209 ms |
+| f564f53 | Desktop | 202 ms | 208 ms |
 
 Run [`python3 tools/check_time.py`](../tools/check_time.py) and repeat with
 `--desktop`. Each number is the median wall time of five `--no-cache` runs
@@ -234,7 +253,11 @@ a [broken asset manifest](k1_wishlist.md#language-gaps).
 | be85cab | `./tools/k1 check .` | 6.93 s | 0.18 s | 0.18 s |
 | be85cab | `./tools/k1 build .` | 6.30 s | 0.57 s | 0.56 s |
 | be85cab | `./tools/k1 build . --optimize` | 11.02 s | 1.86 s | 3.04 s |
+| f564f53 | `./tools/k1 check .` | 6.25 s | 0.17 s | 0.17 s |
+| f564f53 | `./tools/k1 build .` | 6.33 s | 0.60 s | 0.60 s |
+| f564f53 | `./tools/k1 build . --optimize` | 10.38 s | 1.87 s | 3.23 s |
 
+At `f564f53`, the three optimized edits took 5.00, 3.10 and 3.23 s.
 At `be85cab`, the three optimized edits took 4.77, 2.94 and 3.04 s.
 At `44ec59e`, the three optimized edits took 6.68, 5.60 and 6.65 s.
 At `f0bd7d1`, the three optimized edits took 4.69, 3.12 and 3.18 s.
