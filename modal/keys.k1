@@ -51,7 +51,7 @@ ns for app {
       let leader = pending.starts-with("Space ")
       let table = if leader value/field(normal, " ") else normal
       let prefix = if leader pending.drop(6) else pending
-      if (if leader key == "c" else key == "i" or key == "d" or key == "h") {
+      if (if leader key == "c" else key == "i" or key == "d" or key == "h" or key == "%") {
         self.mapped-action(value/nested(table, prefix, key), 0)
       }
       return
@@ -80,6 +80,7 @@ ns for app {
       if key == "g" {
         for 0.until(count.min(JUMP_LIMIT + 1)) { self.jump-top() }
       }
+      else if key == "%" self.match-motion(:backward)
       else if key == "v" self.restore-visual()
       else if key == "e" or key == "E" self.moved(prior-end(t, w.cursor, key == "E", count))
       else if key == "0" or key == "^" or key == "\$" or key == "j" or key == "k" {
@@ -100,7 +101,9 @@ ns for app {
         else {
           self.pending = ""
           self.op = op
-          self.op-count = self.count
+          // The g operators start with an explicit count of one. Both
+          // G and % distinguish that count from a missing prefix.
+          self.op-count = self.count.max(1)
           self.count = 0
           return
         }
@@ -142,7 +145,7 @@ ns for app {
       self.pending = if (key == "a") "a" else "i"
       return
     }
-    if self.mode is :normal and self.op.is-empty() and (key == "[" or key == "]") {
+    if self.op.is-empty() and (key == "[" or key == "]") {
       self.pending = if (key == "[") "[" else "]"
       return
     }

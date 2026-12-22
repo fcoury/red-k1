@@ -10,16 +10,7 @@ type state = either(u8) { code, single, double, line, block }
 
 fn delimiter(config: json, cp: i32): ?pair {
   if cp < 0 return :none
-  let configured = value/nested(config, "matchit", "pairs")
-  if configured is :null {
-    return if cp is {
-      40 or 41 -> :some .{ left = 40, right = 41 },
-      91 or 93 -> :some .{ left = 91, right = 93 },
-      123 or 125 -> :some .{ left = 123, right = 125 },
-      _ -> :none
-    }
-  }
-  for entry in value/elements(configured) {
+  for entry in matchit/pairs(value/field(config, "matchit")) {
     let open = value/str(value/arg(value/elements(entry), 0), "")
     let close = value/str(value/arg(value/elements(entry), 1), "")
     if open.is-empty() or close.is-empty() continue
@@ -29,14 +20,6 @@ fn delimiter(config: json, cp: i32): ?pair {
     if cp == a.value or cp == b.value return :some .{ left = a.value, right = b.value }
   }
   :none
-}
-
-fn lifetime-start(t: *doc/text, pos: size): bool {
-  let cp = editor/code-at(t, pos)
-  if cp < 0 return false
-  let category = unicode/proc/category(cp)
-  if cp != 95 and not (category >= 1 and category <= 5) return false
-  editor/code-at(t, editor/next-scalar(t, pos)) != 39
 }
 
 fn scan(t: *doc/text, at: size, symbols: pair, rust: bool): ?size {
@@ -63,7 +46,7 @@ fn scan(t: *doc/text, at: size, symbols: pair, rust: bool): ?size {
         else if cp == 47 and editor/code-at(t, pos) == 42 { mode = :block; pos = pos + 1 }
         else if cp == 34 { mode = :double }
         else if cp == 39 {
-          if not (rust and lifetime-start(t, pos)) { mode = :single }
+          if not (rust and matchit/lifetime-start(t, pos)) { mode = :single }
         } else if cp == symbols.left {
           scopes.append(start)
           if start == at { found = true }

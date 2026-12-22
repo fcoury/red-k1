@@ -1,0 +1,82 @@
+#if k1/test ns test-matchit {
+  use test-editor/keys
+
+  fn(test-runtime) grouped-motions-keep-operator-bounds-and-shape() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let source = "#if FOO\nbody\n#elif BAR\nother\n#else\nrest\n#endif\n"
+    let t = a.install("test.c", source, :none).data.text.&
+    keys(a, ["%", "%"])
+    assert-equals(a.view().cursor, t.start(4))
+    keys(a, ["g", "%"])
+    assert-equals(a.view().cursor, t.start(2))
+    keys(a, ["d", "%"])
+    assert(t.matches("#if FOO\nbody\nrest\n#endif\n"))
+    assert(not a.vim.registers.[0].lines)
+    a.undo(false)
+    assert(t.matches(source))
+    keys(a, ["g", "g", "2", "d", "%"])
+    assert(t.matches("body\n#elif BAR\nother\n#else\nrest\n#endif\n"))
+    assert(a.vim.registers.[0].lines)
+  }
+
+  fn(test-runtime) matching-stays-on-the-active-line-and-tracks-undo() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let source = "plain\nouter <p><p>🌊</p></p>\nend"
+    let t = a.install("tags.txt", source, :none).data.text.&
+    keys(a, ["d", "%"])
+    assert(t.matches(source))
+    assert-equals(a.msg, "! match not found")
+    assert-equals(a.view().jumps.len, 0)
+    keys(a, ["j", "6", "l", "c", "%", "x", "<Esc>"])
+    assert(t.matches("plain\nouter x\nend"))
+    keys(a, ["u", "%"])
+    assert-equals(t.slice(a.view().cursor, t.end(1)), "</p>")
+    keys(a, ["g", "%"])
+    assert-equals(a.view().cursor, t.start(1) + 6)
+  }
+
+  fn(test-runtime) quoted-delimiters-and-rust-lifetimes-have-distinct-rules() {
+    let source = "fn update<'a>(p: &'a T) { '\\''; let x = '}'; // }\n}\n"
+    let t = doc/text/new(source)
+    defer t.destroy()
+    let open = source.index-of-string("{").!
+    let closed = t.start(1)
+    let settings = value/field(config/BUILTIN, "matchit")
+    for 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let forward = matchit/find(t.&, open, "rust", settings, :forward).!
+      let back = matchit/find(t.&, closed, "rust", settings, :backward).!
+      assert-equals(forward.range.from, closed)
+      assert-equals(back.range.from, open)
+      assert-equals(matchit/find(t.&, open + 1, "rust", settings, :previous).!.range.from, open)
+      assert-equals(matchit/find(t.&, open + 1, "rust", settings, :next).!.range.from, closed)
+      let around = matchit/find(t.&, open + 1, "rust", settings, :around).!
+      assert-equals(around.range.from, open)
+      assert-equals(around.range.to, closed + 1)
+      mem/current-arena().pop-to-mark(mark)
+    }
+  }
+
+  fn(test-runtime) around-uses-character-count-when-different-pairs-cross() {
+    let source = "(🌊🌊[x)abc]"
+    let t = doc/text/new(source)
+    defer t.destroy()
+    let at = source.index-of-string("x").!
+    let r = matchit/find(t.&, at, "text", :null, :around).!.range
+    assert-equals(t.slice(r.from, r.to), "(🌊🌊[x)")
+  }
+
+  fn(test-runtime) flat-pairs-keep-only-active-nesting() {
+    let body = editor/repeated("()", 65536)
+    let t = doc/text/new(body)
+    defer t.destroy()
+    let before = mem/current-arena().used-bytes()
+    let pair = matchit/find(t.&, body.len() - 1, "text", :null, :backward).!
+    let used = mem/current-arena().used-bytes() - before
+    assert-equals(pair.range.from, body.len() - 2)
+    println("65,536 flat pairs used $used scratch bytes")
+    assert(used >= 0 and used < 32768)
+  }
+}

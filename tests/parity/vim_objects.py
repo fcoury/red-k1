@@ -74,14 +74,15 @@ CASES = {
 }
 
 
-def run(exe, reference, home, name, case, changed=True, helix=False):
+def run(exe, reference, home, name, case, changed=True, helix=False, *, filename="file.txt", overrides=()):
     source, steps, *expected = case
     options = ["key_hints.enabled=false", "completion.auto_trigger=false", "formatting.on_save=false"]
     if helix:
         options.append("editing_model=helix")
+    options.extend(overrides)
     views, writes = [], []
-    with first_launch(exe, reference, name="file.txt", home=home, options=options, content=source) as (ed, _):
-        path = home / "file.txt"
+    with first_launch(exe, reference, name=filename, home=home, options=options, content=source) as (ed, _):
+        path = home / filename
         ed.send("q")
         ed.sees("NOR" if helix else "NORMAL")
         for key in [*steps, ":w!\r", "u", ":w!\r"]:
@@ -99,15 +100,21 @@ def run(exe, reference, home, name, case, changed=True, helix=False):
     return views, writes
 
 
-def compare(red, names, cases=CASES, unchanged=(), helix=()):
-    total = saved = mismatches = different = 0
+def compare(red, names, cases=CASES, unchanged=(), helix=(), launch=None, correction=None):
+    total = saved = mismatches = different = corrected = 0
     for name in names:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-word-") as tmp:
             home = Path(tmp).resolve() / "work"
-            original, wanted = run(red, True, home, name, cases[name], name not in unchanged, name in helix)
+            options = launch(name) if launch else {}
+            original, wanted = run(
+                red, True, home, name, cases[name], name not in unchanged, name in helix, **options,
+            )
             home.rename(home.with_name("red"))
-            actual, results = run(BINARY, False, home, name, cases[name], helix=name in helix)
+            actual, results = run(BINARY, False, home, name, cases[name], helix=name in helix, **options)
             for i, (a, b) in enumerate(zip(original, actual, strict=True)):
+                if correction and correction(name, i, a, b):
+                    corrected += 1
+                    continue
                 total += 1
                 if diff := difference(a, b):
                     mismatches += 1
@@ -116,6 +123,8 @@ def compare(red, names, cases=CASES, unchanged=(), helix=()):
             if wanted != results:
                 print(name, "saves", wanted, results)
                 different += sum(a != b for a, b in zip(wanted, results, strict=True))
+    if corrected:
+        print(f"Verified {corrected} separate Vim cursor corrections (#535).")
     print(f"{total-mismatches}/{total} editing grids and {saved-different}/{saved} exact saves matched.")
     if mismatches or different:
         raise SystemExit(1)

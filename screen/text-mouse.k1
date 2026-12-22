@@ -28,6 +28,21 @@ fn pointer-class(line: string, byte: size): size {
   if unicode/whitespace(c) 0 else if keyword-char(c) 1 else 2
 }
 
+// Double-click uses a simple delimiter scan independent of language motions.
+fn pointer-pair(t: *doc/text, cursor: size): ?size {
+  let i = cursor
+  while i < t.end(t.row(cursor)) {
+    let b = t.byte-at(i)
+    if b == 40 or b == 41 or b == 91 or b == 93 or b == 123 or b == 125 {
+      let d = delimiter(t.slice(i, i + 1)).!
+      let r = pair(t, i, d.left, d.right).try
+      return :some(if b == d.left r.to - 1 else r.from)
+    }
+    i = i + 1
+  }
+  :none
+}
+
 fn pointer-word(t: *doc/text, at: size): doc/directed {
   let row = t.row(at)
   let start = t.start(row)
@@ -35,7 +50,7 @@ fn pointer-word(t: *doc/text, at: size): doc/directed {
   if line.is-empty() return .{ anchor = start, head = start }
   let first = (at - start).min(unicode/previous(line, line.len()))
   let kind = pointer-class(line, first)
-  if kind == 2 and matching(t, start + first) is :some other {
+  if kind == 2 and pointer-pair(t, start + first) is :some other {
     return .{ anchor = start + first, head = other }
   }
   let last = first

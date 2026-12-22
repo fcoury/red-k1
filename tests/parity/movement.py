@@ -146,6 +146,36 @@ def cases():
         "50%",
         "100%",
     )
+    for name, text in (
+        ("brace", "top {\n  if (x) {\n    value[2]\n  }\n}\n"),
+        ("directives", "#if FOO\nbody\n#elif BAR\nother\n#else\nextra\n#endif\nfinal\n"),
+        ("comments", "alpha /* beta */ gamma\nmore /* test */ hi"),
+        ("markup", "<section><div id=\"hi\">🌊</div></section>\n"),
+        ("missing", "abc (only\nfoo()\nno match"),
+    ):
+        add(
+            f"match-{name}", text,
+            "%", "g%", "%%g%", "$g%", "2%", "v%x", "vg%d", "v]%d", "V%x",
+            "2j[%", "2j]%", "G[%", "g%<C-o>", "%<C-o><C-i>", "2j[%<C-o>",
+            "d%u", "c%hi<Esc>u", "y%p", "gU%u", "l%d%u", "d2%", "2d%", "2g%",
+        )
+    pages = "".join(f"   line {i:03d}\n" for i in range(1, 101))
+    add(
+        "percentage", pages,
+        "1%", "99%", "25%", "50%u", "75%5j", "G80%", "G2g%", "G101%", "gU%u", "2d25%u",
+        "2d25%u<C-r>", "25d2%u", "50%ddGu", "50%ddggu", "d80%u", "Gd80%u",
+        "Gd20%u", "Gd95%u", "Gd98%u", "Gd99%u", "Gy80%p", "75y%Gpu",
+        "v25%du", "v50%du", "V75%du", "V90%du", "25%v75%du", "90%V40%du",
+    )
+    add(
+        "line-put", "  indented\n\tone\nβ two\nlast\n",
+        "yyp", "yyP", "yypu", "2yyp", "yyjp", "yy2p", "yyGPu", "jyyGp", "jyyP",
+        "ddp", "ddP", "jddp", "yyp.", "yypu<C-r>", "yyGpk", "Yp", "yypx", "yyPp",
+    )
+    add(
+        "tail-put", "  indented\n\ttab\nlast",
+        "yyGp", "yyG2p", "jyyGp", "GyyP", "Gddp", "GddP", "Gyygp",
+    )
     add(
         "home",
         MARKS,

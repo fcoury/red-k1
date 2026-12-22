@@ -57,6 +57,11 @@ async fn main() -> anyhow::Result<()> {
         let text = case["initial"].as_str().unwrap().to_owned();
         let b = Buffer::new(Some("example.txt".into()), text);
         let mut h = harness::EditorHarness::with_config(b, config);
+        if observe {
+            // Draw the initial viewport just as an attached client would.
+            // A failed first motion can otherwise snapshot the pre-layout gutter.
+            h.render_row(0)?;
+        }
         let mut states = Vec::new();
         let mut observed = Vec::new();
         for step in case["keys"].as_array().unwrap() {

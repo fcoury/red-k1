@@ -26,20 +26,6 @@ fn find-char(t: *doc/text, p: size, dir: string, key: string, count: size, repea
   :some(if not till at else if forward prev-byte(t, at) else next-byte(t, at))
 }
 
-fn matching(t: *doc/text, cursor: size): ?size {
-  let i = cursor
-  while i < t.end(t.row(cursor)) {
-    let b = t.byte-at(i)
-    if b == 40 or b == 41 or b == 91 or b == 93 or b == 123 or b == 125 {
-      let d = delimiter(t.slice(i, i + 1)).!
-      let r = pair(t, i, d.left, d.right).try
-      return :some(if b == d.left r.to - 1 else r.from)
-    }
-    i = i + 1
-  }
-  :none
-}
-
 fn paragraph(t: *doc/text, pos: size, down: bool, count: size): size {
   let row = t.row(pos)
   let delta: size = if down 1 else -1
@@ -137,7 +123,8 @@ ns for app {
     self.begin(:user)
     let _ = self.edit(r.from, r.to, value)
     self.normal()
-    self.moved(if op == "~" r.from + value.len() else r.from)
+    let at = if r.lines first-text(t, t.row(r.from)) else r.from
+    self.moved(if op == "~" r.from + value.len() else at)
     let _ = self.commit()
   }
 
@@ -161,23 +148,12 @@ ns for app {
   fn extras(*self, key: string, count: size): bool {
     let dir = if key is { "f" -> "f", "F" -> "F", "t" -> "t", "T" -> "T", _ -> "" }
     if dir.non-empty() { self.pending = dir; return true }
-    let pos = self.view().cursor
-    let t = self.text()
-    let jump = self.op.is-empty() and key == "%"
     if key == ";" or key == "," {
       let dir = self.vim.find-dir
       let way = if key == ";" dir else if dir is { "f" -> "F", "t" -> "T", "F" -> "f", _ -> "t" }
       self.find-key(self.vim.find, way, count, true)
     } else if key == "%" {
-      if self.count > 0 {
-        self.destination(
-          first-text(t, ((count.min(100) * t.rows() + 99) / 100 - 1).max(0)),
-          false,
-          true,
-          numbered = false
-        )
-      } else if matching(t, pos) is :some at self.destination(at, true, false, numbered = false)
-      else { self.say("No matching bracket"); self.reset-keys() }
+      self.match-motion(:forward)
     } else if key == ")" or key == "(" or key == "}" or key == "{" {
       self.text-boundary(key, count)
     } else if self.visual() { return false }
@@ -185,9 +161,6 @@ ns for app {
     else if key == "'" or (key.len() == 1 and key.[0].as-u8() == 96) {
       self.pending = if (key == "'") "mark-line" else "mark-byte"
     } else return false
-    if jump and self.view().cursor != pos {
-      self.view().jumps.remember(.{ id = self.view().buffer-id, byte = pos })
-    }
     true
   }
 
@@ -235,5 +208,48 @@ ns for app {
       }
     } else self.notice(if (key == "'") "previous jump is not set" else "mark $key is not set")
     self.reset-keys()
+  }
+}
+
+ns for app {
+  fn match-motion(*self, action: matchit/action) {
+    let t = self.text()
+    let start = self.location-here()
+    let operating = self.op.non-empty()
+    defer {
+      if (not operating) and (not action is :around) and self.view().cursor != start.byte {
+        self.view().jumps.remember(start)
+      }
+      self.reset-keys()
+    }
+    if (action is :forward or action is :backward) and (self.count > 0 or self.op-count > 0) {
+      let count = self.count.max(1) * self.op-count.max(1)
+      let row = (count.min(100) * t.rows() + 99) / 100 - 1
+      self.destination(first-text(t, row), false, true, numbered = false)
+      if not operating { self.center-destination() }
+      return
+    }
+    let config = value/field(self.config, "matchit")
+    require matchit/find(t, start.byte, self.active().syntax.lang, config, action) is :some hit else {
+      if action is {
+        :around -> self.notice("text object not found"),
+        :previous or :next -> self.routine-warning("No more matches to move to"),
+        _ -> self.routine-warning("match not found")
+      }
+      return
+    }
+    let r = hit.range
+    if action is :around {
+      self.resolve-target(:some between(r.from, r.to))
+    } else if not operating {
+      self.moved(r.from)
+    } else if hit.linewise {
+      // The extent is whole lines but the % operator uses a character
+      // register. In particular, changing a directive removes its newline.
+      let range = line-target(t, t.row(start.byte), t.row(r.from))
+      self.operate(self.op, between(range.from, range.to))
+    } else if r.from >= start.byte {
+      self.operate(self.op, between(start.byte, r.to))
+    } else self.operate(self.op, between(r.from, next-byte(t, start.byte)))
   }
 }

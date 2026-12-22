@@ -1,0 +1,274 @@
+// Matchit works on one revision. Only the chosen byte range leaves the
+// search. The editor decides how much of it a motion or operator consumes.
+ns matchit
+use std/json/json
+use pattern/hit
+
+type action = either(u8) { forward, backward, previous, next, around }
+type role = either(u8) { open, middle, close }
+type kind = either(u8) { literal, regex, directive }
+type token = { range: hit, role, item: size }
+type motion = { range: hit, linewise: bool }
+type search = {
+  action,
+  cursor: size,
+  first: size,
+  last: size,
+  group-id: size,
+  source-group: size,
+  source: ?token,
+  goal: ?motion,
+  text: string
+}
+
+// Every group has its own stack. Encountering a branch replaces the
+// previous endpoint at that depth, so the middle can move either way.
+type group = { stack: list[token], linewise: bool }
+
+ns for search {
+  // Nested ranges need no decoding. When groups cross, compare the
+  // number of Unicode scalars in just their non-overlapping ends.
+  fn narrower(*self, r: hit): bool {
+    require self.goal is :some found else { return true }
+    let old = found.range
+    if r.from >= old.from and r.to <= old.to return r.from > old.from or r.to < old.to
+    if r.from <= old.from and r.to >= old.to return false
+    let left = self.text.slice(old.from.min(r.from), old.from.max(r.from))
+    let right = self.text.slice(old.to.min(r.to), old.to.max(r.to))
+    let earlier = r.from < old.from
+    let a = std/utf8/count-code-points(left)
+    let b = std/utf8/count-code-points(right)
+    if earlier a <= b else a > b
+  }
+
+  fn consider(*self, token, prior: ?token, linewise: bool) {
+    let r = token.range
+    if self.action is :around {
+      require prior is :some left and left.role is :open and
+              left.range.from <= self.cursor and self.cursor < r.to else { return }
+      let range: hit = .{ from = left.range.from, to = left.range.to.max(r.to) }
+      if self.narrower(range) { self.goal = :some .{ range, linewise = false } }
+      return
+    }
+    // Choose the origin before looking for its partner. A nearer unmatched
+    // opener still wins over a later complete pair on the same line.
+    if self.source is :some source {
+      let ahead = source.role is :open or (source.role is :middle and self.action is :forward)
+      if self.group-id == self.source-group and prior is :some left and
+         left.range.from == source.range.from and r.from > left.range.from and
+         left.item == source.item and self.goal.is-none() and ahead {
+        self.goal = :some .{ range = r, linewise }
+      }
+      let distance = (r.from - self.cursor).max(0)
+      let best = (source.range.from - self.cursor).max(0)
+      if distance > best return
+      if distance == best and (self.group-id != self.source-group or token.item >= source.item) return
+    }
+    if r.from < self.first or r.from > self.last or r.to <= self.cursor return
+    self.source = :some token
+    self.source-group = self.group-id
+    self.goal = :none
+    if token.role is :close or (token.role is :middle and self.action is :backward) {
+      if prior is :some left and left.range.from < r.from { self.goal = :some .{ range = left.range, linewise } }
+    }
+  }
+
+  fn visit(*self, g: *group, token) {
+    if self.action is :previous or self.action is :next {
+      let before = self.action is :previous
+      if token.role is :middle return
+      if (if before token.range.from >= self.cursor else token.range.from <= self.cursor) return
+      if token.role is :open { g.stack.append(token); return }
+      if g.stack.pop().is-none() and not before {
+        if self.goal is :some best and best.range.from <= token.range.from return
+        self.goal = :some .{ range = token.range, linewise = g.linewise }
+      }
+      return
+    }
+    let prior: ?token = if (token.role is :open) :none else g.stack.pop()
+    self.consider(token, prior, g.linewise)
+    if not token.role is :close { g.stack.append(token) }
+  }
+
+  fn finish(*self, g: *group) {
+    if self.action is :previous and g.stack.pop() is :some open {
+      if self.goal is :some best and best.range.from > open.range.from return
+      self.goal = :some .{ range = open.range, linewise = g.linewise }
+    }
+  }
+}
+
+// The highlighter shares the configured pairs and Rust lifetime rule.
+// Its own scan is stricter and also skips block comments.
+fn pairs(settings: json): span[json] {
+  let entries = value/field(settings, "pairs")
+  if entries is :null return value/elements(value/nested(config/BUILTIN, "matchit", "pairs"))
+  value/elements(entries)
+}
+
+fn lifetime-start(t: *doc/text, pos: size): bool {
+  let cp = editor/code-at(t, pos)
+  if cp < 0 return false
+  let category = unicode/proc/category(cp)
+  if cp != 95 and not (category >= 1 and category <= 5) return false
+  editor/code-at(t, editor/next-scalar(t, pos)) != 39
+}
+
+fn skipped(t: *doc/text, text: string, rust: bool): span[hit] {
+  let ranges: list[hit] = []
+  let at: size = 0
+  while at < text.len() {
+    let from = at
+    let c = text.[at]
+    at = at + 1
+    if c == '\'' and rust and lifetime-start(t, at) continue
+    if c == '"' or c == '\'' {
+      while at < text.len() {
+        let next = text.[at]
+        at = at + 1
+        if next == c break
+        if next == '\\' and at < text.len() { at = at + 1 }
+      }
+    } else if c == '/' and at < text.len() and text.[at] == '/' {
+      while at < text.len() and text.[at] != '\n' { at = at + 1 }
+    } else continue
+    ranges.append(.{ from, to = at })
+  }
+  ranges.as-span()
+}
+
+// Keep one lookahead per pattern and merge them in document order. On a
+// long line of pairs the stack grows with nesting depth, not line length.
+type stream = { literal: string, regex: pattern/matcher, ready: ?hit, skip: size, at: size }
+
+ns for stream {
+  fn advance(*self, text: string, ignored: span[hit]) {
+    self.ready = :none
+    while self.at <= text.len() {
+      let r: hit = .0
+      if self.regex.code != ptr/null {
+        require self.regex.find(text, self.at) is :some found else { return }
+        r = found
+        self.at = pattern/advance(text, r)
+      } else {
+        if self.literal.is-empty() return
+        require text.drop(self.at).index-of-string(self.literal) is :some offset else { return }
+        let from = self.at + offset
+        r = .{ from, to = from + self.literal.len() }
+        // A configured literal can overlap itself.
+        self.at = unicode/decode(text, from).end
+      }
+      while self.skip < ignored.len() and ignored.[self.skip].to <= r.from { self.skip = self.skip + 1 }
+      if self.skip < ignored.len() {
+        let range = ignored.[self.skip]
+        if r.from >= range.from and r.to <= range.to continue
+      }
+      self.ready = :some r
+      return
+    }
+  }
+}
+
+ns for search {
+  fn scan(*self, kind, items: span[string], ignored: span[hit]) {
+    if items.len() < 2 return
+    self.group-id = self.group-id + 1
+    let sources = buffer/filled(items.len(), stream.0)
+    defer {
+      for i in 0.until(sources.len) { sources.[i].regex.destroy() }
+    }
+    for item in items {
+      let s = sources.[it-index].&
+      if not kind is :literal {
+        // Unlike a line search, a configured pattern anchors to the
+        // document unless it explicitly enables multiline mode.
+        require pattern/compile("(?-m)$item", false) is :ok re else { return }
+        s.regex = re
+      } else { s.literal = item }
+      s.advance(self.text, ignored)
+    }
+    let g: group = .{ stack = [], linewise = kind is :directive }
+    loop {
+      let index: size = -1
+      let r: hit = .0
+      for source in sources {
+        require source.ready is :some candidate else { continue }
+        if index < 0 or candidate.from < r.from or (candidate.from == r.from and candidate.to < r.to) {
+          index = it-index
+          r = candidate
+        }
+      }
+      if index < 0 break
+      let role: role = if index == 0 :open else if index == items.len() - 1 :close else :middle
+      self.visit(g.&, .{ range = r, role, item = index })
+      sources.[index].advance(self.text, ignored)
+    }
+    self.finish(g.&)
+  }
+
+  fn tags(*self, text: string) {
+    if not text.contains('<') return
+    require pattern/compile("</?([A-Za-z][A-Za-z0-9:_-]*)(?:\\s[^<>]*)?>", false) is :ok compiled else { return }
+    let re = compiled
+    defer re.destroy()
+    let names = std/map/new[string, size]()
+    let tags: list[group] = []
+    self.group-id = self.group-id + 1
+    let at: size = 0
+    while re.find(text, at) is :some range {
+      at = range.to
+      let full = text.slice(range.from, range.to)
+      if full.ends-with("/>") continue
+      let capture = re.group(text, 1).!
+      let name = text.slice(capture.from, capture.to)
+      let index = names.get(name) ? tags.len
+      if index == tags.len {
+        names.insert(name, index)
+        tags.append(.0)
+      }
+      let close = full.starts-with("</")
+      self.visit(tags.[index].&, .{ range, item = if close 1 else 0, role = if close :close else :open })
+    }
+    for i in 0.until(tags.len) { self.finish(tags.[i].&) }
+  }
+}
+
+fn find(t: *doc/text, cursor: size, lang: string, settings: json, action): ?motion {
+  let s = search.0
+  s.cursor = cursor
+  s.action = action
+  let row = t.row(cursor)
+  s.first = t.start(row)
+  s.last = t.end(row)
+  let text = t.contents()
+  s.text = text
+  let ignore = skipped(t, text, lang == "rust")
+  for pair in pairs(settings) {
+    let sides = value/elements(pair)
+    if sides.len() != 2 continue
+    let delimiters: span[string] = [value/str(sides.[0], ""), value/str(sides.[1], "")]
+    s.scan(:literal, delimiters, ignore)
+  }
+  // Comment delimiters, directives and tags are matched even in strings.
+  s.scan(:literal, ["/*", "*/"], [])
+  if text.contains('#') {
+    s.scan(:directive, [
+      "(?m)^\\s*#\\s*(?:if|ifdef|ifndef)\\b",
+      "(?m)^\\s*#\\s*(?:elif|else)\\b",
+      "(?m)^\\s*#\\s*endif\\b"
+    ], [])
+  }
+  if value/yes(value/field(settings, "enabled"), true) {
+    if lang == "bash" {
+      s.scan(:regex, ["\\bif\\b", "\\b(?:elif|else)\\b", "\\bfi\\b"], ignore)
+    }
+    let overrides = value/nested(settings, "languages", lang)
+    for parts in value/elements(value/field(overrides, "groups")) {
+      let regexes: list[string] = []
+      for part in value/elements(parts) { regexes.append(value/str(part, "")) }
+      s.scan(:regex, regexes.as-span(), ignore)
+    }
+  }
+  s.tags(text)
+  s.goal
+}
