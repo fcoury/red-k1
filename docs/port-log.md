@@ -23,6 +23,19 @@ On Apple Silicon, optimized builds matched 377 [styled screens](../tests/parity/
 
 In this sample K1 took longer to build and refresh the list and less time to query and reopen it. The focused run passed 20 sanitizer checks, the build check and self-check. Of 92 process tests, 91 passed and one was skipped. The Rust run passed 41 tests and skipped two manual benchmarks.
 
+**Filtering during refresh.** At `1a348ac`, K1 could not filter the previous list during a refresh. At `a161e47`, the picker keeps the last complete index searchable until its replacement succeeds. The [refresh trial](../tests/parity/file_picker_refresh.py) added 100,001 filler files and a target. Both editors filtered the old list, closed on Escape, reopened during another refresh and jumped to line 3 of the new target. Four settled screens matched. A faster scan can finish before reopening.
+
+Across 16 new rapid input trials, Rust needed a second Enter five times. K1 needed none. Both ended with the same query, selection and history. The focused run passed 48 sanitizer checks and 91 process tests with one skip. The Windows x64 console and desktop builds passed executable checks.
+
+All 47 comparison groups passed at `a161e47`, including nine checkout filter screens and the following reruns.
+
+| Workflow | Matching screens | Other checks that matched |
+| --- | ---: | --- |
+| Find Files | 377 | 65 preferences |
+| Changed files | 346 | 341 Git index snapshots |
+| Symbols | 235 | 147 messages and two saves |
+| References | 171 | 75 messages |
+
 ### Keeping Document Symbols input out of the file
 
 At `5261bb7`, Vim’s `Ctrl-T` and `:LspDocumentSymbols` reserve typed input for the picker while the language server is working. Pressing `Esc` discards the filter and cancels only that request. A late reply cannot reopen the picker.
@@ -36,6 +49,10 @@ All 25 paired groups passed, including 235 symbol screens with 147 protocol mess
 **Apple Silicon at `5261bb7`.** The ordinary and optimized builds each passed 375 runtime tests. All 22 keyboard cases and 63 terminal replays passed. Of 409 process tests, 406 passed, two were skipped and one assumed the startup diagnostics picker was closed.
 
 At `424d874`, the [theme test](../tests/theme_test.py) dismisses diagnostics before checking recovery. Six paired retries passed. The same terminal binary (SHA-256 prefix `d10ac5ae8f58`) then passed 407 process tests with two skips in 158.536 seconds. All 375 sanitizer tests, desktop signature verification and the benchmark passed. A Linux guest was running during the benchmark. The Windows x64 cross-build also passed at `5261bb7`.
+
+**Debian x86-64 under QEMU.** The verified `424d874` export passed 374 tests per runtime configuration and 22 keyboard cases. The process suite took 296.473 seconds, with 408 passes and one skip. Package checksum verification and the installed self-check passed. The terminal passed 63 replays both before and after installation.
+
+**Wine 8 at `5261bb7`.** The unchanged console and desktop executables passed the updated `424d874` smoke tests in Debian. The checks included private files, plugins, Lua file operations, authenticated session startup and shutdown, console writes, desktop input, undo and a capture showing the tree, Unicode draft and status line. Native Windows remains unverified.
 
 ### Following symbolic links in Find in Files
 
