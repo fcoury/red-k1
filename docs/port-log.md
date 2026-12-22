@@ -8,6 +8,16 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Waiting for approval choices to appear
+
+At `9716c21`, approval input could become active while a resize hid the choices or terminal output was blocked. In the Mac run, 413 process tests passed, two were skipped and one failed. A local fixture reproduced the problem again after 20 isolated passes. One trace showed a 421 ms terminal write followed by queued input.
+
+At `c7ff8db`, the [approval delay](architecture.md#memory-ownership) starts after the frontend presents a frame with the choices. Acceptance requires 350 ms and then an input check with no keys waiting. Hiding the choices or detaching resets the selection and timer. Escape can still cancel immediately.
+
+The three focused checks passed 24 rounds each. Reattachment passed four times. Eight of 65 process tests had failed while clients blocked output. After the clients resumed reading frames normally, all 15 affected tests passed twice. A separate [blocked-output test](../tests/conversation_test.py) still verifies that queued input cannot grant workspace trust.
+
+Five paired groups passed, including 53 approval screens with 35 styled dialogs and 49 replies. The write checks matched 58 screens, 103 replies and 15 sets of file bytes and permissions. The Windows x64 build completed.
+
 ### Restoring Lua panels after their rows arrive
 
 At `9716c21`, a restored panel can wait for its selected row to appear. The layout keeps hidden panels in order and can reopen a closed tree. Transcript positions use selectable graphemes, including Unicode text and Markdown headings. The [panel comparison](../tests/parity/lua_panels.py) excluded unsent composer drafts.
@@ -28,7 +38,11 @@ All 30 added restore cases failed at `b91a2c3`. During development, 17 mismatche
 
 The rerun matched 126 navigation screens, 39 history checks, five list replies, 12 movement histories and 87 window-bar screens. Forty-seven sanitizer checks and 91 process tests passed, with two skips. The [ownership test](../tests/plugin-state.k1) repeated 48 restores. Two [guard checks](../tests/plugin_test.py) passed five times each.
 
-The Apple Silicon archive at `be85cab` passed 396 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. Of 416 process tests, 414 passed and two were skipped. Desktop signature verification and benchmarks passed. The Windows x64 cross-build passed.
+The Apple Silicon archive at `be85cab` passed 396 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. Of 416 process tests, 414 passed and two were skipped. Desktop signature verification and benchmarks passed. The Windows x64 console and desktop passed under Wine 8, including private state, console input and save, workers, Lua file operations, session ownership, editing, undo and tree capture.
+
+**Debian retry at `be85cab`.** The ordinary and optimized builds each passed 395 runtime tests. All 22 keyboard cases and 63 terminal replays passed. The process suite recorded 414 passes, one skip and one timeout while quitting after a theme change. Six of 16 repeats timed out. Normal mode was visible behind the picker even though it was still open.
+
+At `78d4c36`, only the [session test](../tests/session_test.py) changed. It now waits for the document cursor before quitting. The same Debian binary (digest prefix `d98445b4`) passed 16 isolated retries, then 415 process tests with one skip in 262.663 seconds. All 395 sanitizer tests, package checks and 63 replays before and after installation passed. Mac passed 12 isolated retries.
 
 ### Theme previews and saved preferences
 
