@@ -142,8 +142,16 @@ ns for app {
     self.last-focus = self.focus
     self.focus = index
     self.mouse-selection = .0
-    self.view().page-locked = false
-    self.visit-buffer(self.view().buffer-id)
+    let w = self.view()
+    if w.page-locked and (not self.hx.enabled) and w.skip == 0 {
+      // A half-page scroll preserves the caret's screen row only while
+      // the pane stays active. A return to it restores the full margin.
+      let height = window-rows(self, self.active(), index, w.area, true).height.max(1)
+      let t = self.text()
+      self.place-page(t.row(w.cursor), t.row(w.top), height)
+    }
+    w.page-locked = false
+    self.visit-buffer(w.buffer-id)
     self.normal()
     self.restore-hx-cursor()
   }

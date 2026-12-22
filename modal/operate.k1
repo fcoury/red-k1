@@ -70,8 +70,10 @@ ns for app {
     let write: register-write = if op == "y" :yank else if r.numbered :numbered else :remove
     self.remember(payload, r.lines, false, write)
     if op == "y" {
+      let cursor = self.view().cursor
+      let at = if self.visual() start else if r.lines cursor else cursor.min(start)
       self.normal()
-      self.moved(start)
+      self.moved(at)
       return
     }
     self.begin(:user)
@@ -93,7 +95,7 @@ ns for app {
     self.normal()
     let pos = if r.lines first-text(t, first.min(t.rows() - 1)) else from
     self.moved(pos)
-    let _ = self.commit()
+    self.commit-vim-edit()
   }
 
   fn put-register(*self, after: bool, count: size) {
@@ -124,7 +126,7 @@ ns for app {
       let repeated = repeated(line, count)
       let value = if end nl.concat(repeated.drop-right(if repeated.ends-with("\r\n") 2 else 1)) else repeated
       let start = if after t.after(row) else t.start(row)
-      if self.edit(start, start, value) self.moved(first-text(t, (row + (if after 1 else 0)).min(t.rows() - 1)))
+      if self.edit(start, start, value) self.moved(start + (if end nl.len() else 0))
     } else if reg.block {
       self.put-block(reg.value, row, at, count)
     } else {
@@ -133,7 +135,7 @@ ns for app {
         self.moved(if text.contains('\n') at else prev-byte(t, at + text.len()))
       }
     }
-    let _ = self.commit()
+    self.commit-vim-edit()
   }
 
   fn visual-key(*self, key: string): bool {

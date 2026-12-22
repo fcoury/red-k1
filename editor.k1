@@ -477,11 +477,11 @@ ns for app {
   // Helix updates its own ranges while applying a multi-selection edit.
   fn track(*self, b: *item, deltas: span[doc/delta]) {
     self.notes.track(b, deltas)
-    for d in deltas { self.track-delta(b, d) }
+    for d in deltas { self.track-delta(b, d, it-index + 1 == deltas.len()) }
     if not self.hx.applying b.rebase-hx-views(deltas)
   }
 
-  fn track-delta(*self, b: *item, d: doc/delta) {
+  fn track-delta(*self, b: *item, d: doc/delta, last: bool) {
     let id = b.data.id
     self.inline-history.track(id, d)
     for draft in self.drafts { let _ = draft.at.track(id, d) }
@@ -534,6 +534,16 @@ ns for app {
       if d.at < w.top {
         if w.top < d.at + d.removed { w.reflow = :origin-removed; w.skip = 0 }
         w.top = doc/map-anchor(w.top, d)
+      }
+      // Only the final delta has byte positions in the current text.
+      // Inactive views follow edits, but keep their own scroll position.
+      if last and i != self.focus and w.area.height > 0 {
+        let height = window-rows(self, b, i, w.area, true).height.max(1)
+        let t = b.data.text.&
+        let row = t.row(w.cursor)
+        let origin = t.row(w.top)
+        let top = origin.min(row).max(row + 1 - height)
+        if origin != top { w.top = t.start(top); w.skip = 0 }
       }
       w.preferred = :unset
       w.screen-goal = :none
@@ -597,7 +607,7 @@ ns for app {
 
   // The transaction may belong to a background document. Move marks,
   // selections and reports without borrowing the focused pane's cursor.
-  fn replay-document(*self, b: *item, redo: bool): ?size {
+  fn replay-document(*self, b: *item, redo: bool): ?{ byte: size, top: size } {
     let tx = b.data.nodes.[b.data.replay-node(redo).try]
     let revision = b.data.revision
     // A single replacement has well-defined positions in both versions.
@@ -615,7 +625,8 @@ ns for app {
     self.track(b, result.deltas)
     self.reports.forget(b)
     if tx.origin is :agent { self.inline-history.replayed(self, b, tx.id, redo, result.deltas) }
-    :some result.cursor
+    let location = if redo tx.after-location else tx.before-location
+    :some .{ byte = result.cursor, top = location.vtop }
   }
 
   fn undo(*self, redo: bool) {
@@ -624,7 +635,17 @@ ns for app {
     if self.replay-document(b, redo) is {
       :some at -> {
         if self.hx.enabled and b.hx-selection(self.view().identity).is-some() self.restore-hx-cursor()
-        else self.moved(at)
+        else self.moved(at.byte)
+        // Only the active window returns to the transaction's viewport.
+        // Other views keep the anchors adjusted by replay-document.
+        if not self.hx.enabled {
+          let w = self.view()
+          let t = b.data.text.&
+          let top = t.start(at.top.min(t.row(w.cursor)).max(0))
+          if top != w.top { w.skip = 0 }
+          w.top = top
+          w.reflow = :steady
+        }
         if b.conflict and not b.data.dirty { let _ = self.poll-file(b) }
       },
       :none -> self.routine-warning(if redo "already at newest change" else "already at oldest change")

@@ -234,3 +234,25 @@ ns for window {
     self.page-locked = true
   }
 }
+
+ns for app {
+  // Vim commits the final cursor and viewport together. For a long edit
+  // the destination may be a full page beyond the old visible rows.
+  fn commit-vim-edit(*self) {
+    let w = self.view()
+    let t = self.text()
+    let before = self.active().data.pending.before-location
+    let row = t.row(w.cursor)
+    if row != before.y or w.reflow is :origin-removed {
+      let height = window-rows(self, self.active(), self.focus, w.area, true).height.max(1)
+      let distance = (before.vtop - row).max(row - before.vtop - height + 1)
+      if distance >= height {
+        let top = (row - (height - 1) / 2).max(0).min((t.rows() - height).max(0))
+        w.top = t.start(top)
+        w.skip = 0
+      }
+      let _ = measure(self, self.focus)
+    }
+    let _ = self.commit()
+  }
+}

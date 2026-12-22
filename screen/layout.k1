@@ -198,6 +198,9 @@ fn fit-margin(
   for 0.until(height + 1) {
     let first = lines.[start].row
     let final = lines.[(start + end).min(lines.len() - 1)].row
+    // No source row survives inside both margins when a deletion
+    // leaves only the last few lines in view. Keep the remaining rows.
+    if start + margin.min(first) >= lines.len() and final == last return start
     if cursor < start + margin.min(first) and start > 0 { start = start - 1 }
     else if cursor > start + end - margin.min(last - final) and start < cursor { start = start + 1 }
     else return start
@@ -275,7 +278,9 @@ fn measure-view(a: *app, id: size, w: *window, bars: bool, fixed: bool): layout 
   let lane = activity-lane(cards, area.width - gutter - side)
   gutter = gutter + lane
   let width = (area.width - gutter - side).max(1)
-  let independent = fixed or (a.hx.enabled and w.wheel-scrolled)
+  // A new split can make the old pane shorter than its cursor row.
+  // Preserve that pane's viewport until focus or an edit repositions it.
+  let independent = fixed or id != a.focus or (a.hx.enabled and w.wheel-scrolled)
   let origin = if independent t.row(w.top) else row
   // A Helix jump can advance by a full page before Red centers the target.
   let start = (origin - height).max(0)

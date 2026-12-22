@@ -21,6 +21,48 @@
     assert-equals(t.line(1), "word")
   }
 
+  fn(test-runtime) replay-restores-the-recorded-scroll-position-in-the-active-window() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let t = a.install("lines.txt", source(100), :none).data.text.&
+    a.surface-size(80, 24)
+    test-editor/keys(a, ["5", "0", "G"])
+    let _ = editor/paint(a)
+    let at = a.view().top
+    assert-equals(t.row(at), 38)
+    test-editor/keys(a, ["d", "d", "G"])
+    let _ = editor/paint(a)
+    assert(a.view().top > at)
+    a.undo(false)
+    assert-equals(a.view().top, at)
+    assert-equals(t.row(a.view().cursor), 49)
+    test-editor/keys(a, ["g", "g"])
+    a.undo(true)
+    assert-equals(a.view().top, at)
+    assert-equals(t.line(49), "line 50")
+  }
+
+  fn(test-runtime) split-refocus-restores-margin-and-keeps-the-count() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let t = a.install("lines.txt", source(100), :none).data.text.&
+    a.surface-size(80, 26)
+    test-editor/keys(a, ["5", "0", "G"])
+    let _ = editor/paint(a)
+    let top = a.view().top
+    assert(a.split(false))
+    let _ = editor/paint(a)
+    let other = a.last-focus
+    assert-equals(a.panes.[other].view.top, top)
+    test-editor/keys(a, ["3", "<C-d>", "<C-w>", "w", "<C-w>", "w"])
+    let _ = editor/paint(a)
+    assert-equals(t.row(a.view().cursor), 3)
+    assert-equals(a.view().top, 0)
+    a.key("<C-d>")
+    assert-equals(t.row(a.view().top), 3)
+    assert-equals(t.row(a.view().cursor), 6)
+  }
+
   fn(test-runtime) gutter-changes-only-when-the-number-of-line-starts-gains-a-digit() {
     let a = editor/new()
     defer editor/destroy(a)
