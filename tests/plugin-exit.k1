@@ -1,6 +1,31 @@
 #if k1/test ns test-plugin-exit {
   use std/json/json
 
+  fn(test-runtime) a-final-hook-reply-can-outlive-the-process() {
+    let live = lifetime/census/live
+    for complete in [true, false]: span[bool] {
+      let a = editor/new()
+      let w = plugins/new-worker("exit.lua", "exit")
+      a.workers.append-in(a.registry.space(), w)
+      w.ready = true
+      w.stopping = :discard
+      w.pending = 1
+      let frame = `{"jsonrpc":"2.0","id":1,"result":{}}`
+      let data = if complete frame.concat("\n") else frame
+      w.child = child/start(["/bin/sh", "-c", "printf %s \"\$1\"", "fixture", data]).!
+      // Force the ordering in which wait observes exit after a read
+      // would have blocked. The entire reply still fits in the pipe.
+      w.child.status = child/os/wait(w.child.pid, 1)
+      assert-equals(w.child.status, 0)
+      w.child.ended = true
+      assert(w.child.incoming.view().is-empty())
+      assert-equals(a.drain-exit(w, std/time/read-cpu-counter()), complete)
+      assert-equals(w.pending, if complete 0 else 1)
+      editor/destroy(a)
+      assert-equals(lifetime/census/live, live)
+    }
+  }
+
   // Observe the two outgoing calls, independently of the worker's Lua
   // bindings. The first hook fails after saving. Teardown tries to
   // replace the saved value and must still receive both replies.

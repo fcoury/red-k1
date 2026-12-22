@@ -79,7 +79,10 @@ ns for app {
 
   fn drain-exit(*self, w: *worker, start: u64): bool {
     while w.pending != 0 {
-      if w.failed or w.child.ended or w.child.failed or std/time/elapsed-ms(start) >= EXIT_BUDGET_MS return false
+      if w.failed or w.child.failed or std/time/elapsed-ms(start) >= EXIT_BUDGET_MS return false
+      // wait can observe exit after a nonblocking read. Drain the pipe
+      // and any complete queued frames before treating EOF as failure.
+      if w.child.done() and not w.child.incoming.view().contains('\n') return false
       let progress = self.drain-plugin(w)
       if w.child.incoming.view().len() > plugins/FRAME_LIMIT return false
       if (not progress) and w.child.outgoing.view().is-empty() std/thread/sleep-ms(1)
