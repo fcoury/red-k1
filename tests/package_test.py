@@ -254,8 +254,50 @@ class PackageTest(unittest.TestCase):
         (self.root / "catalog.json").write_text(json.dumps(data))
         ed = self.manager()
         ed.sees("1 pack")
+        ed.sees("Unavailable on this platform")
         ed.send("language-test\r")
-        ed.sees("Unavailable for")
+        ed.sees("Language pack `language-test` is unavailable for")
+        ed.sees("Add custom source")
+        self.assertFalse((self.dir / "language-test").exists())
+        self.dismiss_manager(ed)
+        ed.quit()
+
+    def test_manager_reports_unavailable_api_without_installing(self):
+        self.catalog()
+        file = self.root / "catalog.json"
+        data = json.loads(file.read_text())
+        data["packages"][0]["red_api"] = "^99.0.0"
+        file.write_text(json.dumps(data))
+        ed = self.manager()
+        ed.sees("Requires Red API ^99.0.0")
+        ed.send("language-test\r")
+        ed.sees("requires Red API `^99.0.0`")
+        ed.sees("Add custom source")
+        self.assertFalse((self.dir / "language-test").exists())
+        self.dismiss_manager(ed)
+        ed.quit()
+
+    def test_manager_shows_missing_tools_without_executing_them(self):
+        self.catalog()
+        file = self.root / "catalog.json"
+        data = json.loads(file.read_text())
+        tool = self.root / "present-tool"
+        tool.write_text('#!/bin/sh\ntouch "$HOME/executed"\n')
+        tool.chmod(0o755)
+        data["packages"][0]["requirements"] = [
+            dict(command="present-tool", purpose="Available command"),
+            dict(command="absent-lsp", purpose="Language server"),
+            dict(command="no-fmt", purpose="Formatting", optional=True),
+        ]
+        file.write_text(json.dumps(data))
+        ed = self.manager()
+        ed.sees("1 pack")
+        ed.send("absent-lsp\r")
+        ed.sees("Missing absent-lsp required, no-fmt optional")
+        self.assertFalse((self.root / "executed").exists())
+        ed.sees("Back to language packs")
+        ed.send("back\r")
+        ed.sees("Language packs")
         self.assertFalse((self.dir / "language-test").exists())
         self.dismiss_manager(ed)
         ed.quit()
@@ -266,7 +308,9 @@ class PackageTest(unittest.TestCase):
         ed.sees("1 pack")
         ed.send("curated\r")
         ed.sees("Install language pack")
-        ed.send("cancel\r")
+        ed.sees("Curated · v1.2.3 · demo · Tools ready")
+        ed.sees("Back to language packs")
+        ed.send("back\r")
         ed.sees("Language packs")
         self.dismiss_manager(ed)
         ed.send("iTyped")
@@ -298,6 +342,11 @@ class PackageTest(unittest.TestCase):
         ed.sees("Custom · v0.1.0 · Enabled")
         ed.sees("Custom v0.1.0 installed")
         self.assertNotIn("→ v1.12.0", ed.screen)
+        ed.send("curated\r")
+        ed.sees("Replaces custom install")
+        ed.send("back\r")
+        ed.sees("Custom · v0.1.0 · Enabled")
+        self.assertIn("0.1.0", self.cli("list").stdout)
         self.dismiss_manager(ed)
         ed.quit()
 

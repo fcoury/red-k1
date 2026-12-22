@@ -98,11 +98,28 @@ fn installed-line(p: *picker/state, pkg: entry, from-catalog: bool, catalog: *ma
   pack-row(p, name, detail, compact, "${pkg.id}\0$languages\0$source", .0 | .{ name = "installed", id = pkg.id })
 }
 
-fn availability(info: json): string {
+type unavailable = { label: string, reason: string }
+
+fn restriction(info: json): ?unavailable {
+  let id = value/prop(info, "id")
   let api = value/prop(info, "red_api")
-  if not supports(api, 0) return "Requires Red API $api"
-  if value/nested(info, "artifacts", target()) is :null return "Unavailable for ${target()}"
-  ""
+  if not supports(api, 0) return :some .{
+    label = "Requires Red API $api",
+    reason = "Language pack `$id` requires Red API `$api`, which this Red release does not support."
+  }
+  if value/nested(info, "artifacts", target()) is :null {
+    return :some .{
+      label = "Unavailable on this platform",
+      reason = "Language pack `$id` is unavailable for `${target()}`."
+    }
+  }
+  :none
+}
+
+fn same-catalog(pkg: entry, url: string): bool {
+  let source = value/field(pkg.record, "source")
+  value/prop(source, "kind") == "catalog" and value/prop(source, "catalog_url") == url and
+    value/prop(source, "package") == pkg.id
 }
 
 fn catalog-line(p: *picker/state, item: json, installed: span[entry], url: string) {
@@ -112,19 +129,20 @@ fn catalog-line(p: *picker/state, item: json, installed: span[entry], url: strin
   let detail = "$tier · v$version"
   for pkg in installed {
     if pkg.id != id continue
-    let source = value/field(pkg.record, "source")
-    if value/prop(source, "catalog_url") == url and value/prop(source, "package") == id return
+    if same-catalog(pkg, url) return
     detail = "$detail · Custom v${pkg.version} installed"
   }
-  let unavailable = availability(item)
-  if unavailable.non-empty() { detail = "$detail · $unavailable" }
-  let terms: list[string] = [id, value/prop(item, "description"), value/prop(item, "repository")]
+  let compact = "v$version"
+  if restriction(item) is :some issue { detail = issue.label; compact = issue.label }
+  let terms: list[string] = [
+    id, value/prop(item, "description"), value/prop(item, "repository"), value/prop(item, "source_path"), tier
+  ]
   for lang in value/elements(value/field(item, "languages")) { terms.append(value/str(lang, "")) }
   for need in value/elements(value/field(item, "requirements")) {
     terms.append(value/prop(need, "command"))
     terms.append(value/prop(need, "purpose"))
   }
-  pack-row(p, value/prop(item, "name"), detail, "v$version", string/join(terms.as-span(), "\0"), .0 | .{
+  pack-row(p, value/prop(item, "name"), detail, compact, string/join(terms.as-span(), "\0"), .0 | .{
     name = "release", id, source = url, shown = item
   })
 }
@@ -136,15 +154,14 @@ fn choices(p: *picker/state, state: *manager): result[empty, string] {
   }
   for catalog in [true, false]: span[bool] {
     for pkg in installed {
-      let source = value/field(pkg.record, "source")
-      let official = value/prop(source, "kind") == "catalog" and value/prop(source, "catalog_url") == state.url
+      let official = same-catalog(pkg, state.url)
       if official != catalog continue
       installed-line(p, pkg, official, state)
     }
   }
   for available in [true, false]: span[bool] {
     for item in state.items {
-      if availability(item).is-empty() == available catalog-line(p, item, installed, state.url)
+      if restriction(item).is-none() == available catalog-line(p, item, installed, state.url)
     }
   }
   offer(p, "+ Add custom source…", "", "github repository owner repo ref local path development checkout",
@@ -169,6 +186,53 @@ fn actions(p: *picker/state, pkg: entry) {
   offer(p, "Remove language pack", "Saved data is preserved", "", op | .{ name = "remove" })
 }
 
+// Discover tools for the status line without executing anything from
+// the catalog. Red checks for a file on PATH, including Windows scripts.
+fn tool-file(path: string): bool {
+  let kind = disk/os/kind(path.to-c())
+  if kind == 0 return true
+  if kind == 2 and disk/resolve(path) is :ok full return disk/os/kind(full.to-c()) == 0
+  false
+}
+
+fn tool-present(command: string): bool {
+  require std/sys/env("PATH") is :some search else { return false }
+  let separator = #if params.windows ";" else ":"
+  for directory in search.split(separator) {
+    let path = if directory.is-empty() command else "$directory/$command"
+    if tool-file(path) return true
+    #if params.windows {
+      let base = path
+      for c in command {
+        if c == '.' and it-index > 0 { base = path.drop-right(command.len() - it-index) }
+      }
+      for ext in ["exe", "cmd", "bat"]: span[string] { if tool-file("$base.$ext") return true }
+    }
+  }
+  false
+}
+
+fn release-status(op: operation): string {
+  let info = op.shown
+  let tier = value/prop(info, "tier").capitalize-ascii()
+  let version = value/prop(info, "version")
+  let languages: list[string] = []
+  let missing: list[string] = []
+  for lang in value/elements(value/field(info, "languages")) { languages.append(value/str(lang, "")) }
+  for tool in value/elements(value/field(info, "requirements")) {
+    let name = value/prop(tool, "command")
+    if tool-present(name) continue
+    let kind = if value/yes(value/field(tool, "optional"), false) "optional" else "required"
+    missing.append("$name $kind")
+  }
+  let readiness = if missing.is-empty() "Tools ready" else "Missing ${string/join(missing.as-span(), ", ")}"
+  let status = "$tier · v$version · ${string/join(languages.as-span(), ", ")} · $readiness"
+  if installed(op.id) is :ok prior and not same-catalog(prior, op.source) {
+    status = "$status · Replaces custom install"
+  }
+  status
+}
+
 fn releases(p: *picker/state, op: operation) {
   let info = op.shown
   let artifact = value/nested(info, "artifacts", target())
@@ -180,8 +244,8 @@ fn releases(p: *picker/state, op: operation) {
   let label = if n > 0 "Install without native highlighting" else "Install language pack"
   let why = if n > 0 "Native grammar remains disabled" else "No native grammar approval required"
   offer(p, label, why, "", op | .{ name = "catalog", trust = false })
-  offer(p, "Cancel", "Return to language packs", "", .0 | .{ name = "cancel" })
-  p.set-footer("v${value/prop(info, "version")} · ${value/prop(info, "description")}", "")
+  offer(p, "Back to language packs", "Leave the package unchanged", "", .0 | .{ name = "cancel" })
+  p.set-footer(release-status(op), "")
 }
 
 // A query can name a language and its provider in either order. Prefer
