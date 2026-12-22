@@ -30,6 +30,12 @@ The [terminal comparison](../tests/parity/vim_navigation.py) matched 458 styled 
 
 An earlier `76j` test at 54 × 12 differed in three frames. After adjusting the viewport margins, 41 groups passed on a development build before the last register message fix. These included 466 scrolling screens and 22 saves.
 
+The final development build at `adb77c0` passed all 70 regression groups. Scrolling matched 466 screens and 22 saves. The run repeated all 458 navigation screens and 144 saves, plus 452 block selection screens with 102 saves, 365 text object screens with 110 saves and 676 transformation screens with 196 saves.
+
+The frozen Apple Silicon archive passed 500 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 112.125 seconds, with 431 passes and two platform skips for filesystem and freedesktop Trash cases. The desktop build passed strict signature verification. Benchmarks and static checks of both Windows x64 executables passed.
+
+Both Windows binaries passed the Wine 8 smoke test. Checks covered private files and state, self-check, workers, the console, Lua file operations, authenticated session startup and shutdown, desktop input, undo and project tree capture.
+
 ### Opening logs and checking language packs
 
 At `0ad50f7`, the [log and language pack comparison](../tests/parity/lua_surfaces.py) exercised Lua’s `ctx.ui.view_logs()` and `ctx.ui.list_plugins()`, F6 mapped to `ViewLogs`, Space P and `:plugins`. An intermediate width calculation failed the duplicate version check. The picker now measures new rows with the loading footer, then uses the final status on the next resize.
@@ -41,6 +47,8 @@ At `cc18d5c`, the manager explains when a pack requires a different platform or 
 Five [catalog checks](../tests/package_test.py) failed before the change and passed afterward. The run passed 53 process tests and 14 sanitizer checks. All 37 comparisons and the offline lifecycle passed again. Eight related Rust tests passed across the two changes. The fixtures used a local sample pack, an invalid catalog URL and a stand-in for `curl`. Live downloads remain untested here.
 
 The frozen Apple Silicon archive at `cc18d5c` passed 496 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 113.271 seconds, with 431 passes and two skips. The signed desktop build and benchmarks passed.
+
+The Debian x86-64 guest under QEMU at `cc18d5c` (binary digest prefix `721c2d37`) passed 495 tests per runtime configuration and 22 keyboard cases. The process suite took 287.801 seconds, with 432 passes and one Mac-specific skip. Package and checksum verification passed, along with all 63 terminal replays before and after installation.
 
 ### Starting RPC plugins on a command or file event
 
