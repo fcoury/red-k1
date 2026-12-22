@@ -98,6 +98,8 @@ The frozen Apple Silicon archive at `cec870e` passed 534 tests per runtime confi
 
 At `7c252c2`, only the [file picker test](../tests/file-picker.k1) changed. It now reads and verifies the echoed request before supplying the final page. All eight sanitizer checks passed on Mac, followed by 24 more successful runs of the same eight checks.
 
+The Debian rerun used the same `cec870e` terminal binary (SHA-256 prefix `e3452773bf6e` checked before and after), with only the updated file picker test from `7c252c2`. All eight picker tests passed nine times. The full run passed 533 tests per runtime configuration, both self-checks and 22 keyboard cases. The process suite took 363.817 seconds, with 434 passes and one skip. The package checksum, installed self-check and all 63 replays before and after installation passed.
+
 ### Purging one plugin’s saved data
 
 At `33c6e1a`, the [#552 comparison](../tests/parity/rpc_storage.py) installed two plugins and checked files and stored values for both. Normal removal preserved both sets. After `remove --purge` and reinstall, K1 returned `null` for the removed plugin’s `count` and `foo/bar` keys. The other plugin kept its file and the values `72` and `second`.
