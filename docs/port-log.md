@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Shutting down RPC plugins together
+
+At `dfa0efd`, the editor [waits for plugins concurrently](../services/rpc-exit.k1). Each active plugin has two seconds to acknowledge shutdown and another two seconds to exit after acknowledgement. Only a matching acknowledgement triggers the exit request. A retiring worker can no longer change the document or stored values.
+
+The [shutdown comparison](../tests/parity/rpc_lifecycle.py) went from two matches in 12 histories to all 12. It checked a pending command, a stale reply, a late storage write and a rejected shutdown that received no exit request.
+
+Two unresponsive plugins shared each trial. When neither answered, Rust took 2.130 seconds and K1 took 2.111 seconds. When both acknowledged shutdown but stayed alive, Rust took 2.151 seconds and K1 took 2.136 seconds. Each result came from one local run.
+
+The focused run passed 33 comparison groups, 74 process tests and 19 sanitizer checks, including [16 replacements](../tests/rpc-exit.k1). The frozen Apple Silicon archive passed 493 tests per runtime configuration, 22 keyboard cases and 63 replays. The process suite took 109.930 seconds, with 429 passes and two skips. The signed desktop build and benchmarks passed.
+
 ### Validating RPC messages and late replies
 
 At `7c06d22`, K1 checks each [RPC message](../services/rpc-wire.k1) before dispatch. The 8 MiB limit includes the final newline. The editor matches pending commands by their exact string IDs and ignores valid replies to retired requests. Internal Lua workers still use numeric IDs.
@@ -53,6 +63,8 @@ The frozen Apple Silicon archive at `c203077` passed 485 tests in each of the or
 The hidden AppKit window test checked Save during Insert, Save All, directory double-clicks, Alt-click and multi-caret undo, late paste, committed text, literal input, accessibility bounds, command focus and frame capture.
 
 All 13 shared comparison groups passed under their existing criteria. Status line checks matched 42 replies and 50 lines. Message checks matched 75 replies and 94 screens. The [plugin failure comparison](../tests/parity/plugin_failures.py) still matched 42 of 46 screens exactly, with the same four host traceback differences.
+
+The `c203077` Debian x86-64 build under QEMU (digest prefix `048ef9f0`) passed 484 tests per runtime configuration and 22 keyboard cases. The process suite took 289.234 seconds, with 430 passes and one Mac-only skip. Package and installation checks passed, including 63 replays before and after installation.
 
 ### Docked text panels from RPC plugins
 
