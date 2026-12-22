@@ -196,25 +196,6 @@ fn permitted(name: string): bool {
   true
 }
 
-type request = { id: ?json, method: string, params: json }
-
-// Borrow the frame only until dispatch returns. A malformed envelope
-// stops this connection. Invalid arguments get a reply and keep it alive.
-fn read-request(msg: json): result[request, string] {
-  if msg.get("result").is-some() or msg.get("error").is-some() return :err "RPC request contains response fields"
-  let method = value/prop(msg, "method")
-  if method.is-empty() return :err "RPC method must be a nonempty string"
-  let params = value/field(msg, "params")
-  if not (params is :object _ or params is :null) return :err "RPC params must be an object or null"
-  let id = msg.get("id")
-  if id is :some key {
-    if not (key is :str _ or key is :int _ or key is :uint _ or key is :float _) {
-      return :err "RPC id must be a string or number"
-    }
-  }
-  :ok .{ id, method, params }
-}
-
 fn new-worker(path: string, id: string): *worker {
   let owner = lifetime/region.0
   let w = owner.pin(worker.0)
@@ -324,14 +305,17 @@ ns for worker {
   }
 
   fn send(*self, text: string): bool {
-    if text.len() > FRAME_LIMIT or self.child.outgoing.view().len() + text.len() > 2 * FRAME_LIMIT return false
+    let bytes = text.len() + (if self.rpc 1 else 0)
+    if bytes > FRAME_LIMIT or self.child.outgoing.view().len() + bytes > 2 * FRAME_LIMIT return false
     self.child.send(text.concat("\n"))
   }
 
   fn request(*self, method: string, params: string): bool {
     if self.pending > 0 return false
     self.serial = self.serial + 1
-    let msg = "{\"jsonrpc\":\"2.0\",\"id\":${self.serial},\"method\":${value/quote(method)},\"params\":$params}"
+    let key = "${self.serial}"
+    let id = if self.rpc value/quote(key) else key
+    let msg = `{"jsonrpc":"2.0","id":$id,"method":${value/quote(method)},"params":$params}`
     if not self.send(msg) return false
     self.started = std/time/read-cpu-counter()
     self.pending = self.serial

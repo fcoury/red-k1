@@ -1,0 +1,72 @@
+#if k1/test ns test-rpc-wire {
+  use std/json/json
+
+  fn(test-runtime) classify-reds-v1-fixtures() {
+    // Unmodified from 705bf1bd tests/fixtures/rpc_v1_envelopes.jsonl.
+    let fixture = std/files/read-to-string("${k1/module-dir()}/tests/parity/rpc_v1_envelopes.jsonl").!
+    let count: size = 0
+    for line in fixture.split("\n") {
+      if line.is-empty() continue
+      let row = std/json/parse[json](line).!
+      let kind = if plugins/read-envelope(value/field(row, "message")) is {
+        :ok :notification -> "notification",
+        :ok :request _ -> "request",
+        :ok :response _ -> "response",
+        :err _ -> "invalid"
+      }
+      assert-equals(kind, value/prop(row, "expected"))
+      count = count + 1
+    }
+    assert-equals(count, 16)
+  }
+
+  fn(test-runtime) a-stale-or-numeric-id-never-settles-the-next-call() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "original", :none)
+    let w = test-rpc-ui/connect(a, "lookup")
+    w.child = child/start(["cat"]).!
+    for i in 1.until(65) {
+      let mark = mem/current-arena().mark()
+      assert(w.request("command/execute", "{}"))
+      let call = std/json/parse[json](w.child.outgoing.take-line("\n").!).!
+      assert-equals(value/prop(call, "id"), "$i")
+      for key in [json:int i, :str "${i - 1}"]: span[json] {
+        let reply = std/json/to-value(.{ jsonrpc = "2.0", id = key, result = .{ message = "stale" } })
+        let _ = a.plugin-message(w, reply)
+        assert-equals(w.pending, i)
+        assert(not w.failed)
+        assert(a.msg != "stale")
+      }
+      let reply = std/json/to-value(.{ jsonrpc = "2.0", id = "$i", result = .{ message = "result $i" } })
+      let _ = a.plugin-message(w, reply)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(w.pending, 0)
+      assert-equals(a.msg, "result $i")
+      assert(not w.failed)
+    }
+    assert(a.text().matches("original"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) malformed-replies-receive-a-protocol-error-and-preserve-the-reason() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "original", :none)
+    let w = test-rpc-ui/connect(a, "broken")
+    w.child = child/start(["cat"]).!
+    let mark = mem/current-arena().mark()
+    let frame = std/json/parse[json](`{"jsonrpc":"2.0","id":"x","result":{},"error":null}`).!
+    let _ = a.plugin-message(w, frame)
+    mem/current-arena().pop-to-mark(mark)
+    assert(w.failed)
+    assert-equals(w.fatal, "RPC response must contain exactly one result or error")
+    let response = std/json/parse[json](w.child.outgoing.view()).!
+    assert-equals(value/prop(response, "id"), "x")
+    assert-equals(value/number(value/nested(response, "error", "code"), 0), -32600)
+    assert-equals(value/str(value/nested(response, "error", "message"), ""), "invalid request")
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+}

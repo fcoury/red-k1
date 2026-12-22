@@ -76,12 +76,12 @@ fn response-too-large(method: string): rpc-error {
 }
 
 // Document text can fit the limit before escaping, yet overflow the
-// actual frame. Count the ID and envelope and leave the connection usable.
+// actual frame. Include the ID, closing brace and line delimiter.
 fn response(method: string, id: json, reply: result[string, rpc-error]): string {
   let header = `{"jsonrpc":"2.0","id":${std/json/to-string(id)},`
   let failure = if reply is {
     :ok data -> {
-      if header.len() + `"result":`.len() + data.len() + 1 <= FRAME_LIMIT {
+      if header.len() + `"result":`.len() + data.len() + 2 <= FRAME_LIMIT {
         return `${header}"result":${data}}`
       }
       response-too-large(method)

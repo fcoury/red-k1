@@ -444,22 +444,31 @@ ns for app {
   }
 
   fn plugin-message(*self, w: *worker, msg: json): bool {
-    if value/prop(msg, "jsonrpc") != "2.0" { w.failed = true; return true }
-    if msg.get("method").is-some() {
-      if not w.rpc return true
-      if plugins/read-request(msg) is {
-        :err reason -> { w.fatal = reason.copied-in(w.memory.space()); w.failed = true },
-        :ok call -> {
-          require call.id is :some id else { return true }
+    if w.rpc {
+      if plugins/read-envelope(msg) is {
+        :err why -> {
+          w.malformed(value/field(msg, "id"), -32600, "invalid request", why)
+          return true
+        },
+        :ok :notification -> return false,
+        :ok :request call -> {
           let result = self.rpc-host(w, call.method, call.params)
           if result is :err _ self.cancel-playback(w.ticket)
-          w.respond(call.method, id, result)
+          w.respond(call.method, call.id, result)
+          return true
+        },
+        :ok :response id -> {
+          // String and numeric keys occupy different namespaces. A late
+          // response to a completed call cannot settle the current one.
+          if w.pending == 0 or value/str(id, "") != "${w.pending}" return false
         }
       }
-      return true
+    } else {
+      if value/prop(msg, "jsonrpc") != "2.0" { w.failed = true; return true }
+      if msg.get("method").is-some() return true
+      let id = value/number(value/field(msg, "id"), -1)
+      if id != w.pending or id < 1 { w.failed = true; return true }
     }
-    let id = value/number(value/field(msg, "id"), -1)
-    if id != w.pending or id < 1 { w.failed = true; return true }
     // A live Lua dispatch can still be draining when shutdown starts.
     // A callback boundary belongs to this pipe, never to an RPC client.
     if msg.get("error").is-some() w.writes.clear()
@@ -555,12 +564,22 @@ ns for app {
       if w.startup.waiting-since.is-some() and w.wait-for-registration(self.workers.as-span()) break
       let mark = mem/current-arena().mark()
       defer mem/current-arena().pop-to-mark(mark)
-      require w.child.incoming.peek-line("\n") is :some line else { break }
-      if line.len() > plugins/FRAME_LIMIT or not std/utf8/is-valid(line.span-bytes()) {
-        w.failed = true
+      require w.child.incoming.peek-line("\n") is :some line else {
+        let remaining = w.child.incoming.view().len()
+        if remaining > plugins/FRAME_LIMIT w.frame-error("RPC frame exceeds ${plugins/FRAME_LIMIT} bytes")
+        else if w.rpc and w.child.done() and remaining > 0 w.frame-error("RPC frame ended before a newline")
         break
       }
-      require std/json/parse[json](line) is :ok msg else { w.failed = true; break }
+      // Both ends of a public frame count its newline against the limit.
+      if line.len() + (if w.rpc 1 else 0) > plugins/FRAME_LIMIT {
+        w.frame-error("RPC frame exceeds ${plugins/FRAME_LIMIT} bytes")
+        break
+      }
+      require std/utf8/is-valid(line.span-bytes()) and std/json/parse[json](line) is :ok msg else {
+        if w.rpc w.malformed(:null, -32700, "parse error", "RPC plugin returned invalid JSON")
+        else { w.failed = true }
+        break
+      }
       if w.startup.order != 0 and w.activating {
         let step = value/field(msg, "result")
         if w.startup.issuing(step) and w.wait-for-registration(self.workers.as-span()) break
@@ -721,7 +740,7 @@ ns for app {
       if (not w.failed) and self.drain-panel-input(w) { changed = true }
       let timeout = w.pending > 0 and w.startup.waiting-since.is-none() and
                     std/time/elapsed-ms(w.started) > (if w.rpc and w.ready 30000 else 5000)
-      if w.failed or w.child.ended or w.child.failed or timeout or w.child.incoming.view().len() > plugins/FRAME_LIMIT {
+      if w.failed or w.child.ended or w.child.failed or timeout {
         let err = if timeout "Timed out" else w.child.stderr().trim-ascii-space()
         if w.fatal.non-empty() { err = w.fatal }
         if err.is-empty() {

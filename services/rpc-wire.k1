@@ -1,0 +1,59 @@
+// Classify a public JSON-RPC frame before it can affect a pending call.
+// Internal Lua workers have their own numeric request sequence.
+ns plugins
+use std/json/json
+
+type request = { id: json, method: string, params: json }
+type envelope = either { request(request), notification, response(json) }
+
+fn rpc-id(id: json): bool {
+  id is :str _ or id is :int _ or id is :uint _ or id is :float _
+}
+
+fn valid-error(data: json): bool {
+  require data is :object entries and value/field(data, "message") is :str _ else { return false }
+  for field in entries {
+    if field.key != "code" and field.key != "message" and field.key != "data" return false
+  }
+  if value/field(data, "code") is {
+    :int _ -> true,
+    :uint n -> n <= 0x7fffffffffffffff,
+    _ -> false
+  }
+}
+
+// The returned strings and nested objects borrow the incoming frame.
+// The caller either replies on this worker's pipe or drops a stale ID.
+fn read-envelope(msg: json): result[envelope, string] {
+  if not msg is :object _ return :err "RPC message must be an object"
+  if value/prop(msg, "jsonrpc") != "2.0" return :err "RPC message has an invalid jsonrpc version"
+  let id = msg.get("id")
+  let error = msg.get("error")
+  let result = msg.get("result")
+  if msg.get("method") is :some name {
+    if result.is-some() or error.is-some() return :err "RPC request contains response fields"
+    require name is :str method and method.non-empty() else { return :err "RPC method must be a nonempty string" }
+    let params = value/field(msg, "params")
+    if not (params is :object _ or params is :null) return :err "RPC params must be an object or null"
+    require id is :some key else { return :ok :notification }
+    if not rpc-id(key) return :err "RPC id must be a string or number"
+    return :ok :request .{ id = key, method, params }
+  }
+  require id is :some key else { return :err "RPC response is missing an id" }
+  if not rpc-id(key) return :err "RPC id must be a string or number"
+  if result.is-some() == error.is-some() return :err "RPC response must contain exactly one result or error"
+  if error is :some data and not valid-error(data) return :err "RPC response has an invalid error object"
+  :ok :response key
+}
+
+ns for worker {
+  fn frame-error(*self, reason: string) {
+    self.fatal = reason.copied-in(self.memory.space())
+    self.failed = true
+  }
+
+  fn malformed(*self, id: json, code: i32, message: string, reason: string) {
+    self.respond("", id, :err .{ code, message })
+    self.frame-error(reason)
+  }
+}

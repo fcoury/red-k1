@@ -70,13 +70,13 @@ STEPS = [
 ]
 
 
-def install(exe, root, env, steps=STEPS):
+def install(exe, root, env, steps=STEPS, *, fixture="rpc_status_fixture.py"):
     (root / "statusline-cases.json").write_text(json.dumps(steps))
     for name, command in [("zulu-status", ZULU), ("alpha-status", ALPHA)]:
         package = root / name
         package.mkdir()
         (package / "fixture-root").write_text(str(root))
-        shutil.copyfile(Path(__file__).resolve().parents[1] / "rpc_status_fixture.py", package / "fixture.py")
+        shutil.copyfile(Path(__file__).resolve().parents[1] / fixture, package / "fixture.py")
         (package / "red-plugin.toml").write_text(
             f'schema_version=1\n[plugin]\nid="{name}"\nname="{name}"\n'
             'version="0.1.0"\nred_api="^0.19.0"\n[rpc]\ncommand="python3"\n'
