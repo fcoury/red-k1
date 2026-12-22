@@ -340,8 +340,8 @@ function step_runtime(message)
     end
     if current then
         answer(frame)
-    elseif frame.picker_updates then
-        for _,update in ipairs(frame.picker_updates) do input(update) end
+    elseif frame.picker_updates or frame.buffer_changes then
+        for _,update in ipairs(frame.picker_updates or frame.buffer_changes) do input(update) end
     else
         input(frame)
     end

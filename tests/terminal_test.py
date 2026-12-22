@@ -259,7 +259,8 @@ class EditorTest(unittest.TestCase):
     def test_reload_undo_and_deletion(self):
         e = self.start()
         self.file.write_bytes(b"external\n")
-        e.sees("Reloaded")
+        e.sees("external")
+        self.assertNotIn("Reloaded", e.screen)
         e.send("u")
         e.sees("initial")
         e.sees("[+]")

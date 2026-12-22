@@ -200,9 +200,12 @@ ns for document {
     if changes.non-empty() and edit.old.is-empty() {
       let prev = changes.[changes.len - 1].&
       let n = prev.replacement.len()
-      if prev.old.is-empty() and prev.at + n == edit.at and n + count <= 256 {
-        if self.run.len == 0 {
-          self.run = a.alloc-buffer[u8](256)
+      if prev.old.is-empty() and prev.at + n == edit.at {
+        // Buffer capacity must not split one insertion into multiple
+        // undo revisions. Old prefixes live only until this edit ends.
+        if n + count > self.run.len {
+          let capacity = (self.run.len * 2).max(256).max(n + count)
+          self.run = a.alloc-buffer[u8](capacity)
           mem/copy(self.run.data, prev.replacement.data-ptr(), n)
         }
         let dest = self.run.data.add-bytes(n)

@@ -1,0 +1,43 @@
+#if k1/test ns test-plugin-changes {
+  use std/json/json
+
+  fn(test-runtime) one-typing-burst-preserves-all-revisions-and-the-position-at-each-edit() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("letters.txt", "🌊ábc\n", :none)
+    let w = plugins/new-worker("fixture:events", "events")
+    w.ready = true
+    w.pending = 1
+    w.events.append-in(w.memory.space(), "buffer:changed")
+    a.workers.append-in(a.registry.space(), w)
+    a.notify-views()
+    a.key("l")
+    a.key("a")
+    for i in 0.until(512) {
+      let mark = mem/current-arena().mark()
+      a.key("z")
+      mem/current-arena().pop-to-mark(mark)
+    }
+    a.key("<Esc>")
+    a.notify-views()
+    assert-equals(w.inbox.len, 8)
+    let count: size = 0
+    for i in 0.until(w.inbox.len) {
+      let packet = std/json/parse[json](w.inbox.[i].&.message()).!
+      for event in value/elements(value/field(packet, "buffer_changes")) {
+        count = count + 1
+        assert-equals(value/prop(event, "event"), "buffer:changed")
+        let change = value/field(event, "payload")
+        assert-equals(value/number(value/field(change, "revision"), 0), count)
+        assert-equals(value/number(value/nested(change, "cursor", "column"), 0), count + 2)
+      }
+    }
+    assert-equals(count, 512)
+    assert-equals(b.data.revision, 512)
+    a.key("u")
+    assert-equals(b.data.revision, 513)
+    assert(b.data.text.matches("🌊ábc\n"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+}

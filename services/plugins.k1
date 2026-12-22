@@ -39,7 +39,7 @@ ns for timer {
   fn token(*self): string { string/wrap-bytes(self.id.&.as-span()) }
 }
 
-type scope = either(u8) { event, document, conversation, panel, picker, picker-input, symbol-picker(size) }
+type scope = either(u8) { event, buffer-change, document, conversation, panel, picker, picker-input, symbol-picker(size) }
 
 ns for scope {
   fn picker-callback(self): bool { self is :picker or self is :picker-input }
@@ -68,6 +68,10 @@ ns for packet {
   fn append-input(*self, message: string, document: size, revision: size, generation: size): bool {
     if not self.scope is :picker-input return false
     if self.document != document or self.revision != revision or self.generation != generation return false
+    self.append-update(message)
+  }
+
+  fn append-update(*self, message: string): bool {
     if self.updates.len >= 63 or self.expanded + message.len() > 256 * arena/kb return false
     // A full 4096-byte filter typed one key at a time would consume over
     // 8 MiB. Share each update's common prefix with the immutable first row.
@@ -86,7 +90,7 @@ ns for packet {
   fn message(*self): string {
     if self.updates.is-empty() return self.data
     let out = string-builder/new()
-    out.write("{\"picker_updates\":[")
+    out.write(if (self.scope is :buffer-change) "{\"buffer_changes\":[" else "{\"picker_updates\":[")
     out.write(self.data)
     for update in self.updates {
       out.write(",")

@@ -48,9 +48,12 @@ ns for app {
       let document = if guarded self.view().buffer-id else 0
       let revision = self.active().data.revision
       let generation = self.search.generation
-      if scope is :picker-input and w.inbox.non-empty() and bytes <= plugins/FRAME_LIMIT {
+      if w.inbox.non-empty() and bytes <= plugins/FRAME_LIMIT {
         let prior = w.inbox.[w.inbox.len - 1].&
-        if prior.append-input(data, document, revision, generation) return true
+        if scope is :picker-input and prior.append-input(data, document, revision, generation) return true
+        // Buffer notifications carry their own revision and cursor.
+        // Preserve every one without making each keystroke a pipe turn.
+        if scope is :buffer-change and prior.scope is :buffer-change and prior.append-update(data) return true
       }
       if w.inbox.len >= 128 or bytes > plugins/FRAME_LIMIT {
         self.cancel-playback(ticket)

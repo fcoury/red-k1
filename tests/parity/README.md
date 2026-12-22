@@ -334,6 +334,8 @@ python3 tests/parity/settings.py .cache/reference/target/release/red --group the
 
 Run `python3 tests/parity/plugin_status.py .cache/reference/target/release/red` to check `:plugin-status`, including file and command-line settings, filters, history, selected messages, icons and resizing in both editing models. An active bundled command is registered with the editor and can start its worker when invoked. The disabled rows are the paths removed by the last configuration layer. Earlier removals still prevent activation.
 
+Run `python3 tests/parity/file_events.py .cache/reference/target/release/red` for edit, external change, reload, save, and resize callbacks. The driver captures both the screen before requesting the events and the screen after reading them. It compares the ordered payloads, exact saves, and the cursor after an external rewrite, undo and redo. The [busy-worker test](../plugin-changes.k1) holds the worker busy across 512 edits and checks the position at each revision after scratch resets.
+
 Run `python3 tests/parity/plugin_watches.py .cache/reference/target/release/red` for shared picker, confirmation, input and watch IDs. The two editors use private directories and matching modification times for recursive listings. Closing and reusing an ID must never revive the old handler. A separate check confirms offline subscription rejection.
 
 Run `python3 tests/parity/plugin_streams.py .cache/reference/target/release/red` to compare explicitly granted local helpers. The plugin validates each process ID against its own stream before replacing that random UUID in the recorded event. The driver checks line and raw output, nonzero and cancelled exits, two stop requests, and a 300-line burst. The offline fixture uses a mock process.

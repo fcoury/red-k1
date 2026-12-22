@@ -22,7 +22,7 @@ The remaining teardown functions close those resources, detach dependents or rel
 ## What changed
 
 - **Stable roots and reusable capacity** — [regions](../document/lifetime.k1) hold stable objects separately from the lists that index them. Copy a replacement before retiring the previous storage if the input may refer to it. Reacquire list entries by index after growth.
-- **Edits and undo** — [pending edits](../document/history.k1) coalesce adjacent typing in a 256-byte buffer. Commit copies the final changes, selections and metadata once into the undo tree. Restored branches use the same representation.
+- **Edits and undo** — [Pending edits](../document/history.k1) coalesce adjacent typing in a buffer that starts at 256 bytes and grows with the insertion. Commit copies the final changes, selections and metadata once into the undo tree. Restored branches use the same representation.
 - **Queries and commands** — pickers retire their result sets, previews and status independently. A Helix window keeps one compactable [jump history](../modal/helix-history.k1). Shrinking a [structural selection](../modal/helix-structure.k1) rewinds the corresponding saved expansion.
 - **Async work** — a server, plugin, query or assist request owns its data beyond the current event. A failed activation preserves the previous worker. A consumed packet releases its storage while the worker stays alive.
 - **Frames and sessions** — all three frontends share one [encoded row cache](../screen/grid.k1). Row replacement reuses capacity. Compaction includes unchanged rows. Disconnecting a client releases its queued data and frame while the owner retains the documents.

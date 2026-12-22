@@ -225,6 +225,9 @@ ns for app {
     while right > 0 and not t.is-boundary(old.len() - right) { right = right - 1 }
     let focused = b.data.id == self.view().buffer-id
     let before = if focused self.view().cursor else b.cursor
+    // A Vim reload keeps the row and grapheme column in the new text.
+    // Record that destination in the transaction so redo lands there too.
+    let point = if self.hx.enabled doc/caret.0 else t.caret-at(before)
     b.data.begin(before, source)
     let previous = old.slice(left, old.len() - right)
     let next = text.slice(left, text.len() - right)
@@ -238,6 +241,10 @@ ns for app {
       }
     } else {
       let _ = self.change(b, b.data.revision, left, left + previous.len(), next)
+    }
+    if not self.hx.enabled {
+      let at = workspace/byte-for(t, point.y, point.x)
+      if focused { self.view().cursor = at } else { b.cursor = at }
     }
     if focused {
       self.clamp(false)
@@ -325,8 +332,12 @@ ns for app {
     b.save-generation = b.save-generation + 1
     b.file.info = img.info
     b.file.present = true
-    if (not self.hx.enabled) and not b.conflict self.say("Reloaded ${disk/basename(b.file.path)} from disk. Use u to undo")
     b.conflict = false
+    self.notify-buffer-change(b, false)
+    self.plugin-event("file:reloaded", std/json/to-string(.{
+      file = b.file.path, buffer_index = sdk/index-of(self, b.data.id),
+      document_id = b.data.id, external = true
+    }))
     true
   }
 }

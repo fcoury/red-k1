@@ -152,6 +152,25 @@ fn same-bounds(a: rect, b: rect): bool {
 }
 
 ns for app {
+  // An input batch can contain several revisions. Publish each one
+  // after cursor placement, before another key can replace its state.
+  // The tick still catches edits from services and other clients.
+  fn notify-buffer-change(*self, b: *item, explicit: bool) {
+    if self.workers.is-empty() and self.plugin-sources.is-empty() return
+    let revision = b.data.revision
+    if (not explicit) and b.notified-revision is :some sent and sent == revision return
+    b.notified-revision = :some revision
+    let cursor = if self.view().buffer-id == b.data.id self.view().cursor else b.cursor
+    let pos = b.data.text.caret-at(cursor)
+    let path = b.file.path
+    let file: json = if path.is-empty() :null else :str path
+    let name = if path.is-empty() "[No Name]" else path
+    self.plugin-event("buffer:changed", std/json/to-string(.{
+      buffer_id = sdk/index-of(self, b.data.id), buffer_name = name, file_path = file,
+      revision, line_count = b.data.text.starts.len - 1, cursor = .{ line = pos.y, column = pos.x }
+    }))
+  }
+
   fn notify-views(*self) {
     if (self.workers.is-empty() and self.plugin-sources.is-empty()) or self.buffers.is-empty() return
     let previous = self.observed.&
@@ -219,15 +238,7 @@ ns for app {
     if resized {
       self.plugin-event("window:layout_changed", std/json/to-string(value/with-field(sdk/windows(self), "cause", :str cause)))
     }
-    if changed and not switched {
-      let pos = b.data.text.position(v.cursor)
-      let file: std/json/json = if b.file.path.is-empty() :null else :str b.file.path
-      self.plugin-event("buffer:changed", std/json/to-string(.{
-        buffer_id = index, buffer_name = sdk/name(self, b), file_path = file,
-        revision = b.data.revision, line_count = b.data.text.rows(),
-        cursor = .{ line = pos.row, column = pos.scalar }
-      }))
-    }
+    if changed and not switched self.notify-buffer-change(b, false)
     if viewport {
       self.plugin-event("viewport:changed", std/json/to-string(.{
         window_id = id, buffer_index = index, cause, wrap,
