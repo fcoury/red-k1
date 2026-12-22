@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Opening logs and checking language packs
+
+At `0ad50f7`, the [log and language pack comparison](../tests/parity/lua_surfaces.py) exercised `ViewLogs` and `ListPlugins` from Lua, F6 mapped to `ViewLogs`, Space P and `:plugins`. An intermediate layout showed the version twice. The picker now measures the new rows while the loading footer is still present.
+
+The comparison went from seven matching workflows out of 15 to all 37. It matched 193 styled screens with cursor positions and 35 checks of active text and window layout. Editing a copy of a temporary UTF-8 log left the original bytes intact. The run passed 51 process tests, 17 sanitizer checks and 58 comparison groups, including the offline language pack lifecycle.
+
+At `cc18d5c`, the manager explains when a pack requires a different platform or Red API version. It lists missing required and optional tools without running them and warns when an install would replace a custom package.
+
+Five [catalog checks](../tests/package_test.py) failed before the change and passed afterward. The run passed 53 process tests and 14 sanitizer checks. All 37 comparisons and the offline lifecycle passed again. Eight related Rust tests passed across the two changes. The fixtures used a local sample pack, an invalid catalog URL and a stand-in for `curl`. Live downloads remain untested here.
+
 ### Starting RPC plugins on a command or file event
 
 At `e5d0937`, a native plugin starts on its first declared command or event. Supported events are `editor:ready`, `file:opened` and `file:saved`. The editor starts one worker per manifest and checks that the plugin reports the commands and events it declared.
