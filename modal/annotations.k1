@@ -4,7 +4,14 @@ ns for app {
   fn comments(*self): annotations/projection {
     if self.inline-browser.open return .0
     let w = self.view()
-    self.notes.project(w.buffer-id, w.annotation)
+    self.inline-history.project(self, self.active(), w.annotation)
+  }
+
+  fn shown-comment(*self, id: string): ?*annotations/note {
+    for item in self.comments().ordered {
+      if item.id == id return :some item
+    }
+    :none
   }
 
   fn focus-comment(*self, entry: *annotations/note) {
@@ -33,6 +40,10 @@ ns for app {
   fn dismiss-comment(*self, entry: *annotations/note) {
     // A tool may dismiss a note on another file. Keep the user's window,
     // cursor and alternate-file order intact in that case.
+    if entry.history is :some pin {
+      self.inline-history.dismiss(self, pin)
+      return
+    }
     let serial = entry.serial
     if entry.buffer == self.view().buffer-id {
       let view = self.notes.project(entry.buffer, serial)
@@ -72,6 +83,10 @@ let SAMPLES: span[string] = [
 ns for app {
   fn clear-comments(*self) {
     self.comment-view = .0
+    if self.inline-history.clear-markers(self, self.view().buffer-id) is :err why {
+      self.warn(why)
+      return
+    }
     self.notes.clear(self.view().buffer-id)
     self.view().annotation = 0
   }
@@ -94,7 +109,7 @@ ns for app {
     let index = random.[0].as-size() % SAMPLES.len()
     let count = comments.ordered.len()
     for entry in comments.ordered {
-      if entry.first.row != first or entry.session.non-empty() continue
+      if entry.first.row != first or entry.session.non-empty() or entry.history.is-some() continue
       if entry.message == SAMPLES.[index] { index = (index + 1) % SAMPLES.len() }
       self.notes.remove(entry.serial)
       count = count - 1

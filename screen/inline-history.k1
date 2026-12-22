@@ -20,7 +20,7 @@ fn history-geometry(cols: size, rows: size, selected: size): history-layout {
   .{ y, width, height, list-width = left, detail, page, wide, first = (selected + 1 - page).max(0) }
 }
 
-fn history-bar(width: size, browser: *inline-log/browser, action: string): bar-layout {
+fn history-bar(width: size, browser: *inline-log/browser, action: string, pin: bool): bar-layout {
   if browser.confirm {
     return pack-bar(width, "CONFIRM", [
       bar-action("y forget conversation", 0), bar-action("Esc cancel", 0)
@@ -35,7 +35,8 @@ fn history-bar(width: size, browser: *inline-log/browser, action: string): bar-l
     bar-action("j/k browse", 1), bar-action("l/h turns", 1),
     bar-action("/ search", 1), bar-action("w workspace", 1),
     bar-action("v ${inline-log/VIEWS.[browser.view]}", 1),
-    bar-action("Enter $action", 0), bar-action("r continue", 1),
+    bar-action("Enter $action", 0), bar-action("p pin annotations", if pin 1 else 3),
+    bar-action("r continue", 1),
     bar-action("R recheck", 2), bar-action("d resolve", 2),
     bar-action("D forget…", 2), bar-action("g jump", 1),
     bar-action("Esc close", 0)
@@ -91,6 +92,7 @@ fn draw-inline-history(a: *app, f: *frame) {
     row.paint(f, detail.x, detail.y + it-index, detail.width)
   }
   let action = if rows.is-empty() "open" else inline-log/open-label(rows.[browser.index].turn)
-  let footer = history-bar(l.width, browser, action)
+  let pin = rows.non-empty() and inline-log/can-pin(rows.[browser.index].turn)
+  let footer = history-bar(l.width, browser, action, pin)
   draw-key-bar(f, 1, bottom - 1, l.width, footer, :dialog, [])
 }

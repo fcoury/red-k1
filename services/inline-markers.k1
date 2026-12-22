@@ -1,0 +1,262 @@
+// The history generation owns the retained records and anchor indices.
+// A paint or input event borrows a note for the existing annotation layout.
+// History text never enters the separate store exposed to Agent tools.
+ns inline-log
+use std/json/json
+use editor/app
+
+type pin = { id: string, slot: size }
+type marker = {
+  index: size, serial: size, turn: json, source: string, message: string, visible: bool
+}
+
+fn comments(turn: json): span[json] {
+  value/elements(value/nested(turn, "result", "comments"))
+}
+
+fn can-pin(turn: json): bool {
+  value/elements(value/field(turn, "agent_outcomes")).non-empty() or
+    (value/prop(turn, "state") == "completed" and
+      (value/field(turn, "change_summary") is :object _ or comments(turn).non-empty()))
+}
+
+fn chosen(group: json): { summary: size, notes: size } {
+  let summary: size = -1
+  let notes: size = -1
+  let pinned = value/prop(group, "visible_request")
+  for turn in turns(group) {
+    let visible = request(turn) == pinned
+    if value/field(turn, "change_summary") is :object _ and
+       (summary < 0 or request(turns(group).[summary]) != pinned) {
+      summary = it-index
+    }
+    if value/prop(turn, "state") != "completed" or not value/field(turn, "result") is :object _ continue
+    if value/nested(turn, "result", "needs_agent") is :str _ continue
+    if notes >= 0 and request(turns(group).[notes]) == pinned continue
+    let disposition = value/prop(turn, "disposition")
+    if visible or disposition.is-empty() or disposition == "kept" { notes = it-index }
+  }
+  .{ summary, notes }
+}
+
+fn hidden(turn: json, slot: size): bool {
+  if slot < 0 return value/yes(value/nested(turn, "change_summary", "hidden"), false)
+  for index in value/elements(value/field(turn, "hidden_comments")) {
+    if value/number(index, -1) == slot return true
+  }
+  false
+}
+
+ns for store {
+  fn bind-markers(*self, a: *app, group: json, first: size) {
+    let selected = chosen(group)
+    let resolved = value/yes(value/field(group, "resolved"), false)
+    let sources = value/field(self.snapshot(), "sources")
+    for i in first.until(self.anchors.len) {
+      let mark = self.anchors.[i]
+      if mark.detached or mark.slot == -1 continue
+      let turn = turns(group).[mark.turn]
+      let source = ""
+      let message = ""
+      let visible = mark.turn == selected.notes
+      if mark.slot < 0 {
+        if mark.turn != selected.summary or not changed(turn) continue
+        source = reviewed(turn)
+        visible = true
+      } else {
+        let records = comments(turn)
+        let refs = value/elements(value/field(turn, "comment_source_ids"))
+        if mark.slot >= records.len() or mark.slot >= refs.len() continue
+        require refs.[mark.slot] is :str id and value/field(sources, id) is :str expected else { continue }
+        source = expected
+        message = value/prop(records.[mark.slot], "message")
+      }
+      a.notes.serial = a.notes.serial + 1
+      self.markers.append-in(self.memory.space(), .{
+        index = i, serial = a.notes.serial, turn, source, message,
+        visible = visible and (not resolved) and not hidden(turn, mark.slot)
+      })
+    }
+  }
+}
+
+fn change-label(turn: json, same: bool, dirty: bool): string {
+  if value/prop(turn, "disposition") == "undone" return "Undone"
+  if not same return "Applied · source changed"
+  if dirty "Applied · buffer unsaved" else "Applied · buffer saved"
+}
+
+fn hunks(turn: json): span[json] {
+  value/elements(value/nested(turn, "change_summary", "hunks"))
+}
+
+fn hunk-location(t: *doc/text, at: size, end: size, turn: json, index: size): size {
+  let ranges = hunks(turn)
+  if index < 0 or index >= ranges.len() return at
+  let chars = value/number(value/field(ranges.[index], "start_char"), 0)
+  if chars <= 0 or chars > end - at return at
+  let byte = t.scalar-byte(t.scalar-offset(at) + chars) ? at
+  if byte <= end byte else at
+}
+
+ns for marker {
+  fn projected(self, mark: anchor, b: *editor/item): ?*annotations/note {
+    let t = b.data.text.&
+    if mark.buffer != b.data.id or mark.detached or mark.end > t.len() return :none
+    let same = mark.end - mark.start == self.source.len() and t.slice(mark.start, mark.end) == self.source
+    let start = mark.start
+    let end = (mark.end - 1).max(start)
+    let message = self.message
+    if mark.slot < 0 {
+      let label = change-label(self.turn, same, b.data.dirty)
+      let count = hunks(self.turn).len()
+      let prompt = value/prop(self.turn, "prompt").split-once("\n").before.split-once("\r").before
+      message = "✓ $label · $count location(s)\n$prompt · Space v changes · Space H"
+      if same and value/prop(self.turn, "disposition") != "undone" {
+        start = hunk-location(t, start, mark.end, self.turn, 0)
+      }
+      end = start
+    }
+    let pin = pin.{ id = request(self.turn), slot = mark.slot }
+    let note = annotations/note.0 | .{
+      serial = self.serial, id = "inline-${self.serial}", buffer = b.data.id,
+      first = annotations/line(t, t.row(start)), last = annotations/line(t, t.row(end)),
+      message, stale = mark.slot >= 0 and not same, history = :some pin
+    }
+    :some mem/current-arena().new(note)
+  }
+}
+
+ns for store {
+  fn project(*self, a: *app, b: *editor/item, selected: size): annotations/projection {
+    let browser = a.inline-browser.&
+    if self.markers.is-empty() {
+      if browser.open return .0
+      return a.notes.project(b.data.id, selected)
+    }
+    let ordered: list[*annotations/note] = []
+    if not browser.open {
+      for note in a.notes.entries {
+        if note.buffer == b.data.id ordered.append(note)
+      }
+    }
+    for marker in self.markers {
+      let mark = self.anchors.[marker.index]
+      if mark.buffer != b.data.id continue
+      if browser.open {
+        if mark.slot < 0 or browser.preview != request(marker.turn) continue
+      } else if not marker.visible continue
+      if marker.projected(mark, b) is :some entry ordered.append(entry)
+    }
+    annotations/projection/grouped(ordered, selected)
+  }
+}
+
+fn revealed(turn: json): json {
+  let outcomes: list[json] = []
+  for outcome in value/elements(value/field(turn, "agent_outcomes")) {
+    let files: list[json] = []
+    for file in value/elements(value/field(outcome, "files")) {
+      files.append(value/with-field(file, "hidden", :bool false))
+    }
+    outcomes.append(value/with-field(outcome, "files", :array files.as-span()))
+  }
+  if outcomes.non-empty() return std/json/to-value(.{ agent_outcomes = outcomes.as-span() })
+  let patch = json:object []
+  if comments(turn).non-empty() { patch = value/with-field(patch, "hidden_comments", :array []) }
+  let summary = value/field(turn, "change_summary")
+  if summary is :object _ {
+    patch = value/with-field(patch, "change_summary", value/with-field(summary, "hidden", :bool false))
+  }
+  patch
+}
+
+fn concealed(turn: json, slot: size): json {
+  if slot < 0 {
+    let summary = value/with-field(value/field(turn, "change_summary"), "hidden", :bool true)
+    return std/json/to-value(.{ change_summary = summary })
+  }
+  let slots = list/from-span(value/elements(value/field(turn, "hidden_comments")))
+  if not hidden(turn, slot) slots.append(std/json/to-value(slot))
+  std/json/to-value(.{ hidden_comments = slots.as-span() })
+}
+
+ns for store {
+  fn find-turn(*self, id: string): ?json {
+    for group in groups(self.snapshot()) {
+      for turn in turns(group) { if request(turn) == id return :some turn }
+    }
+    :none
+  }
+
+  fn show(*self, a: *app, turn: json): bool {
+    if not can-pin(turn) return false
+    let id = request(turn)
+    let total = comments(turn).len()
+    let agent = value/elements(value/field(turn, "agent_outcomes")).non-empty()
+    let count: size = 0
+    if total > 0 and not agent {
+      for marker in self.markers {
+        let mark = self.anchors.[marker.index]
+        if mark.slot >= 0 and request(marker.turn) == id and (not mark.detached) and a.lookup(mark.buffer).is-some() {
+          count = count + 1
+        }
+      }
+      if count == 0 {
+        a.say("annotations retained, but their source is detached; recheck against current code")
+        return false
+      }
+    }
+    // Updating the turn replaces this generation, including id and turn.
+    let selected = id.copied()
+    let conversation = std/json/to-value(.{ resolved = false, visible_request = id })
+    if not self.update-turn(a, id, revealed(turn), conversation) return false
+    if count > 0 {
+      for marker in self.markers {
+        let mark = self.anchors.[marker.index]
+        if mark.slot >= 0 and mark.buffer == a.view().buffer-id and request(marker.turn) == selected {
+          a.view().annotation = marker.serial
+          break
+        }
+      }
+      a.notice("showing $count/$total retained annotation(s) · source unchanged by this action")
+    } else if not agent a.notice("change summary restored · source unchanged by this action")
+    true
+  }
+
+  // Clearing a buffer can affect multiple turns. Publish a single new
+  // generation after reading every marker from the old one.
+  fn clear-markers(*self, a: *app, buffer: size): result[empty, string] {
+    if self.markers.is-empty() return :ok
+    let data = self.current(a)
+    let all = list/from-span(groups(data))
+    let next: size = 0
+    let changed = false
+    for group in all {
+      let index = it-index
+      let records: list[json] = []
+      while next < self.markers.len {
+        let marker = self.markers.[next]
+        let mark = self.anchors.[marker.index]
+        if mark.group != index break
+        next = next + 1
+        if (not marker.visible) or mark.buffer != buffer continue
+        if records.is-empty() { records = list/from-span(turns(group)) }
+        let turn = records.[mark.turn]
+        records.[mark.turn] = turn.merge(concealed(turn, mark.slot))
+      }
+      if records.non-empty() {
+        all.[index] = value/with-field(group, "turns", :array records.as-span())
+        changed = true
+      }
+    }
+    if not changed return :ok
+    self.save(a, value/with-field(data, "conversations", :array all.as-span()))
+  }
+
+  fn dismiss(*self, a: *app, pin: pin) {
+    require self.find-turn(pin.id) is :some turn else { return }
+    if not self.patch(a, pin.id, concealed(turn, pin.slot)) return
+    if pin.slot < 0 a.notice("change summary hidden · Space H to restore")
+  }
+}

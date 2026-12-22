@@ -9,7 +9,7 @@ type mark = { byte: size, row: size }
 type note = {
   memory: lifetime/region, serial: size, id: string, buffer: size,
   first: mark, last: mark, message: string, session: string, turn: string,
-  fingerprint: string, stale: bool
+  fingerprint: string, stale: bool, history: ?inline-log/pin
 }
 type store = { memory: lifetime/region, serial: size, entries: list[*note] }
 type group = { members: span[*note], selected: size }
@@ -85,7 +85,7 @@ ns for store {
       memory, serial = self.serial, id = doc/transaction-id().copied-in(alloc), buffer = b.data.id,
       first = line(t, first), last = line(t, last),
       message = message.copied-in(alloc), session = session.copied-in(alloc), turn = turn.copied-in(alloc),
-      fingerprint = fingerprint(t, first, last).copied-in(alloc), stale = false
+      fingerprint = fingerprint(t, first, last).copied-in(alloc), stale = false, history = :none
     })
     self.entries.append-in(self.memory.space(), entry)
     entry
@@ -136,6 +136,12 @@ ns for store {
     for entry in self.entries {
       if entry.buffer == buffer ordered.append(entry)
     }
+    projection/grouped(ordered, selected)
+  }
+}
+
+ns for projection {
+  fn grouped(ordered: list[*note], selected: size): projection {
     if ordered.is-empty() return .0
     ordered.as-buffer().sort-with(fn (l, r) {
       if l.first.row == r.first.row l.serial.compare(r.serial)

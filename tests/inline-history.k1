@@ -1,4 +1,6 @@
 #if k1/test ns test-inline-history {
+  use std/json/json
+
   fn(test-runtime) retained-requests-own-text-and-release-previous-revisions() {
     let before = lifetime/census/live
     let a = editor/new()
@@ -144,6 +146,54 @@
     }
     editor/destroy(a)
     assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) history-markers-belong-to-the-document-and-never-become-agent-notes() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    a.surface-size(96, 26)
+    let b = a.install("sample.txt", "red\n", :none)
+    let history = a.inline-history.&
+    let place = inline-log/location(b, 0, 3)
+    let hash = grammar/sha256("red")
+    let comment = std/json/to-value(.{ start_line = 1, end_line = 1, message = "Consider blue" })
+    let result = std/json/to-value(.{ comments = json:array [comment] })
+    let turn = inline-log/initial("one", "Review this", "red", place).merge(std/json/to-value(.{
+      state = "completed", result, comment_locations = json:array [place], comment_source_ids = json:array [:str hash]
+    }))
+    let group = std/json/to-value(.{ id = "thread", turns = json:array [turn], resolved = true })
+    let sources = value/with-field(json:object [], hash, :str "red")
+    let state = std/json/to-value(.{ conversations = json:array [group], sources })
+    let _ = history.restore(state, a.config).!
+    history.bind(a)
+    assert(a.comments().ordered.is-empty())
+    let held: size = 0
+    for i in 0.until(32) {
+      let scratch = mem/current-arena().mark()
+      a.open-history()
+      a.key(if i % 2 == 0 "p" else "s")
+      mem/current-arena().pop-to-mark(scratch)
+      assert(not a.inline-browser.open)
+      let shown = a.comments().ordered
+      assert-equals(shown.len(), 1)
+      let note = shown.[0]
+      assert-equals(note.message, "Consider blue")
+      assert(a.notes.find(note.id).is-none())
+      let tool = agent-tools/annotation-state(a, true)
+      assert-equals(value/number(value/field(tool, "visible_count"), -1), 0)
+      assert(value/field(tool, "current") is :null)
+      if i % 2 == 0 a.clear-comments() else a.dismiss-comment(note)
+      mem/current-arena().pop-to-mark(scratch)
+      assert(inline-log/hidden(history.find-turn("one").!, 0))
+      assert(a.comments().ordered.is-empty())
+      if i == 0 { held = lifetime/census/live }
+      else assert-equals(lifetime/census/live, held)
+    }
+    assert(b.data.text.matches("red\n"))
+    assert(not b.data.dirty)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
   }
 
   fn(test-runtime) reject-oversized-inline-prompt-before-submission() {

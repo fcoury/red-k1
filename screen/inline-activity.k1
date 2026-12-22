@@ -2,15 +2,16 @@
 // coordinates still describe only the source text.
 ns editor
 use screen/frame
+use screen/role
 
-type activity = { id: string, first: size, last: size, label: string }
-type card-row = { id: string, label: string, edge: string, guide: string, padding: size, width: size }
+type activity = { id: string, first: size, last: size, label: string, current: bool }
+type card-row = { id: string, label: string, edge: string, guide: string, padding: size, width: size, current: bool }
 
 fn inline-activity(a: *app, b: *item, w: *window): span[activity] {
-  if a.inline-browser.open or (a.drafts.is-empty() and a.notes.entries.is-empty()) return []
+  if a.drafts.is-empty() and a.notes.entries.is-empty() and a.inline-history.markers.is-empty() return []
   let t = b.data.text.&
   let result: list[activity] = []
-  for group in a.notes.project(b.data.id, w.annotation).groups {
+  for group in a.inline-history.project(a, b, w.annotation).groups {
     let entry = group.active()
     let label = if entry.stale "[outdated] ${entry.message}" else entry.message
     if group.members.len() > 1 {
@@ -19,8 +20,10 @@ fn inline-activity(a: *app, b: *item, w: *window): span[activity] {
       let next = if ascii ">" else "›"
       label = "$prior ${group.selected + 1}/${group.members.len()} $next · Space v\n$label"
     }
-    result.append(.{ id = entry.id, first = entry.first.row, last = entry.last.row, label })
+    let current = a.inline-browser.open or w.annotation == entry.serial
+    result.append(.{ id = entry.id, first = entry.first.row, last = entry.last.row, label, current })
   }
+  if a.inline-browser.open return result.as-span()
   for draft in a.drafts {
     let mark = draft.at
     if mark.buffer != b.data.id or mark.detached or mark.end > t.len() continue
@@ -28,7 +31,7 @@ fn inline-activity(a: *app, b: *item, w: *window): span[activity] {
     let last = t.row((mark.end - 1).max(mark.start))
     let prompt = inline-log/first-line(draft.prompt)
     let short = prompt.take(unicode/at-column(prompt, 64, 1))
-    result.append(.{ id = draft.id, first, last, label = "✎ Draft · $short · Space H" })
+    result.append(.{ id = draft.id, first, last, current = false, label = "✎ Draft · $short · Space H" })
   }
   result.as-span()
 }
@@ -62,7 +65,7 @@ fn activity-card(lines: *list[segment], row: segment, card: activity, width: siz
     let edge-mark = if top "▄" else if bottom "▀" else ""
     let guide = if top "" else if i == edge { if lane >= 4 "╭───" else "╭─" } else "┆"
     let content = card-row.{
-      id = card.id, guide, padding, width = (longest + 2 * padding).min(width), edge = edge-mark,
+      id = card.id, current = card.current, guide, padding, width = (longest + 2 * padding).min(width), edge = edge-mark,
       label = if top or bottom "" else rows.[i - edge]
     }
     lines.append(.0 | .{
@@ -88,12 +91,15 @@ fn with-activity(lines: span[segment], cards: span[activity], width: size, heigh
 
 fn draw-card(f: *frame, left: size, y: size, l: layout, row: *card-row) {
   let x = left + l.gutter
-  let _ = f.label(x - l.lane, y, l.lane, row.guide, :card-guide, :paper, false)
+  let guide: role = if row.current :card-active-guide else :card-guide
+  let fg: role = if row.current :card-active-text else :card-text
+  let bg: role = if row.current :card-active else :card
+  let _ = f.label(x - l.lane, y, l.lane, row.guide, guide, :paper, false)
   if row.edge.non-empty() {
-    for i in 0.until(row.width) { f.put(x + i, y, row.edge, 1, :card, :paper, false) }
+    for i in 0.until(row.width) { f.put(x + i, y, row.edge, 1, bg, :paper, false) }
   } else {
-    f.fill-styled(x, y, row.width, :card-text, :card)
-    let _ = f.label(x + row.padding, y, row.width - row.padding, row.label, :card-text, :card, false)
+    f.fill-styled(x, y, row.width, fg, bg)
+    let _ = f.label(x + row.padding, y, row.width - row.padding, row.label, fg, bg, false)
     for col in x.until((x + row.width).min(f.cols)) {
       f.cells.[f.cols * y + col].italic = true
     }
@@ -109,7 +115,8 @@ fn draw-connector(f: *frame, x: size, y: size, l: layout, part: segment) {
     let text = if start {
       if l.lane < 4 "›" else if end "╰─›" else "├─›"
     } else if end { if l.lane < 4 "╰" else "╰──" } else "│"
-    let _ = f.label(x, y, l.lane, text, :card-guide, :paper, false)
+    let guide: role = if card.current :card-active-guide else :card-guide
+    let _ = f.label(x, y, l.lane, text, guide, :paper, false)
     if start f.put(x + (if l.lane < 4 0 else 2), y, "›", 1, :card-arrow, :paper, false)
     break
   }

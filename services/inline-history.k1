@@ -16,6 +16,7 @@ type store = {
   latest: lifetime/bytes,
   completion: string,
   anchors: list[anchor],
+  markers: list[marker],
   moved: bool
 }
 
@@ -51,6 +52,9 @@ fn validate-turn(turn: json, sources: json): result[empty, string] {
 
 fn recover(turn: json): json {
   let next = turn
+  if changed(turn) and not value/field(turn, "change_summary") is :object _ {
+    next = value/with-field(next, "change_summary", change-set(value/prop(turn, "before"), reviewed(turn)))
+  }
   if value/prop(turn, "state") == "pending" {
     next = turn.merge(std/json/to-value(.{
       state = "cancelled", error = "The editor stopped before this request completed."
@@ -126,6 +130,7 @@ ns for store {
     self.memory.release()
     self.memory = next
     self.anchors = .0
+    self.markers = .0
     self.moved = false
     self.data = record
     self.generation = self.generation + 1

@@ -84,6 +84,10 @@ ns for store {
   }
 
   fn patch(*self, a: *app, id: string, patch: json): bool {
+    self.update-turn(a, id, patch, :object [])
+  }
+
+  fn update-turn(*self, a: *app, id: string, patch: json, conversation: json): bool {
     if id.is-empty() return false
     let base = self.current(a)
     let all = list/from-span(groups(base))
@@ -93,7 +97,7 @@ ns for store {
       require list.find-index(fn[id] turn. request(turn) == id) is :some pos else { continue }
       let entries = list/from-span(list)
       entries.[pos] = entries.[pos].merge(patch)
-      all.[index] = group.merge(std/json/to-value(.{ turns = entries.as-span() }))
+      all.[index] = group.merge(value/with-field(conversation, "turns", :array entries.as-span()))
       let next = base.merge(std/json/to-value(.{ conversations = all.as-span() }))
       if self.save(a, next) is :err why { a.warn(why); return false }
       return true

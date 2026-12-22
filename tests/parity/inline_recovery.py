@@ -1,6 +1,7 @@
 """Compare real --resume and --import-red inline histories in isolated tmux sessions."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -15,10 +16,17 @@ from replay import CONFIG
 from terminal_test import BINARY, Editor, existing_user
 from terminal_views import tmux_rows
 
-KEYS = [
-    " H", "l", "j", "j", "v", "v", "v", "v", "v", "k", "d", "D", "n",
-    "w", "/color", "Escape", "q", ":InlineHistoryExport log.json", "Enter",
-]
+EXPORT = [":InlineHistoryExport log.json", "Enter"]
+CASES = {
+    "answers": [
+        " H", "l", "j", "j", "v", "v", "v", "v", "v", "k", "d", "D", "n",
+        "w", "/color", "Escape", "q",
+    ],
+    "edit": [" H", "v", "v", "v", "v", "q", "u", " H", "q"],
+    "pin": [" H", "p", " H", "d", "p", " H", "q", "u", " H", "s", " H", "q"],
+    "comment": [" H", "q", " x", " H", "p", " v", "Escape", " H", "d", "q", " H", "s"],
+}
+DIALOGS = {"answers": 16, "edit": 6, "pin": 6, "comment": 5}
 
 
 def snapshot(root):
@@ -57,6 +65,18 @@ def snapshot(root):
     return data
 
 
+def with_comment(root):
+    data = snapshot(root)
+    history = data["inline_history"]
+    turn = history["conversations"][1]["turns"][1]
+    key = hashlib.sha256(b"red").hexdigest()
+    history["sources"][key] = "red"
+    turn["comment_source_ids"] = [key]
+    turn["comment_locations"] = [turn["location"]]
+    turn["result"]["comments"] = [dict(start_line=1, end_line=1, message="Consider blue instead")]
+    return data
+
+
 def recorded(root):
     """Keep the real K1 transaction ID and dirty buffer for Red to undo."""
     provider = root / "fixture"
@@ -91,22 +111,28 @@ def recorded(root):
     return data
 
 
-def history_cells(raw, root):
+def visible_cells(raw, root):
+    """Keep styles up to the last visible character, including card padding."""
     rows = []
     for text, styles in tmux_rows(raw):
-        if not rows and not text.startswith("╭ Inline history"):
-            continue
-        assert len(styles) == len(text) and all(38 in dict(cell) and 48 in dict(cell) for cell in styles)
-        # Preserve column positions while removing the per-run directory.
-        rows.append((text.replace(str(root), "#" * len(str(root))), styles))
-        if text.startswith("╰"):
-            assert text.endswith("╯")
-            return rows
-    assert not rows, "History frame did not close"
-    return []
+        # Keep display columns intact. The fixture does not use wide glyphs.
+        text = text.rstrip().replace(str(root), "#" * len(str(root)))
+        assert len(styles) >= len(text)
+        cells = []
+        for ch, style in zip(text, styles):
+            # tmux may reset only the foreground on an unmarked space.
+            # Its background and any emphasis are still visible.
+            if ch == " " and 4 not in dict(style):
+                style = tuple(part for part in style if part[0] != 38)
+            cells.append(style)
+        if text.startswith("╭ Inline history"):
+            assert text.endswith("╮") and all(48 in dict(cell) for cell in cells)
+        rows.append((text, cells))
+    return rows
 
 
-def run(exe, reference, *, live=False, captures=None):
+def run(exe, reference, name):
+    live = name in ("edit", "pin")
     with tempfile.TemporaryDirectory(prefix="rk-ih-", dir="/tmp") as tmp:
         root = Path(tmp).resolve()
         env = dict(
@@ -126,7 +152,7 @@ def run(exe, reference, *, live=False, captures=None):
             '{"welcome_completed":true,"last_seen_version":"99.0.0"}\n'
         )
         source = folder / "latest.json"
-        original = recorded(root) if live else snapshot(root)
+        original = recorded(root) if live else with_comment(root) if name == "comment" else snapshot(root)
         source.write_text(json.dumps(original))
         events = (root / "provider.events").read_bytes() if live else None
         source.chmod(0o600)
@@ -141,7 +167,7 @@ def run(exe, reference, *, live=False, captures=None):
         def pane():
             return tmux("capture-pane", "-t", "history:0", "-p").replace(str(root), "$PROJECT")
 
-        screens = []
+        screens, captures = [], []
         try:
             tmux("new-session", "-d", "-x", "96", "-y", "26", "-s", "history", *command)
             until = time.monotonic() + 10
@@ -149,23 +175,23 @@ def run(exe, reference, *, live=False, captures=None):
                 if time.monotonic() >= until:
                     raise AssertionError(pane())
                 time.sleep(0.05)
-            keys = KEYS if not live else [
-                " H", "v", "v", "v", "v", "q", "u", " H", "q",
-                ":InlineHistoryExport log.json", "Enter",
-            ]
-            for key in keys:
+            for key in [*CASES[name], *EXPORT]:
                 flags = [] if key in ("Escape", "Enter") else ["-l", "--"]
                 tmux("send-keys", "-t", "history:0", *flags, key)
                 time.sleep(0.15)
-                screens.append(pane().splitlines())
-                if captures is not None:
-                    raw = tmux("capture-pane", "-t", "history:0", "-p", "-e")
-                    captures.append(history_cells(raw, root))
+                captured = visible_cells(tmux("capture-pane", "-t", "history:0", "-p", "-e"), root)
+                captures.append(captured)
+                screens.append("\n".join(row for row, _ in captured))
             report = json.loads((root / "log.json").read_text())
             groups = report["conversations"]
             if live:
-                assert "Applied" in "\n".join(screens[0]), screens[0]
-                assert "undone" in "\n".join(screens[7]), screens[7]
+                assert "Applied" in screens[0], screens[0]
+                assert any("✓ Undone" in screen for screen in screens)
+                if name == "pin":
+                    assert "[resolved]" in screens[3] and "change summary restored" in screens[4]
+                    assert groups[0]["resolved"] is False
+                    assert groups[0]["visible_request"] == groups[0]["turns"][0]["request_id"]
+                    assert groups[0]["turns"][0]["change_summary"]["hidden"] is False
                 target = groups[0]["turns"][0]
                 applied = original["inline_history"]["conversations"][0]["turns"][0]
                 for key in ("transaction_id", "request_id", "session_id"):
@@ -173,43 +199,44 @@ def run(exe, reference, *, live=False, captures=None):
                 assert target["disposition"] == "undone"
                 assert target["before"] == "red" and target["result"]["replacement"] == "Edited"
                 assert (root / "provider.events").read_bytes() == events
+            elif name == "comment":
+                assert "Consider blue instead" in screens[1] and "Consider blue instead" not in screens[2]
+                assert "showing 1/1 retained annotation(s)" in screens[4]
+                assert "You: Give an example" in screens[5]
+                assert "Consider blue instead" not in screens[9]
+                assert groups[1]["resolved"] is False and groups[1]["visible_request"] == "id-2"
+                assert not groups[1]["turns"][1].get("hidden_comments")
             else:
                 assert len(groups) == 2 and groups[1]["resolved"] is True
                 assert [entry["request_id"] for entry in groups[1]["turns"]] == ["id-1", "id-2"]
-                assert "It is a color." in "\n".join(screens[14])
+                assert "It is a color." in screens[14]
             assert (root / "sample.txt").read_bytes() == b"red\n"
             tmux("send-keys", "-t", "history:0", ":qa!", "Enter")
             time.sleep(0.15)
         finally:
             tmux("kill-session", "-t", "history", check=False)
-        return screens
+        assert sum("╭ Inline history" in screen for screen in screens) == DIALOGS[name]
+        return captures
 
 
-def compare_dialogs(red, k1, expected):
-    assert sum(map(bool, red)) == expected
+def compare(exe, name):
+    red = run(exe, True, name)
+    k1 = run(BINARY, False, name)
     for step, (old, new) in enumerate(zip(red, k1, strict=True)):
         for row, ((text, left), (other, right)) in enumerate(zip(old, new, strict=True)):
-            assert text == other, (step, row, text, other)
+            assert text == other, (name, step, row, text, other)
             for col, (a, b) in enumerate(zip(left, right, strict=True)):
-                assert a == b, (step, row, col, text, a, b)
-    print(f"{expected} inline history dialogs matched including all styled cells.")
+                assert a == b, (name, step, row, col, text, a, b)
+    print(f"{name}: {len(red)} restored screens matched with {DIALOGS[name]} styled history dialogs.")
+    return len(red)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("red", type=Path)
+    parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
     if not shutil.which("tmux"):
         parser.error("Install tmux to compare the two terminal renderers")
-    red_cells, k1_cells = [], []
-    expected = run(args.red.resolve(), True, captures=red_cells)
-    actual = run(BINARY, False, captures=k1_cells)
-    compare_dialogs(red_cells, k1_cells, 16)
-    for i, (old, new) in enumerate(zip(expected, actual, strict=True)):
-        for line, (left, right) in enumerate(zip(old, new, strict=True), 1):
-            if left != right:
-                raise AssertionError(f"Step {i} {KEYS[i]!r}, row {line}\nRed {left!r}\nK1  {right!r}")
-    print(f"{len(expected)} restored inline history screens and resolved conversation exports matched.")
-    run(args.red.resolve(), True, live=True)
-    run(BINARY, False, live=True)
-    print("Both editors reopened and undid a K1 inline transaction without contacting the provider.")
+    total = sum(compare(args.red.resolve(), name) for name in args.cases or CASES)
+    print(f"{total} restored inline history screens and conversation exports checked.")

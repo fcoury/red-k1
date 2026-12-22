@@ -24,6 +24,9 @@ fn draw-comment(a: *app, f: *frame) {
   let stale = if entry.stale " · outdated" else ""
   let range = "Lines ${entry.first.row + 1}–${entry.last.row + 1}$stale"
   let source = if entry.session.is-empty() "sample" else "Agent annotation · turn ${entry.turn}"
+  if entry.history is :some pin and a.inline-history.find-turn(pin.id) is :some turn {
+    source = "You: ${value/prop(turn, "prompt")}"
+  }
   let message = entry.message
   if a.comment-view.compact {
     let at: size = 0
@@ -34,8 +37,8 @@ fn draw-comment(a: *app, f: *frame) {
     if at < message.len() { message = message.take(at).concat("…") }
   }
   let rows: list[string] = []
-  let width: size = 24
-  let room = (f.cols - 2).min(100)
+  let width: size = 5
+  let room = (f.cols - 2).min(80)
   for line in "$range\n$source\n\n$message".split("\n") {
     for part in prompt-rows(unicode/single-line(line), room) {
       let text = part.text.trim-ascii-space()
@@ -58,10 +61,11 @@ fn draw-comment(a: *app, f: *frame) {
   let below = l.height - after
   let y = l.y + (if height <= below or below >= first after.min(l.height - height) else (first - height).max(0))
   let box: rect = .{ x, y, width = width + 2, height }
-  picker-box(f, box, title)
+  bordered-box(f, box, :dialog-text, :dialog, :dialog-edge)
+  box-title(f, box, title, :dialog-text, :dialog)
   let top = a.comment-view.scroll.min((rows.len + 3 - height).max(0))
   for i in 0.until(height - 3) {
-    let _ = f.label(x + 1, y + i + 1, width, rows.[top + i], :dialog-text, :active, false)
+    let _ = f.label(x + 1, y + i + 1, width, rows.[top + i], :dialog-text, :dialog, false)
   }
   draw-dialog-bar(f, x + 1, y + height - 2, width, comment-actions(:some g, a.comment-view.compact).as-span())
   f.hide = true
