@@ -1,0 +1,127 @@
+// Marshaling the worker's host requests is editor work. Encoding thousands
+// of picker rows in Lua used up a plugin's instruction budget after its
+// callback had already yielded. Read only plain data through Lua's raw API.
+ns lua
+
+ns(lib("lua")) api {
+  // Only these lua_type tags can travel in an editor request.
+  type tag = either(i32, partial) { boolean = 1, light-userdata = 2, number = 3, text = 4, table = 5 }
+  fn(extern("lua_type")) kind(p: ptr, index: i32): tag
+  fn(extern("lua_toboolean")) boolean(p: ptr, index: i32): i32
+  fn(extern("lua_isinteger")) is-integer(p: ptr, index: i32): i32
+  fn(extern("lua_tointegerx")) integer(p: ptr, index: i32, ok: ptr): i64
+  fn(extern("lua_topointer")) identity(p: ptr, index: i32): ptr
+  fn(extern("lua_getmetatable")) get-meta(p: ptr, index: i32): i32
+  fn(extern("lua_rawlen")) raw-len(p: ptr, index: i32): u64
+  fn(extern("lua_rawgeti")) get-index(p: ptr, index: i32, n: i64): i32
+  fn(extern("lua_rawget")) raw-get(p: ptr, index: i32): i32
+  fn(extern("lua_next")) next(p: ptr, index: i32): i32
+}
+
+type frame-writer = {
+  p: ptr,
+  out: string-builder,
+  array-meta: ptr,
+  parents: array[ptr, 64]
+}
+
+ns for frame-writer {
+  // A Lua string is stable while its table is reachable on the stack.
+  // The returned view is used only inside the enclosing protected call.
+  fn text(*self, index: i32): string {
+    let len: size = 0
+    let bytes = api/to-string(self.p, index, len.&)
+    string/wrap-raw(bytes, len)
+  }
+
+  fn value(*self, index: i32, depth: size): bool {
+    if self.out.list.len > plugins/FRAME_LIMIT return false
+    let p = self.p
+    if api/kind(p, index) is {
+      :boolean -> self.out.write(if api/boolean(p, index) != 0 "true" else "false"),
+      :light-userdata -> {
+        if api/identity(p, index) != ptr/null return false
+        self.out.write("null")
+      },
+      :number -> {
+        // The SDK's number_text owns round-trip formatting of floats.
+        if api/is-integer(p, index) == 0 return false
+        std/json/write(self.out.&, api/integer(p, index, ptr/null))
+      },
+      :text -> {
+        let text = self.text(index)
+        if text.len() > plugins/FRAME_LIMIT - self.out.list.len return false
+        std/json/write-string(self.out.&, text)
+      },
+      :table -> { return self.table(index, depth) },
+      _ -> { return false }
+    }
+    true
+  }
+
+  fn table(*self, index: i32, depth: size): bool {
+    let p = self.p
+    if depth >= 64 or api/check-stack(p, 4) == 0 return false
+    let id = api/identity(p, index)
+    for i in 0.until(depth) { if self.parents.[i] == id return false }
+    self.parents.[depth] = id
+
+    let n = api/raw-len(p, index).i()
+    let seq = n > 0
+    if api/get-meta(p, index) != 0 {
+      if api/identity(p, -1) != self.array-meta return false
+      api/set-top(p, index)
+      seq = true
+    }
+    // Never drop a non-sequence key or fill a hole. Defer malformed
+    // tables to the SDK so the error still names the original field.
+    let keys: list[string] = []
+    let count: size = 0
+    api/push-nil(p)
+    while api/next(p, index) != 0 {
+      if seq {
+        if api/is-integer(p, -2) == 0 return false
+        let i = api/integer(p, -2, ptr/null)
+        if i <= 0 or i > n return false
+      } else {
+        if not api/kind(p, -2) is :text return false
+        keys.append(self.text(-2))
+      }
+      count = count + 1
+      api/set-top(p, -2)
+    }
+    if seq and count != n return false
+    if not seq keys.sort()
+    self.out.write-char(if seq '[' else '{')
+    for i in 0.until(count) {
+      if i > 0 self.out.write-char(',')
+      if seq { let _ = api/get-index(p, index, i + 1) }
+      else {
+        let key = keys.[i]
+        if key.len() > plugins/FRAME_LIMIT - self.out.list.len return false
+        std/json/write-string(self.out.&, key)
+        self.out.write-char(':')
+        let _ = api/push-string(p, key.data-ptr(), key.len())
+        let _ = api/raw-get(p, index)
+      }
+      if not self.value(index + 1, depth + 1) return false
+      api/set-top(p, index)
+    }
+    self.out.write-char(if seq ']' else '}')
+    true
+  }
+}
+
+fn encode-frame(p: ptr): i32 {
+  let scratch = mem/current-arena()
+  let mark = scratch.mark()
+  defer scratch.pop-to-mark(mark)
+  let _ = api/get-global(p, "json_array\0".to-c())
+  let writer = frame-writer.0 | .{ p, array-meta = api/identity(p, -1) }
+  api/set-top(p, 1)
+  if not writer.value(1, 0) return 0
+  let text = writer.out.build()
+  if text.len() > plugins/FRAME_LIMIT return 0
+  let _ = api/push-string(p, text.data-ptr(), text.len())
+  1
+}

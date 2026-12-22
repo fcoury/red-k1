@@ -287,7 +287,11 @@ ns for app {
       entry.path = entry.path.copied-in(results)
       p.fixed-preview = :some results.new(entry)
     }
-    let items = value/elements(value/field(params, "items")).take(picker/MAX_ENTRIES)
+    // A single bounded plugin frame already contains the complete list.
+    // Reserve its exact size rather than stranding old arrays in the arena.
+    let items = value/elements(value/field(params, "items"))
+    p.entries = list/new-in(results, items.len())
+    if items.len() > p.hits.cap() { p.hits = list/new-in(results, items.len()) }
     let tree = p.symbols() and value/yes(value/nested(self.config, "picker", "tree_guides"), true)
     let guides = if tree picker/branches(items, picker-style(self) == "ascii") else buffer[string].0
     for entry in items {

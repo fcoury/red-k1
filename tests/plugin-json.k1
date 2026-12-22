@@ -1,4 +1,39 @@
 #if k1/test ns test-plugin-json {
+  fn(test-runtime) frame-encoder-copies-plain-data-and-defers-other-values-to-lua() {
+    let p = lua/vm/create()
+    assert(p != ptr/null)
+    defer lua/vm/close(p)
+    lua/install-json(p)
+    let code = `local saved
+      return function(input)
+        local row = {name='雪', id=math.maxinteger}
+        local t = {row,row,{},setmetatable({},json_array),json_null,false}
+        if input == 'cycle' then t[1] = t end
+        if input == 'holes' then t[3] = nil end
+        if input == 'mixed' then t.flag = true end
+        if input == 'key' then t[1] = {[false]=true} end
+        if input == 'callback' then t[1] = tostring end
+        if input == 'float' then t[1] = 1.25 end
+        if input == 'meta' then setmetatable(t, {__len=function() error('ran Lua') end}) end
+        if input == 'depth' then for _=1,64 do t = {t} end end
+        if input == 'last' then return saved end
+        local encoded = json_frame(t)
+        if encoded then saved = encoded end
+        return encoded or 'fallback'
+      end`
+    assert(lua/vm/load(p, code.data-ptr(), code.len(), "encode_values".to-c()) != 0)
+    let expected = `[{"id":9223372036854775807,"name":"雪"},{"id":9223372036854775807,"name":"雪"},{},[],null,false]`
+    for _ in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      assert-equals(lua/call(p, "encode_values", "ok").!, expected)
+      for test in ["cycle", "holes", "mixed", "key", "callback", "float", "meta", "depth"]: span[string] {
+        assert-equals(lua/call(p, "encode_values", test).!, "fallback")
+      }
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(lua/call(p, "encode_values", "last").!, expected)
+    }
+  }
+
   fn(test-runtime) plugin-decoder-releases-scratch-before-lua-reuses-the-values() {
     let p = lua/vm/create()
     assert(p != ptr/null)

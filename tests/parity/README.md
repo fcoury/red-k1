@@ -138,6 +138,8 @@ The `word-*` cases in that driver toggle Smart Words with `H`. They compare styl
 
 To verify the checked-in [word properties](../../document/word-data.k1) and run the full Unicode 17 word-boundary corpus, use `python3 tools/word_classes.py /path/to/unicode-segmentation-1.13.3 --verify`. The [offline exporter](../../tools/word_classes.py) checks both source hashes. Omit `--verify` to regenerate the table and its [license](../../licenses/unicode-segmentation.txt). The application build uses only the generated K1 data.
 
+Run `python3 tests/parity/git_commit.py .cache/reference/target/release/red` to compare the [manual commit editor](git_commit.py). The driver creates private repositories without remotes. It checks the index and working files at each step, then verifies each new commit's message, parent and tree. The cases include cancellation, undo, an unsaved split, and both ways of amending a commit.
+
 Run `python3 tests/parity/git_dashboard.py .cache/reference/target/release/red` to compare Git dashboard frames, cursors, exact index entries and working files in temporary repositories. The setup creates only local commits. No remotes are configured. The trials cover navigation, filtering, metadata, line and hunk staging, unstaging and deleted paths. Add case names to run a subset.
 
 Run `python3 tests/parity/rpc_status.py .cache/reference/target/release/red` to install two RPC fixtures in temporary homes and compare exact replies and styled status lines. The driver checks ordering, placement, narrow terminals, rejected updates, repeated clears and disconnects. It also checks that invalid request framing removes only the offending plugin's text.
@@ -288,6 +290,7 @@ python3 tests/parity/lua_navigation.py .cache/reference/target/release/red
 python3 tests/parity/lua_state.py .cache/reference/target/release/red
 python3 tests/parity/lua_panels.py .cache/reference/target/release/red
 python3 tests/parity/lua_buffers.py .cache/reference/target/release/red
+python3 tests/parity/lua_picker.py .cache/reference/target/release/red
 python3 tests/parity/lua_language.py .cache/reference/target/release/red
 ./tools/k1 test . --sanitize -- language-tool-tests
 ```
@@ -299,6 +302,8 @@ python3 tests/parity/lua_language.py .cache/reference/target/release/red
 [The ownership tests](../plugin-state.k1) check that snapshots omit file contents and undo history, keep registry allocations bounded and reject invalid layouts before changing a window. [Process tests](../plugin_test.py) cover later input in the same document and an external link. As with other plugin locations, K1 limits unopened files to the workspace. A snapshot does not grant new file access.
 
 [Panel snapshots](lua_panels.py) compare live visibility, stacking order, both sizes, selected IDs and transcript positions. The tests close, replace and repopulate panels, then inspect the pending restore event and terminal cells. The [package example](../panel.lua) also checks focus on a Markdown heading. [Lifetime tests](../plugin-panels.k1) reset scratch between receiving the snapshot and publishing the missing row. Unsent composer text stays with the worker that owns it.
+
+[Lua menus](lua_picker.py) compare styled cells and the sequence of queries, changed selections, actions and final callbacks. The `full-filter` case checks every prefix in a 4,096-key burst. The `last-row` and `rows-replaced` cases check the ID delivered to Lua after opening 52,000 choices or replacing a live list. Run the [worker lifetime tests](../plugin-dialog.k1) and [JSON tests](../plugin-json.k1) with `./tools/k1 test . --sanitize -- test-plugin-dialog test-plugin-json`.
 
 [Temporary buffers](lua_buffers.py) compare the local submit and cancel commands, exact draft bytes, active document, window identities and syntax. The return from a Vim scratch buffer checks the two cursor cells separately for the [stale goal-column issue](https://github.com/codersauce/red/issues/535). The file must change from `second` to `seond` on `x`, then return to `second` after undo. Check staged diff lines, Git commit comments and ordinary files with [syntax comparisons](syntax_views.py).
 

@@ -264,7 +264,8 @@ local function advance()
                         task.dialog = { waiting = task }
                     end
                     current = task
-                    return encode({ method = name, args = args, kind = kind, id = task.id })
+                    local frame = { method = name, args = args, kind = kind, id = task.id }
+                    return json_frame(frame) or encode(frame)
                 end
             end
         end

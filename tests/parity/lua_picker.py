@@ -57,6 +57,9 @@ CASES = {
     "file-match": [OPEN, DOWN, ENTER],
     "initial-query": [OPEN, UP, ENTER],
     "beyond-500": [OPEN, ENTER],
+    "last-row": [OPEN, ENTER],
+    "large-filter": [OPEN, "20555", ENTER],
+    "rows-replaced": [OPEN, ACTION, ENTER],
     "shortcut": [OPEN, "\x16", ENTER],
     "control-s": [OPEN, "\x13", ENTER],
     "action-query": [OPEN, ACTION, ENTER],
@@ -127,6 +130,27 @@ red.command { name="Choices", run=function(ctx)
         return
     end
     local options = { placeholder="Filter choices" }
+    if name=="last-row" or name=="large-filter" or name=="rows-replaced" then
+        local count=name=="last-row" and 52000 or 21000
+        local function choices()
+            local list=red.array()
+            for i=1,count do list[i]={id=tostring(i),label="Choice "..i} end
+            return list
+        end
+        local replace=name=="rows-replaced"
+        local start=replace and rows or choices()
+        local opts={initial_selection=tostring(count)}
+        if replace then opts.actions={{key="Ctrl-r",action="refresh",label="Refresh"}} end
+        local picker
+        picker=ctx.ui.open_picker("Choose",start,opts,{
+            selected=function(row) finish("selected",row) end,
+            action=function()
+                ctx.ui.update_picker_items(picker,choices())
+                ctx.ui.update_picker_selection(picker,tostring(count))
+            end
+        })
+        return
+    end
     if name=="page" or name=="compact-page" or name=="beyond-500" then
         for i=4,(name=="beyond-500" and 610 or 55) do
             rows[i]=item("id:"..i,"Choice "..i,"Action")
@@ -302,9 +326,14 @@ def run(exe, reference, root, name):
                 ed.send(step, frame=False)
                 if step == OPEN:
                     ed.sees("Choose")
+                if step == ACTION and name == "rows-replaced":
+                    ed.sees("Choice 21000")
             settle(ed, 0.15)
             views.append(frame(ed))
         events = recorded("calls")
+        if name in ("last-row", "large-filter", "rows-replaced"):
+            selected = {"last-row": "52000", "large-filter": "20555", "rows-replaced": "21000"}[name]
+            assert events[-1]["value"]["id"] == selected, (name, events)
         assert (root / "work/sample.txt").read_bytes() == b"untouched\n"
         return views, events
 
