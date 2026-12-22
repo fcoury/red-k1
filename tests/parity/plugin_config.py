@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from lua_host import BINARY, frame, settle, with_plugin
+from lua_host import BINARY, difference, frame, settle, with_plugin
 from lua_timers import run as fixture
 from terminal_test import Editor
 from welcome import OFFLINE
@@ -79,8 +79,7 @@ def live(exe, reference, home, name):
         path.write_text(path.read_text().replace(str(script), str(home / "observe.lua")))
 
     files = {"no-files": [], "multiple": ["sample.txt", "second.txt"]}.get(name)
-    # Disable the bundled configure listener to isolate our callback order.
-    options = ['disabled_plugins=["lsp_symbols"]']
+    options = []
     if name == "helix":
         options.append("editing_model=helix")
     log = home / ("config/red" if reference else "config/red-k1") / ("trace.log" if name == "explicit" else "red.log")
@@ -101,7 +100,8 @@ def live(exe, reference, home, name):
         assert all(keyed[k] is None for k in PRIVATE)
         assert {k: keyed[k] for k in PUBLIC} == values
         startup = data["start"]
-        assert [item["id"] for item in startup] == [1, 2, 3], startup[:2]
+        # The bundled symbol picker registers the first config listener.
+        assert [item["id"] for item in startup] == [2, 3, 4], startup[:2]
         assert startup[0]["value"] == str(home / "work")
         assert startup[1]["value"] is None
         if name in ("relative", "absolute"):
@@ -176,7 +176,7 @@ def compare(red, names):
             home.rename(root / "previous")
             actual = live(BINARY, False, home, name)
             assert expected[1] == actual[1], (name, [k for k in expected[1] if actual[1].get(k) != expected[1][k]])
-            assert expected[0] == actual[0], (name, "screen")
+            assert expected[0] == actual[0], (name, difference(expected[0], actual[0]))
     with tempfile.TemporaryDirectory(prefix="rk-config-", dir="/tmp") as tmp:
         root = Path(tmp).resolve()
         for buffers in ([], [{"name": "file.txt", "text": "one"}]):

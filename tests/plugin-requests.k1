@@ -1,0 +1,51 @@
+#if k1/test ns test-plugin-requests {
+  use std/json/json
+
+  fn(test-runtime) an-early-ready-call-keeps-its-frame-while-another-plugin-registers() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let doc = a.install("file.txt", "line\n", :none)
+    let first = plugins/new-worker("first.lua", "first")
+    let other = plugins/new-worker("other.lua", "other")
+    a.workers.append-in(a.registry.space(), first)
+    a.workers.append-in(a.registry.space(), other)
+    first.startup.order = 1
+    other.startup.order = 2
+    first.activating = true
+    first.from-id = doc.data.id
+    first.from-revision = doc.data.revision
+    first.pending = 7
+    first.serial = 7
+    first.started = std/time/read-cpu-counter()
+    first.child = child/start(["cat"]).!
+    let result = .{ kind = "start", method = "GetConfig", phase = "ready", args = ["cwd"]: span[string] }
+    let line = std/json/to-string(.{ jsonrpc = "2.0", id = 7, result })
+    assert(first.child.incoming.append(line.concat("\n")))
+    for 0.until(32) {
+      let mark = mem/current-arena().mark()
+      assert(not a.drain-plugin(first))
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(first.child.incoming.peek-line("\n").!, line)
+      assert-equals(first.pending, 7)
+      assert-equals(a.lua-requests.last, 0)
+    }
+    assert(first.startup.waiting-since.is-some())
+    // A failed registration cannot hold a healthy peer's response.
+    other.failed = true
+    assert(a.drain-plugin(first))
+    assert(first.startup.waiting-since.is-none())
+    assert(first.child.incoming.view().is-empty())
+    let packet = std/json/parse[json](first.child.outgoing.take-line("\n").!).!
+    assert-equals(value/number(value/field(packet, "id"), 0), 8)
+    assert-equals(value/number(value/nested(packet, "params", "issued"), 0), 1)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) request-numbers-are-positive-across-rollover() {
+    let ids = plugins/requests.{ last = i64/max-value - 1 }
+    assert-equals(ids.next(), i64/max-value)
+    assert-equals(ids.next(), 1)
+    assert-equals(ids.next(), 2)
+  }
+}

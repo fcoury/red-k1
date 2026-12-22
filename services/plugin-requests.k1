@@ -1,0 +1,59 @@
+// Lua request IDs are public across workers. Callbacks and cancellation
+// stay with the issuing worker. The pipe has its own JSON-RPC serial.
+ns plugins
+use std/json/json
+
+type phase = either(u8) { register, ready, replies }
+type startup-order = { order: size, stage: phase, waiting-since: ?u64 }
+
+ns for startup-order {
+  fn issuing(*self, step: json): bool {
+    let kind = value/prop(step, "kind")
+    if kind != "start" and kind != "request" return false
+    self.stage = if value/prop(step, "phase") is {
+      "activate" -> :register,
+      "ready" -> :ready,
+      _ -> :replies
+    }
+    true
+  }
+
+  fn precedes(self, other: startup-order): bool {
+    if self.stage != other.stage return self.stage.enum-value() < other.stage.enum-value()
+    self.order < other.order
+  }
+}
+
+type requests = { last: size }
+
+ns for requests {
+  fn next(*self): size {
+    self.last = if self.last == i64/max-value 1 else self.last + 1
+    self.last
+  }
+}
+
+ns for worker {
+  // Startup hooks run in registration order, followed by editor:ready
+  // and then the replies. Leave an early frame on its own input queue.
+  fn wait-for-registration(*self, others: span[*worker]): bool {
+    if self.stopping is :running {
+      for other in others {
+        if other.startup.order == 0 or other.failed continue
+        if other.startup.precedes(self.startup) {
+          if self.startup.waiting-since.is-none() {
+            self.startup.waiting-since = :some std/time/read-cpu-counter()
+          }
+          return true
+        }
+      }
+    }
+    // A worker that already replied cannot time out behind a slow peer.
+    // Preserve the time it had already used for its own handler.
+    if self.startup.waiting-since is :some start {
+      self.started = self.started + (std/time/read-cpu-counter() - start)
+      self.startup.waiting-since = :none
+    }
+    false
+  }
+}

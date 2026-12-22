@@ -119,8 +119,10 @@ local function input(frame)
         lifecycle("activate")
         if frame.import_state then lifecycle("state_import", frame.state) end
         if not frame.reload then
+            local first = #tasks + 1
             event("editor:ready", {})
             if frame.pane then event("agent:pane_state", frame.pane) end
+            for i = first, #tasks do tasks[i].ready = true end
         end
     elseif frame.export_state then
         lifecycle("state_export")
@@ -255,7 +257,8 @@ local function advance()
                     resume(task, nil)
                 else
                     local request = kind == "request" or kind == "start"
-                    if request then serial = serial + 1 else handle = handle + 1 end
+                    if not request then handle = handle + 1
+                    elseif fixture then serial = serial + 1 end
                     task.name, task.id, task.dialog = name, request and serial or handle, nil
                     task.request = request
                     local args = array()
@@ -296,6 +299,8 @@ local function advance()
                     current = task
                     local frame = { method = name, args = args, kind = kind, id = task.id }
                     if task.lifecycle and not fixture then frame.lifecycle = true end
+                    if task.config or task.lifecycle == "activate" then frame.phase = "activate"
+                    elseif task.ready then frame.phase = "ready" end
                     return json_frame(frame) or encode(frame)
                 end
             end
@@ -332,6 +337,10 @@ end
 
 function step_runtime(message)
     local frame = loader.decode(message)
+    if current and frame.issued then
+        -- Use the host ID for both the return value and any continuation.
+        current.id, frame = frame.issued, frame.response
+    end
     -- A JSON null is a value in request replies and event payloads.
     -- Absent command arguments and cancelled dialogs use Lua nil.
     local response = frame.reply or (current and current.request)

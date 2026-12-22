@@ -123,6 +123,7 @@ type worker = {
   child: child/process,
   ready: bool,
   activating: bool,
+  startup: startup-order,
   hooks,
   reload,
   stopping: shutdown,
@@ -329,6 +330,13 @@ ns for worker {
     self.started = std/time/read-cpu-counter()
     self.pending = self.serial
     true
+  }
+
+  // Public request IDs span workers. Keep them separate from the
+  // JSON-RPC serial that routes replies on this worker's pipe.
+  fn resume-call(*self, request: ?size, reply: string) {
+    if request is :some id self.resume-step(`{"issued":$id,"response":$reply}`)
+    else self.resume-step(reply)
   }
 
   // A chain of host calls shares its original handler's deadline.

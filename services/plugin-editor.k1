@@ -51,7 +51,7 @@ ns for app {
       require value/nested(self.config, "plugins", item.key) is :str file else { continue }
       if file != "${item.key}.lua" continue
       let trigger = if item.key is {
-        "lsp_symbols" or "fidget" -> "lsp:progress",
+        "fidget" -> "lsp:progress",
         "cool_search" -> "search:highlighted",
         _ -> ""
       }
@@ -108,9 +108,9 @@ ns for app {
     self.plan-lua-order()
     self.bundled = self.configured-bundles(self.registry.space())
     if self.session.sidebar.restoring self.load-plugin(workspace/TREE, false, "", announce = false)
-    // These plugins supply persistent window content before any command
-    // runs. Explicit user replacements are loaded below.
-    for name in ["barbecue", "git", "indent_guides", "inlay_hints"]: span[string] {
+    // These plugins publish initial window content or read settings.
+    // A config callback can fail before the first command is invoked.
+    for name in ["barbecue", "git", "indent_guides", "inlay_hints", "lsp_symbols"]: span[string] {
       if name == "git" and self.extra-git-commands() continue
       if self.plugin-path(name) is :some path and path == "builtin:$name" self.load-plugin(path, false, "", announce = false)
     }
@@ -136,7 +136,13 @@ ns for app {
     if self.workers.non-empty() {
       self.layout()
       let initial = sdk/view-state/capture(self, initial = true)
-      for w in self.workers { w.snapshot = :some initial }
+      for w in self.workers {
+        w.snapshot = :some initial
+        if w.rpc continue
+        if self.initial-lua.find-index(fn[w] path. path == w.path) is :some index {
+          w.startup.order = index + 1
+        }
+      }
     }
   }
 
@@ -457,7 +463,8 @@ ns for app {
         w.failed = true
         return true
       }
-      if not w.configured-lua() self.warn("${w.name}: ${value/prop(error, "message")}")
+      // Startup failures are published once when the worker is retired.
+      if w.ready self.warn("${w.name}: ${value/prop(error, "message")}")
       w.pending = 0
       w.set-text(w.staged.&, "")
       if not w.ready { w.failed = true; w.fatal = value/prop(error, "message").copied-in(w.memory.space()) }
@@ -520,16 +527,21 @@ ns for app {
     let changed = false
     w.child.pump()
     for 0.until(32) {
+      if w.startup.waiting-since.is-some() and w.wait-for-registration(self.workers.as-span()) break
       let mark = mem/current-arena().mark()
-      require w.child.incoming.take-line("\n") is :some line else { break }
+      defer mem/current-arena().pop-to-mark(mark)
+      require w.child.incoming.peek-line("\n") is :some line else { break }
       if line.len() > plugins/FRAME_LIMIT or not std/utf8/is-valid(line.span-bytes()) {
         w.failed = true
         break
       }
-      if std/json/parse[json](line) is :ok msg {
-        if self.plugin-message(w, msg) { changed = true }
-      } else { w.failed = true }
-      mem/current-arena().pop-to-mark(mark)
+      require std/json/parse[json](line) is :ok msg else { w.failed = true; break }
+      if w.startup.order != 0 and w.activating {
+        let step = value/field(msg, "result")
+        if w.startup.issuing(step) and w.wait-for-registration(self.workers.as-span()) break
+      }
+      w.child.incoming.consume(line.len() + 1)
+      if self.plugin-message(w, msg) { changed = true }
       if w.failed break
     }
     // Hand host replies to the child before drawing a picker that may
@@ -681,7 +693,8 @@ ns for app {
         }
       }
       if (not w.failed) and self.drain-panel-input(w) { changed = true }
-      let timeout = w.pending > 0 and std/time/elapsed-ms(w.started) > (if w.rpc and w.ready 30000 else 5000)
+      let timeout = w.pending > 0 and w.startup.waiting-since.is-none() and
+                    std/time/elapsed-ms(w.started) > (if w.rpc and w.ready 30000 else 5000)
       if w.failed or w.child.ended or w.child.failed or timeout or w.child.incoming.view().len() > plugins/FRAME_LIMIT {
         let err = if timeout "Timed out" else w.child.stderr().trim-ascii-space()
         if w.fatal.non-empty() { err = w.fatal }
@@ -697,18 +710,20 @@ ns for app {
             if prior.path == w.path and prior.generation == w.reload.peer prior.reload.clear()
           }
           self.failures.replace(w.path, w.name, err)
-        } else if w.configured-lua() or (w.ready and (not w.rpc) and w.scope.ui-callback()) {
+        } else if w.configured-lua() or (w.automatic and w.activating) or
+                  (w.ready and (not w.rpc) and w.scope.ui-callback()) {
           // A failed callback can outlive the picker that requested it.
           // Only dismiss a dialog still owned by this worker generation.
           if self.mode is :picker and self.chooser.owner == w.instance {
             self.chooser.close()
             self.normal()
           }
-          let stage: plugins/failure-stage = if w.ready :runtime
+          let runtime = w.ready or (w.automatic and w.activating)
+          let stage: plugins/failure-stage = if runtime :runtime
             else if err.contains-string(": syntax error: ") :compile else :activation
           if w.activating and not err.starts-with("runtime error:") { err = "runtime error: $err" }
           let reason = err.split-once("\n").before.trim-ascii-space()
-          let commands: span[string] = if w.ready w.commands.as-span() else []
+          let commands: span[string] = if runtime w.commands.as-span() else []
           if (not w.ready) and self.source-watch(w.path) is :some source {
             commands = source.info.commands.as-span()
           }
