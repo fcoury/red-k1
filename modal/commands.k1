@@ -6,7 +6,11 @@ ns for app {
   fn jump-to-buffer(*self, b: *item) {
     let from = self.location-here()
     if b.data.id == from.id return
+    // The first buffer switch can precede any Helix motion. Keep both
+    // endpoints available to the selection history in this window.
+    if self.hx.enabled { let _ = self.hx-set() }
     self.switch-to(b)
+    if self.hx.enabled self.hx-cursor()
     self.view().jumps.remember(from)
   }
 
@@ -23,7 +27,6 @@ ns for app {
 
   fn alternate(*self) {
     if self.lookup(self.alternate-id()) is :some b self.jump-to-buffer(b)
-    else self.warn("No alternate buffer")
   }
 
   fn open-path(*self, path: string) {
@@ -196,7 +199,7 @@ ns for app {
       "buffer-next" or "bn" or "bnext" -> self.switch-relative(1),
       "buffer-prev" or "bp" or "bprev" or "bprevious" -> self.switch-relative(-1),
       "b" or "buffer" -> self.show-buffer(arg),
-      "b#" -> { if self.alternate-id() != 0 self.alternate() },
+      "b#" -> self.alternate(),
       "db" or "dh" or "di" or "dc" or "dt" -> self.dump(cmd),
       "diffdisk" -> self.compare-disk(),
       "register" -> self.assign-register(arg),

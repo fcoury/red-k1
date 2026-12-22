@@ -297,7 +297,7 @@ class WorkspaceTest(unittest.TestCase):
         cfg = self.root / "config/red-k1/config.toml"
         cfg.parent.mkdir(parents=True)
         cfg.write_text(
-            "[languages.rust]\nshiftwidth=2\nsofttabstop=-1\nexpandtab=true\n"
+            "k1_buffer_picker=true\n[languages.rust]\nshiftwidth=2\nsofttabstop=-1\nexpandtab=true\n"
             '[keys.normal." "]\ns="Save"\n[keys.insert]\n"Ctrl-s"=[{ EnterMode="Normal" }, "Save"]\n'
         )
         e = self.start("src/main.rs")

@@ -275,7 +275,6 @@ fn main(argc: u32, argv: ptr): i32 {
   a.packages = installed
   a.explicit = if installed.is-empty() loaded.explicit else packages/keymaps(loaded.explicit, installed)
   a.copilot.enabled = value/yes(value/nested(cfg, "copilot", "enabled"), false)
-  a.hx.enabled = value/prop(cfg, "editing_model") == "helix"
   a.options = config/settings(cfg)
   a.set-theme(value/prop(cfg, "theme"))
   let tmp = mem/tmp().mark()
@@ -283,6 +282,9 @@ fn main(argc: u32, argv: ptr): i32 {
     if a.open(path) is :err reason { eprintln("Cannot open file: $reason"); return 1 }
     mem/tmp().pop-to-mark(tmp)
   }
+  // Registering command-line arguments must not populate Helix’s
+  // jump history with files that the user has never visited.
+  a.hx.enabled = value/prop(cfg, "editing_model") == "helix"
   if resume { let _ = workspace/claim(a) }
   if restore-workspace.non-empty() {
     let file = if legacy restore-workspace else if workspace/path(a.state-dir, restore-workspace) is {
@@ -312,7 +314,7 @@ fn main(argc: u32, argv: ptr): i32 {
       if legacy-tree a.toggle-tree()
       if recovery/list-records(a.state-dir).len > 0 a.say("Unsaved work available. Run red-k1 --list-recovery")
     }
-  } else { a.switch-to(a.buffers.[0]) }
+  } else { a.activate-first-buffer() }
   mem/tmp().pop-to-mark(tmp)
   workspace/enable(a, if resume restore-workspace else "")
   if loaded.issues.len == 0 and opts.restore.is-empty() and opts.capture.is-empty() {

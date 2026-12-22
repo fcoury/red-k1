@@ -1,0 +1,107 @@
+#if k1/test ns test-buffer-picker {
+  fn(test-runtime) recent-ids-preserve-file-order-and-include-unvisited-buffers() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let first = a.install("first.txt", "a🌊z\n", :none)
+    let second = a.install("second.txt", "line\n", :none)
+    let third = a.register-buffer(a.allocate-buffer-id(), "other", "three\n", :none)
+    let fourth = a.register-buffer(a.allocate-buffer-id(), "", "\n", :none)
+    a.switch-to(first)
+    a.view().cursor = 5
+    let order = sdk/recent-first(a)
+    assert-equals(order.len(), 4)
+    assert-equals(order.[0].data.id, first.data.id)
+    assert-equals(order.[1].data.id, second.data.id)
+    assert-equals(order.[2].data.id, third.data.id)
+    assert-equals(order.[3].data.id, fourth.data.id)
+    let info = sdk/editor-info(a, 1)
+    let rows = value/elements(value/field(info, "buffers"))
+    assert-equals(value/number(value/field(rows.[0], "column"), -1), 5)
+    assert(value/yes(value/field(rows.[0], "active"), false))
+    assert(value/yes(value/field(rows.[1], "alternate"), false))
+    assert-equals(value/prop(rows.[3], "name"), "[No Name]")
+    assert(value/field(rows.[3], "display_path") is :null)
+    a.switch-to(second)
+    let active = sdk/recent-first(a)
+    assert-equals(active.[0].data.id, second.data.id)
+    assert-equals(a.buffers.[0].data.id, first.data.id)
+    assert-equals(a.buffers.[1].data.id, second.data.id)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) prefer-the-focused-view-then-visible-positions-before-saved-cursors() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let original = a.install("original", "a🌊z\nlater\n", :none)
+    let other = a.register-buffer(a.allocate-buffer-id(), "other", "another\n", :none)
+    a.view().cursor = 5
+    assert(a.split(true))
+    a.view().cursor = 1
+    let focused = sdk/editor-info(a, 1)
+    let rows = value/elements(value/field(focused, "buffers"))
+    assert-equals(value/number(value/field(rows.[0], "column"), -1), 1)
+    a.switch-to(other)
+    original.cursor = 0
+    let visible = sdk/editor-info(a, 2)
+    let updated = value/elements(value/field(visible, "buffers"))
+    assert-equals(value/number(value/field(updated.[1], "id"), -1), original.data.id)
+    assert-equals(value/number(value/field(updated.[1], "column"), -1), 5)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) agent-command-exclusions-follow-buffer-ids-through-reordering() {
+    let before = lifetime/census/live
+    let root = disk/temporary-directory("alias-order").!
+    defer { let _ = std/files/remove-dir(root) }
+    let a = editor/new()
+    a.root = root
+    let alias = a.install("$root/first.txt", "one", :none)
+    alias.excluded-alias = true
+    let other = a.install("$root/other.txt", "two", :none)
+    for i in 0.until(12) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      a.switch-to(if i % 2 == 0 other else alias)
+      let info = agent-tools/command-info(a)
+      let rows = value/elements(value/field(info, "buffers"))
+      assert-equals(rows.len(), 1)
+      assert-equals(value/number(value/field(rows.[0], "id"), -1), other.data.id)
+      assert-equals(value/prop(rows.[0], "display_path"), "other.txt")
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) late-picker-error-cannot-dismiss-another-workers-dialog() {
+    let before = lifetime/census/live
+    for replaced in [false, true]: span[bool] {
+      let a = editor/new()
+      let document = a.install("sample.txt", "unchanged\n", :none)
+      let worker = plugins/new-worker("fixture:choose", "choose")
+      worker.ready = true
+      worker.scope = :picker
+      worker.child = child/start(["cat"]).!
+      worker.commands.append-in(worker.memory.space(), "Choose")
+      worker.pending = 4
+      worker.started = std/time/read-cpu-counter()
+      a.workers.append-in(a.registry.space(), worker)
+      a.begin-picker(:plugin, "")
+      let identity = if replaced "other" else worker.instance
+      a.chooser.owner = identity.copied-in(a.chooser.results.space())
+      let error = std/json/to-string(.{ jsonrpc = "2.0", id = 4, error = .{ message = "late failure" } })
+      assert(worker.child.incoming.append(error.concat("\n")))
+      assert(a.poll-plugins())
+      assert(a.workers.is-empty())
+      assert-equals(a.failures.get("fixture:choose").!.reason, "runtime error: late failure")
+      if replaced {
+        assert(a.mode is :picker)
+        assert-equals(a.chooser.owner, "other")
+      } else { assert(a.mode is :normal) }
+      assert(document.data.text.matches("unchanged\n"))
+      editor/destroy(a)
+      assert-equals(lifetime/census/live, before)
+    }
+  }
+}

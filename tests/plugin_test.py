@@ -97,7 +97,7 @@ red.command {
     def test_bundled_lua_picker_and_theme(self):
         e = self.e
         e.send(":BufferPicker\r")
-        e.sees("PICKER")
+        e.sees("Search open buffers")
         e.sees("Buffers")
         e.send("two\x16")
         # The split can paint before the Lua worker publishes both bars.

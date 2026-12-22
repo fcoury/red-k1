@@ -132,8 +132,13 @@ fn score(text: string, query: string): ?size {
 ns for state {
   fn config-picker(*self): bool { self.kind is :inspect and self.inspection is :config }
 
+  fn label-first(*self): bool {
+    self.symbols() or (self.kind is :plugin and value/prop(self.options.data, "item_layout") == "label_first" and
+                       not self.compact())
+  }
+
   fn location-picker(*self): bool {
-    self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or self.symbols() or self.file-search or self.config-picker() or self.files.enabled
+    self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or self.label-first() or self.file-search or self.config-picker() or self.files.enabled
   }
 
   fn compact(*self): bool {
@@ -198,7 +203,7 @@ ns for state {
     self.hits.clear()
     self.total = 0
     if self.kind is :outline { self.rank-headings(query); return }
-    let paths = self.symbols() or self.kind is :changed
+    let paths = self.label-first() or self.kind is :changed
     let locations = self.location-picker()
     let words: span[string] = if self.config-picker() or self.kind is :diagnostics { query.split-by-ascii-space().as-span() } else []
     for i in 0.until(self.entries.len) {
@@ -381,7 +386,7 @@ ns for state {
     if self.refresh-preview-size() return true
     if self.files.enabled return self.poll-files(query)
     if self.kind is :changed { return self.poll-changes(query) }
-    if self.busy and (self.kind is :actions or self.symbols()) return self.advance-spinner()
+    if self.busy and (self.kind is :actions or self.label-first()) return self.advance-spinner()
     if self.pending and std/time/elapsed-ms(self.touched) >= 150 {
       self.pending = false
       if query.is-empty() return true

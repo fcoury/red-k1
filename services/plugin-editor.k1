@@ -319,7 +319,7 @@ ns for app {
           let packet = w.inbox.[n - 1].&
           packet.data = packet.storage.store(message)
         } else {
-          self.send-step(w, message, true)
+          let _ = self.enqueue-step(w, message, :picker, 0, :none)
           if w.inbox.len > n { w.inbox.[n].query = event == "query" }
         }
         return
@@ -339,8 +339,9 @@ ns for app {
         p.close()
         self.normal()
       } else if action.non-empty() {
-        let split = action == "open_vertical" or action == "open_horizontal"
-        self.plugin-dialog("action", "{\"action\":${value/quote(action)},\"item\":$item}", split)
+        // The callback owns dismissal. A split request can still be
+        // declined, for example when the chosen buffer is unnamed.
+        self.plugin-dialog("action", "{\"action\":${value/quote(action)},\"item\":$item}", false)
       } else self.plugin-dialog(event, if (event == "cancelled") "null" else item, true)
       return
     }
@@ -370,8 +371,12 @@ ns for app {
       w.retire-prompt()
       self.cancel-playback(w.ticket)
       w.ticket = 0
-      if w.ready and (not w.rpc) and w.scope is :panel {
-        w.fatal = value/prop(error, "message").copied-in(w.memory.space())
+      if w.ready and (not w.rpc) and w.scope.ui-callback() {
+        let message = value/prop(error, "message")
+        let cause = if (w.scope is :picker) and not message.starts-with("runtime error:") {
+          "runtime error: $message"
+        } else message
+        w.fatal = cause.copied-in(w.memory.space())
         w.failed = true
         return true
       }
@@ -587,7 +592,13 @@ ns for app {
         let err = if timeout "Timed out" else w.child.stderr().split-once("\n").before
         if w.fatal.non-empty() { err = w.fatal }
         if err.is-empty() { err = "Plugin stopped before completing its request" }
-        if w.ready and (not w.rpc) and w.scope is :panel {
+        if w.ready and (not w.rpc) and w.scope.ui-callback() {
+          // A failed callback can outlive the picker that requested it.
+          // Only dismiss a dialog still owned by this worker generation.
+          if self.mode is :picker and self.chooser.owner == w.instance {
+            self.chooser.close()
+            self.normal()
+          }
           let reason = err.split-once("\n").before.trim-ascii-space()
           self.failures.record(w.path, w.name, reason, w.commands.as-span())
           self.messages.publish-issue(w.path, w.name, "quarantine", "stopped for this session: $reason", err)

@@ -263,6 +263,15 @@ python3 tests/parity/completion_server.py .cache/reference/target/release/red
 
 The [word cases](completion.py) compare each terminal grid, menu colors, bold matches, selection, caret, undo and redo. The [local server](completion_server.py) waits for an explicit release before it answers. The test compares the visible choices before and after the reply, UTF-16 request positions, trigger characters, saved bytes and undo. Cases cover typing during a request, retaining a manually selected word and dismissing a pending update.
 
+## Compare open buffers
+
+```fish
+./tools/k1 test . --sanitize -- test-buffer-picker
+python3 tests/parity/buffer_picker.py .cache/reference/target/release/red
+```
+
+[The comparison](buffer_picker.py) checks Vim and Helix, recent visits and file order, alternate selection, unvisited files, live split cursors, dirty drafts, previews, shortcuts, plugin errors, startup with 502 files and the 500-result cap. It compares styled terminal cells, cursors, search history and exact saves around undo. The rapid-input cases deliver the shortcut and follow-up keys in one write. The [runtime checks](../buffer-picker.k1) also cover buffer identity when filtering Agent metadata and rejecting a late error from a retired picker.
+
 ## Exchange large sessions
 
 ```fish

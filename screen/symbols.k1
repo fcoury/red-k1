@@ -37,6 +37,13 @@ fn tree-ink(f: *frame, bg: role): string {
   color
 }
 
+fn tint-file-icon(f: *frame, x: size, y: size, badge: screen/file-badge, bg: role) {
+  if badge.ink.is-empty() return
+  let color = screen/channels(badge.ink)
+  if bg is :result-selection { color = color.contrast(screen/channels(f.rgb(bg)), 4.5) }
+  f.tint(x, y, 2, color.decimal())
+}
+
 fn draw-symbol-row(
   f: *frame, box: rect, y: size, item: picker/choice, widths: symbol-columns,
   style: string, colors: bool, fg: role, bg: role, query: string
@@ -46,7 +53,10 @@ fn draw-symbol-row(
   let guide = title-tail(item.guide, (room - 8).max(0))
   let used = f.label(x, y, room, guide, :hint, bg, false)
   if used > 0 f.tint(x, y, used, tree-ink(f, bg))
-  let icon = if item.glyph.non-empty() item.glyph else if item.category is {
+  let file = item.category == "FilePath" and item.glyph.is-empty()
+  let badge = if file screen/file-badge/for-path(item.title, style) else screen/file-badge.0
+  let icon = if item.glyph.non-empty() item.glyph else if file badge.glyph else if item.category is {
+    "Buffer" -> command-icon(item.category, style),
     "Error" -> diagnostic-icon(1, style),
     "Warning" -> diagnostic-icon(2, style),
     "cli override" -> "",
@@ -55,7 +65,7 @@ fn draw-symbol-row(
   let tone: role = if not colors fg else if item.category is {
     "Module" or "Namespace" or "Package" -> :syntax-namespace,
     "Array" or "Object" or "Variable" -> :syntax-variable,
-    "Reference" -> :surface-accent,
+    "Buffer" or "FilePath" or "Reference" -> :surface-accent,
     "Error" -> :diagnostic-error,
     "Warning" -> :diagnostic-warning,
     "Property" or "Field" -> :syntax-property,
@@ -63,6 +73,7 @@ fn draw-symbol-row(
   }
   if style != "none" and box.width >= 4 {
     let _ = f.label(x + used, y, 2, "$icon  ", tone, bg, false)
+    if file and colors tint-file-icon(f, x + used, y, badge, bg)
   }
   let start = box.x + 4
   let width = (widths.label - used).max(0)

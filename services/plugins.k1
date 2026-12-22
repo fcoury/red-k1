@@ -23,7 +23,12 @@ let METHODS: span[string] = [
 ]
 
 type timer = { id: size, start: u64, delay: size }
-type scope = either(u8) { event, document, conversation, panel, symbol-picker(size) }
+type scope = either(u8) { event, document, conversation, panel, picker, symbol-picker(size) }
+
+ns for scope {
+  fn ui-callback(self): bool { self is :panel or self is :picker }
+}
+
 type packet = {
   scope,
   snapshot: ?sdk/view-state,
@@ -400,6 +405,7 @@ ns for worker {
     let project = self.path == "builtin:project_search" and command == "ProjectSearch"
     let symbols = self.path == "builtin:lsp_symbols" and
                   (command == "LspWorkspaceSymbols" or command == "LspReferences")
-    if project or symbols { self.opening = :picker }
+    let buffers = self.path == "builtin:buffer_picker" and command == "BufferPicker"
+    if project or symbols or buffers { self.opening = :picker }
   }
 }

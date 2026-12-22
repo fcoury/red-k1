@@ -21,6 +21,14 @@ ns for app {
     self.recent-buffers.append-in(self.registry.space(), id)
   }
 
+  // Loading the command-line files creates documents, but only the
+  // first is a visit. Keep the rest in file order with no alternate.
+  fn activate-first-buffer(*self) {
+    self.switch-document(self.buffers.[0], false)
+    self.recent-buffers.clear()
+    self.visit-buffer(self.view().buffer-id)
+  }
+
   fn alternate-id(*self): size {
     let current = self.view().buffer-id
     let i = self.recent-buffers.len
@@ -48,7 +56,11 @@ ns for app {
 
   fn show-buffer(*self, name: string) {
     if name.is-empty() { self.list-buffers(); return }
-    if name == "#" { self.alternate(); return }
+    if name == "#" {
+      if self.alternate-id() == 0 self.notice("No alternate buffer")
+      else self.alternate()
+      return
+    }
     let number = terminal/number(name, -1)
     if number >= 0 {
       if self.lookup(number) is :some b { self.jump-to-buffer(b); return }

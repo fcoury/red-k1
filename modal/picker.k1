@@ -247,7 +247,15 @@ ns for app {
       "<PageDown>" or "<C-d>" -> p.move(p.display-rows.max(1)),
       _ -> {
         let old = self.prompt.copied()
-        if self.prompt.is-empty() and (key == "<BS>" or key == "<C-h>") return
+        if self.prompt.is-empty() and (key == "<BS>" or key == "<C-h>" or key == "<A-BS>" or key == "<C-BS>") {
+          // Backspace refilters even an empty query, resetting an initial
+          // alternate-buffer selection to the first item.
+          if p.location-picker() {
+            self.prompts.cycle.clear()
+            self.filter-picker()
+          }
+          return
+        }
         if key == "<A-BS>" or key == "<C-BS>" {
           self.prompt-edit(filter-word-start(self.prompt), self.prompt.len(), "")
         } else self.prompt-key(key)
@@ -272,11 +280,10 @@ ns for app {
       "H" -> self.open-history(),
       "N" -> self.last-inline(),
       "[" or "]" -> { self.pending = if (key == "[") "Space [" else "Space ]" },
-      "C" or "X" or "v" or "x" or "w" or "k" or "g" -> {
+      "C" or "X" or "v" or "x" or "w" or "k" or "g" or "b" -> {
         let normal = value/nested(config/BUILTIN, "keys", "normal")
         self.mapped-action(value/nested(normal, " ", key), 0)
       },
-      "b" -> self.begin-picker(:buffers, ""),
       "t" -> self.begin-picker(:themes, ""),
       "i" -> self.prepare-agent(true, ""),
       "A" -> self.agent-prompt("Agent"),
