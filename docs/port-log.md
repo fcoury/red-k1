@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Saving all modified files before quitting
+
+At `b129ec7`, `:wa` and `:wa!` both format modified files when formatting is enabled. The same holds for `:wall` and `:wall!`. Use `:wqa!` to force the writes and skip formatting. Ordinary `:wqa` waits for outstanding saves. A failed write or a new unsaved edit keeps the editor open.
+
+The first [two-file comparison](../tests/parity/write_all.py) matched ten of 11 workflows. A conflict preserved the file bytes but sent `didChange` out of order. After the fix, all 11 matched across 104 document messages. The tests checked both files before releasing the first reply and again after completion. Forced writes were checked only after completion.
+
+All 24 comparison groups passed on the optimized build. Six [external formatter workflows](../tests/parity/write_external.py) checked ten process calls. The 29 Save As workflows matched all 211 messages again. The 124 process tests included [editing the second document](../tests/formatter_test.py) while the first formatter waited. The second file stayed unchanged on disk until the user explicitly saved it. Twenty sanitizer checks included 64 rounds of releasing pending quit requests.
+
+A signed Mac development build exercised the menu handlers in a hidden window. It saved during Insert mode, tested undo and ran Save All after the test placed the cursor in column one before `x`. This check did not exercise native file dialogs.
+
 ### Formatting a file under its new name
 
 At `be522be`, Save As uses the destination’s language server and indentation settings. Each document can have one [pending save](../services/format-save.k1). Editing the text again cancels that write. A server error saves unformatted text with a warning. A malformed reply cancels Save As. External formatter behavior stayed unchanged.
@@ -28,7 +38,7 @@ The first [comparison](../tests/parity/format_save.py) matched five of 23 workfl
 
 The servers share a one-second shutdown window. Both replied after a 350 ms delay without receiving an early exit. The [lifetime test](../tests/lsp-save.k1) repeated rejection and cancellation across 48 rounds after resetting temporary storage. The first assertion counted retained warnings, so the test now releases message history before checking the pending saves and checks full teardown separately.
 
-The focused run passed 18 sanitizer checks, 103 process tests and 20 pinned Rust tests.
+The focused run passed 18 sanitizer checks, 103 process tests and 20 pinned Rust tests. The frozen Apple Silicon archive at `be522be` passed 474 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two skips. The signed app build and benchmarks passed.
 
 ### Separating workspace history and sharing checkout filters
 
