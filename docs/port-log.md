@@ -30,6 +30,10 @@ All 24 comparison groups passed on the optimized build. Six [external formatter 
 
 A signed Mac development build exercised the menu handlers in a hidden window. It saved during Insert mode, tested undo and ran Save All after the test placed the cursor in column one before `x`. This check did not exercise native file dialogs.
 
+The frozen Apple Silicon archive at `b129ec7` passed 476 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 428 passes and two skips. Benchmarks and the signed hidden-window test passed, including Save and undo.
+
+The Windows x64 builds passed static checks, but the first Wine 8 desktop run failed when recovery rejected the temporary directory. At `f25fd61`, only the [Save test](../desktop/bridge.k1) changed. It lets recovery create a private subdirectory. AppKit and the rebuilt Windows app under Wine then passed. The Windows run included a visual check of the capture.
+
 ### Formatting a file under its new name
 
 At `be522be`, Save As uses the destination’s language server and indentation settings. Each document can have one [pending save](../services/format-save.k1). Editing the text again cancels that write. A server error saves unformatted text with a warning. A malformed reply cancels Save As. External formatter behavior stayed unchanged.
@@ -53,6 +57,8 @@ Find Files and Find in Files keep separate filters. Subdirectories share the che
 The first Find Files run matched 376 of 377 screens. Five repeats of the Helix `main:2` case matched all 20 screens. The optimized Mac build passed 57 comparison groups, including 377 Find Files screens, 304 Find in Files screens with nine saves, 121 RPC replies outside the purge case and 38 storage histories. Eight focused sanitizer checks, 77 process tests and 11 pinned Rust tests passed.
 
 The frozen Apple Silicon archive at `c83b5c8` passed 473 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two skips. The desktop build and benchmarks passed. Windows x64 verification at this revision covered static checks only.
+
+Under Debian x86-64 in QEMU, `c83b5c8` passed 472 tests per runtime configuration, 22 keyboard cases and 428 process tests, with one Mac-only skip. Package verification and all 63 replays before and after installation passed. The verified export had SHA-256 prefix `a80e8bcf`.
 
 ### Which writes survive a failed Lua command
 
@@ -1636,6 +1642,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `4ab50a2` | 6,172 | 2,448 | 3,720 | 4 |
 | `c021333` | 6,172 | 2,415 | 3,753 | 4 |
 | `68c5366` | 6,172 | 2,335 | 3,833 | 4 |
 | `6597bd8` | 6,172 | 2,287 | 3,881 | 4 |
@@ -1675,6 +1682,8 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
+
+At `4ab50a2`, the inventory added 33 partial records and refreshed 12. The other 1,953 records stayed unchanged. The 55 distinct test references in these changes resolved across seven revisions.
 
 At `c021333`, the inventory added 80 partial records, refreshed six and preserved 1,879 unchanged. All 65 distinct test references in the updates resolved across nine revisions.
 
@@ -1732,10 +1741,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `c442c48` took **0.18 seconds to check and 0.60 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `b129ec7` took **0.18 seconds to check and 0.61 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `b129ec7` | 0.18 s | 0.61 s | 3.35 s |
 | K1 `c442c48` | 0.18 s | 0.60 s | 3.31 s |
 | K1 `3990594` | 0.31 s | 0.71 s | 3.32 s |
 | K1 `608b9b9` | 0.17 s | 0.60 s | 3.12 s |
@@ -1753,14 +1763,17 @@ After a one-line version change, the K1 terminal at `c442c48` took **0.18 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `c442c48`, checking took 0.18 seconds, building took 0.58 seconds and an optimized build took 2.01 seconds. The three optimized version edits took 5.13, 3.31 and 3.21 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `b129ec7`, checking took 0.18 seconds, building took 0.58 seconds and an optimized build took 1.97 seconds. The three optimized version edits took 4.94, 3.35 and 3.35 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
 **Paired follow-up.** A separate trial warmed both K1 builds and alternated which ran first in seven pairs of optimized edits. The medians were 4.98 seconds at `f0bd7d1` and 5.88 seconds at `44ec59e`. Subtracting the older time from the newer time within each pair gave a median difference of **+0.23 seconds**. The newer revision was slower in four of seven pairs. Machine load also varied, so these samples cannot isolate the cost of the code changes.
 
-**Full checks used a separate method.** The [uncached K1 checks](../tools/check_time.py) below exclude native setup. Each time is the median of five runs. Physical line counts include tests, comments and blank lines.
+**Full checks used a separate method.** The [uncached K1 checks](../tools/check_time.py) below exclude native setup and test code. Each time is the median of five runs. Physical line counts include tests, comments and blank lines.
+
+With test code included, desktop checks at `b129ec7` took 215, 322, 414, 349 and 316 ms. The 322 ms median came from a wide range of times, making a trend hard to establish.
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `b129ec7` | 92,745 | 4,260 | 206 ms | 212 ms |
 | `c442c48` | 90,989 | 4,260 | 203 ms | 204 ms |
 | `3990594` | 89,646 | 4,260 | 201 ms | 208 ms |
 | `608b9b9` | 87,807 | 4,260 | 202 ms | 202 ms |
