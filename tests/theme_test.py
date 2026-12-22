@@ -103,7 +103,7 @@ class ThemeTest(unittest.TestCase):
         e.sees("Editing Light")
         e.sees("19 themes")
         e.send("gruvbox")
-        e.sees("No matching themes")
+        e.sees("No matches · Ctrl+r shows all")
         self.color(e, "\x12", b"40;40;40")
         e.sees("134 themes")
         e.send("\t")

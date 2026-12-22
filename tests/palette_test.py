@@ -75,13 +75,13 @@ class PaletteTest(unittest.TestCase):
         self.assertEqual(self.history(), {"command-palette": ["wrap"], "find_files": ["second.txt"]})
         for trigger, previous in ((" ?", "wrap"), ("\x10", "second.txt")):
             e.send(trigger + "draft")
-            e.sees("› draft")
+            e.sees("/ draft")
             e.send("\x1b[104;5u")
-            e.sees("› " + previous)
+            e.sees("/ " + previous)
             e.send("\x0c")
-            e.sees("› draft")
+            e.sees("/ draft")
             e.send("\x1b")
-            e.wait(lambda: "› draft" not in e.screen)
+            e.wait(lambda: "/ draft" not in e.screen)
         e.quit()
 
     def test_help_above_picker_and_insertion_preserves_the_underlying_draft(self):
@@ -98,7 +98,7 @@ class PaletteTest(unittest.TestCase):
         e.send("\x1b")
         e.sees("Find an action")
         e.send("\x1b")
-        e.sees("› wrap")
+        e.sees("/ wrap")
         e.send("\x1b")
         e.send("iDraft")
         e.send("\x1b/")
