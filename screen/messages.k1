@@ -34,7 +34,10 @@ fn message-bar(a: *app, width: size): bar-layout {
   let mode = if b.filtering "SEARCH" else if b.jobs "JOBS" else "MESSAGES"
   let items: list[bar-item] = []
   for item in a.message-actions() { items.append(bar-action("${item.key} ${item.label}", item.priority)) }
-  status-bar(width, mode, mode, items.as-span(), b.message)
+  let status = if b.message.is-empty() and a.messages.fallback.non-empty() {
+    "History full; latest message was not retained"
+  } else b.message
+  status-bar(width, mode, mode, items.as-span(), status)
 }
 
 fn draw-message-row(f: *frame, area: rect, y: size, entry: *messages/record, selected: bool) {
@@ -121,6 +124,12 @@ fn draw-issue(
     if latest is :some previous and previous.severity.enum-value() > item.severity.enum-value() continue
     latest = :some item
   }
+  if store.fallback.non-empty() {
+    count = count + 1
+    let label = "! ${store.fallback} [not retained]"
+    draw-attention(f, y, room, label, :text, count)
+    return true
+  }
   let show-notice = room == f.cols and (message.non-empty() or count == 0)
   if missed > 0 and show-notice and recent is :some row {
     let fallback = message.is-empty()
@@ -154,16 +163,19 @@ fn draw-issue(
   // A foreground command result takes the text slot. The badge still
   // belongs to the unresolved issue until its owner clears it.
   if message.non-empty() and style is :ordinary and issue.issue != "config" and not message.starts-with("! ") return false
+  let label = if message.non-empty() message
+              else if (issue.severity is :warning) "! ${issue.summary}" else "× ${issue.source}: ${issue.summary}"
+  draw-attention(f, y, room, label, if (style is :success) :added else :text, count)
+  true
+}
+
+fn draw-attention(f: *frame, y: size, room: size, label: string, ink: role, count: size) {
   let verb = if (count == 1) "needs" else "need"
   let suffix = "[$count $verb attention · :messages]"
   if display-cells(suffix) + 16 > room { suffix = "[$count]" }
   if display-cells(suffix) + 1 >= room { suffix = "" }
   let width = display-cells(suffix)
-  let label = if message.non-empty() message
-              else if (issue.severity is :warning) "! ${issue.summary}" else "× ${issue.source}: ${issue.summary}"
   let available = if width > 0 room - width - 1 else room
-  let ink: role = if (style is :success) :added else :text
   let _ = f.label(0, y, available, elide-right(label, available), ink, :paper, false)
   let _ = f.label(room - width, y, width, suffix, :hint, :paper, false)
-  true
 }

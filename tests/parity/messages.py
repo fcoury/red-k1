@@ -33,6 +33,17 @@ red.command{name="ReplaceIssue",run=function()
     issue("build","Changed summary","Changed remedy")
 end}
 red.command{name="ClearIssue",run=function() red.ui.resolve_issue("build") end}
+local count = 0
+red.command{name="FillHistory",run=function()
+    for i=1,256 do
+        count = count + 1
+        issue("key"..count, "Issue "..count, "Repair "..count)
+    end
+    red.ui.message("Done "..count)
+end}
+red.command{name="ChangeFirst",run=function()
+    issue("key1", "Edited first problem", "New remedy")
+end}
 red.command{name="LongIssue",run=function()
     local rows = {}
     for i=1,36 do rows[i]="line "..i.." – café 砂" end
@@ -76,6 +87,9 @@ CASES = {
     "tiny": [(18, 7), OPEN, "/", "query", ESC, ESC],
     "wide": [(158, 42), OPEN, "f", "/", "abc", ENTER, "q"],
     "narrow": [(64, 14), FIRST, OPEN, "f", "y", ESC],
+    "capacity": [*([":FillHistory\r"] * 4), FIRST, OPEN, "/", "Repair 1", ESC, "d", "q",
+                 FIRST, OPEN, "/", "Build", ENTER, ESC],
+    "coalesce-full": [*([":FillHistory\r"] * 4), ":ChangeFirst\r", OPEN, "/", "New remedy", ENTER, ESC],
     "fixed": [FIRST, OPEN, "j", "k", "d", "q", OPEN, ESC],
     "restart": [FIRST, OPEN, ENTER, "q", FIRST, OPEN, ESC],
     "replace": [FIRST, SECOND, FIRST, OPEN, "j", "k", ESC, ":ReplaceIssue\r", OPEN, "j", ESC],
@@ -139,11 +153,13 @@ def run(exe, reference, home, case):
     options = {"helix": ["editing_model=helix"], "light": ["theme=red-light.json"]}.get(case, [])
     frames = []
     with with_plugin(exe, reference, home, PUBLISH, options=options) as (ed, _):
-        for step in CASES[case]:
+        for index, step in enumerate(CASES[case]):
             if isinstance(step, tuple):
                 ed.resize(*step)
             else:
                 ed.send(step, frame=False)
+            if step == ":FillHistory\r":
+                ed.wait(lambda: f"Done {(index + 1) * 256}" in ed.screen, timeout=20)
             if step == "\x03":
                 ed.sees("Shell cancelled")
             if step == OK or step == BAD:

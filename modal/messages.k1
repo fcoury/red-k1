@@ -16,7 +16,7 @@ type browser = {
   refreshed: u64
 }
 
-type visible = { entries: span[*record], index: size, active: size, total: size }
+type visible = { entries: span[*record], index: size, active: size, total: size, fallback: string }
 
 fn severity-label(level: severity): string {
   if level is { :info -> "info", :success -> "success", :warning -> "warning", :error -> "error" }
@@ -79,7 +79,8 @@ ns for browser {
     rows.append-span(older.as-span())
     let index: size = 0
     for row in rows { if row.id == self.selected { index = it-index; break } }
-    .{ entries = rows.as-span(), index, active, total }
+    if log.fallback.non-empty() { active = active + 1 }
+    .{ entries = rows.as-span(), index, active, total, fallback = log.fallback }
   }
 
   // Resolve selection here and after service updates. Painting can then
@@ -138,7 +139,9 @@ fn details(view: visible, jobs: bool): string {
 
 fn rows(view: visible, jobs: bool, width: size): span[string] {
   let rows: list[string] = []
-  for line in details(view, jobs).split("\n") {
+  let body = details(view, jobs)
+  if view.fallback.non-empty() { body = "Latest message could not be retained:\n${view.fallback}\n\n$body" }
+  for line in body.split("\n") {
     rows.append-span(editor/cell-rows(line, width.max(1)))
   }
   rows.as-span()

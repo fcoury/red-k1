@@ -26,7 +26,10 @@ type record = {
   dismissed: bool,
   persistent: bool
 }
-type store = { memory: lifetime/region, serial: size, entries: list[record] }
+type store = {
+  memory: lifetime/region, serial: size, entries: list[record],
+  fallback: string, overflow: lifetime/bytes
+}
 
 fn bounded(text: string, limit: size): string {
   if text.len() <= limit return text
@@ -77,13 +80,11 @@ ns for store {
 
   fn push(*self, source: string, summary: string, details: string, level: severity, state: phase): size {
     if self.entries.len >= CAPACITY {
-      // A running process must keep its cancellation handle until it ends.
+      // Only inactive history can make room. Keep every live cancellation
+      // handle and every unresolved issue, even when all slots are in use.
       let victim: size = -1
       for i in 0.until(self.entries.len) {
-        let row = self.entries.[i].&
-        if row.phase is :running continue
-        if victim < 0 { victim = i }
-        if not row.active() { victim = i; break }
+        if not self.entries.[i].&.active() { victim = i; break }
       }
       if victim < 0 return 0
       self.remove(victim)
@@ -97,13 +98,23 @@ ns for store {
 
   // Plugin issue keys are private to their owner. Replacing an issue
   // keeps its ID so an open message browser still points to the remedy.
-  fn publish-issue(*self, owner: string, name: string, key: string, summary: string, details: string) {
-    self.publish-keyed(std/json/to-string([owner, key]: span[string]), name, summary, details, :error)
+  fn publish-issue(*self, owner: string, name: string, key: string, summary: string, details: string): bool {
+    self.retain-issue(std/json/to-string([owner, key]: span[string]), name, summary, details, :error)
   }
 
   // Editor keys are never JSON pairs, so a plugin cannot acknowledge
   // or overwrite a warning raised by the file watcher.
   fn publish-keyed(*self, id: string, name: string, summary: string, details: string, level: severity) {
+    if self.retain-issue(id, name, summary, details, level) self.clear-overflow()
+    else { self.fallback = self.overflow.store(bounded(summary, SUMMARY_LIMIT)) }
+  }
+
+  fn clear-overflow(*self) {
+    self.fallback = ""
+    self.overflow.release()
+  }
+
+  fn retain-issue(*self, id: string, name: string, summary: string, details: string, level: severity): bool {
     for i in 0.until(self.entries.len) {
       let row = self.entries.[i].&
       if row.issue != id or row.dismissed continue
@@ -112,13 +123,13 @@ ns for store {
       row.read = false
       row.dismissed = false
       row.persistent = true
-      return
+      return true
     }
     let next = self.push(name, summary, details, level, :notice)
-    if self.get(next) is :some row {
-      row.issue = id.copied-in(row.content.space())
-      row.persistent = true
-    }
+    require self.get(next) is :some row else { return false }
+    row.issue = id.copied-in(row.content.space())
+    row.persistent = true
+    true
   }
 
   fn resolve-issue(*self, owner: string, key: string) {
@@ -161,6 +172,7 @@ ns for store {
   }
 
   fn release(*self) {
+    self.clear-overflow()
     for i in 0.until(self.entries.len) { self.entries.[i].content.release() }
     self.memory.release()
     self.* = .0

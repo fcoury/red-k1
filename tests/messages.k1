@@ -55,3 +55,44 @@
     assert-equals(messages/one-line(raw), "tab here  next")
   }
 }
+
+#if k1/test ns test-messages {
+  fn(test-runtime) active-issues-and-jobs-survive-overflow() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "keep\n", :none)
+    let log = a.messages.&
+    let job = log.push("Red", "Shell", "", :info, :running)
+    for i in 1.until(messages/CAPACITY) {
+      let mark = mem/current-arena().mark()
+      assert(log.publish-issue("owner", "sample", "issue-$i", "Problem $i", "details"))
+      mem/current-arena().pop-to-mark(mark)
+    }
+    let oldest = log.entries.[1].id
+    let newest = log.entries.last().!.id
+    assert(log.publish-issue("owner", "sample", "issue-1", "Updated", "details"))
+    assert-equals(log.get(oldest).!.count, 2)
+    assert(not log.publish-issue("other", "sample", "issue-1", "New issue", "details"))
+    assert-equals(log.entries.len, messages/CAPACITY)
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      log.publish-keyed("save", "Red", "Save failed $i", "error", :error)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    assert-equals(log.fallback, "Save failed 31")
+    assert-equals(log.get(oldest).!.summary, "Updated")
+    a.open-messages(false, 0)
+    assert-equals(a.browser.selected, newest)
+    let f = editor/paint(a)
+    assert(f.row-text(1).contains-string("Latest message"))
+    a.key("<Enter>")
+    assert(log.fallback.is-empty())
+    assert(log.publish-issue("other", "sample", "issue-1", "New issue", "details"))
+    assert(log.get(newest).is-none())
+    assert(log.get(oldest).is-some())
+    assert(log.get(job).!.phase is :running)
+    assert-equals(log.entries.len, messages/CAPACITY)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+}
