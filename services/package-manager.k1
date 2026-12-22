@@ -67,8 +67,16 @@ ns for manager {
   }
 }
 
-fn offer(p: *picker/state, title: string, detail: string, search: string, task: operation) {
-  p.add(.0 | .{ title, detail, path = search, payload = std/json/to-string(task) })
+fn offer(p: *picker/state, title: string, annotation: string, search: string, task: operation) {
+  p.add(.0 | .{ title, annotation, path = search, payload = std/json/to-string(task) })
+}
+
+// Pack versions align at the right edge. Actions and source prompts
+// keep their annotation next to the label.
+fn pack-row(p: *picker/state, title: string, annotation: string, compact: string, search: string, task: operation) {
+  let alloc = p.results.space()
+  let hints = alloc.new(picker/menu-hints.0 | .{ right = true, margin = 2, compact = compact.copied-in(alloc) })
+  p.add(.0 | .{ title, annotation, hints = :some hints, path = search, payload = std/json/to-string(task) })
 }
 
 fn installed-line(p: *picker/state, pkg: entry, from-catalog: bool, catalog: *manager) {
@@ -77,14 +85,17 @@ fn installed-line(p: *picker/state, pkg: entry, from-catalog: bool, catalog: *ma
   let state = if pkg.enabled "Enabled" else "Disabled"
   let languages = string/join(pkg.languages(), " ")
   let detail = "$kind · v${pkg.version} · $state"
+  let compact = "v${pkg.version}"
   if from-catalog and catalog.find(pkg.id) is :some info {
     let tier = value/prop(info, "tier").capitalize-ascii()
     let next = value/prop(info, "version")
     if release/newer(next, pkg.version) is :ok true {
       detail = "$tier · v${pkg.version} → v$next"
+      compact = "v${pkg.version} → v$next"
     } else if pkg.enabled { detail = "$tier · v${pkg.version} · Installed" }
   }
-  offer(p, name, detail, "${pkg.id}\0$languages\0${pkg.label()}", .0 | .{ name = "installed", id = pkg.id })
+  let source = if from-catalog "catalog official" else "custom source"
+  pack-row(p, name, detail, compact, "${pkg.id}\0$languages\0$source", .0 | .{ name = "installed", id = pkg.id })
 }
 
 fn availability(info: json): string {
@@ -113,7 +124,7 @@ fn catalog-line(p: *picker/state, item: json, installed: span[entry], url: strin
     terms.append(value/prop(need, "command"))
     terms.append(value/prop(need, "purpose"))
   }
-  offer(p, value/prop(item, "name"), detail, string/join(terms.as-span(), "\0"), .0 | .{
+  pack-row(p, value/prop(item, "name"), detail, "v$version", string/join(terms.as-span(), "\0"), .0 | .{
     name = "release", id, source = url, shown = item
   })
 }
@@ -189,7 +200,7 @@ fn field-score(text: string, token: string, weight: size): ?size {
 fn score(row: picker/choice, query: string): ?size {
   let total: size = 0
   for token in query.split-by-ascii-space() {
-    let best = commands/best(field-score(row.title, token, 5000), field-score(row.detail, token, 4000))
+    let best = commands/best(field-score(row.title, token, 5000), field-score(row.annotation, token, 4000))
     for field in row.path.split("\0") {
       best = commands/best(best, field-score(field, token, 3000))
     }
@@ -214,9 +225,10 @@ fn score(row: picker/choice, query: string): ?size {
     assert-equals(state.url, "https://github.com/example/catalog-$i")
     assert-equals(lifetime/census/live, before + 1)
   }
-  let title = picker/choice.0 | .{ title = "Python", detail = "Available", path = "formatter\0language" }
+  let title = picker/choice.0 | .{ title = "Python", annotation = "Available", path = "formatter\0language" }
   let other = picker/choice.0 | .{ title = "Language", path = "python" }
   assert(score(title, "python").! > score(other, "python").!)
+  assert(score(title, "Available").is-some())
   assert-equals(score(title, "python formatter"), score(title, "formatter python"))
   state.destroy()
   assert-equals(lifetime/census/live, before)

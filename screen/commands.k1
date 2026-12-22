@@ -66,15 +66,22 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
               else (f.cols * 4 / 5).min(f.cols - 2)
   let height = if compact (available * 45 / 100).max(8).min(14).min(available - 1)
                else (available * 4 / 5).max(4).min(f.rows - 1)
+  let packs = p.kind is :packs
+  let inline = packs and p.pack-page is :list
   if p.kind is :annotations { height = height.min(p.entries.len.max(4) + 3) }
+  if packs {
+    width = pack-width(p).min(f.cols - 2)
+    let rows = p.entries.len.max(4).min(if inline 14 else 8)
+    height = (rows + 3).min((available - 1).max(3))
+  }
   let x = if compact f.cols - width - 2 else (f.cols / 2 - width / 2).min(f.cols - width - 2).max(0)
   let y = if compact (available - height - 1) / 2 else (available / 2 - height / 2).max(0)
-  if p.kind is :annotations {
+  if p.kind is :annotations or packs {
     x = (f.cols - width - 2) / 2
     y = (available - height - 1) / 2
   }
   let themes = p.kind is :themes
-  let popup = themes or p.location-picker() or p.commands.non-empty()
+  let popup = themes or packs or p.location-picker() or p.commands.non-empty()
   let bottom = value/str(value/nested(a.config, "picker", "input_position"), "bottom") != "top"
   let reset = p.files.enabled and p.badges.non-empty() and width >= RESET_LABEL.len()
   let actions = themes or p.bindings.non-empty() or reset
@@ -98,7 +105,7 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
     let footer = message.take(unicode/at-column(message, (width - 4).max(0), 1))
     let actual = display-cells(footer) + 2
     reserved = actual
-    let _ = f.label(x + width + 1 - actual, divider, actual, " $footer ", ink, panel, false)
+    let _ = f.label(x + width + 1 - actual, if inline input else divider, actual, " $footer ", ink, panel, false)
   }
   let badges = if themes p.themes.badge() else p.badges
   if badges.non-empty() draw-picker-badges(f, x + 2, divider, width - 2 - reserved, badges)
@@ -110,7 +117,8 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
   let col = unicode/column(a.prompt, a.prompt-at, 1)
   // Round the clipped prefix up to a complete grapheme. Keeping half
   // of a wide cell would push the insertion point onto the border.
-  let hidden = (col - width + 2).max(0)
+  let query-width = (width - 2 - (if inline reserved else 0)).max(0)
+  let hidden = (col - query-width).max(0)
   let skip = unicode/at-column(a.prompt, hidden, 1)
   let left = unicode/column(a.prompt, skip, 1)
   if left < hidden and skip < a.prompt-at {
@@ -121,8 +129,8 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
   let empty = a.prompt.is-empty()
   let query = if empty hint else a.prompt.drop(skip)
   let tone: role = if popup { if empty :choice else :picker-prompt } else if empty :dim else :bright
-  let _ = f.label(x + 3, input, width - 2, query, tone, if empty bg else panel, false)
-  f.cursor-x = x + 3 + (col - left).min((width - 3).max(0))
+  let _ = f.label(x + 3, input, query-width, query, tone, if empty bg else panel, false)
+  f.cursor-x = x + 3 + (col - left).min((query-width - 1).max(0))
   f.cursor-y = input
   f.hide = false
   f.bar = true

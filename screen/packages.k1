@@ -21,78 +21,40 @@ fn draw-approval(p: *picker/state, f: *frame) {
   let _ = f.label(x + 2, y + h - 2, w - 4, hint, :amber, :active, true)
 }
 
+let PACK_PROMPT: string = "Search language packs"
+
+fn pack-footer-width(p: *picker/state): size {
+  // Include the query prefix, gap, status padding and optional spinner.
+  3 + display-cells(PACK_PROMPT) + 4 + 2 + display-cells(p.status) + (if p.busy 2 else 0)
+}
+
+fn pack-width(p: *picker/state): size {
+  if not p.pack-page is :list return 84
+  let width = if p.pack-footer-width > 0 p.pack-footer-width else pack-footer-width(p)
+  for entry in p.entries {
+    let margin = if entry.hints is :some info info.margin else 0
+    let extra = if entry.annotation.non-empty() display-cells(entry.annotation) + 2 + margin else 0
+    width = width.max(4 + display-cells(entry.title) + extra)
+  }
+  width.max(56).min(88)
+}
+
 fn draw-packs(a: *app, f: *frame) {
   let p = a.chooser.&
   if p.pack-page is :approval { draw-approval(p, f); return }
-  let input = p.pack-page is :source
-  let list = p.pack-page is :list
-  let height = (f.rows - 2).max(3)
-  let size = if input 60 else if list 57.max(f.cols * 3 / 5).min(88) else 84
-  if list {
-    for row in p.entries {
-      size = size.max((display-cells(row.title) + display-cells(row.detail) + 10).min(88))
-    }
+  if p.pack-page is :source {
+    draw-field(f, f.rows - 2, p.title, a.prompt, a.prompt-at, false)
+    return
   }
-  let width = size.min((f.cols - 4).max(8))
-  let n = if input 0 else p.entries.len.max(4).min(if list 14 else 8).min((height - 4).max(0))
-  let h = if input 3 else n + 4
-  let x = (f.cols - width - 2) / 2
-  let y = (height - h) / 2
-  picker-box(f, .{ x, y, width = width + 2, height = h }, p.title)
-  p.row-start = y + 1
-  p.display-rows = n
-  if p.index < p.first { p.first = p.index }
-  if p.index >= p.first + n { p.first = (p.index + 1 - n).max(0) }
-  for line in 0.until(n) {
-    let i = line + p.first
-    if i >= p.hits.len break
-    let choice = p.entries.[p.hits.[i].index]
-    let selected = p.index == i
-    let bg: role = if selected :selection else :active
-    let row = p.row-start + line
-    if selected {
-      f.fill(x + 1, row, width, bg)
-      f.put(x + 1, row, "›", 1, :cyan, bg, true)
-    }
-    let room = width - 5
-    let annotation = display-cells(choice.detail)
-    let align = if list and choice.path.non-empty() and choice.detail.non-empty() (room - annotation - 2).max(1)
-                else room
-    let shown = f.label(x + 5, row, align, choice.title, :bright, bg, selected)
-    let at = if align == room shown + 1 else align + 1
-    if at < room { let _ = f.label(x + 5 + at, row, room - at, choice.detail, :dim, bg, false) }
+  let hint = if p.pack-page is {
+    :list -> PACK_PROMPT, :actions -> "Filter actions", :install -> "Filter install options", _ -> ""
   }
-  let query-y = y + h - 2
-  let query-x = x + (if input 1 else 3)
-  let room = width - (if input 0 else 3)
-  if not input {
-    let edge = query-y - 1
-    f.put(x, edge, "├", 1, :edge, :active, false)
-    for col in 1.until(width + 1) { f.put(x + col, edge, "─", 1, :edge, :active, false) }
-    f.put(x + width + 1, edge, "┤", 1, :edge, :active, false)
-    f.put(x + 1, query-y, "›", 1, :cyan, :active, true)
-    let status = if p.busy "⠋ ${p.status}" else p.status
-    let actual = display-cells(status)
-    let minimum = if a.prompt.is-empty() 21 else display-cells(a.prompt).max(8)
-    let max-width = if list (room - minimum - 1).max(0) else (width - 2).max(0)
-    let used = actual.min(max-width)
-    if used > 0 {
-      let pos = x + width - used
-      let line = if list query-y else edge
-      let text = if used < actual status.take(unicode/at-column(status, used - 1, 1)).concat("…") else status
-      let _ = f.label(pos - 1, line, used + 2, " $text ", :dim, :active, false)
-      if list { room = room - used - 1 }
-    }
+  let status = if p.busy "⠋ ${p.status}" else p.status
+  let area = draw-filter(a, f, p.title, hint, status, false)
+  for i in p.first.until((p.first + area.height).min(p.hits.len)) {
+    let item = p.entries.[p.hits.[i].index]
+    let y = area.y + i - p.first
+    let colors = result-row(f, area, y, p.index == i)
+    draw-menu-row(f, area.x + 4, y, (area.width - 4).max(0), item, colors.fg, colors.bg, a.prompt)
   }
-  let empty = if p.pack-page is {
-    :list -> "Search language packs", :actions -> "Filter actions",
-    :install -> "Filter install options", _ -> ""
-  }
-  let at = unicode/column(a.prompt, a.prompt-at, 1)
-  let skip = unicode/at-column(a.prompt, (at - room + 1).max(0), 1)
-  let prompt = if a.prompt.is-empty() empty else a.prompt.drop(skip)
-  let _ = f.label(query-x, query-y, room.max(0), prompt, if a.prompt.is-empty() :dim else :bright, :active, false)
-  f.cursor-x = (query-x + at - unicode/column(a.prompt, skip, 1)).min(x + width)
-  f.cursor-y = query-y
-  f.bar = true
 }

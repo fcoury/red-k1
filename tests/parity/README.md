@@ -233,6 +233,8 @@ Run `python3 tests/parity/set_options.py .cache/reference/target/release/red` to
 
 Run `python3 tests/parity/ex_commands.py .cache/reference/target/release/red` for 87 buffer, range, join and split screens, including messages and cursor positions. [Twelve command replays](../ex-pty.json) also check saved bytes for new and existing files, multi-buffer writes, forced joins, CRLF and undo.
 
+Run `python3 tests/parity/lua_surfaces.py .cache/reference/target/release/red` to compare Lua’s log and language-pack actions, direct shortcuts, compact layouts, both themes and returning to unsaved work. The log is a temporary UTF-8 file. The package list uses an invalid catalog URL and the local test manifest. Compare the styled screen, both cursor positions, active text, window layout and saved log copy.
+
 Run `python3 tests/parity/language_packs.py .cache/reference/target/release/red` to compare installing, disabling, enabling and removing a local language pack with the catalog unavailable. [Package tests](../package_test.py) simulate transfers and verify that a changed release or grammar cannot reuse a previous selection.
 
 With Cargo installed, run `python3 tests/parity/crates.py .cache/reference/target/release/red`. The comparison uses disposable local crates, an empty Cargo home and offline resolution. It checks exact reports, generated WebAssembly Interface Types (WIT) declarations, rejection of invalid selections and that inspection leaves no build or lockfile in the crate.
