@@ -8,6 +8,25 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Capturing the editor state from Lua
+
+At `b91a2c3`, `ctx.editor.state()` reports file and window metadata, including cursor positions and the top row of a hidden viewport. The [live comparison](../tests/parity/lua_state.py) improved from 16 mismatches to 16 matching snapshots and 16 matching styled screens. It covered unsaved text, unnamed buffers, splits and the project tree. The checks validated each capture time against the corresponding editor’s clock. The focused run passed 33 sanitizer checks and 72 process tests. Restoring the snapshots remained a separate task.
+
+### Theme previews and saved preferences
+
+At `77ecdbf`, a theme must supply both `colors` and `tokenColors` after inheritance. At `3ccfdcb`, the theme picker and its preferences share the compact layout and error handling. Set `k1_theme_commands = true` to enable `:theme`, `:themes` and `:colorscheme`.
+
+The frozen Apple Silicon development build at `3ccfdcb` passed two sets of comparisons.
+
+| Comparison | Selected cases | All 134 bundled themes |
+| --- | --- | --- |
+| [Theme browser](../tests/parity/theme_picker.py) | 52 histories, 289 styled grids, 289 configuration states and 18 updates | 268 matching grids and configuration states |
+| [Lua theme API](../tests/parity/lua_theme.py) | 255 replies, 21 styled grids and 15 settings and event checks | 3,618 replies, 134 grids and 134 settings and event checks |
+
+**Mac archive retry.** At `3ccfdcb`, 410 process tests passed, two were skipped and two failed. The grammar fixture omitted `tokenColors` and an inspection test expected fixed spacing between aligned columns. At `95aee5d`, only the tests changed. Each passed four times on the unchanged binary (digest prefix `0d6a3fcf`). Reopening diagnostics also matched 13 paired screens in two cases.
+
+The fresh Apple Silicon archive at `95aee5d` passed 393 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. Of 414 process tests, 412 passed and two were skipped. Desktop signature verification and benchmarks passed. The Windows x64 terminal and desktop builds at `3ccfdcb` passed packaging and resource checks.
+
 ### Lua navigation and diagnostic refresh
 
 At `3ff61fa`, Lua plugins can open Find Files, switch buffers by name and request diagnostics, hover help or a definition. To enable the additional `:find` and `:FilePicker` commands, set `k1_file_picker_commands = true` at the top of the configuration.
@@ -136,6 +155,8 @@ The broad run passed 87 of 90 groups. After adjusting the symbol queue, all 48 f
 
 The separate [Document Symbols check](#keeping-document-symbols-input-out-of-the-file) at `5261bb7` covers typing immediately after `Ctrl-T` while the server is still working.
 
+At `201a8df`, the [rapid query check](../tests/parity/project_search.py) records searches still running at the original sample time and waits for the current query’s results before comparing the screen.
+
 The Apple Silicon archive at `44ec59e` passed 373 runtime tests per configuration, 22 keyboard cases and 63 terminal replays. The process suite took 157.952 seconds, with 407 passes and two skips. Desktop signature verification passed. The benchmark recorded 100,000 moves and redraws in 2,134 ms. Both Windows x64 binaries passed resource and DLL checks.
 
 **Wine 8 retry at `44ec59e`.** The guest initially failed to start. Once it started, the first console probe exited with status 1 and no output. At `424d874`, the [test driver](../tests/windows_smoke.py) retained more diagnostic output. The unchanged Windows executables passed all checks on retry, including desktop capture. The original exit remains unexplained.
@@ -238,7 +259,7 @@ The updated driver passed all 31 groups from those two suites against the frozen
 
 At `3b7f623`, NeoTree keeps the rest of a command typed during opening, navigation or filter submission. The initial comparison matched six of 15 screens. The expanded [panel run](../tests/parity/neotree.py) matched all 28 styled screens across five cases. The [command suite](../tests/parity/command_views.py) matched 138 screens. All 101 prompt drafts and both command and search histories matched. Seven sanitizer checks passed, including integer limit cases.
 
-At `18c1635`, the [theme comparison](../tests/parity/themes.py) used two custom themes with the `tokenColors` field required by Rust Red. Both command rows and carets matched, as did light and dark switching and three TOML saves. K1 still accepted a theme missing that field. These focused checks used a build with session changes in progress.
+At `18c1635`, the [theme comparison](../tests/parity/themes.py) used two custom themes with the `tokenColors` field required by Rust Red. Both command rows and carets matched, as did light and dark switching and three TOML saves. K1 still accepted a theme missing that field until the [inheritance check](#theme-previews-and-saved-preferences) at `77ecdbf`. These focused checks used a build with session changes in progress.
 
 ### Moving files to the system Trash
 
