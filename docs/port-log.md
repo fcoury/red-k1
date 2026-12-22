@@ -20,6 +20,14 @@
 
 ## 22 December 2026
 
+### JSON highlighting and built-in shortcuts
+
+At `791b76e`, JSON and JSONC share a Tree-sitter query verified against Rust Red’s locked dependency by the [highlight importer](../tools/highlights.py). The same seven cases went from zero matches to 87 of 87 styled screens. All 513 screens in the [full syntax comparison](../tests/parity/syntax_views.py) matched.
+
+After correcting an escaped newline in the test input, eight focused sanitizer checks passed. The [replacement test](../tests/source-render.k1) switched between JSON and JSONC 24 times and checked the same highlight ranges for a key, an escape and a Boolean.
+
+Installing a package without key bindings had also broken built-in key sequences. The [regression test](../tests/package_test.py) timed out switching to the first pane. At `fa4e4b8`, all 14 package tests passed. The new case switched panes with Ctrl-W h and Ctrl-W l, checked `G` and `gg`, and confirmed that only the intended file changed after saving. The development build included other RPC changes in progress.
+
 ### Saving all modified files before quitting
 
 At `b129ec7`, `:wa` and `:wa!` both format modified files when formatting is enabled. The same holds for `:wall` and `:wall!`. Use `:wqa!` to force the writes and skip formatting. Ordinary `:wqa` waits for outstanding saves. A failed write or a new unsaved edit keeps the editor open.
@@ -33,6 +41,8 @@ A signed Mac development build exercised the menu handlers in a hidden window. I
 The frozen Apple Silicon archive at `b129ec7` passed 476 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 428 passes and two skips. Benchmarks and the signed hidden-window test passed, including Save and undo.
 
 The Windows x64 builds passed static checks, but the first Wine 8 desktop run failed when recovery rejected the temporary directory. At `f25fd61`, only the [Save test](../desktop/bridge.k1) changed. It lets recovery create a private subdirectory. AppKit and the rebuilt Windows app under Wine then passed. The Windows run included a visual check of the capture.
+
+The frozen `f25fd61` GTK build passed under Xvfb on Debian x86-64 in QEMU. Two menu tests covered saving during Insert, independent undo and Save All. Native resize, clipboard, save, undo, redo and quit also passed. Verification included a 1080 × 655 capture, the package checksum and the extracted executable (digest prefix `ef3339e9`).
 
 ### Formatting a file under its new name
 
