@@ -20,6 +20,14 @@
 
 ## 22 December 2026
 
+### Gutter signs and jumps to the top of a wrapped file
+
+At `7c0bcfa`, K1 resolves signs by line and priority. When a plugin gives two signs equal priority in the same namespace, the first wins. The [Mac comparison](../tests/parity/lua_gutter.py) improved from 26 to 91 and then all 93 original grids. Ten more screens with two plugins also matched, bringing the total to 103 across 26 cases. The [lifetime test](../tests/plugin-gutter.k1) replaced 400 indexed positions across two buffers 48 times.
+
+The editor keeps the destination visible after `gg` and preserves the grapheme column for a custom `MoveToTop` binding. The four new [jump cases](../tests/parity/scrolling.py) improved from 14 of 18 matching frames and six of eight saves to all 18 frames and eight saves. One mapped `Ctrl-X` to jump from column 43 on a wrapped line.
+
+The integrated run matched 441 scrolling screens and 22 saves, 42 diagnostic screens, and 58 Git hunk screens with their index checks and two saves. Long-line tests matched 254 screens and 26 saves, with seven Vim and nine Helix corrections checked separately. Forty-seven sanitizer checks and 78 process tests passed.
+
 ### Reviewing a generated Git commit message
 
 At `c1a234a`, press `c` in the bundled Git dashboard. **Write message** opens a local draft. **Generate message** sends the branch name, staged diff and up to 20 recent commit messages to the configured Codex provider by default. Review the staged diff for secrets first. Set `history_count = 0` under `[plugin_config.git.commit_generation]` to omit history.
@@ -31,6 +39,10 @@ The first K1 attempt returned an error and a blank draft. A later run matched 95
 The final Apple Silicon development run matched 102 styled screens, 162 provider records and three local commit IDs in 23 cases. A separate 45-second timeout trial matched four screens and nine records. The driver fixed Git timestamps, ignored connection-local request IDs and verified each reported client version against its own executable.
 
 The rerun matched 119 manual commit screens and 273 Agent tool replies with 18 final screens. Startup policy, model and lifecycle checks passed, along with 45 sanitizer checks and 67 process tests. The [ownership checks](../tests/agent-commit.k1) exercised 32 concurrent draft cycles and interruption during a plugin reload.
+
+**Snapshot test correction.** On the first Mac archive run at `c1a234a`, 421 of 422 checks passed. The privacy test mistook the word `draft` in the working directory for leaked buffer text. The same executable passed all 422 checks in the primary checkout. At `4ec2ffd`, only the [test](../tests/plugin-state.k1) changed. It checks the directory separately and looks for distinct text from each buffer.
+
+The fresh Apple Silicon archive passed all 422 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 105.471 seconds, with 418 passes and two skips. Desktop signing and benchmarks passed. At `c1a234a`, the Windows x64 cross-build received static checks only.
 
 ### Returning Lua prompt replies to the plugin that opened them
 
@@ -51,6 +63,10 @@ The [local comparison](../tests/parity/lua_context.py) started no provider. All 
 **Platform checks at `3e79ea7`.** The Apple Silicon archive passed 416 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 117.087 seconds, with 418 passes and two skips. Desktop signature verification and benchmarks passed.
 
 The GTK app passed under Xvfb before and after package extraction. The screenshot was inspected, the checksum matched and both executables were identical (digest prefix `d7971ac9`). The Windows x64 console and desktop builds passed under Wine 8, including file, Lua, console, session owner, desktop input and capture checks.
+
+**Debian at `3e79ea7`.** The ordinary and optimized builds each passed 415 tests and all 63 terminal replays passed. The first process run had 418 passes, one skip and one timeout on quit after a tree drag. The unchanged guest binary (digest prefix `e677c6d0fe6b`) passed 20 isolated retries. Queuing a resize reproduced the timeout in Visual mode on both Mac and Debian.
+
+At `828e782`, only the [test](../tests/workspace_test.py) changed. It waits for Normal mode before sending `:qa!`. All 20 forced retries passed on each platform, along with 20 additional ordinary retries in the guest. The full Debian rerun was still pending.
 
 ### Keeping the edit target visible on long wrapped lines
 
