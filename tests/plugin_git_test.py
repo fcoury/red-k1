@@ -44,11 +44,14 @@ class GitStatusTest(unittest.TestCase):
         ed.sees("untracked")
         ed.send("\r", frame=False)
         ed.wait(lambda: "Changed files" not in ed.screen and "src/new file.txt" in ed.screen)
-        ed.send("A!")
-        ed.send("\x1b")
-        ed.sees("new file!")
+        ed.send("A!", frame=False)
+        ed.wait(lambda: "new file!" in ed.screen and ed.lines[ed.rows - 1].startswith(" INS "))
+        ed.send("\x1b", frame=False)
+        # A Git status redraw can arrive before the standalone Escape is
+        # decoded. Sending u in that frame would insert it into the file.
+        ed.wait(lambda: ed.lines[ed.rows - 1].startswith(" NOR ") and "new file!" in ed.screen)
         ed.send("u")
-        ed.wait(lambda: "new file!" not in ed.screen)
+        ed.wait(lambda: "new file!" not in ed.screen and "[+]" not in ed.lines[ed.rows - 1])
         ed.send("\x0f", frame=False)
         ed.sees("original")
         ed.quit()
