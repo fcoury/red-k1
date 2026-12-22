@@ -94,6 +94,23 @@ class WorkspaceTest(unittest.TestCase):
         self.assertRegex(e.ansi_rows[row], rb"38;2;143;168;200;48;2;[\d;]+mmain")
         e.quit()
 
+    def test_tree_help_can_be_chosen_and_cancelled_without_closing_the_worker(self):
+        path = self.root / "src/main.rs"
+        original = path.read_bytes()
+        e = self.start("src/main.rs")
+        e.send("\x05", frame=False)
+        e.wait(lambda: " src" in e.screen and " main.rs" in e.screen and e.cursor is None)
+        for close in ("\r", "\x1b", "\r"):
+            e.send("?", frame=False)
+            e.sees("Neo-tree keys")
+            e.send(close, frame=False)
+            e.wait(lambda: "Neo-tree keys" not in e.screen and " src" in e.screen and e.cursor is None)
+            self.assertNotIn("stopped for this session", e.screen)
+        e.send("q", frame=False)
+        e.wait(lambda: " src" not in e.screen and e.cursor is not None)
+        e.quit()
+        self.assertEqual(path.read_bytes(), original)
+
     def test_tree_owns_keys_arriving_with_the_open_shortcut(self):
         path = self.root / "src/main.rs"
         before = path.read_bytes()

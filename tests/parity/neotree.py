@@ -59,9 +59,10 @@ CASES = {
     "hidden": [OPEN, ESC, "j", OPEN, OPEN, ESC],
     "workspace2": [":NeoTreeFileWorkspace\r", "\x17l", ":NeoTreeFileWorkspace\r"],
     "refresh2": [OPEN, "R", "\x17w", "j", "\x17w", "q"],
-    # The pinned plugin passes an empty callback table to its help picker.
-    # Red stops the plugin for this session and retains the reason.
+    # Help can close by selection or cancellation. The same tree must
+    # still own the next key, including a request to open help again.
     "help": [OPEN, "?", "j", ESC, "q"],
+    "help-repeat": [OPEN, "?", "/", "k", "\r", "?", ESC, "j", "?", ESC, "q"],
     "badhelp": [OPEN, "?", OPEN, ESC, ":NeoTree\r", ESC, "j"],
     "early-again": [OPEN + OPEN, OPEN, "q"],
     "early-jump": [OPEN + "\x17>", "\x17J", "\x17l", OPEN],
@@ -254,6 +255,12 @@ def run(exe, reference, case, home):
                 settle(ed, 0.65 if opening else 0.36)
             else:
                 settle(ed, 0.64 if opening else 0.48 if not step or step in ("ADD", "RENAME", "HIDE") else 0.19)
+            if case == "help-repeat":
+                if step == "?":
+                    ed.sees("Neo-tree keys")
+                if step in ("\r", ESC):
+                    ed.wait(lambda: "Neo-tree keys" not in ed.screen and "main.rs" in ed.screen)
+                assert "stopped for this session" not in ed.screen
             assert alternate.read_bytes() == original
             frames.append((*grid(ed), styled_cells(ed)))
         assert git(root, ed.env, "ls-files", "--stage", "-z") == index

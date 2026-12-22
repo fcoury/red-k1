@@ -138,7 +138,7 @@ def run(exe, reference, case):
                 else:
                     ed.sees("Workspace Sy" if case == "thin" else "Workspace Symbols")
             if step == WORKSPACE + "ou":
-                ed.sees("› ou")
+                ed.sees("/ ou")
             if step == "A!" and case in ("hold", "reordered"):
                 ed.wait((root / "blocked").exists)
             if step == SAVE:
@@ -152,10 +152,10 @@ def run(exe, reference, case):
         if case == "tree":
             assert "count" in frames[2][0][0] and frames[-2][0][0].endswith("sample.rs")
         if case == "doc":
-            assert "└╴" in frames[2][0][11]
+            assert "└╴" in frames[2][0][10]
             assert [f[1] for f in frames[-3:]] == [(17, 4), (5, 3), (17, 4)]
         if case in ("vert", "horz"):
-            assert frames[-1][2] is not None and "wc" in frames[-1][0][19]
+            assert frames[-1][2] == (16, 19) and "/ wc" in frames[-1][0][18]
         if case == "click":
             assert [f[1] for f in frames[4:]] == [(17, 4), (9, 2), (17, 4), (5, 5), (17, 4)]
         return frames, protocol(root), saves

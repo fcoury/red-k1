@@ -59,7 +59,7 @@ Run `python3 tests/parity/vim_structure.py .cache/reference/target/release/red` 
 
 [Structural K1 tests](../structure.k1) check query compilation for 16 bundled language IDs, repeated captures, UTF-8 edits, nested argument lists, a search beyond the initial 32 KiB window and refusal above 2 MiB. The [importer](../../tools/runtime.py) checks the exact source and notices with `python3 tools/runtime.py .cache/reference --check`.
 
-Use `python3 tests/parity/key_hints.py .cache/reference/target/release/red` for delayed popups, custom and inherited bindings, pointer movement, cancellation and disabled hints. The driver compares text, both cursor representations and every cell of each keymap popup. Check the host bindings and context lists against the pinned source with `python3 tools/actions.py .cache/reference --check`.
+Use `python3 tests/parity/key_hints.py .cache/editor-update/target/release/red` for delayed popups, custom and inherited bindings, pointer movement, cancellation and disabled hints. The driver compares text, both cursor representations and every cell of each keymap popup. Check the host bindings and context lists against the pinned source with `python3 tools/actions.py .cache/reference --check`.
 
 Use `python3 tests/parity/config_diagnostics.py .cache/reference/target/release/red` to check startup recovery and `:config-diagnostics`. Both editors read the same temporary configuration path. Compare a partial fallback with an invalid file that opens the picker automatically. Filter the messages, inspect a command-line override and jump to an original line. Check the configuration and source bytes again on exit.
 
@@ -89,7 +89,7 @@ Use `python3 tests/parity/windows.py .cache/reference/target/release/red` for ke
 
 Use `python3 tests/parity/divider_themes.py .cache/reference/target/release/red` for the split divider at rest, during keyboard resize and after release. Check every cell across all bundled themes and 12 fixtures with transparency, low contrast and accent fallbacks.
 
-Run `python3 tests/parity/panels.py .cache/reference/target/release/red` to compare the saved NeoTree size on each axis, the source position after moves, resize mode, zoom and resetting preferences. [Additional tests](../panel_layout_test.py) cover restart, dragging, an external Lua panel and isolated workspace preferences.
+Run `python3 tests/parity/panels.py .cache/editor-update/target/release/red` to compare the saved NeoTree size on each axis, the source position after moves, resize mode, zoom and resetting preferences. [Additional tests](../panel_layout_test.py) cover restart, dragging, an external Lua panel and isolated workspace preferences.
 
 Use `python3 tests/parity/markdown.py .cache/reference/target/release/red` to compare live headings, tasks, code fences, undo and picker history. Run `python3 tests/parity/links.py .cache/reference/target/release/red` to compare reference links, duplicate anchors, percent-encoded filenames and a reused split containing unsaved edits. [Local tests](../markdown_test.py) also check failed links, changing focus and clearing a route.
 
@@ -119,17 +119,17 @@ Run `python3 tests/parity/lua_records.py .cache/reference/target/release/red` to
 
 Run `python3 tests/parity/plugin_events.py .cache/reference/target/release/red` to compare the movement events a Lua plugin receives. The handler checks three synchronous snapshots for each queued movement and reports the editor’s grapheme position, the UTF-16 column and the byte offset. A second command reads the current cursor, viewport and windows through the request API. The driver compares both styled screens in each scenario.
 
-Run `python3 tests/parity/references.py .cache/reference/target/release/red` to compare Find References in a local project. Check Vim `Space k`, the Helix plugin command, both declaration settings, UTF-16 positions, cross-file history and filtering. The server fixture holds two progress tokens open, retries empty or timed-out replies and releases cancelled requests after further input. The driver waits for the same spinner phases, compares styled cells and checks the ordered document messages and progress acknowledgments.
+Run `python3 tests/parity/references.py .cache/editor-update/target/release/red` to compare Find References in a local project. Check Vim `Space k`, the Helix plugin command, both declaration settings, UTF-16 positions, cross-file history and filtering. The server fixture holds two progress tokens open, retries empty or timed-out replies and releases cancelled requests after further input. The driver waits for the same spinner phases, compares styled cells and checks the ordered document messages and progress acknowledgments.
 
 Run `python3 tests/parity/inlay_hints.py .cache/reference/target/release/red` with the local [inlay fixture](inlay_hints.py). It compares requested ranges, callback IDs, nested hint data, malformed replies and the bundled plugin’s rendered labels. Pass `timeout` separately for the real 30-second provider deadline. [Request lifetime tests](../plugin-symbols.k1) reject older answers after an edit and undo or replacement of the Lua worker.
 
 Run `python3 tests/parity/clang_inlay.py .cache/reference/target/release/red` with an installed `clangd`, then repeat with `--sync`. The test changes a C call from two arguments to one and checks the hint, exact file and undo steps. The formatting case expects clangd to fold the short function onto one line, as in Apple clangd 21.0.0.
 
-Run `python3 tests/parity/symbols.py .cache/reference/target/release/red` with the local [symbol server](../symbol_lsp_fixture.py) to check the bundled breadcrumb bar. Compare full styled frames, cursor positions, ordered language-server requests and notifications after initialization, and the exact bytes after a UTF-16 jump, replacement and undo. The fixture also delays and reverses replies after editing the document. The same driver exercises the document and workspace symbol pickers, nested branch guides, filtering, previews, command aliases and Helix navigation. Raw request IDs and temporary directory names differ between sessions.
+Run `python3 tests/parity/symbols.py .cache/editor-update/target/release/red` with the local [symbol server](../symbol_lsp_fixture.py) to check the bundled breadcrumb bar. Compare full styled frames, cursor positions, ordered language-server requests and notifications after initialization, and the exact bytes after a UTF-16 jump, replacement and undo. The fixture also delays and reverses replies after editing the document. The same driver exercises the document and workspace symbol pickers, nested branch guides, filtering, previews, command aliases and Helix navigation. Raw request IDs and temporary directory names differ between sessions.
 
 Run `python3 tests/parity/unavailable_picker.py .cache/reference/target/release/red` for [#547](https://github.com/codersauce/red/issues/547). Four isolated reference cases verify the unexpected saves and undo. Twelve K1 workflows cover disabled plugins, malformed settings, remapped commands, Helix and paste, then check the first edit after Escape. The [in-process tests](../buffer-picker.k1) also reject Escape from a macro or a repeated key.
 
-Run `python3 tests/parity/symbol_input.py .cache/reference/target/release/red` for the [Document Symbols safety exception](https://github.com/codersauce/red/issues/546). A local fixture holds the reply while the client types `dd`, cancels or opens another picker. The two Rust reproductions save a disposable copy before and after undo. The K1 runs check the displayed query, cancellation ID, document notifications and saved bytes. A separate [lifetime test](../plugin-symbols.k1) covers a reply already running inside Lua.
+Run `python3 tests/parity/symbol_input.py .cache/editor-update/target/release/red` for the [Document Symbols safety exception](https://github.com/codersauce/red/issues/546). A local fixture holds the reply while the client types `dd`, cancels or opens another picker. The two Rust reproductions save a disposable copy before and after undo. The K1 runs check the displayed query, cancellation ID, document notifications and saved bytes. A separate [lifetime test](../plugin-symbols.k1) covers a reply already running inside Lua.
 
 The malformed-symbol case waits for both startup symbol requests before attaching the terminal. This keeps the first movement separate from the initial bar layout. An immediate attachment can give Rust an extra `window:layout_changed` event on the first movement, triggering a third request. The driver retains the complete protocol log.
 
@@ -181,7 +181,7 @@ Run `python3 tests/parity/helix_wheel.py .cache/reference/target/release/red` fo
 
 Run `python3 tests/parity/editor_views.py .cache/reference/target/release/red` to compare full styled screens with the bundled breadcrumb and indent guide plugins running. The checks cover split focus, window resizing, Unicode paths, wrapped lines, Vim and Helix selections, counted half pages and automatic word completion. After shifting indentation, five screens check the actual edit target separately from Rust’s misplaced block cursor. The replacement and two undo steps must produce identical files. On first attach Rust can show either the old or the new last row of guides. Two startup screens require K1 to match the complete Rust grid at the same position after scrolling. Only Rust’s early guide cells may vary.
 
-Run `python3 tests/parity/plugin_dialogs.py .cache/reference/target/release/red` for the Lua input and confirmation APIs. Check the styled dialog, numeric handle, selected item, submitted text and cancellation, including callbacks that open a second dialog. The [ownership tests](../plugin-dialog.k1) repeat dismissal across scratch resets, replace a plugin with the same name and reject clipboard text arriving after a field changed.
+Run `python3 tests/parity/plugin_dialogs.py .cache/editor-update/target/release/red` for the Lua input and confirmation APIs. Check the styled dialog, numeric handle, selected item, submitted text and cancellation, including callbacks that open a second dialog. The [ownership tests](../plugin-dialog.k1) repeat dismissal across scratch resets, replace a plugin with the same name and reject clipboard text arriving after a field changed.
 
 Run `python3 tests/parity/lua_mark_args.py .cache/reference/target/release/red` to compare each fixture’s full response and error status. Run `python3 tests/parity/lua_decorations.py .cache/reference/target/release/red` for [live decorations](lua_decorations.py), including column, end-of-line and right-aligned anchors. The tests cover overlapping layers, buffer changes, selection contrast, wrapping, tabs and horizontal clipping.
 
@@ -191,13 +191,13 @@ Run `python3 tests/parity/lua_gutter.py .cache/reference/target/release/red` for
 
 Run `python3 tests/parity/lua_composer.py .cache/reference/target/release/red` for [Lua composers](lua_composer.py). A second plugin listens for the same numeric event. Only the opener should receive text or cancellation. The driver also checks history recall, paste, resize, undo and cleanup of the reserved `picker:802` preference.
 
-Run `python3 tests/parity/neotree_files.py .cache/reference/target/release/red` to drive those prompts from the bundled tree. It checks the screen and file contents after every action in a temporary Git repository. The delete tests compare default cancellation with deliberate choices. Only the cancel path opens a trash confirmation.
+Run `python3 tests/parity/neotree_files.py .cache/editor-update/target/release/red` to drive those prompts from the bundled tree. It checks the screen and file contents after every action in a temporary Git repository. The delete tests compare default cancellation with deliberate choices. Only the cancel path opens a trash confirmation.
 
-Run `python3 tests/parity/neotree_restore.py .cache/reference/target/release/red` with tmux to compare standalone `--resume` screens, cursor positions and schema 2 panel state. Selected cases open the snapshot from each editor in the other one. The test also checks the file bytes, unrelated extension data, disabled plugins, filtered marks, stale selections and paths that try to escape the workspace.
+Run `python3 tests/parity/neotree_restore.py .cache/editor-update/target/release/red` with tmux to compare standalone `--resume` screens, cursor positions and schema 2 panel state. Selected cases open the snapshot from each editor in the other one. The test also checks the file bytes, unrelated extension data, disabled plugins, filtered marks, stale selections and paths that try to escape the workspace.
 
 Run `python3 tests/parity/file_workspace.py .cache/reference/target/release/red` to compare the exact Lua `file_workspace` result and the styled tree. Cases cover nested Git checkouts, a `.git` file, a local language server, missing Pyright, files outside the project and an unnamed draft. Track a file in each test checkout so Git reports the untracked sibling separately.
 
-Run `python3 tests/parity/neotree.py .cache/reference/target/release/red` to compare the bundled tree in workspace and document roots. Tests compare the full grid, cursor and styles after navigation, double-clicks, marking, resizing, watching and opening paths. Search cases cover `/` jumps, `D` directory searches, kept `f` filters, reveal, quick input and returning to the saved selection. They verify the Git index and both source files. Cases include the pinned plugin's rejected help picker and the diagnostic on retry. If activation and input race, Rust can act on the root or the revealed row. [The local test](../workspace_test.py) sends **Ctrl-E** with **x** or a complete search query and verifies the saved file bytes.
+Run `python3 tests/parity/neotree.py .cache/editor-update/target/release/red` to compare the bundled tree in workspace and document roots. Tests compare the full grid, cursor and styles after navigation, double-clicks, marking, resizing, watching and opening paths. Search cases cover `/` jumps, `D` directory searches, kept `f` filters, reveal, quick input and returning to the saved selection. They verify the Git index and both source files. The `help-repeat` case selects a help entry, reopens and cancels the picker, moves in the tree and opens help a third time. If activation and input race, Rust can act on the root or the revealed row. [The local test](../workspace_test.py) sends **Ctrl-E** with **x** or a complete search query and verifies the saved file bytes.
 
 Run `python3 tests/parity/tree_panel.py .cache/reference/target/release/red` for custom Lua trees. It compares each complete panel event, including row identity, selected index, styles and loading notices, alongside the styled terminal grid. The prompt undo case compares event payloads in the standalone editors because the session client reserves Ctrl-Z for detach. [The lifetime checks](../tree-panel.k1) cover the 192-row selection boundary, a reordered double-click, a rejected cycle, duplicate IDs, late pastes and queued input on focus loss.
 
@@ -213,7 +213,7 @@ Run `python3 tests/parity/content_requests.py .cache/reference/target/release/re
 
 Run `python3 tests/parity/project_search.py .cache/reference/target/release/red` for **Space g** in Vim and **:ProjectSearch** in both modes. The first query can arrive in the same terminal read as the command. Tests use disposable sibling folders to check the default link filter, explicit following, display spelling and unchanged target bytes. Compare the complete grid, cursor and styles, including a layout change between 99 and 100 columns. Exercise preview paging, keyboard and pointer controls, search history, filters, export, opening a split, saving and undoing. An additional cancellation case verifies the original file bytes.
 
-Run `python3 tests/parity/shortcut_help.py .cache/reference/target/release/red` for keyboard help in Normal, Insert, Visual and Find in Files. Switch between active shortcuts and the read-only catalog, page through the list, filter by context and return to the same draft. The [lifetime test](../content-search.k1) replaces a picker while shortcut help is open.
+Run `python3 tests/parity/shortcut_help.py .cache/editor-update/target/release/red` for keyboard help in Normal, Insert, Visual and Find in Files. Switch between active shortcuts and the read-only catalog, page through the list, filter by context and return to the same draft. The [lifetime test](../content-search.k1) replaces a picker while shortcut help is open.
 
 Run `python3 tests/parity/workspace_paths.py .cache/reference/target/release/red` to compare the path search results a live Lua plugin saves and reads back. Check every ranked match, parent, Unicode highlight and styled screen. Separate cases cover the 48-match limit, hidden paths, symlinks, replacing a failed index, saving files and invalidating the cache. The [lifetime tests](../path-search.k1) also reload a plugin with an outstanding request.
 
@@ -243,7 +243,7 @@ Run `python3 tests/parity/rpc_lifecycle.py .cache/reference/target/release/red` 
 
 Run `python3 tests/parity/rpc_protocol.py .cache/reference/target/release/red` for live RPC framing. [Red’s 16 v1 cases](rpc_v1_envelopes.jsonl) are unchanged from [the pinned corpus](https://github.com/codersauce/red/blob/705bf1bd203f49d99aeedd9468bad19a1ffa54bd/tests/fixtures/rpc_v1_envelopes.jsonl). The driver compares replies, command IDs, subsequent requests and stop reasons with two isolated installations. It checks the 8 MiB frame limit including the newline. [Host tests](../rpc-wire.k1) check all classifications, errors and 64 rounds of stale responses.
 
-Run `python3 tests/parity/rpc_picker.py .cache/reference/target/release/red` for two temporary plugins using the same local picker ID. Compare the request replies, styled screens and per-owner event streams. Include object and array inputs, the 4,096-item limit, validation before replacement, cancellation, connection loss and filtering. [Host tests](../rpc-ui.k1) cover retained data, replacement with shortcut help open, and reloading the same plugin.
+Run `python3 tests/parity/rpc_picker.py .cache/editor-update/target/release/red` for two temporary plugins using the same local picker ID. Compare the request replies, styled screens and per-owner event streams. Include object and array inputs, the 4,096-item limit, validation before replacement, cancellation, connection loss and filtering. [Host tests](../rpc-ui.k1) cover retained data, replacement with shortcut help open, and reloading the same plugin.
 
 Run `python3 tests/parity/rpc_clipboard.py .cache/reference/target/release/red` to compare [clipboard writes](rpc_clipboard.py) without using an OS clipboard. An in-memory session client checks the original RPC IDs, JSON errors, empty text, embedded NUL, UTF-8 chunk boundaries and the 1 MiB limit. It also verifies K1 rejects unsolicited or repeated writes and drops permission on disconnect. An attached owner confirms that it queued the text. Only the client can observe local delivery. The [private terminal test](../rpc_clipboard_test.py) decodes OSC 52 and checks macro rejection and the terminal limit.
 
@@ -261,7 +261,7 @@ Run `python3 tests/parity/storage_order.py .cache/reference/target/release/red` 
 
 Run `python3 tests/parity/lua_storage.py .cache/reference/target/release/red` for Lua storage keys across restarts. Check case differences, Unicode normalization, path separators, empty strings and embedded NULs. Four invalid calls are checked live and offline. The [K1 storage tests](../plugin-storage.k1) also exercise case-preserving legacy filenames and RPC limits.
 
-Run `python3 tests/parity/rpc_messages.py .cache/reference/target/release/red` for native plugin notices. Two isolated packages use the same issue key. The driver checks that only the publisher can resolve an issue, an invalid update leaves the old remedy intact, and transient messages never enter history. Compare the advertised notification methods, exact responses, severity markers and the styled message browser.
+Run `python3 tests/parity/rpc_messages.py .cache/editor-update/target/release/red` for native plugin notices. Two isolated packages use the same issue key. The driver checks that only the publisher can resolve an issue, an invalid update leaves the old remedy intact, and transient messages never enter history. Compare the advertised notification methods, exact responses, severity markers and the styled message browser.
 
 Run `python3 tests/parity/rpc_status.py .cache/reference/target/release/red` to install two RPC fixtures in temporary homes and compare exact replies and styled status lines. The driver checks ordering, placement, narrow terminals, rejected updates, repeated clears and disconnects. It also checks that invalid request framing removes only the offending plugin's text.
 
@@ -401,8 +401,8 @@ The [word cases](completion.py) compare each terminal grid, menu colors, bold ma
 ```fish
 python3 tests/parity/lua_theme.py .cache/reference/target/release/red
 python3 tests/parity/lua_theme.py .cache/reference/target/release/red --themes
-python3 tests/parity/theme_picker.py .cache/reference/target/release/red
-python3 tests/parity/theme_picker.py .cache/reference/target/release/red --themes
+python3 tests/parity/theme_picker.py .cache/editor-update/target/release/red
+python3 tests/parity/theme_picker.py .cache/editor-update/target/release/red --themes
 python3 tests/parity/settings.py .cache/reference/target/release/red --group themes
 ```
 
@@ -446,11 +446,11 @@ Run `python3 tests/parity/plugin_failures.py .cache/reference/target/release/red
 Run `python3 tests/parity/plugin_commands.py .cache/reference/target/release/red` to check default command names, Lua overrides, warnings, redraw and Escape. The K1 guide at `:help` and `:h` requires `k1_help_commands = true`. The K1-only plugin loader and summary commands are enabled in their own tests with `k1_plugin_commands = true`. The lowercase `:plugins` catalog and `:plugin-status` remain available by default.
 
 ```fish
-python3 tests/parity/lua_navigation.py .cache/reference/target/release/red
+python3 tests/parity/lua_navigation.py .cache/editor-update/target/release/red
 python3 tests/parity/lua_state.py .cache/reference/target/release/red
 python3 tests/parity/lua_panels.py .cache/reference/target/release/red
 python3 tests/parity/lua_buffers.py .cache/reference/target/release/red
-python3 tests/parity/lua_picker.py .cache/reference/target/release/red
+python3 tests/parity/lua_picker.py .cache/editor-update/target/release/red
 python3 tests/parity/lua_language.py .cache/reference/target/release/red
 ./tools/k1 test . --sanitize -- language-tool-tests
 ```
@@ -491,7 +491,7 @@ Run `python3 tests/parity/lua_reads.py .cache/reference/target/release/red` for 
 
 ```fish
 ./tools/k1 test . --sanitize -- test-buffer-picker
-python3 tests/parity/buffer_picker.py .cache/reference/target/release/red
+python3 tests/parity/buffer_picker.py .cache/editor-update/target/release/red
 ```
 
 [The comparison](buffer_picker.py) checks Vim and Helix, recent visits and file order, alternate selection, unvisited files, live split cursors, dirty drafts, previews, shortcuts, plugin errors, startup with 502 files and the 500-result cap. It compares styled terminal cells, cursors, search history and exact saves around undo. The rapid-input cases deliver the shortcut and follow-up keys in one write. The [runtime checks](../buffer-picker.k1) also cover buffer identity when filtering Agent metadata and rejecting a late error from a retired picker.
@@ -509,12 +509,14 @@ python3 tests/parity/large_session.py .cache/reference/target/release/red --buff
 
 ```fish
 ./tools/k1 test . --sanitize -- test-file-picker
-python3 tests/parity/find_files.py .cache/reference/target/release/red
-python3 tests/parity/file_picker_filters.py .cache/reference/target/release/red
-python3 tests/parity/file_picker_race.py .cache/reference/target/release/red
-python3 tests/parity/file_picker_large.py .cache/reference/target/release/red --files 50001
-python3 tests/parity/file_picker_refresh.py .cache/reference/target/release/red
+python3 tests/parity/find_files.py .cache/editor-update/target/release/red
+python3 tests/parity/file_picker_filters.py .cache/editor-update/target/release/red
+python3 tests/parity/file_picker_race.py .cache/editor-update/target/release/red
+python3 tests/parity/file_picker_large.py .cache/editor-update/target/release/red --files 50001
+python3 tests/parity/file_picker_refresh.py .cache/editor-update/target/release/red
 ```
+
+At 119×28, the footer leaves room for 16 results per page. From the first result, 31 and 32 page advances must open `piece496.txt` and `piece512.txt`. The taller last-result case reaches `piece559.txt`.
 
 [Find Files](find_files.py) compares styled screens, cursor placement, filter settings and search history. The two sessions use the same project path with their configuration outside the search root. Cases include Vim and Helix split keys, line suffixes, aliases, paging, saved names, ignore rules, help and preview toggles. [Checkout filters](file_picker_filters.py) checks both pickers across directories and a linked worktree. It compares exact grids when the search has at most one result. For multi-file content searches, Rust's parallel walk can deliver several different orders. Check every matching path and detail, then verify that the first selected row, preview, saved file and undo agree within each run. Report row order differences separately.
 
@@ -527,9 +529,9 @@ python3 tests/parity/file_picker_refresh.py .cache/reference/target/release/red
 ```fish
 python3 tools/palette.py .cache/reference --check
 ./tools/k1 test . -- palette-tests
-python3 tests/parity/discovery.py .cache/reference/target/release/red
-python3 tests/parity/command_views.py .cache/reference/target/release/red
-python3 tests/parity/command_views.py .cache/reference/target/release/red --themes
+python3 tests/parity/discovery.py .cache/editor-update/target/release/red
+python3 tests/parity/command_views.py .cache/editor-update/target/release/red
+python3 tests/parity/command_views.py .cache/editor-update/target/release/red --themes
 python3 tests/parity/search_views.py .cache/reference/target/release/red
 ```
 
@@ -541,9 +543,9 @@ The export uses a temporary archive of the pinned Red commit. It appends a test-
 
 Run `python3 tests/parity/inspection.py .cache/reference/target/release/red` to compare macro parsing and rejection, the resulting undo record, unified diff and safe default. [The editor tests](../inspection_test.py) also exercise branch and register restoration, file replacement, deletion, recreation, overwrite, truncation and cancellation.
 
-Run `python3 tests/parity/messages.py .cache/reference/target/release/red` for `:messages`, `:jobs`, dismissal, details, shortcuts and mouse input. The local plugin publishes repeatable issues. The driver checks each displayed timestamp against the run interval and masks its digits. It also normalizes the first spinner cell on a running job. Three copy and paste cases verify the bytes saved to fresh files with system clipboard access disabled.
+Run `python3 tests/parity/messages.py .cache/editor-update/target/release/red` for `:messages`, `:jobs`, dismissal, details, shortcuts and mouse input. The local plugin publishes repeatable issues. The driver checks each displayed timestamp against the run interval and masks its digits. It also normalizes the first spinner cell on a running job. Three copy and paste cases verify the bytes saved to fresh files with system clipboard access disabled.
 
-Run `python3 tests/parity/jobs.py .cache/reference/target/release/red` to start two concurrent shell commands in each editor, cancel the second, search output from the first, apply a filter and undo it. The test also drops the v5 client during a second filter. It waits for output without a client, reattaches to the same owner, checks undo and redo, and leaves the saved file untouched. The [local shell tests](../jobs_test.py) cover split control sequences, truncation, CRLF preservation, warnings and dismissal. See [the transport trial](../../docs/testing.md#reconnect-after-losing-a-terminal) for the same disconnect during an inline request and a filter over loopback OpenSSH.
+Run `python3 tests/parity/jobs.py .cache/editor-update/target/release/red` to start two concurrent shell commands in each editor, cancel the second, search output from the first, apply a filter and undo it. The test also drops the v5 client during a second filter. It waits for output without a client, reattaches to the same owner, checks undo and redo, and leaves the saved file untouched. The [local shell tests](../jobs_test.py) cover split control sequences, truncation, CRLF preservation, warnings and dismissal. See [the transport trial](../../docs/testing.md#reconnect-after-losing-a-terminal) for the same disconnect during an inline request and a filter over loopback OpenSSH.
 
 Run `python3 tests/parity/statusline.py .cache/reference/target/release/red` to compare each character, foreground, background and attribute across the complete status line. Hidden sections retain their configured color slot. The cases include custom layouts, narrow terminals, diagnostics, filetype aliases, Vim, Helix and theme changes between runs. Add case names to select individual comparisons. Run the same command with `--themes` for a diagnostic status line in every bundled theme.
 

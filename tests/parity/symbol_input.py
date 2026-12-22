@@ -94,7 +94,7 @@ def run(exe, reference, case):
                                     for call in calls(root, "$/cancelRequest")))
                 if case == "reopen":
                     ed.send(COMMAND + "outer", frame=False)
-                    ed.sees("› outer")
+                    ed.sees("/ outer")
                 else:
                     ed.send("l", frame=False)
                     settle(ed, 0.1)
@@ -122,9 +122,9 @@ def run(exe, reference, case):
             else:
                 # No input or resize may be needed for this redraw.
                 filter_text = "outer" if case in ("paste", "backspace", "reopen") else "dd"
-                ed.sees("› " + filter_text)
+                ed.sees("/ " + filter_text)
                 settle(ed)
-                assert "Document Symbols" in ed.screen and "› " + filter_text in ed.screen, ed.screen
+                assert "Document Symbols" in ed.screen and "/ " + filter_text in ed.screen, ed.screen
                 ed.send(ESC, frame=False)
                 ed.wait(lambda: "Document Symbols" not in ed.screen)
             settle(ed)

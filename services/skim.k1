@@ -142,6 +142,15 @@ fn(test-runtime) prefix-score() {
   assert(field("Command", "command", 5000).! > field("Command bar", "command", 5000).!)
 }
 
+fn(test-runtime) leading-separators-match-even-when-the-parent-is-empty() {
+  let help = match-path("/  find files", "  find files", "", "/").!
+  assert(help.full and help.filename.is-none())
+  let root = match-path("/notes", "notes", "", "/no").!
+  assert(root.full and root.filename.is-none())
+  assert(match-path("src/item", "item", "src", "item").!.filename.is-some())
+  assert(match-path("notes", "notes", "", "/no").is-none())
+}
+
 fn(test-runtime) visible-match-positions() {
   assert-equals(marks("alpha", "aph", 0), 13u64)
   assert-equals(marks("alpha", "ax", 0), 0u64)
@@ -181,6 +190,8 @@ fn match-path(path: string, name: string, parent: string, text: string): ?path-s
     }
     return :some .{ best = bonus, filename = :some bonus, full = false }
   }
-  if (not folder) or not possible(path, text) return :none
+  // A leading slash can be the only separator in a picker label. It
+  // remains searchable even when the parent and filename miss.
+  if path == name or not possible(path, text) return :none
   :some .{ best = score(path, text).try, filename = :none, full = true }
 }

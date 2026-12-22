@@ -90,10 +90,10 @@ def capture(ed, root, case, step):
     # Capture a specific spinner phase while the fixture holds the response.
     if case in ("ref-cancel", "ref-late") and step == FIND:
         ed.wait((root / "blocked").exists)
-        ed.sees("⠹ Fetching references...")
+        ed.sees("⠹ Fetching references…")
     elif case in PROGRESS and step in (FIND, "partial"):
         phase = "⠹" if step == FIND else "⠴"
-        ed.sees(phase + " Waiting for language server...")
+        ed.sees(phase + " Waiting for language server…")
         calls = [m for m in records(root) if m.get("method") == "textDocument/references"]
         assert len(calls) == int(case in ("ref-retry", "ref-timeout")), calls
     elif case in FIDGET and step != "reply" and not (root / "release").exists():
@@ -103,7 +103,7 @@ def capture(ed, root, case, step):
         ed.sees("rust " + {"": "⠹", "j": "⠦", "partial": "⠇"}.get(step, "⠼"))
     else:
         if step == FIND + "iZ":
-            ed.sees("› iZ")
+            ed.sees("/ iZ")
         if case == "ref-disabled" and step in (FIND, ":LspReferences\r"):
             ed.sees("References unavailable")
         if case in ("ref-cross", "ref-parent", "ref-dir", "ref-path") and step == FIND:
