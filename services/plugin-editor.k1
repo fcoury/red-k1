@@ -36,10 +36,11 @@ ns for app {
     }
   }
 
-  // Loading the catalog activates each configured built-in's commands
-  // and event routes. Its Lua process is needed only for handler code.
-  fn register-bundles(*self) {
-    require catalog/PLUGINS is :object entries else { return }
+  // The static catalog owns all strings. The caller owns the selected
+  // rows and each editor keeps its own event triggers.
+  fn configured-bundles(*self, alloc: *arena): list[plugins/registration] {
+    let rows: list[plugins/registration] = []
+    require catalog/PLUGINS is :object entries else { return rows }
     for item in entries {
       require value/nested(self.config, "plugins", item.key) is :str file else { continue }
       if file != "${item.key}.lua" continue
@@ -48,13 +49,21 @@ ns for app {
         "cool_search" -> "search:highlighted",
         _ -> ""
       }
-      self.bundled.append-in(self.registry.space(), .{
+      rows.append-in(alloc, .{
         name = item.key,
         commands = value/elements(value/field(item.value, "commands")),
         events = value/elements(value/field(item.value, "events")),
         trigger
       })
     }
+    rows
+  }
+
+  // A practice editor can show commands without running any plugins.
+  // It borrows these rows only for the current catalog query.
+  fn command-bundles(*self): span[plugins/registration] {
+    if self.bundled.non-empty() return self.bundled.as-span()
+    self.configured-bundles(mem/current-arena()).as-span()
   }
 
   // Rust assigns configured Lua generations in name order. Reserve
@@ -91,7 +100,7 @@ ns for app {
 
   fn start-plugins(*self) {
     self.plan-lua-order()
-    self.register-bundles()
+    self.bundled = self.configured-bundles(self.registry.space())
     if self.session.sidebar.restoring self.load-plugin(workspace/TREE, false, "", announce = false)
     // These plugins supply persistent window content before any command
     // runs. Explicit user replacements are loaded below.
