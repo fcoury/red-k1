@@ -30,6 +30,8 @@ At `cc18d5c`, the manager explains when a pack requires a different platform or 
 
 Five [catalog checks](../tests/package_test.py) failed before the change and passed afterward. The run passed 53 process tests and 14 sanitizer checks. All 37 comparisons and the offline lifecycle passed again. Eight related Rust tests passed across the two changes. The fixtures used a local sample pack, an invalid catalog URL and a stand-in for `curl`. Live downloads remain untested here.
 
+The frozen Apple Silicon archive at `cc18d5c` passed 496 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 113.271 seconds, with 431 passes and two skips. The signed desktop build and benchmarks passed.
+
 ### Starting RPC plugins on a command or file event
 
 At `e5d0937`, a native plugin starts on its first declared command or event. Supported events are `editor:ready`, `file:opened` and `file:saved`. The editor starts one worker per manifest and checks that the plugin reports the commands and events it declared.
@@ -42,6 +44,8 @@ An older [package test](../tests/package_test.py) waited for a startup notice be
 
 The frozen Apple Silicon archive passed 496 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 110.221 seconds, with 429 passes and two skips. The signed desktop build, benchmarks and static Windows x64 checks passed.
 
+The Windows builds at `e5d0937` passed console, authentication, Lua and desktop checks under Wine 8, including a visual check of the capture.
+
 ### Shutting down RPC plugins together
 
 At `dfa0efd`, the editor [waits for plugins concurrently](../services/rpc-exit.k1). Each active plugin has two seconds to acknowledge shutdown and another two seconds to exit after acknowledgement. Only a matching acknowledgement triggers the exit request. A retiring worker can no longer change the document or stored values.
@@ -51,6 +55,8 @@ The [shutdown comparison](../tests/parity/rpc_lifecycle.py) went from two matche
 Two unresponsive plugins shared each trial. When neither answered, Rust took 2.130 seconds and K1 took 2.111 seconds. When both acknowledged shutdown but stayed alive, Rust took 2.151 seconds and K1 took 2.136 seconds. Each result came from one local run.
 
 The focused run passed 33 comparison groups, 74 process tests and 19 sanitizer checks, including [16 replacements](../tests/rpc-exit.k1). The frozen Apple Silicon archive passed 493 tests per runtime configuration, 22 keyboard cases and 63 replays. The process suite took 109.930 seconds, with 429 passes and two skips. The signed desktop build and benchmarks passed.
+
+The Debian x86-64 guest under QEMU at `dfa0efd` (digest prefix `7401309e`) passed 492 tests per runtime configuration and 22 keyboard cases. The process suite took 294.548 seconds, with 430 passes and one skip. Package and installation checks passed, including 63 terminal replays before and after installation.
 
 ### Validating RPC messages and late replies
 
@@ -1864,10 +1870,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `b129ec7` took **0.18 seconds to check and 0.61 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `cc18d5c` took **0.18 seconds to check and 0.62 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `cc18d5c` | 0.18 s | 0.62 s | 3.54 s |
 | K1 `b129ec7` | 0.18 s | 0.61 s | 3.35 s |
 | K1 `c442c48` | 0.18 s | 0.60 s | 3.31 s |
 | K1 `3990594` | 0.31 s | 0.71 s | 3.32 s |
@@ -1886,7 +1893,7 @@ After a one-line version change, the K1 terminal at `b129ec7` took **0.18 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `b129ec7`, checking took 0.18 seconds, building took 0.58 seconds and an optimized build took 1.97 seconds. The three optimized version edits took 4.94, 3.35 and 3.35 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `cc18d5c`, checking took 0.18 seconds, building took 0.59 seconds and an optimized build took 2.08 seconds. The three optimized version edits took 5.21, 3.40 and 3.54 seconds with the guests idle. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
 **Paired follow-up.** A separate trial warmed both K1 builds and alternated which ran first in seven pairs of optimized edits. The medians were 4.98 seconds at `f0bd7d1` and 5.88 seconds at `44ec59e`. Subtracting the older time from the newer time within each pair gave a median difference of **+0.23 seconds**. The newer revision was slower in four of seven pairs. Machine load also varied, so these samples cannot isolate the cost of the code changes.
 
@@ -1896,6 +1903,7 @@ With test code included, desktop checks at `b129ec7` took 215, 322, 414, 349 and
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `cc18d5c` | 95,180 | 4,260 | 212 ms | 211 ms |
 | `b129ec7` | 92,745 | 4,260 | 206 ms | 212 ms |
 | `c442c48` | 90,989 | 4,260 | 203 ms | 204 ms |
 | `3990594` | 89,646 | 4,260 | 201 ms | 208 ms |
