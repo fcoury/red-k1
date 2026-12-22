@@ -46,6 +46,10 @@ At `d90c201`, Helix uses line feeds (LF) to determine logical lines for movement
 
 The five workflows went from 15 matching screens out of 52 to 47 and then all 52. The 102 focused sanitizer checks included all 240 [Felix cases](../tests/felix.k1), covering 4,044 motion keys.
 
+All 25 wider development comparison groups passed. Helix matched 488 screens and four split-window saves. Wheel checks matched 209 screens and 64 saves, with 61 verified cursor corrections. Line-ending checks matched 77 screens and 32 saves, with 35 corrected screens checked separately.
+
+The frozen Apple Silicon archive at `d90c201` passed 530 tests per runtime configuration and 63 terminal replays. The process suite took 124.887 seconds, with 432 passes and two skips. The desktop build and benchmarks passed.
+
 ### Keeping a scrolled Helix split in place
 
 Editing in one pane pulled a selection on line 7 back into view in the other pane, which had been scrolled to line 10. The problem reproduced in three builds, including one before the half-page changes. It came from the inactive pane adjustment at `890665b`.
@@ -123,6 +127,8 @@ The next Mac run passed all 519 ordinary and optimized tests and 63 replays. The
 Both changes affected tests only. The frozen Apple Silicon archive at `952aac6` passed 519 tests per runtime configuration and 63 terminal replays. The process suite took 117.982 seconds, with 431 passes and two skips. The desktop build and benchmarks passed.
 
 The Debian run at `f082b91` stopped at 517 of 518 ordinary tests on the same unfocused scrollback assertion. In the first Wine 8 run, file and plugin checks passed before the console helper exited with status 1 in console mode 152. The same binaries and test driver passed on retry, including console I/O, private state, Lua file operations, session ownership, desktop input and capture. The initial console failure remains unexplained.
+
+At `952aac6`, the Debian guest (binary digest prefix `1c4f1a33`) passed 518 ordinary tests, 518 optimized tests and 63 terminal replays. The first process run took 592.886 seconds. Of 433 tests, 412 passed, one was skipped, 19 timed out waiting for assertions and one hit a subprocess timeout. The cause was undetermined.
 
 ### Undoing prompt input and updating Lua text panels
 
