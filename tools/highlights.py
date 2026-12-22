@@ -24,7 +24,7 @@ def assets(red):
     sources = json.loads((ROOT / "vendor/sources.json").read_text())
     locked = tomllib.loads((red / "Cargo.lock").read_text())["package"]
     for lang, name in (("rust", "tree-sitter-rust"), ("toml", "tree-sitter-toml-ng"),
-                       ("lua", "tree-sitter-lua")):
+                       ("lua", "tree-sitter-lua"), ("json", "tree-sitter-json")):
         dep = next(d for d in sources if d["name"] == name)
         assert any(p["name"] == name and p["version"] == dep["version"]
                    and p["checksum"] == dep["checksum"] for p in locked), name
@@ -34,8 +34,8 @@ def assets(red):
             raise SystemExit(f"Checksum mismatch for {package}")
         with tarfile.open(archive, "r:gz") as data:
             notice = (ROOT / "licenses" / (name + ".txt")).read_bytes()
-            if name in ("tree-sitter-toml-ng", "tree-sitter-lua"):
-                # Both archives declare MIT and omit the license file.
+            if name in ("tree-sitter-toml-ng", "tree-sitter-lua", "tree-sitter-json"):
+                # These archives declare MIT and omit the license file.
                 # Red K1 ships the upstream notices with the parsers.
                 manifest = tomllib.loads(data.extractfile(package + "/Cargo.toml").read().decode())
                 assert manifest["package"]["license"] == "MIT" and b"The MIT License" in notice

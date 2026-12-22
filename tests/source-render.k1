@@ -89,3 +89,37 @@
     assert-equals(t.slice(filtered.[0].first, filtered.[0].last), "print")
   }
 }
+
+#if k1/test ns test-source-render {
+  fn(test-runtime) json-and-jsonc-share-captures-until-the-syntax-is-replaced() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("sample.json", `{"key":"a\\nb","next":true}`, :none)
+    let t = b.data.text.&
+    let s = b.syntax.&
+    for i in 0.until(24) {
+      let mark = mem/current-arena().mark()
+      let lang = if i % 2 == 0 "json" else "jsonc"
+      let _ = a.apply-syntax(b, .{ lang, label = lang }, true).!
+      s.sync(b.data.&)
+      let view = highlight/visible(s, b.data.&, 0, t.len())
+      let ranges = highlight/runs(s, view, t, 0, t.len())
+      assert(s.builtin-highlights)
+      let key = false
+      let escape = false
+      let boolean = false
+      for capture in ranges {
+        if capture.first == 1 and capture.last == 6 and capture.color is :syntax-string { key = true }
+        if capture.first == 9 and capture.last == 11 and capture.color is :syntax-escape { escape = true }
+        if capture.first == 21 and capture.last == 25 and capture.color is :syntax-constant-builtin { boolean = true }
+      }
+      assert(key)
+      assert(escape)
+      assert(boolean)
+      view.release()
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+}

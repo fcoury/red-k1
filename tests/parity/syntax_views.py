@@ -101,8 +101,21 @@ red.command { name = "Go", run = function(ctx)
     ctx.ui.message(values:run("é", 1))
 end }
 '''
+JSON = r'''{
+  "title": "ice 🌊 and é",
+  "key\n\u0020": "quote \" and \\",
+  "id": -22.31e+7,
+  "valid": true, "empty": null, "disabled": false,
+  "nested": [{"target": 5}, 0, 17, ""]
+}
+'''
+JSON_EDITS = ["j", "w", "j", "2l", "j", "02w", "$", "i4", ESC, "u", "j", "j", "gg"]
 LUA_EDITS = ["j", "w", "j", "0x", "u", "j", "w", "3j", "$", "4j", "gg"]
 CASES = {
+    **{"json" + variant: ("sample.json", JSON, JSON_EDITS) for variant in ("", "-light", "-nord")},
+    **{"jsonc" + variant: ("sample.jsonc", "// note\n" + JSON, ["l", *JSON_EDITS])
+       for variant in ("", "-light", "-nord")},
+    "json-broken": ("broken.json", '{"unterminated": "text\n', ["l", "w", "$", "a\"}", ESC, "u"]),
     **{"lua" + variant: ("sample.lua", LUA, LUA_EDITS) for variant in ("", "-light", "-nord")},
     "lua-error": ("broken.lua", "local red=require('red')\nlocal thing =\n", ["j", "$", "A1", ESC, "u"]),
     "c": ("sample.c", C_SOURCE, C_STEPS),
