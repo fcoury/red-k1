@@ -209,6 +209,14 @@ def cases():
         "<Down><Right><Up>",
     )
     add(
+        "after-page", LINES, "3<C-d>:<Esc>", "3<C-d>j", "3<C-d>k", "3<C-d>l", "3<C-d>v",
+        "3<C-d>i<Esc>", "3<C-d><Esc>", "2<C-d>:<Esc>", "4<C-d>:<Esc>", "3<C-d>2j",
+        "3<C-d>3<C-d>l", "G2<C-u>:<Esc>", "G3<C-u>h", "3<C-d>yyp",
+        "3<C-d>dd", "3<C-d>yw", "3<C-d>dw", "3<C-d>x", "3<C-d>s", "3<C-d>y<Esc>",
+        "3<C-d>gg", "3<C-d>yy", "3<C-d>rZ", "3<C-d>d2j", "3<C-d>J", "3<C-d>o<Esc>",
+        "3<C-d>H", "3<C-d>L", "3<C-d>M", "3<C-d>zt", "3<C-d>zz", "3<C-d>zb",
+    )
+    add(
         "viewport",
         LINES,
         "jjH",

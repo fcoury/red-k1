@@ -35,7 +35,36 @@ ns for app {
     if not (w.wrap ? self.options.wrap) { top = top.min((t.rows() - height).max(0)) }
     w.top = t.start(top)
     w.skip = 0
-    w.keep-page(height)
+    w.keep-page(height, :placed)
+  }
+
+  // Operators reveal the original caret through the wrapped display
+  // before they move it or change the document. The undo record already
+  // owns the previous viewport at this point.
+  fn reveal-after-page(*self) {
+    if not self.view().page is :half return
+    self.view().page = :free
+    let _ = measure(self, self.focus)
+  }
+
+  // Half-page motion preserves the cursor's screen row. On the next
+  // action (or refocus), restore the full margin using the first step
+  // of a counted vertical movement. Continuations use display layout.
+  fn restore-page-margin(*self) {
+    let w = self.view()
+    if w.page is :free return
+    w.page = :free
+    if self.hx.enabled or w.skip != 0 or self.mode is :insert return
+    let t = self.text()
+    let height = window-rows(self, self.active(), self.focus, w.area, true).height.max(1)
+    let top = t.row(w.top)
+    let row = t.row(w.cursor)
+    if row < top or row >= top + height return
+    if w.reflow is :vertical prior and prior.row != row {
+      row = prior.row + (if row > prior.row 1 else -1)
+    }
+    self.place-page(row, top, height)
+    w.page = :free
   }
 
   // A direct location jump centers the destination, even near the
@@ -54,7 +83,7 @@ ns for app {
     if not (w.wrap ? self.options.wrap) { first = first.min((t.rows() - height).max(0)) }
     w.top = t.start(first)
     w.skip = 0
-    w.page-locked = false
+    w.page = :free
   }
 
   fn full-page(*self, down: bool, count: size) {
@@ -74,7 +103,7 @@ ns for app {
     }
     w.top = t.start(first)
     w.skip = 0
-    w.page-locked = false
+    w.page = :free
   }
 
   // H and L count distinct source lines. M targets the middle display
@@ -92,7 +121,7 @@ ns for app {
       target = if name == "MoveToViewportTop" lines.[(count - 1).min(lines.len - 1)]
                else lines.[(lines.len - count).max(0)]
     }
-    self.view().page-locked = false
+    self.view().page = :free
     let from = self.location-here()
     self.moved(first-text(self.text(), target))
     if from.byte != self.view().cursor { self.view().jumps.remember(from) }
@@ -108,7 +137,7 @@ ns for app {
       self.shift-rows(view, down, distance)
       self.clamp-to-view(view)
     } else self.shift-lines(view, down, distance)
-    w.keep-page(view.height)
+    w.keep-page(view.height, :placed)
   }
 
   // A wheel notch scrolls whole buffer lines, even under soft wrap.
@@ -120,7 +149,7 @@ ns for app {
     let view = measure(self, self.focus)
     if view.height <= 0 or view.lines.is-empty() return
     self.shift-lines(view, down, distance.min(self.text().starts.len))
-    if not self.hx.enabled { self.view().keep-page(view.height) }
+    if not self.hx.enabled { self.view().keep-page(view.height, :placed) }
   }
 
   fn shift-lines(*self, view: layout, down: bool, distance: size) {
@@ -228,10 +257,10 @@ ns for app {
 }
 
 ns for window {
-  fn keep-page(*self, height: size) {
+  fn keep-page(*self, height: size, lock: page-lock) {
     if height != self.scroll-height { self.scroll-lines = :none }
     self.scroll-height = height
-    self.page-locked = true
+    self.page = lock
   }
 }
 

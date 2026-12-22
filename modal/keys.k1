@@ -8,11 +8,6 @@ ns for app {
     // These keys have no default Vim binding. Leave an unfinished count
     // available to the next mapped action.
     if (key == "<PageUp>" or key == "<PageDown>" or key == "|") and self.pending.is-empty() return
-    if key != "<C-d>" and key != "<C-u>" and key != "<C-y>" and key != "<A-e>" and
-       key != "<C-w>" and self.pending != "window" and
-       not (key.len() == 1 and key.[0] >= '0' and key.[0] <= '9') {
-      w.page-locked = false
-    }
     // In 2d3w the count on the operator multiplies the count on the motion.
     let count = (self.count.max(1) * self.op-count.max(1)).min(100000)
     let pending = self.pending
@@ -25,6 +20,19 @@ ns for app {
       if (not outline) and commands/continuations(self, prefix).get(label).is-none() {
         self.pending = ""
         return
+      }
+    }
+    let keeps-page = key == "<C-d>" or key == "<C-u>" or key == "<C-y>" or key == "<A-e>" or
+      key == "<C-w>" or pending == "window"
+    if w.page is :placed and (not keeps-page) and not (key.len() == 1 and key.[0] >= '0' and key.[0] <= '9') {
+      w.page = :free
+    }
+    let resume = w.page is :half and (not keeps-page) and not (key == "<Esc>" and self.mode is :normal)
+    let pane = w.identity
+    defer {
+      if resume and self.pending.is-empty() and self.op.is-empty() and self.count == 0 and
+         self.view().identity == pane and self.view().page is :half {
+        self.restore-page-margin()
       }
     }
     if key == "<Esc>" or key == "<C-c>" {

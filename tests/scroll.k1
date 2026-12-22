@@ -42,6 +42,30 @@
     assert-equals(t.line(49), "line 50")
   }
 
+  fn(test-runtime) a-half-page-keeps-its-origin-until-the-action-is-complete() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("steps.txt", source(60), :none)
+    let t = b.data.text.&
+    a.surface-size(80, 24)
+    a.options.scrolloff = 3
+    a.view().wrap = :some true
+    test-editor/keys(a, ["3", "<C-d>", "<Esc>", "d"])
+    let _ = editor/paint(a)
+    assert-equals(t.row(a.view().top), 3)
+    a.key("d")
+    let _ = editor/paint(a)
+    let tx = b.data.nodes.[b.data.current].&
+    assert-equals(tx.before-location.vtop, 3)
+    assert-equals(tx.after-location.vtop, 1)
+    assert-equals(t.row(a.view().top), 1)
+    assert-equals(t.line(3), "line 4")
+    test-editor/keys(a, ["g", "g", "3", "<C-d>", ":"])
+    let _ = editor/paint(a)
+    assert-equals(t.row(a.view().cursor), 3)
+    assert-equals(a.view().top, 0)
+  }
+
   fn(test-runtime) split-refocus-restores-margin-and-keeps-the-count() {
     let a = editor/new()
     defer editor/destroy(a)

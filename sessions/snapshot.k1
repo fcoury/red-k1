@@ -72,7 +72,7 @@ fn transaction(tx: *doc/transaction, before: size): json {
   })
 }
 
-fn undo-tree(d: *doc/document, cursor: size): json {
+fn undo-tree(d: *doc/document, cursor: doc/caret): json {
   let nodes: list[json] = []
   let roots: span[size] = []
   let selected: list[{ key: string, value: json }] = []
@@ -109,7 +109,7 @@ fn undo-tree(d: *doc/document, cursor: size): json {
       after-revision = d.next-history-revision,
       parent         = d.current,
       timestamp-ms   = (std/time/unix-nanos() / 1000000).i(),
-      after-location = d.text.caret-at(cursor)
+      after-location = cursor
     }
     nodes.append(std/json/to-value(.{
       transaction = transaction(pending.&, d.nodes.[d.current].after-revision),
@@ -215,7 +215,7 @@ fn window-layout(a: *editor/app, index: *snapshot-index): json {
 
 // For a document shown in several windows Red chooses the last visible
 // view, except that the active window always wins.
-fn buffer-position(a: *editor/app, b: *editor/item, windows: span[size]): { at: size, cursor: doc/caret } {
+fn buffer-position(a: *editor/app, b: *editor/item, windows: span[size]): doc/caret {
   let at = b.cursor
   let top = b.top
   for id in windows {
@@ -227,7 +227,7 @@ fn buffer-position(a: *editor/app, b: *editor/item, windows: span[size]): { at: 
   }
   let cursor = b.data.text.caret-at(at)
   cursor.vtop = b.data.text.row(top.min(at))
-  .{ at, cursor }
+  cursor
 }
 
 fn describe(a: *editor/app, generation: size, project: bool): result[json, string] {
@@ -238,8 +238,7 @@ fn describe(a: *editor/app, generation: size, project: bool): result[json, strin
   let bytes: size = 0
   for b in index.buffers {
     let d = b.data.&
-    let location = buffer-position(a, b, index.windows)
-    let pos = location.cursor
+    let pos = buffer-position(a, b, index.windows)
     let path: json = if b.file.path.is-empty() :null else :str b.file.path
     let disk: json = if b.file.present and d.saved.len() <= 8388608 :str d.saved else :null
     bytes = bytes + d.text.len() + d.saved.len() + d.history-bytes
@@ -254,7 +253,7 @@ fn describe(a: *editor/app, generation: size, project: bool): result[json, strin
       cursor_x       = pos.x,
       cursor_y       = pos.y,
       viewport_top   = pos.vtop,
-      undo_history   = undo-tree(d, location.at),
+      undo_history   = undo-tree(d, pos),
       disk_contents  = disk,
       existed        = b.file.present,
       readonly       = b.readonly

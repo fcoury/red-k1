@@ -64,6 +64,10 @@ type rect = { x: size, y: size, width: size, height: size }
 // of each line, even after crossing an empty line.
 type column-goal = either { unset, cells(size), line-end }
 
+// A placed page lasts until the next command. Half-page scrolling also
+// keeps the cursor on its screen row through pending key sequences.
+type page-lock = either(u8) { free, placed, half }
+
 type window = {
   jumps,
   identity: size,
@@ -73,7 +77,7 @@ type window = {
   wrap: ?bool,
   scroll-lines: ?size,
   scroll-height: size,
-  page-locked: bool,
+  page: page-lock,
   reflow: either(u8) { steady, resized, origin-removed, edited, vertical({ row: size, top: size }) },
   wheel-scrolled: bool,
   buffer-id: size,
@@ -462,6 +466,7 @@ ns for app {
     if origin is :user { self.keep-visual() }
     d.begin(self.view().cursor, origin)
     d.pending.before-location.vtop = d.text.row(self.view().top)
+    if origin is :user and not self.hx.enabled self.reveal-after-page()
     if label.non-empty() { d.pending.label = label.copied-in(d.editing.space()) }
   }
 
