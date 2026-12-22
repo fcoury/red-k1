@@ -95,10 +95,16 @@ fn draw-content(
     return (last.column + last.width - left).max(0)
   }
   let col = part.column
-  let text = t.slice(part.start, part.end)
+  // Git prefixes style the whole logical line, including each wrapped row.
+  let git = b.syntax.lang == "gitcommit" or b.syntax.lang == "diff"
+  let wrapped = git and not part.clipped
+  let base = if wrapped t.start(part.row) else part.start
+  let line = t.slice(base, if wrapped t.end(part.row) else part.end)
+  let offset = part.start - base
+  let text = line.slice(offset, part.end - base)
   let at: size = 0
   let token = highlight/token.0
-  let styled = b.syntax.builtin-highlights or b.syntax.lang == "gitcommit" or b.syntax.lang == "diff"
+  let styled = b.syntax.builtin-highlights or git
   let spans = highlight/runs(b.syntax.&, l.source, t, part.start, part.end)
   let snip = a.snippet.&
   let field: ?snippet/stop = if focus and a.hx.enabled and snip.replace and snip.id == b.data.id and
@@ -111,8 +117,9 @@ fn draw-content(
     if end > left {
       if at >= token.end {
         let fallback: highlight/token = if b.syntax.builtin-highlights and l.source.tree != ptr/null {
-          .{ end = text.len(), color = :text }
-        } else highlight/classify(b.syntax.&, text, part.start, at)
+          .{ end = line.len(), color = :text }
+        } else highlight/classify(b.syntax.&, line, base, offset + at)
+        fallback.end = fallback.end - offset
         token = highlight/override(spans, part.start, at, fallback)
       }
       let first = part.start + at

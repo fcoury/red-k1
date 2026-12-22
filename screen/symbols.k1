@@ -30,6 +30,14 @@ fn symbol-widths(p: *picker/state, room: size): symbol-columns {
   widths
 }
 
+// Ordinary Lua menus reserve the right edge of each row for its detail.
+// A label-first picker instead aligns columns across the filtered list.
+fn menu-widths(item: picker/choice, room: size): symbol-columns {
+  let detail = display-cells(item.detail).min((room - 10).max(0))
+  let label = if detail == 0 room else room - detail - 2
+  .0 | .{ label, detail }
+}
+
 fn tree-ink(f: *frame, bg: role): string {
   let color = f.named("tree.indentGuidesStroke") ? (f.named("editorIndentGuide.background") ?
               (f.named("editorIndentGuide.background1") ? f.rgb(:hint)))
@@ -59,17 +67,21 @@ fn draw-symbol-row(
     "Buffer" -> command-icon(item.category, style),
     "Theme" -> if (style == "ascii") "T" else if (style == "unicode") "◐" else "",
     "Error" -> diagnostic-icon(1, style),
-    "Warning" -> diagnostic-icon(2, style),
+    "Warning" or "Warn" or "Modified" or "Permission" or "Amend" -> diagnostic-icon(2, style),
+    "Preferred" or "Proceed" or "Success" or "Added" or "Created" or "Staged" -> compact-icon("Preferred", style),
+    "Cancel" or "Close" or "Action" or "Command" or "CodeAction" -> compact-icon(item.category, style),
     "cli override" -> "",
     _ -> screen/symbol-icon(item.category, style)
   }
   let tone: role = if not colors fg else if item.category is {
     "Module" or "Namespace" or "Package" -> :syntax-namespace,
     "Array" or "Object" or "Variable" -> :syntax-variable,
-    "Theme" -> :picker-prompt,
+    "Theme" or "Command" or "Action" or "CodeAction" -> :picker-prompt,
+    "Close" or "Cancel" -> :hint,
     "Buffer" or "FilePath" or "Reference" -> :surface-accent,
     "Error" -> :diagnostic-error,
-    "Warning" -> :diagnostic-warning,
+    "Warning" or "Warn" or "Modified" or "Permission" or "Amend" -> :diagnostic-warning,
+    "Preferred" or "Proceed" or "Success" or "Added" or "Created" or "Staged" -> :added,
     "Property" or "Field" -> :syntax-property,
     _ -> fg
   }
