@@ -20,6 +20,14 @@
 
 ## 22 December 2026
 
+### Reviewing both sides of a Git change
+
+At `27512e9`, run `:GitDiff HEAD`, `:GitDiff staged` or `:GitDiff working`. Press `Tab` to focus the patch, use `h` and `l` to choose a side, then `p` to preview that revision. Mouse selection and keyboard navigation now open the same original line even when rows wrap.
+
+The [local range comparison](../tests/parity/git_range.py) improved from 18 to 215 matches on the first 216 screens. Additional pointer and wrapping cases exposed a preview opening on the wrong side. The final Mac development build matched all 327 styled screens in 47 cases. The driver verified the index and working files after each step and checked that all 47 repositories kept their original `HEAD`.
+
+Eight sanitizer checks and 16 regression groups passed. The rerun included 208 dashboard screens and 205 index comparisons, 58 hunk screens and 58 indexes, and 122 history screens plus the two separately checked preview corrections.
+
 ### Refreshing a read-only Lua preview
 
 At `b8134da`, a Lua plugin can open a read-only split and keep focus on either the source or the preview. Refreshing the preview reuses its document. Two workers can use the same preview key independently. Closing the last view returns to the previous workspace.
@@ -27,6 +35,8 @@ At `b8134da`, a Lua plugin can open a read-only split and keep focus on either t
 The first [preview comparison](../tests/parity/lua_buffers.py) matched seven of 21 cases. One screen still differed after expansion. The final Apple Silicon development run matched all 183 styled screens, 83 Lua replies and two source saves across 36 preview cases. The [lifetime checks](../tests/plugin-previews.k1) exercised 48 replacements without retaining earlier text.
 
 The focused run passed 82 sanitizer checks and 90 process tests. All 57 paired regression groups passed, including directory buffers, scrolling, Helix and Lua state.
+
+The Apple Silicon archive at `b8134da` passed 403 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. Of 420 process tests, 418 passed and two were skipped. Desktop signing and benchmarks passed. The Windows x64 build passed under Wine 8, including desktop capture.
 
 ### Submitting and cancelling Lua scratch buffers
 
@@ -54,7 +64,7 @@ Five paired groups passed, including 53 approval screens with 35 styled dialogs 
 
 **Platform follow-up at `c7ff8db`.** A fresh Apple Silicon archive passed 399 tests in each runtime configuration, 22 keyboard cases and 63 terminal replays. Of 419 process tests, 417 passed and two were skipped. Desktop signing and benchmarks passed. Under Xvfb on Debian, the GTK 3 smoke and package checks passed. The extracted binary matched the tested build (digest prefix `f10bccbb`).
 
-The Windows build passed file, Lua, private console, worker, session owner and desktop input checks under Wine 8, including undo and an inspected tree capture. These results cover the emulated Windows build and the GTK app. The Debian terminal run was still pending.
+The Windows build passed file, Lua, private console, worker, session owner and desktop input checks under Wine 8, including undo and an inspected tree capture. Debian x86-64 under QEMU passed 398 tests per runtime configuration, 22 keyboard cases and 418 of 419 process tests with one skip. The checksum and installed self-check passed. Both the build and installed terminal passed all 63 replays.
 
 ### Restoring Lua panels after their rows arrive
 
@@ -628,7 +638,7 @@ A frozen Apple Silicon export at `728b7c7` passed 302 tests per runtime configur
 
 At `ca1efcf`, open the bundled dashboard with `Space G` or `:GitDashboard`. Press `Tab` to inspect the patch. In the file list, `s` stages a file. In the diff it stages a line. Use `u` to unstage the corresponding change. Set `k1_git_commands = true` to restore the earlier K1 picker and shortcuts.
 
-The [dashboard comparison](../tests/parity/git_dashboard.py) used 32 temporary local repositories. All 208 styled screens and 205 Git index comparisons matched Rust Red. All 208 checks of working files found the original bytes intact. Twelve sanitizer checks, 54 process tests and the Agent history comparison also passed. These trials covered local operations without remotes. Range selection and hosted workflows remained open.
+The [dashboard comparison](../tests/parity/git_dashboard.py) used 32 temporary local repositories. All 208 styled screens and 205 Git index comparisons matched Rust Red. All 208 checks of working files found the original bytes intact. Twelve sanitizer checks, 54 process tests and the Agent history comparison also passed. These trials covered local operations without remotes. The [range comparison](#reviewing-both-sides-of-a-git-change) followed separately.
 
 **Reusing the diff parser.** At `09e19d2`, each workspace keeps one parser for both sides of a patch. The [test](../tests/workspace-rows.k1) refreshed the before and after views 32 times and checked cleanup. In five sanitizer runs on Apple Silicon, the median time for that test fell from 1,139.8 ms at `ca1efcf` to 17.4 ms. All 208 dashboard screens, 205 index comparisons and 208 working file checks still matched.
 
