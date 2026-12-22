@@ -13,9 +13,24 @@ At each milestone, record user-visible changes, differences from Rust Red, test 
 | Style baseline | Red K1 `f99dd493854fd8382b695caa9da582b5e9319bb0` | Compare the cleaned-up editor with this build. |
 | Language conventions | [K1 v2026.12.02, Style](https://github.com/kolemannix/k1/blob/v2026.12.02/docs/ai_docs/k1.md#style) | Check ambiguous cases against the bundled tests and libraries. |
 | Existing replay fixtures | Rust Red [`9887f406`](https://github.com/codersauce/red/tree/9887f406e619eaad4c4599b5841a01e524690364) | Preserve these expectations through milestone 1. |
-| Parity target | [Upstream Red `main` on 2026-12-20](https://github.com/codersauce/red/tree/705bf1bd203f49d99aeedd9468bad19a1ffa54bd) | Build `705bf1bd203f49d99aeedd9468bad19a1ffa54bd` in an isolated checkout with its lockfile. |
+| Frozen catalog | [Upstream Red `main` on 2026-12-20](https://github.com/codersauce/red/tree/705bf1bd203f49d99aeedd9468bad19a1ffa54bd) | Build `705bf1bd203f49d99aeedd9468bad19a1ffa54bd` in an isolated checkout with its lockfile. |
+| Current editor target | [Upstream Red `main` on 2026-12-22](https://github.com/codersauce/red/tree/8d4f5bb0a05c16494cd1f8001247fc011853cbb8) | Compare new work against `8d4f5bb0a05c16494cd1f8001247fc011853cbb8`. Keep the historical catalog until its evidence has been reviewed. |
 
 [Two commits separate the Rust revisions](https://github.com/codersauce/red/compare/9887f406e619eaad4c4599b5841a01e524690364...705bf1bd203f49d99aeedd9468bad19a1ffa54bd). Include restored NeoTree folders and both Revide Mac DMGs. Record new upstream commits at each milestone boundary. Before final acceptance, pin the latest upstream commit again, list all changes since the target, and verify the affected features and full regression suite. State the exact accepted revision.
+
+### December 22 update
+
+[Ten commits changed upstream](https://github.com/codersauce/red/compare/705bf1bd203f49d99aeedd9468bad19a1ffa54bd...8d4f5bb0a05c16494cd1f8001247fc011853cbb8). Follow the [comparison instructions](../tests/parity/README.md#compare-the-updated-editor) to list additions and removals without treating an unchanged test name as a pass.
+
+| Change | What to verify |
+|---|---|
+| `8d4f5bb0` | Agent edit preconditions, diagnostics, unchanged files on rejection and undo after success |
+| `8b081672`, `493ceeb9`, `a5b8e0e3`, `684227ae`, `cae2e650` | Dialog frames, status colors, selection, pointer and paging behavior, compact footers and help |
+| `63053129`, `37901488` | NeoTree help without losing the worker, Git prompts and confirmations through editor dialogs |
+| `b50527b7` | Revide typing, cursor movement, completion limits, redraws and allocations |
+| `03f2c266` | Respect the locked Wasmtime update in full Rust builds. Standalone Husk remains excluded. |
+
+Keep the package versions and checksums of the full upstream build for acceptance. Record the exact omissions for any smaller comparison build. A terminal run alone cannot verify Revide or complete this update.
 
 ## K1 review at each milestone
 

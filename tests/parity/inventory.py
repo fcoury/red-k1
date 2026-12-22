@@ -13,7 +13,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
+# Keep catalog IDs and historical evidence at their measured revision.
 RED = "705bf1bd203f49d99aeedd9468bad19a1ffa54bd"
+EDITOR_UPDATE = "8d4f5bb0a05c16494cd1f8001247fc011853cbb8"
 PLATFORMS = (
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
@@ -76,13 +78,13 @@ def command_words(variant):
     return re.sub(r"(?<!^)[A-Z]", lambda m: "-" + m[0], variant).lower()
 
 
-def inventory(red):
+def inventory(red, expected_revision=RED):
     # Ignore untracked examples added to build the Rust comparison driver.
     rev = subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=red, text=True
     ).strip()
-    if rev != RED:
-        raise SystemExit(f"expected Red {RED}, got {rev}")
+    if rev != expected_revision:
+        raise SystemExit(f"expected Red {expected_revision}, got {rev}")
     subprocess.run(
         ["git", "diff", "--exit-code", "--quiet", "HEAD"], cwd=red, check=True
     )
@@ -313,7 +315,7 @@ def inventory(red):
             targets,
             frontend,
         )
-    return {"red": RED, "groups": groups}
+    return {"red": rev, "groups": groups}
 
 
 def fingerprint(groups):
@@ -411,7 +413,7 @@ def rows(catalog, evidence):
                 if not required <= platforms:
                     raise ValueError(f"incomplete target coverage for {feature}")
                 if (
-                    state.get("red") != RED
+                    state.get("red") != catalog["red"]
                     or not state.get("k1")
                     or not state.get("platforms")
                 ):
@@ -439,7 +441,7 @@ def rows(catalog, evidence):
                 procedure="; ".join(state.get("tests", []))
                 or f"Compare {item} with the pinned reference",
                 status=result,
-                target=RED,
+                target=catalog["red"],
                 tested_red=state.get("red", ""),
                 tested_k1=state.get("k1", ""),
                 tested_on=" ".join(state.get("platforms", [])),
@@ -449,9 +451,36 @@ def rows(catalog, evidence):
         raise ValueError(f"evidence refers to missing items: {sorted(remaining)}")
 
 
+def editor_names(catalog):
+    # A test can move without being added or removed. Keep multiplicity
+    # for repeated module-local names. Never use this to transfer evidence.
+    names = collections.Counter()
+    for row in rows(catalog, {}):
+        if row["scope"] != "editor":
+            continue
+        name = row["id"]
+        if name.startswith("tests-"):
+            name = re.sub(r"\.rs:\d+/", ".rs/", name)
+        names[name] += 1
+    return names
+
+
+def compare_source(catalog, checkout):
+    current = inventory(checkout, EDITOR_UPDATE)
+    before, after = editor_names(catalog), editor_names(current)
+    print(f"Red {EDITOR_UPDATE[:8]} has {after.total()} editor entries.")
+    for label, change in (("Removed", before - after), ("Added", after - before)):
+        print(f"{label} {change.total()} names since {catalog['red'][:8]}")
+        for name in sorted(change.elements()):
+            print(" ", name)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("source", type=Path, help="Pinned checkout of codersauce/red")
+    p.add_argument(
+        "--compare", type=Path, help="List catalog changes in the new editor checkout without moving evidence"
+    )
     p.add_argument(
         "--write-lock",
         action="store_true",
@@ -484,6 +513,8 @@ def main():
     counts = collections.Counter(row["status"] for row in active)
     print(f"Red {RED[:8]}: {len(active)} editor items", dict(counts))
     print(f"Excluded {len(results) - len(active)} dedicated Husk items from {len(results)} catalog rows.")
+    if args.compare:
+        compare_source(catalog, args.compare)
     if args.accept and counts["verified"] + counts["internal"] != len(active):
         raise SystemExit("Parity remains open")
 
