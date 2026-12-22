@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Matching nested delimiters and pasting in split windows
+
+At `56044ab`, the [Matchit comparison](../tests/parity/matchit.py) checks where a motion lands and which characters an operator consumes. In `(🌊🌊[x)abc]`, the cursor starts on `x` for the selection. With F6 mapped to `MatchitSelectAround`, Visual mode chooses the range by Unicode scalar positions. Deleting it leaves `abc]`.
+
+The earlier `adb77c0` build matched five of the first 62 workflows. The expanded run covered 92 workflows, matching 563 styled screens and 184 saves including undo. Four additional cases checked [the cursor correction](https://github.com/codersauce/red/issues/535) against the actual edit target. The final development build passed 90 focused sanitizer checks. One [scratch space test](../tests/matchit.k1) used 1,120 additional bytes for 65,536 adjacent pairs.
+
+The [Vim paste comparison](../tests/parity/vim_put.py) matched 183 styled screens and 54 saves across 27 histories, including 12 with shared windows. Five cases involving half-page scrolling and switching back to a split had failed before `890665b`. All 43 screens in the rerun matched.
+
+Four more differences came from measuring the gutter before the first draw. Rendering both initial views before sending keys resolved them. The original 1,263 states still matched. The expanded [movement comparison](../tests/parity/movement.py) matched 3,399 of 3,402 states across 904 histories. The same [three CRLF states](#vim-navigation-and-crlf-line-endings) remain open.
+
 ### Restoring Bash colors after undo
 
 Undo restored the original Bash text but changed the colors of `else` and `fi`. At `7fe325c`, replaying one replacement gives Tree-sitter both the old and the new positions. Replaying multiple edits still triggers a fresh parse. The [highlight importer](../tools/highlights.py) verified the Bash query and license against Rust Red’s pinned grammar archive.
