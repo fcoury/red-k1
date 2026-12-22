@@ -710,7 +710,9 @@ ns for app {
         let err = if timeout "Timed out" else w.child.stderr().trim-ascii-space()
         if w.fatal.non-empty() { err = w.fatal }
         if err.is-empty() {
-          err = if w.ready and w.rpc "RPC connection closed" else "Plugin stopped before completing its request"
+          err = if w.ready and w.rpc {
+            if w.pending > 0 "RPC plugin closed stdout" else "RPC connection closed"
+          } else "Plugin stopped before completing its request"
         }
         let replacing = w.configured-lua() and (not w.ready) and self.workers.find-index(
           fn[w] prior. prior.ready and (not prior.failed) and prior.path == w.path
@@ -740,8 +742,7 @@ ns for app {
           if (not w.ready) and self.source-watch(w.path) is :some source {
             commands = source.info.commands.as-span()
           }
-          self.failures.record(w.path, w.name, stage, err, commands)
-          self.report-plugin-issue(w.path, w.name, "quarantine", "stopped for this session: $reason", err)
+          self.record-quarantine(w.path, w.name, stage, err, commands)
           if w.launch.non-empty() self.stopped-command(w.launch.split-once(" ").before, w.name, reason)
           w.failed = true
           if w.ready and w.configured-lua() self.stop-dependents(w.path)

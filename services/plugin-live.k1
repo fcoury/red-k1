@@ -23,6 +23,17 @@ ns for app {
     } else if self.message-style is :ordinary { self.say("") }
   }
 
+  // Keep the status picker and the retained issue in sync even when
+  // a command's foreground notice still occupies the last line.
+  fn record-quarantine(
+    *self, path: string, name: string, stage: plugins/failure-stage, diagnostic: string, commands: span[string]
+  ) {
+    self.failures.record(path, name, stage, diagnostic, commands)
+    let brief = diagnostic.split-once("\n").before.trim-ascii-space()
+    let details = "Plugin: $name\nStage: ${stage.label()}\nSource: $path\n\n$diagnostic\n\nRed stopped this plugin for the rest of the session, so its commands and dialogs are unavailable. Restart Red to load it again. If you are developing this plugin, saving a fix reloads it. Run :plugin-status to see every plugin's state."
+    self.report-plugin-issue(path, name, "quarantine", "stopped for this session: $brief", details)
+  }
+
   fn order-layer(*self, layer: *plugins/view) {
     self.layer-sequence = self.layer-sequence + 1
     layer.layer-sequence = self.layer-sequence

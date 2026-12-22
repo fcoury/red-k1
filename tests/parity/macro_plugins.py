@@ -143,8 +143,16 @@ def run(exe, reference, decision, warm=True):
         else:
             if decision == "deny":
                 ed.sees("denied")
-            elif not reference:
-                ed.sees("Stopped rpc-document")
+            else:
+                # The activation notice may still be in front. The retained
+                # issue identifies the worker and distinguishes these failures.
+                ed.sees("1 needs attention")
+                ed.send(":messages\r", frame=False)
+                ed.sees("Plugin: rpc-document")
+                ed.sees("Stage: runtime")
+                ed.sees("RPC plugin closed stdout" if decision == "exit" else "RPC command returned an invalid result")
+                ed.send("\x1b", frame=False)
+                ed.wait(lambda: "Messages ·" not in ed.screen)
             settle(ed)
             assert "🌿abc" in ed.screen and source.read_bytes() == ORIGINAL, ed.screen
         assert source.read_bytes() == ORIGINAL
