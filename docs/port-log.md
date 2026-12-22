@@ -36,6 +36,16 @@
 
 ## 22 December 2026
 
+### Pasting over a Vim character or line selection
+
+At `d2231c9`, Vim can paste characters, whole lines or a rectangular block over selected characters or lines. Use `P` to keep the original register contents. With `p`, the replaced text goes into the register. These results cover the initial paste. Repeating that paste with `.` remained a separate check.
+
+The first comparison matched 1,141 of 1,504 key states. Differences affected 121 of 136 histories. The expanded [Visual paste suite](../tests/parity/vim_visual_put.py) matched all 1,864 states in 172 histories against Rust `705bf1bd`. The same reference matched 1,202 of 1,204 terminal screens. Two warning colors differed when replacing spaces with identical spaces. All 344 saves matched.
+
+All 66 comparison groups against the isolated `8d4f5bb0` terminal passed, including 1,204 Visual paste screens and 344 saves. The separate [linewise paste check](../tests/parity/vim_put.py) matched 207 screens and 58 saves directly. Four byte-count notices and four saves were checked separately for `p` and `P` on CRLF lines in the middle and at an unterminated end of file.
+
+Fifty focused editor sanitizer checks passed. The frozen Apple Silicon archive passed 566 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 115.014 seconds, with 442 passes and two skips. The desktop build and benchmarks passed.
+
 ### Repeating Visual edits and undoing Insert changes
 
 At `6d1b377`, Vim’s `.` repeats the size of a Visual edit. For example, uppercasing two characters selected backward and pressing `.` on a new line uppercases two characters forward. Pressing `gv` still reselects the original range.
