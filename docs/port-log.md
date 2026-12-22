@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Keeping split windows on the same text after a reload
+
+All five early Vim split tests scrolled differently. Rewriting 120 rows moved the other pane from line 56 to line 120. At `901c39b`, the focused pane keeps its row and grapheme column when possible. Other panes follow surviving text. For a dense rewrite with the same number of lines, K1 compares the affected rows when a character comparison would exceed its budget.
+
+The [14 split histories](../tests/parity/split_reload.py) matched 116 screens exactly and all 28 saves after deletion and undo. Three additional screens checked [Rust #535](https://github.com/codersauce/red/issues/535) separately. Rust highlighted `e`, `o` and `👩‍💻` in the plain text, tab and emoji cases. K1 highlighted `l`, `g` and `o`, the characters that `x` actually deleted in both editors. The `--strict` comparison reports all three differences.
+
+The expanded file and window tests matched 460 screens, 962 callbacks and ten saves. These totals include 52 new screens, 49 callbacks and six saves. The language server comparison matched 877 screens, 160 requests and 68 saves, with six cursor corrections checked separately.
+
+The frozen Apple Silicon archive passed 457 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two skips. The desktop build and benchmarks passed. Both Windows x64 binaries passed cross-build and executable format checks.
+
 ### Reporting window and viewport changes to Lua
 
 At `98c4149`, [window notifications](../services/plugin-events.k1) report which action changed the layout, focus or visible rows. For an Ex command, plugins receive both the inner actions and the enclosing command. The [file and window comparison](../tests/parity/file_events.py) matched 408 screens, 913 ordered event payloads and four saves, including the earlier file cases. The focused run passed 140 sanitizer checks and 100 process tests, with one skip.
