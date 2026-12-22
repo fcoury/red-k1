@@ -180,6 +180,12 @@ CASES = {
     "tokens": ("example.rs", "fn demo() {\n    let alpha = 1234;\n    let truth = fals;\n}\n", [
         "w", "li界", "a", ESC, "j", "02w", "lix", ESC, "w", "w", "i9", ESC, "u", "j", "$", "ie", ESC, "u",
     ]),
+    "last-rust": ("tail.rs", "fn one() {}\nfn tail() {}", ["l", "j", "l", "A\r", ESC, "u", "gg"]),
+    "last-only": ("one.rs", "fn one() { call(); }", ["l", "w", "$", "A\r", ESC, "u"]),
+    "last-brace": ("tail.rs", "fn first() {\n    a();\n}\nfn last() {}\n", ["G", "dd", "gg", "u"]),
+    "last-json": ("demo.json", '{\n  "foo": true,\n  "ok": 17}', ["j", "j", "$", "A\r", ESC, "u"]),
+    "last-bash": ("demo.sh", "if true; then\n  echo hello\nfi", ["j", "j", "gg"]),
+    "last-lua": ("demo.lua", "function f()\n  return 42\nend", ["j", "j", "gg"]),
     "basic": ("main.rs", "fn main() {\n    let value = 42;\n}\n", ["j", "k", "w", "ciwstart", ESC, "u"]),
     "rust": ("names.rs", RUST, ["j", "k", "3j", "2j", "4j", "4j", "4j", "gg"]),
     "light": ("names.rs", RUST, ["j", "k", "3j", "2j", "4j", "4j", "4j", "gg"]),

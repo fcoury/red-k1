@@ -94,6 +94,22 @@
     }
   }
 
+  fn(test-runtime) highlighting-a-prefix-does-not-truncate-the-document-tree() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("main.rs", "fn one() {}\nfn last() {}", :none)
+    let t = a.text()
+    let _ = editor/paint(a)
+    let tree = b.syntax.tree
+    let prefix = highlight/window-source(b.syntax.&, b.data.&, 0, t.len())
+    defer prefix.release()
+    assert(prefix.owned)
+    assert(prefix.tree != tree)
+    assert-equals(syntax/end(syntax/ts/root(prefix.tree)), t.start(1))
+    assert-equals(syntax/end(syntax/ts/root(tree)), t.len())
+    assert-equals(syntax/name-of(t, syntax/enclosing(b.syntax.&, t.start(1) + 4, "f").!), "last")
+  }
+
   fn(test-runtime) switch-buffers-and-protect-unsaved-text() {
     let a = editor/new()
     defer editor/destroy(a)

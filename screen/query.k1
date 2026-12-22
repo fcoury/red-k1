@@ -53,6 +53,16 @@ ns for source {
   }
 }
 
+// The editor paints complete source lines. The unterminated tail still
+// belongs to the document tree used for motions, selection and indentation.
+fn window-source(s: *syntax/state, d: *doc/document, start: size, stop: size): source {
+  let t = d.text.&
+  let end = t.start(t.starts.len - 1)
+  if end == t.len() or stop < end return visible(s, d, start, stop)
+  if start >= end return .0
+  viewport-fragment(s, t, start, end)
+}
+
 // A viewport tree is valid only for painting this window. Keep it out of
 // syntax/state so motions, jumps and text objects never see partial input.
 fn visible(s: *syntax/state, d: *doc/document, start: size, stop: size): source {
@@ -60,7 +70,10 @@ fn visible(s: *syntax/state, d: *doc/document, start: size, stop: size): source 
   prepare(s)
   if s.tree != ptr/null and s.current-view(d.revision) return .{ tree = s.tree, base = 0, owned = false }
   if not s.builtin-highlights return .0
-  let t = d.text.&
+  viewport-fragment(s, d.text.&, start, stop)
+}
+
+fn viewport-fragment(s: *syntax/state, t: *doc/text, start: size, stop: size): source {
   let from = t.start((t.row(start) - 8).max(0))
   if start - from > 4096 { from = start }
   fragment(s, t, from, stop.min(from + 32768))

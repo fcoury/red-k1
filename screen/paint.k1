@@ -111,7 +111,8 @@ fn draw-content(
   let at: size = 0
   let token = highlight/token.0
   let styled = b.syntax.builtin-highlights or git
-  let spans = highlight/runs(b.syntax.&, l.source, t, part.start, part.end)
+  let tail = part.row == t.starts.len - 1 and not a.options.extra-lexical
+  let spans: span[highlight/run] = if tail [] else highlight/runs(b.syntax.&, l.source, t, part.start, part.end)
   let snip = a.snippet.&
   let field: ?snippet/stop = if focus and a.hx.enabled and snip.replace and snip.id == b.data.id and
      snip.revision == b.data.revision and snip.window == w.identity {
@@ -122,7 +123,7 @@ fn draw-content(
     let end = col + unicode/source-width(text, at, g, a.hx.enabled)
     if end > left {
       if at >= token.end {
-        let fallback: highlight/token = if b.syntax.builtin-highlights and l.source.tree != ptr/null {
+        let fallback: highlight/token = if tail or (b.syntax.builtin-highlights and l.source.tree != ptr/null) {
           .{ end = line.len(), color = :text }
         } else highlight/classify(b.syntax.&, line, base, offset + at, a.options.extra-lexical)
         fallback.end = fallback.end - offset
@@ -218,7 +219,7 @@ fn draw-pane(a: *app, f: *frame, id: size, site: *popup-site) {
   b.syntax.sync-view(b.data.&, focus and a.explore.enabled and explore/deferred(b))
   let l = measure(a, id)
   if l.lines.non-empty() {
-    l.source = highlight/visible(b.syntax.&, b.data.&, l.lines.[0].start, l.lines.last().!.end)
+    l.source = highlight/window-source(b.syntax.&, b.data.&, l.lines.[0].start, l.lines.last().!.end)
   }
   defer l.source.release()
   if focus and (not a.hover.open()) and (not a.rename.open) and not (a.hx.enabled and a.completion.filtering(a)) {
