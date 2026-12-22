@@ -258,6 +258,20 @@ ns for app {
     self.reset-keys()
   }
 
+  // A routine Vim notice lasts until the next action. Unbound keys,
+  // counts and unfinished keymaps do not dispatch an action.
+  fn keeps-notice(*self, key: string): bool {
+    if self.message-style is :ordinary or self.hx.enabled or not self.mode is :normal return false
+    if self.op.non-empty() return false
+    let prefix = commands/key-prefix(self)
+    if prefix.is-empty() and self.pending.non-empty() return false
+    if key == "0" and self.count > 0 return true
+    let map = if prefix.is-empty() value/field(commands/configured-keys(self), "normal")
+              else commands/continuations(self, prefix)
+    require map.get(setting-key(key)) is :some bound else { return true }
+    bound is :object _ and not bindings/single(bound)
+  }
+
   fn apply-key(*self, key: string) {
     if key == "<C-c>" and self.formatter.child.pid > 0 {
       self.formatter.destroy()
@@ -280,10 +294,7 @@ ns for app {
       let _ = self.remap(key)
       return
     }
-    // Normal-mode Escape leaves a Vim notice in place. Felix consumes
-    // Escape as a command even when the selection is already collapsed.
-    let keep = key == "<Esc>" and (self.mode is :normal) and not self.hx.enabled
-    if (not keep) or self.message-style is :ordinary { self.say("") }
+    if not self.keeps-notice(key) self.say("")
     if self.completion-key(key) return
     let inline = self.copilot.suggestion.non-empty()
     if (inline or key == "<A-\\>") and self.mode is :insert and not self.mapping.running {

@@ -41,6 +41,11 @@ CASES = {
     "case": [":plugins extra\r", ESC, ":PluginStatus\r", ESC, ":ListPlugins\r", ESC],
     "names": [":ViewLogs\r", ESC, ":PluginReload missing\r", ESC, ":PluginList\r", ESC],
     "message": [":Signal\r", ESC, "l", ":Caution\r", ESC, "h", ":Again\r", ESC],
+    "unbound": [":Signal\r", "\r", "\\", '"', "=", "\x0b", ESC, "l"],
+    "warning": [":Caution\r", "\r", "|", ESC, "h"],
+    "prefix": [":Signal\r", " ", ESC, "g", ESC, "d", ESC, "l"],
+    "counts": [":Caution\r", "2", ESC, "l", "0"],
+    "mapped-enter": [":Signal\r", "\r", ESC],
     "refresh": [":Signal\r", ":Repaint\r", ESC],
     **{"override-" + key: [":" + key + "\r", ESC] for key in EXTRAS},
 }
@@ -53,7 +58,8 @@ def run(exe, reference, root, name):
         source += OVERRIDE.replace("NAME", override)
     grids, calls = [], []
     env = {"RED_PLUGIN_CATALOG_URL": "file:///invalid-catalog"}
-    with with_plugin(exe, reference, root, source, extra_env=env) as (ed, stored):
+    settings = '[keys.normal]\nEnter="MoveRight"\n' if name == "mapped-enter" else ""
+    with with_plugin(exe, reference, root, source, settings=settings, extra_env=env) as (ed, stored):
         for key in CASES[name]:
             ed.send(key, frame=False)
             settle(ed, 0.19)
