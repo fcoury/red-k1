@@ -316,11 +316,17 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
         layer.dock.responsive = true
         layer.region = :transcript
       }
+      if kind is :panel {
+        layer.text-panel = method == "CreateTextPanel"
+        if layer.text-panel and layer.composer.area.is-none() { layer.region = :transcript }
+      }
       if kind is :panel and layer.dock.initial.extent() == 0 {
         let edge = dock/side/parse(value/prop(second, "side"))
         a.init-panel(layer.dock.&, text, edge, value/number(value/field(second, "width"), 30))
+        a.restack(layer.dock.&, :none)
         if w.path == workspace/TREE and text == "neotree" a.session.sidebar.place(layer)
       }
+      if kind is :panel { a.session.pending-panels.apply(a, layer) }
       if kind is :workspace {
         layer.workspace.wrap = value/yes(value/field(second, "detail_wrap"), true)
         layer.workspace.transaction-rows = w.path == "builtin:agent" and text == "agent-history"
@@ -337,6 +343,7 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
         if filesystem and w.path == workspace/TREE and text == "neotree" {
           a.session.sidebar.published(a, panel, args.drop(1))
         }
+        a.session.pending-panels.apply(a, panel)
       }
     },
     "UpdateWorkspace" or "UpdatePanel" or "UpdateTextPanel" or
@@ -364,8 +371,9 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       let prior = if (kind is :workspace) layer.selected-key() else plugins/selection-key.0
       let _ = w.publish(layer.content.&, if (kind is :bar) third else second).try
       if kind is :workspace { layer.workspace-updated(prior) }
-      if layer.composer.area.is-some() editor/transcript-updated(layer)
+      if layer.text-panel editor/transcript-updated(layer)
       layer.index = layer.index.min((layer.rows().len() - 1).max(0))
+      if kind is :panel { a.session.pending-panels.apply(a, layer) }
     },
     "EnterTextPanelContext" or "ExitTextPanelContext" or "SetTextPanelPreview" or
     "SetTextPanelComposerHistory" or "SetTextPanelComposerState" or "ClearTextPanelComposer" or
@@ -404,10 +412,15 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
           for worker in a.workers { for v in worker.views { v.focused = false } }
           layer.focused = true
           layer.visible = true
+          if layer.text-panel and layer.composer.area.is-none() { editor/focus-transcript(layer, true) }
         } else if method == "SelectPanelRow" {
           if layer.position(value/str(second, "")) is :some at { layer.index = at }
-        } else if method == "SetPanelVisible" { layer.visible = value/yes(second, false) }
-        else {
+        } else if method == "SetPanelVisible" {
+          let show = value/yes(second, false)
+          if show and (not layer.visible) a.restack(layer.dock.&, :none)
+          layer.visible = show
+          if not show { layer.focused = false }
+        } else {
           let label = value/str(second, value/prop(second, "label"))
           layer.status = layer.status-storage.store(label)
           layer.set-busy(value/yes(value/field(second, "busy"), false))

@@ -63,3 +63,36 @@ fn append(lines: *list[row], links: *list[link], text: string, base: size, width
     while begin < glyphs.len() and glyphs.[begin].text == " " { begin = begin + 1 }
   }
 }
+
+fn scoped(f: *screen/frame, name: string, base: screen/override-color, background: bool): screen/override-color {
+  require f.scope(name) is :some rule else { return base }
+  let result = base
+  if background and rule.bg is :some color { result.bg = color.over(screen/channels(base.bg)).decimal() }
+  if rule.fg is :some color { result.fg = color.over(screen/channels(result.bg)).decimal() }
+  result
+}
+
+ns for row {
+  fn paint(self, f: *screen/frame, x: size, y: size, width: size) {
+    let base = screen/override-color.{ fg = f.rgb(:surface-text), bg = f.rgb(:paper) }
+    let plain = if self.heading scoped(f, "heading.1.markdown", base, false) else base
+    if self.marker.non-empty() {
+      let ink = if self.heading plain else base | .{ fg = f.rgb(:surface-accent) }
+      editor/plugin-span(f, x, y, width, self.marker, .{ ink, face = .0 | .{ bold = true } })
+    }
+    let col = self.indent
+    for cell in self.cells {
+      if col + cell.width > width break
+      let ink = if cell.style is {
+        :link -> scoped(f, "markup.underline.link.markdown", plain, false),
+        :code -> scoped(f, "markup.raw.block.markdown", plain, true),
+        _ -> plain
+      }
+      let face = screen/face.0 | .{
+        bold = self.heading or cell.style is :strong, italic = cell.style is :emphasis, underline = cell.style is :link
+      }
+      editor/plugin-span(f, x + col, y, cell.width, cell.text, .{ ink, face })
+      col = col + cell.width
+    }
+  }
+}

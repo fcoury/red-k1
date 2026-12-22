@@ -1,0 +1,194 @@
+// A plugin can create its panel after the workspace changes, then publish
+// its rows later still. Keep only the validated panel metadata while waiting.
+ns workspace
+use editor/app
+use plugins/view
+use std/json/json
+
+type panel-restore = {
+  memory: lifetime/region,
+  entries: list[{ data: json, placed: bool }],
+  focus: string,
+  input: u64
+}
+
+fn panel-state(panels: *list[json], focus: string): json {
+  panels.sort-by(fn panel. value/prop(panel, "id"))
+  std/json/to-value(.{
+    panels  = panels.as-span(),
+    focused = if focus.is-empty() json:null else json:str focus
+  })
+}
+
+fn text-state(prompt: bool, follow: bool, anchor: json, cursor: size): json {
+  // The composer draft stays in its owning worker. No draft text is
+  // copied into a snapshot or broadcast in a pending panel event.
+  std/json/to-value(.{
+    follow_tail = follow, scroll_anchor = anchor, cursor,
+    focus = if prompt "composer" else "scrollback", composer = json:null
+  })
+}
+
+fn panel-record(id: string, dock: dock/layout, order: ?size, row: string, scroll: size, text: json): json {
+  dock.to-data().merge(std/json/to-value(.{
+    id,
+    kind            = if (text is :null) "row" else "text",
+    visible         = order.is-some(),
+    z_index         = order,
+    selected_row_id = if row.is-empty() json:null else json:str row,
+    row_scroll      = scroll,
+    text
+  }))
+}
+
+fn live-panels(a: *app): json {
+  let items: list[json] = []
+  let focus = ""
+  let next: size = 0
+  for pane in a.panels() {
+    let order: ?size = :none
+    if pane.visible.* {
+      order = :some next
+      next = next + 1
+      if pane.focused.* { focus = pane.id }
+    }
+    let row = ""
+    let scroll: size = 0
+    let text = json:null
+    if pane.layer is :some layer {
+      if layer.text-panel {
+        let display = editor/transcript-layout(layer)
+        let cursor = if layer.transcript-row is :some row display.offset-at(row, layer.transcript-column) else 0
+        let following = (not layer.scrollback-held) and layer.top == 0
+        let anchor: json = if following :null else :int display.offset-at(display.offset, 0)
+        text = text-state(layer.region is :prompt, following, anchor, cursor)
+      } else {
+        row = layer.current-id()
+        scroll = layer.top
+      }
+    } else {
+      let tree = a.tree.&
+      if tree.index >= 0 and tree.index < tree.rows.len { row = relative-path(a.root, tree.rows.[tree.index].path) }
+      scroll = tree.top
+    }
+    items.append(panel-record(pane.id, pane.dock.position, order, row, scroll, text))
+  }
+  panel-state(items.&, focus)
+}
+
+fn read-live-panels(snapshot: json): result[json, string] {
+  require snapshot.get("panels") is :some state else { return :ok :null }
+  if not state is :object _ return :err "Invalid panel snapshot"
+  let raw = state.get("panels") ? json:array []
+  require raw is :array entries and entries.len() <= 4096 else { return :err "Invalid panel list" }
+  let items: list[json] = []
+  for entry in entries {
+    let id = value/prop(entry, "id")
+    let kind = value/prop(entry, "kind")
+    if id.is-empty() or id.len() > 256 or (kind != "text" and kind != "row") return :err "Invalid saved panel"
+    let side = value/prop(entry, "side")
+    let _ = value/variant(side, ["left", "right", "top", "bottom"]).try
+    let order: ?size = :none
+    if value/yes(value/field(entry, "visible"), false) {
+      order = :some value/number(value/field(entry, "z_index"), entries.len()).max(0)
+    }
+    let text = json:null
+    if kind == "text" {
+      let data = value/field(entry, "text")
+      let follow = value/yes(value/field(data, "follow_tail"), false)
+      let top = value/number(value/field(data, "scroll_anchor"), -1)
+      text = text-state(value/prop(data, "focus") == "composer", follow,
+                        if top < 0 json:null else json:int top, num(data, "cursor"))
+    }
+    items.append(panel-record(id, dock/layout/from-data(entry), order,
+                              value/prop(entry, "selected_row_id"), num(entry, "row_scroll"), text))
+  }
+  :ok panel-state(items.&, value/prop(state, "focused"))
+}
+
+fn restore-transcript(layer: *view, data: json) {
+  let layout = editor/transcript-layout(layer)
+  let cursor = layout.locate(num(data, "cursor"))
+  layer.transcript-initialized = cursor.is-some()
+  layer.transcript-row = :none
+  if cursor is :some point {
+    layer.transcript-row = :some point.row
+    layer.transcript-column = point.column
+  }
+  layer.scrollback-held = not value/yes(value/field(data, "follow_tail"), true)
+  let limit = (layout.lines.len() - layout.visible).max(0)
+  layer.top = 0
+  if layer.scrollback-held and layout.locate(num(data, "scroll_anchor")) is :some first {
+    layer.top = (limit - first.row).max(0)
+  }
+  layer.transcript-start = limit - layer.top
+  layer.region = if layer.composer.area.is-some() and value/prop(data, "focus") == "composer" :prompt else :transcript
+}
+
+ns for panel-restore {
+  fn release(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn stage(*self, a: *app, state: json) {
+    self.release()
+    let saved = value/elements(value/field(state, "panels"))
+    if saved.is-empty() return
+    let alloc = self.memory.space()
+    self.input = a.clock.last-input
+    self.focus = value/prop(state, "focused").copied-in(alloc)
+    for panel in saved {
+      self.entries.append-in(alloc, .{ data = value/retained(panel, alloc), placed = false })
+    }
+    for pane in a.panels() {
+      if pane.layer is :some layer self.apply(a, layer)
+    }
+  }
+
+  fn announce(*self, a: *app) {
+    if self.entries.is-empty() return
+    let entries: list[json] = []
+    for panel in self.entries { entries.append(panel.data) }
+    let state = panel-state(entries.&, self.focus)
+    a.plugin-event("editor:panes_restore", std/json/to-string(state))
+  }
+
+  fn apply(*self, a: *app, layer: *view) {
+    for item in self.entries {
+      let data = item.data
+      if value/prop(data, "id") != layer.id continue
+      if (value/prop(data, "kind") == "text") == layer.text-panel {
+        if not item.placed {
+          self.entries.[it-index].placed = true
+          let layout = dock/layout/from-data(data)
+          if layout.extent() > 0 {
+            layer.dock.position = layout
+            layer.dock.user-sized = true
+          }
+          layer.visible = value/yes(value/field(data, "visible"), false)
+          if not layer.visible { layer.focused = false }
+          a.restack(layer.dock.&, :some num(data, "z_index"))
+        }
+        if layer.text-panel {
+          a.layout()
+          restore-transcript(layer, value/field(data, "text"))
+        } else {
+          let row = value/prop(data, "selected_row_id")
+          if row.non-empty() {
+            require layer.position(row) is :some index else { return }
+            layer.index = index
+          }
+          layer.top = num(data, "row_scroll").min(layer.index)
+        }
+        if self.focus == layer.id and self.input == a.clock.last-input and layer.visible {
+          self.focus = ""
+          a.focus-panel(layer.id)
+        }
+      }
+      self.entries.remove(it-index)
+      if self.entries.is-empty() self.release()
+      return
+    }
+  }
+}

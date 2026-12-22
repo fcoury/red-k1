@@ -6,12 +6,19 @@ use screen/role
 use std/json/json
 
 type line-style = either(u8) { normal, activity, error, top, heading, prompt, bottom }
-type transcript-line = { style: line-style, content: string, label: string, action: string, turn: size }
+type transcript-line = {
+  style: line-style, content: string, label: string, action: string, turn: size,
+  rich: ?text-panel/row
+}
 
 ns for transcript-line {
-  fn start(self): size { if (self.style is :prompt) 3 else 1 }
+  fn start(self): size {
+    if self.rich is :some row return row.indent + 1
+    if (self.style is :prompt) 3 else 1
+  }
 
   fn paint(self, f: *frame, x: size, y: size, width: size, selected: size, action: string) {
+    if self.rich is :some row { row.paint(f, x, y, width); return }
     let current = self.turn != 0 and self.turn == selected
     let bg: role = if current :prompt-active-bg else :prompt-bg
     let edge: role = if current :prompt-active-edge else :prompt-edge
@@ -62,6 +69,17 @@ fn panel-lines(blocks: span[json], width: size, stream: bool): span[transcript-l
       let id = value/prop(block, "id")
       for part in text.split("\n") {
         output.append(.0 | .{ style = :activity, content = elide-right(part, width - 2), action = id })
+      }
+      continue
+    }
+    if kind == "text" and value/prop(block, "format") == "markdown" {
+      let rows: list[text-panel/row] = []
+      let links: list[text-panel/link] = []
+      for part in text.split("\n") { text-panel/append(rows.&, links.&, part, 0, (width - 2).max(1), true) }
+      for row in rows {
+        let content = string-builder/new()
+        for cell in row.cells { content.write(cell.text) }
+        output.append(.0 | .{ rich = :some row, content = content.build() })
       }
       continue
     }
@@ -122,4 +140,36 @@ fn plain-lines(text: string, width: size): span[string] {
     rest = tail
   }
   lines.as-span()
+}
+
+// Saved offsets count selectable graphemes. Dividers, prompt borders and
+// cell padding never contribute to the position in the underlying text.
+ns for transcript-geometry {
+  fn offset-at(self, row: size, column: size): size {
+    let offset: size = 0
+    for line in self.lines {
+      if it-index == row {
+        let col = (column - line.start()).max(0)
+        let at = unicode/at-column(line.content, col, 1)
+        return offset + unicode/grapheme-index(line.content, at)
+      }
+      offset = offset + unicode/grapheme-index(line.content, line.content.len())
+    }
+    offset
+  }
+
+  fn locate(self, offset: size): ?{ row: size, column: size } {
+    let left = offset
+    let last: ?{ row: size, column: size } = :none
+    for line in self.lines {
+      let text = line.content
+      if text.is-empty() continue
+      let length = unicode/grapheme-index(text, text.len())
+      let byte = unicode/grapheme-byte(text, left.min(length - 1))
+      last = :some .{ row = it-index, column = line.start() + unicode/column(text, byte, 1) }
+      if left < length break
+      left = left - length
+    }
+    last
+  }
 }

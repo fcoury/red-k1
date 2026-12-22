@@ -69,34 +69,35 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
   let y = box.y
   let width = box.width
   let end = y + box.height
-  if width < 4 or box.height < 6 return
+  if width < 4 or box.height < 1 or (layer.composer.area.is-some() and box.height < 6) return
   for row in y.until(end) { f.fill(x, row, width, :paper) }
   let controls = panel-controls(a, layer)
+  if layer.options.data.get("title").is-some() {
+    let title-width = if controls.actions.text.is-empty() width - 2 else controls.available
+    let _ = f.label(x + 1, y, title-width, spaces(title-width), :surface-text, :paper, true)
+  }
   let _ = f.label(x + 1, y, controls.available, controls.title, :surface-secondary, :paper, false)
   let primary = controls.base-width.min(controls.available)
   let _ = f.label(x + 1, y, primary, controls.title, :surface-text, :paper, true)
   let _ = f.label(controls.actions.x, y, width - 2, controls.actions.text, :surface-secondary, :paper, false)
   if layer.filter.active() { draw-panel-filter(f, layer); return }
-  let input = layer.composer.&
-  let draft = input.area.!
-  let label = value/field(layer.options.data, "composer")
   let bounds = transcript-layout(layer)
   let line-width = bounds.width
   let layout = bounds.prompt
   let rows = bounds.rows
   let top = bounds.top
   let editing = a.mode is :normal or a.visual()
-  let focused = layer.focused and layer.region is :prompt and editing
+  let focused = layer.composer.area.is-some() and layer.focused and layer.region is :prompt and editing
   let rail: role = if focused :surface-accent else :surface-muted
   let rule = repeated("─", width)
-  let _ = f.label(x, y + 1, width, rule, :surface-muted, :paper, false)
-  let _ = f.label(x, top, width, rule, rail, :paper, focused)
+  if bounds.heading > 0 and box.height > 1 { let _ = f.label(x, y + 1, width, rule, :surface-muted, :paper, false) }
+  if layer.composer.area.is-some() { let _ = f.label(x, top, width, rule, rail, :paper, focused) }
   let transcript = bounds.lines
   let visible = bounds.visible
   let offset = bounds.offset
   let selected = selected-turn(layer, transcript)
   for row in transcript.drop(offset).take(visible) {
-    row.paint(f, x + 1, y + 2 + it-index, width - 2, selected, layer.selected-action)
+    row.paint(f, x + 1, y + bounds.heading + it-index, width - 2, selected, layer.selected-action)
   }
   if layer.status.non-empty() {
     if layer.busy {
@@ -111,24 +112,29 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
       let _ = f.label(x + 1, top - 1, width - 2, layer.status, :surface-secondary, :paper, false)
     }
   }
-  let scroll = (layout.row + 1 - rows).max(0)
-  if draft.text().len() == 0 {
-    let _ = f.label(x + 1, top + 1, 2, "›", rail, :paper, focused)
-    let hint = value/prop(label, "placeholder")
-    let _ = f.label(x + 3, top + 1, line-width, hint, :surface-muted, :paper, false)
-  } else {
-    for row in layout.lines.drop(scroll).take(rows) {
-      let active = layer.focused and layer.region is :prompt and scroll + it-index == layout.row
-      let _ = f.label(x + 1, top + 1 + it-index, 2, if active "›" else "│", rail, :paper, focused)
-      let _ = f.label(x + 3, top + 1 + it-index, line-width, row.text, :surface-text, :paper, false)
+  if layer.composer.area is :some draft {
+    let label = value/field(layer.options.data, "composer")
+    let scroll = (layout.row + 1 - rows).max(0)
+    if draft.text().len() == 0 {
+      let _ = f.label(x + 1, top + 1, 2, "›", rail, :paper, focused)
+      let hint = value/prop(label, "placeholder")
+      let _ = f.label(x + 3, top + 1, line-width, hint, :surface-muted, :paper, false)
+    } else {
+      for row in layout.lines.drop(scroll).take(rows) {
+        let active = layer.focused and layer.region is :prompt and scroll + it-index == layout.row
+        let _ = f.label(x + 1, top + 1 + it-index, 2, if active "›" else "│", rail, :paper, focused)
+        let _ = f.label(x + 3, top + 1 + it-index, line-width, row.text, :surface-text, :paper, false)
+      }
     }
+    if focused {
+      f.bar = draft.mode is :insert
+      f.hide = false
+      f.cursor-x = x + 3 + layout.col.min(line-width - 1)
+      f.cursor-y = top + 1 + layout.row - scroll
+    }
+    composer/draw-panel-footer(f, layer, bounds)
   }
-  if focused {
-    f.bar = draft.mode is :insert
-    f.hide = false
-    f.cursor-x = x + 3 + layout.col.min(line-width - 1)
-    f.cursor-y = top + 1 + layout.row - scroll
-  } else if layer.focused and editing {
+  if (not focused) and layer.focused and editing {
     f.hide = true
     if layer.region is :transcript and layer.transcript-row is :some current and current >= offset and current < offset + visible and
        current < transcript.len() {
@@ -137,12 +143,11 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
       let at = unicode/at-column(row.content, (layer.transcript-column - start).max(0), 1)
       let end = unicode/previous(row.content, row.content.len())
       f.cursor-x = x + start + unicode/column(row.content, at.min(end), 1)
-      f.cursor-y = y + 2 + current - offset
+      f.cursor-y = y + bounds.heading + current - offset
       f.hide = false
       f.bar = false
     }
   }
-  composer/draw-panel-footer(f, layer, bounds)
   let footer = controls.footer
   let _ = f.label(footer.x, end - 1, width - 2, footer.text, :surface-secondary, :paper, false)
   for button in footer.buttons {
@@ -153,21 +158,25 @@ fn draw-text-panel(a: *app, f: *frame, layer: *view) {
 
 type transcript-geometry = {
   lines: span[transcript-line], prompt: composer/layout, width: size, rows: size,
-  top: size, visible: size, offset: size
+  heading: size, top: size, visible: size, offset: size
 }
 
 fn transcript-layout(layer: *view): transcript-geometry {
   let area = layer.dock.box
   let width = (area.width - 4).max(1)
-  let prompt = composer/wrap(layer.composer.area.!, width)
+  let prompt = if layer.composer.area is :some draft composer/wrap(draft, width) else composer/layout.0
+  let heading: size = if value/field(layer.options.data, "title") is :str _ or
+                        value/elements(value/field(layer.options.data, "header_actions")).non-empty() 2 else 0
   let configured = value/number(value/nested(layer.options.data, "composer", "rows"), 1)
   let rows = configured.max(1).max(prompt.lines.len()).min((area.height / 2).max(1)).min((area.height - 5).max(1))
-  let top = area.y + area.height - rows - 3
+  let height = if layer.composer.area.is-some() rows + 3
+               else if layer.actions.data is :array items and items.non-empty() 1 else 0
+  let top = area.y + area.height - height
   let reserved = if layer.busy 2 else if layer.status.non-empty() 1 else 0
-  let visible = (top - area.y - 2 - reserved).max(0)
+  let visible = (top - area.y - heading - reserved).max(0)
   let lines = panel-lines(layer.rows(), area.width.max(4), layer.stream)
   let offset = (lines.len() - visible - layer.top).max(0)
-  .{ lines, prompt, width, rows, top, visible, offset }
+  .{ lines, prompt, width, rows, heading, top, visible, offset }
 }
 
 

@@ -1,0 +1,70 @@
+#if k1/test ns test-live-panels {
+  use std/json/json
+
+  fn(test-runtime) pending-rows-survive-scratch-reset-without-stealing-focus() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "unchanged", :none)
+    let w = plugins/new-worker("fixture.lua", "fixture")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    let panel = w.surface-for(:panel, "samples", 0).!
+    let pending = a.session.pending-panels.&
+    let capacity: size = 0
+    for number in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let entry = workspace/panel-record("samples", dock/layout/new(:right, 25), :some 0, "entry-$number", 2, :null)
+      let source = std/json/to-value(.{ panels = [entry]: span[json], focused = "samples" })
+      pending.stage(a, source)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(pending.entries.len, 1)
+      assert-equals(panel.dock.position.width, 25)
+      assert(not panel.focused)
+      if number == 0 { capacity = pending.memory.reserved() }
+      assert-equals(pending.memory.reserved(), capacity)
+      // Missing rows can take several publications to arrive.
+      pending.apply(a, panel)
+      assert-equals(pending.entries.len, 1)
+      a.clock.last-input = a.clock.last-input + 1
+      let rows = std/json/to-value([.{ id = "first" }, .{ id = "entry-$number" }]: span[{ id: string }])
+      let _ = panel.content.set(rows).!
+      pending.apply(a, panel)
+      assert-equals(panel.index, 1)
+      assert-equals(panel.top, 1)
+      assert(not panel.focused)
+      assert(pending.entries.is-empty())
+      assert-equals(pending.memory.reserved(), 0)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) replacement-discards-unmatched-panels-and-unrecognized-fields() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "unchanged", :none)
+    let pending = a.session.pending-panels.&
+    let capacity: size = 0
+    for number in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let entry = std/json/to-value(.{
+        id = "panel-$number", kind = "row", side = "left", visible = true, vertical_size = 24,
+        selected_row_id = "selected-$number", ignored = "private extension"
+      })
+      let data = std/json/to-value(.{ panels = .{ panels = [entry]: span[json] } })
+      pending.stage(a, workspace/read-live-panels(data).!)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(pending.entries.len, 1)
+      let record = pending.entries.[0].data
+      assert-equals(value/prop(record, "id"), "panel-$number")
+      assert-equals(value/prop(record, "selected_row_id"), "selected-$number")
+      assert(record.get("ignored").is-none())
+      if number == 0 { capacity = pending.memory.reserved() }
+      assert-equals(pending.memory.reserved(), capacity)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

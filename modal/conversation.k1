@@ -85,7 +85,6 @@ ns for app {
   fn compose-panel(*self, w: *worker, layer: *view, key: string, paste: bool) {
     if self.vim.depth != 0 { self.warn("Edit prompts directly"); return }
     if layer.filter.active() { self.filter-panel(w, layer, key, paste); return }
-    let draft = layer.composer.area.!
     if self.pending == "window" {
       self.reset-keys()
       if (not paste) and self.current-panel() is :some p { self.panel-key(p, key) }
@@ -104,9 +103,10 @@ ns for app {
           return
         }
       }
-      if key == ":" and ((not layer.region is :prompt) or draft.mode is :normal) { self.start-prompt(:command, ""); return }
+      if key == ":" and ((not layer.region is :prompt) or (layer.composer.area is :some draft and draft.mode is :normal)) { self.start-prompt(:command, ""); return }
       if key == "<Tab>" or key == "<S-Tab>" {
-        if layer.region is :prompt { focus-transcript(layer, true) } else { layer.region = :prompt }
+        if layer.region is :prompt { focus-transcript(layer, true) }
+        else if layer.composer.area.is-some() { layer.region = :prompt }
         return
       }
       if (not layer.region is :prompt) and key == "q" {
@@ -118,10 +118,11 @@ ns for app {
         return
       }
       if layer.region is :transcript {
-        if key == "<Esc>" and layer.dock.box.width == self.cols {
+        if key == "<Esc>" and (layer.dock.box.width == self.cols or layer.composer.area.is-none()) {
           layer.focused = false
           self.layout()
         } else if key == "<Esc>" or key == "i" or key == "a" {
+          require layer.composer.area is :some draft else { return }
           layer.region = :prompt
           if key != "<Esc>" {
             if (draft.mode is :insert) draft.key("<Esc>")
@@ -137,6 +138,7 @@ ns for app {
       }
     }
     if layer.disabled or not layer.region is :prompt return
+    require layer.composer.area is :some draft else { return }
     self.say("")
     if layer.composer.key(key, paste, (layer.dock.box.width - 4).max(1)) is {
       :cancel -> focus-transcript(layer, false),
@@ -148,6 +150,7 @@ ns for app {
         })
         if not self.send-prompt(w, text, message) return
         layer.composer.clear()
+        layer.scrollback-held = false
         layer.top = 0
       },
       _ -> {}
@@ -226,6 +229,7 @@ fn transcript-motion(layer: *view, key: string) {
   }
   let first = bounds.offset.min(row).max(row + 1 - bounds.visible)
   layer.top = (lines.len() - bounds.visible - first).max(0)
+  layer.scrollback-held = true
   layer.transcript-row = :some row
   layer.transcript-start = first
   if key == "G" {
@@ -332,8 +336,8 @@ ns for app {
     let limit = (bounds.lines.len() - bounds.visible).max(0)
     if key is {
       "i" or "a" -> {
+        require layer.composer.area is :some draft else { return }
         layer.region = :prompt
-        let draft = layer.composer.area.!
         if (not draft.mode is :insert) draft.start-insert(draft.view().cursor)
       },
       "<Esc>" -> { layer.focused = false; self.layout() },

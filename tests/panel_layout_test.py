@@ -89,9 +89,7 @@ class PanelLayoutTest(unittest.TestCase):
         e.send(":PluginLoad panel.lua\r")
         e.sees("Loaded panel")
         e.send(":HelloPanel\r")
-        e.sees("Hello from a package")
-        # The worker publishes rows before its separate focus request.
-        e.wait(lambda: e.cursor is None)
+        e.focused_panel_text("Hello from a package")
         e.send("\x17K")
         e.wait(lambda: self.layouts().get("external-hello", {}).get("side") == "top")
         e.send("\x17j:panel-layout-reset neotree\r")

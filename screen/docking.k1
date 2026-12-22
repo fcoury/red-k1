@@ -3,22 +3,44 @@
 ns editor
 use std/json/json
 
-type docked-panel = { id: string, dock: *dock/pane, focused: *bool, visible: *bool }
+type docked-panel = {
+  id: string, dock: *dock/pane, focused: *bool, visible: *bool, layer: ?*plugins/view
+}
 
 ns for app {
   fn panels(*self): list[docked-panel] {
     let result: list[docked-panel] = []
     if self.tree.memory.is-some() or self.tree.visible {
-      result.append(.{ id = "neotree", dock = self.tree.dock.&, focused = self.tree.focus.&, visible = self.tree.visible.& })
+      result.append(.{
+        id = "neotree", dock = self.tree.dock.&, focused = self.tree.focus.&, visible = self.tree.visible.&, layer = :none
+      })
     }
     for w in self.workers {
       if w.failed continue
       for layer in w.views {
         if not layer.kind is :panel continue
-        result.append(.{ id = layer.id, dock = layer.dock.&, focused = layer.focused.&, visible = layer.visible.& })
+        result.append(.{
+          id = layer.id, dock = layer.dock.&, focused = layer.focused.&, visible = layer.visible.&, layer = :some layer
+        })
       }
     }
+    if result.len > 1 result.sort-by(fn panel. panel.dock.order)
     result
+  }
+
+  // A reopened panel goes to the end unless its saved position is known.
+  // Keep this order independent of plugin startup and worker replacement.
+  fn restack(*self, pane: *dock/pane, saved: ?size) {
+    let views = self.panels()
+    let index = saved ? views.len
+    let n: size = 0
+    for panel in views {
+      if panel.dock.as[ptr] == pane.as[ptr] or not panel.visible.* continue
+      if n == index { n = n + 1 }
+      panel.dock.order = n + 1
+      n = n + 1
+    }
+    pane.order = index.min(n) + 1
   }
 
   fn current-panel(*self): ?docked-panel {
@@ -115,7 +137,7 @@ ns for app {
   }
 }
 
-fn draw-border(a: *app, f: *screen/frame, panel: *dock/pane, focused: bool) {
+fn draw-border(a: *app, f: *screen/frame, panel: *dock/pane, focused: bool, plain: bool) {
   let line = panel.border
   if line.width == 0 or line.height == 0 return
   let active = (focused and a.resize.active) or panel.dragging
@@ -124,7 +146,7 @@ fn draw-border(a: *app, f: *screen/frame, panel: *dock/pane, focused: bool) {
                   else { if ascii "-" else "─" }
   for y in line.y.until(line.y + line.height) {
     for x in line.x.until(line.x + line.width) {
-      f.put(x, y, separator, 1, if active :accent else :edge, :paper, active)
+      f.put(x, y, separator, 1, if active :accent else if plain :surface-text else :edge, :paper, active)
     }
   }
 }

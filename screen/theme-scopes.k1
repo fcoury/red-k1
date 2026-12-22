@@ -55,13 +55,24 @@ fn find-scope(entries: span[scope-entry], scope: string): ?scope-entry {
   }
 }
 
+fn resolve-scope(entries: span[scope-entry], name: string): ?scope-entry {
+  if find-scope(entries, name) is :some found return :some found
+  for alias in markdown-aliases(name) {
+    if find-scope(entries, alias) is :some found return :some found
+  }
+  :none
+}
+
 ns for palette {
   fn scope(*self, name: string, light: bool): ?scope-entry {
     let entries = if self.name.non-empty() self.scopes else if light LIGHT_SCOPES else DARK_SCOPES
-    if find-scope(entries, name) is :some found return :some found
-    for alias in markdown-aliases(name) {
-      if find-scope(entries, alias) is :some found return :some found
-    }
-    :none
+    resolve-scope(entries, name)
+  }
+}
+
+ns for frame {
+  fn scope(*self, name: string): ?scope-entry {
+    if self.palette is :some colors return colors.scope(name, self.light)
+    resolve-scope(if self.light LIGHT_SCOPES else DARK_SCOPES, name)
   }
 }

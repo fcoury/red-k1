@@ -170,10 +170,20 @@ class Editor:
             expected += "…"
         assert self.lines[self.rows] == expected, (self.lines[self.rows], expected)
 
+    def focused_panel_text(self, text):
+        # The first selectable character follows the Markdown marker.
+        # Content and focus can arrive in different frames.
+        def on_text():
+            if self.native_cursor is None:
+                return False
+            x, y = self.native_cursor
+            row = self.lines.get(y, "")
+            return text in row and x == visible_columns(row[:row.index(text)]) + 1
+
+        self.wait(on_text)
+
     def dismiss_panel(self, title):
-        # Rows can arrive before focus. Escape returns focus to the
-        # editor while keeping the panel open. Use q to dismiss it.
-        self.wait(lambda: title in self.screen and self.cursor is None)
+        self.focused_panel_text(title)
         self.send("q", frame=False)
         self.wait(lambda: title not in self.screen and self.cursor is not None)
 

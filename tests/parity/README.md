@@ -280,6 +280,7 @@ python3 tests/parity/settings.py .cache/reference/target/release/red --group the
 ```fish
 python3 tests/parity/lua_navigation.py .cache/reference/target/release/red
 python3 tests/parity/lua_state.py .cache/reference/target/release/red
+python3 tests/parity/lua_panels.py .cache/reference/target/release/red
 python3 tests/parity/lua_language.py .cache/reference/target/release/red
 ./tools/k1 test . --sanitize -- language-tool-tests
 ```
@@ -289,6 +290,8 @@ python3 tests/parity/lua_language.py .cache/reference/target/release/red
 [Session snapshots](lua_state.py) compare the live Lua response and the styled terminal grid. Each run checks the capture time against its own clock. The two editors use the same absolute paths. The cases include multiple views of a document, an unnamed draft between two files, a hidden viewport and a visible tree. Restore cases compare both the report and the subsequent `editor:state_restored` window identities. Edits made before and after capture must survive restoration, save and undo. They also cover earlier formats, missing or linked files, repeated restores, pane-only sessions and drafts without a path.
 
 [The ownership tests](../plugin-state.k1) check that snapshots omit file contents and undo history, keep registry allocations bounded and reject invalid layouts before changing a window. [Process tests](../plugin_test.py) cover later input in the same document and an external link. As with other plugin locations, K1 limits unopened files to the workspace. A snapshot does not grant new file access.
+
+[Panel snapshots](lua_panels.py) compare live visibility, stacking order, both sizes, selected IDs and transcript positions. The tests close, replace and repopulate panels, then inspect the pending restore event and terminal cells. The [package example](../panel.lua) also checks focus on a Markdown heading. [Lifetime tests](../plugin-panels.k1) reset scratch between receiving the snapshot and publishing the missing row. Unsent composer text stays with the worker that owns it.
 
 ## Compare plugin coordinates
 
