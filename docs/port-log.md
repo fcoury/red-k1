@@ -20,6 +20,22 @@
 
 ## 22 December 2026
 
+### Reading text and selections from Lua
+
+At `66f926e`, `ctx.buffers.text` uses zero-based line numbers, includes the starting line, excludes the ending line and preserves line endings. For example, `ctx.buffers.text(1, 3)` reads the second and third lines. `ctx.editor.selection()` reports inclusive endpoints in grapheme columns or JSON `null` when there is no selection.
+
+The Mac development build combined `66f926e` with `8d53d5e`. Its 38 [Lua read workflows](../tests/parity/lua_reads.py) matched 181 styled screens, 68 live replies and 11 offline fixtures. **Eight display differences remain open.** Two views contain a bare carriage return or Unicode separator. Six involve Visual Block highlighting. The comparison checks these separately.
+
+Two pinned Rust tests and 19 sanitizer checks passed, including 80 edit, undo and redo sequences and a file with 65,536 carriage returns. All 74 regression groups passed, including 588 coordinate replies. The existing control-byte display and cursor exceptions remained separate checks.
+
+### Vim word edits and window-local columns
+
+At `8d53d5e`, counted word edits respect indentation and Unicode word boundaries. Each window remembers its own column after `$` or End. Visual `o` and `O` are unbound by default. Set `vim_visual_swap = true` to enable `o` for swapping the cursor and anchor. Helix returns to Select mode after an Ex command.
+
+Initially 23 of 33 [Vim workflows](../tests/parity/vim_objects.py) differed. All 47 expanded workflows then matched on 316 styled screens and 94 saves, including undo. The rerun matched 441 scrolling screens and 22 saves, 436 Helix views and 254 long-line screens with 26 saves. Seven viewport and nine wheel corrections were checked separately.
+
+After the new test fixtures were corrected to use Unicode scalars, 65 sanitizer checks and 41 process tests passed.
+
 ### Lua return values and plugin test memory
 
 At `c575c49`, Lua helpers preserve the number of returned values. The [Mac development comparison](../tests/parity/lua_values.py) went from 12 matches in 17 cases to all 19 expanded cases, checking offline replies, stored values and styled screens. All 406 [plugin author checks](../tests/parity/plugin_author.py) matched, including 24 cases comparing `check`, `test` and `try`.
@@ -27,6 +43,8 @@ At `c575c49`, Lua helpers preserve the number of returned values. The [Mac devel
 Each test can yield up to 63 fixtures and use its 64th resume to return. The [limit check](../tests/catalog_test.py) ran two tests with 63 fixtures each and verified that a 64th fixture in one test was rejected. K1 now releases editor scratch storage between fixture runs.
 
 Three runs of each development build on the same Mac measured peak resident memory for 126 small fixtures through `plugin test`. The median fell from 17,694,720 bytes to 7,421,952 bytes. The focused run also passed 51 comparison groups, 28 sanitizer checks and 78 process tests with two skips.
+
+The frozen Apple Silicon archive at `c575c49` passed 427 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 101.798 seconds, with 422 passes and two skips. Desktop signing and benchmarks passed.
 
 ### Inlay hints and files without a syntax provider
 
@@ -39,6 +57,8 @@ With [Apple clangd 21.0.0](../tests/parity/clang_inlay.py), both default asynchr
 **Files without a syntax provider.** At `ed33c26`, files keep their language services but display plain text by default. Set `k1_lexical_highlighting = true` for K1’s extra keyword and string colors. The first 40 C, header and C++ screens differed from Rust. The integrated development build matched all 388 [syntax screens](../tests/parity/syntax_views.py), including 140 new cases. The checks also covered trusted grammars.
 
 The frozen Apple Silicon archive at `608b9b9` passed 427 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 105.996 seconds, with 420 passes and two skips. Desktop signature verification and benchmarks passed.
+
+The Debian x86-64 guest at `608b9b9` (binary digest prefix `431e8e33`) passed 426 tests per runtime configuration and 22 keyboard cases. The process suite took 282.492 seconds, with 421 passes and one skip. Package checksum verification, the installed self-check and all 63 replays before and after installation passed.
 
 ### Lua decorations and inline Markdown
 
