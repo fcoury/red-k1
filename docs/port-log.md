@@ -46,7 +46,9 @@ On the Apple Silicon development build, the [clipboard comparison](../tests/pari
 
 The first run passed 32 of 33 comparison groups. The file-open case produced identical final events and passed three isolated retries. After the driver waited for receipt of `file:opened`, all 33 groups passed. All 53 activation histories matched across 135 messages, including the ordered method list with `red/ClipboardWrite`. The run also matched 12 shutdown histories, 75 message replies and 94 screens. It passed 74 sanitizer checks and 78 process tests.
 
-The frozen Apple Silicon archive at `8bc3061` passed 538 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 130.962 seconds, with 436 passes and two skips. The desktop build, benchmarks and static checks of both Windows x64 binaries passed.
+The frozen Apple Silicon archive at `8bc3061` passed 538 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 130.962 seconds, with 436 passes and two skips. The desktop build, hidden AppKit window test, benchmarks and static checks of both Windows x64 binaries passed.
+
+The [Lua read comparison](../tests/parity/lua_reads.py) ran again on the same `8bc3061` binary. It matched 180 screens, 69 live replies and 12 offline fixtures. Ten additional screens checked corrected Visual Block highlights. At `04a0227`, two evidence records were updated to reference this run. The inventory totals stayed unchanged.
 
 ### Keeping the edit target visible after a resize
 
