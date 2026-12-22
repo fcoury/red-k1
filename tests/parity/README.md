@@ -263,6 +263,18 @@ python3 tests/parity/completion_server.py .cache/reference/target/release/red
 
 The [word cases](completion.py) compare each terminal grid, menu colors, bold matches, selection, caret, undo and redo. The [local server](completion_server.py) waits for an explicit release before it answers. The test compares the visible choices before and after the reply, UTF-16 request positions, trigger characters, saved bytes and undo. Cases cover typing during a request, retaining a manually selected word and dismissing a pending update.
 
+## Compare plugin coordinates
+
+```fish
+./tools/k1 test . --sanitize -- test-plugin-coordinates
+python3 tests/parity/lua_coordinates.py .cache/reference/target/release/red
+python3 tools/widths.py /path/to/unicode-width-0.2.1 --check
+```
+
+[The Lua checks](lua_coordinates.py) compare callback and direct replies, the live cursor and every terminal cell. Character indices count Unicode scalars. The two conversion calls give control characters zero width. The active cursor counts graphemes and its display column uses the editing model and configured tab stops. Text width combines ligatures and joined emoji. The checks include CRLF, trailing and missing lines, variable tab stops, narrow and wide characters, and zero-width marks.
+
+[The exporter](../../tools/widths.py) uses Rust only when regenerating or checking the [Unicode tables](../../document/width-data.k1). Point it at the local Cargo source for the pinned version. It checks the table digest, enumerates each scalar across all reachable right-hand contexts, and merges identical transitions. The normal build reads K1 constants. The [width calculation](../../document/display-width.k1) walks the input without allocating a character array.
+
 ## Compare open buffers
 
 ```fish

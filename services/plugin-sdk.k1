@@ -141,8 +141,23 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
     },
     "GetCursorDisplayColumn" -> {
       let row = t.row(v.cursor)
-      let column = unicode/column(t.line(row), v.cursor - t.start(row), b.indentation.tabs())
+      let column = unicode/source-column(t.line(row), v.cursor - t.start(row), b.indentation.tabs(), a.hx.enabled)
       return :ok value/record(.{ column, y = row })
+    },
+    "GetTextDisplayWidth" -> { return :ok std/json/to-value(.{ width = unicode/metrics/width(text) }) },
+    "CharIndexToDisplayColumn" or "DisplayColumnToCharIndex" -> {
+      let limit = value/number(first, 0).max(0)
+      let row = value/number(second, 0).max(0)
+      let reverse = method == "DisplayColumnToCharIndex"
+      // These calls use raw scalar indices, including a CR before LF.
+      // The trailing empty line is valid. Missing rows echo the input.
+      let point = unicode/metrics/position.{ index = limit, column = limit }
+      if row < t.starts.len {
+        let end = if row + 1 < t.starts.len t.after(row) - 1 else t.len()
+        point = unicode/metrics/locate(t.slice(t.start(row), end), limit, reverse)
+      }
+      if reverse return :ok std/json/to-value(.{ index = point.index })
+      return :ok std/json/to-value(.{ column = point.column })
     },
     "GetBufferText" -> { return :ok value/record(.{ text = t.contents() }) },
     "GetSelection" -> {

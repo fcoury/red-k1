@@ -1,0 +1,47 @@
+#if k1/test ns test-plugin-coordinates {
+  use unicode/metrics
+
+  fn(test-runtime) scalar-coordinates-consume-zero-width-characters-on-cell-boundaries() {
+    let text = "A\tπé海🌊z"
+    let columns: span[size] = [0, 1, 1, 2, 3, 3, 5, 7, 8]
+    let indices: span[size] = [0, 2, 3, 5, 5, 6, 6, 7, 8]
+    for col in columns { assert-equals(metrics/locate(text, it-index, false).column, col) }
+    for index in indices { assert-equals(metrics/locate(text, it-index, true).index, index) }
+    assert-equals(metrics/locate(text, 10000, true).index, 8)
+    assert-equals(metrics/locate(text, 10000, false).column, 8)
+    assert-equals(metrics/locate("👩‍💻", 3, false).column, 4)
+  }
+
+  fn(test-runtime) width-depends-on-following-selectors-and-ligatures() {
+    assert-equals(metrics/width("👩‍💻"), 2)
+    assert-equals(metrics/width("👨‍👩‍👧‍👦\t✅\r\n🌊"), 6)
+    assert-equals(metrics/width("🇧🇷👋🏾♥️♥"), 7)
+    assert-equals(metrics/width("سلام"), 3)
+    assert-equals(metrics/width("لا\tلا"), 4)
+    assert-equals(metrics/width("a\0b"), 2)
+    assert-equals(metrics/width("é"), 1)
+    assert-equals(metrics/width("́"), 0)
+    assert-equals(metrics/width("नमस्ते"), 4)
+    assert-equals(metrics/width("⛳︎"), 1)
+    assert-equals(metrics/width("a1️⃣b"), 4)
+    assert-equals(metrics/width(""), 0)
+  }
+
+  fn(test-runtime) generated-ranges-and-transitions-stay-in-bounds() {
+    let last: size = -1
+    assert-equals(metrics/RANGES.[0].as-size(), 0)
+    for entry in metrics/RANGES {
+      let start = entry.as-size() >> 8
+      let group = entry.as-size() & 255
+      assert(start > last and start <= 0x10FFFF)
+      assert(group < metrics/SCALAR_WIDTHS.len())
+      assert-equals(metrics/group(start.low[i32]), group)
+      last = start
+    }
+    assert-equals(metrics/STEPS.len(), metrics/STATES * metrics/SCALAR_WIDTHS.len())
+    for step in metrics/STEPS {
+      assert((step.as-size() >> 3) < metrics/STATES)
+      assert((step.as-size() & 7) <= 4)
+    }
+  }
+}

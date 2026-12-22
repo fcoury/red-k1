@@ -1,0 +1,79 @@
+// The plugin API distinguishes raw Unicode scalars from display strings.
+// Neither one expands tabs. Document cursors use the active editing model
+// and its tab stops in unicode/source-column instead.
+ns unicode/metrics
+
+// Each range packs its first scalar and an eight-bit character class.
+// The table starts at zero and ends with the last class through U+10FFFF.
+fn group(cp: i32): size {
+  let lo: size = 0
+  let hi = RANGES.len()
+  while lo + 1 < hi {
+    let mid = (lo + hi) / 2
+    if RANGES.[mid].as-size() >> 8 <= cp.as-size() { lo = mid }
+    else { hi = mid }
+  }
+  RANGES.[lo].as-size() & 255
+}
+
+fn scalar-width(cp: i32): size {
+  if cp < 128 return if cp < 32 or cp == 127 0 else 1
+  SCALAR_WIDTHS.[group(cp)].as-size()
+}
+
+type position = { index: size, column: size }
+
+// A target inside a wide character maps to its first cell. Zero-width
+// characters are consumed before returning the index at a boundary.
+fn locate(line: string, limit: size, by-column: bool): position {
+  let point = position.0
+  for cp in std/utf8/code-points(line) {
+    if (not by-column) and point.index >= limit break
+    let next = point.column + scalar-width(cp.i())
+    if by-column and next > limit break
+    point.index = point.index + 1
+    point.column = next
+  }
+  point
+}
+
+// Scan right to left so a variation selector, modifier or ligature can
+// change the width of an earlier scalar. The low three bits of each
+// transition encode the signed adjustment plus one. See tools/width-probe.rs.
+fn run-width(text: string): size {
+  let at = text.len()
+  let state: size = 0
+  let cells: size = 0
+  while at > 0 {
+    at = at - 1
+    while at > 0 and (text.[at].as-u8() & 0xC0) == 0x80 { at = at - 1 }
+    let cp = unicode/decode(text, at).value
+    let step = STEPS.[group(cp) * STATES + state].as-size()
+    cells = cells + (step & 7) - 1
+    state = step >> 3
+  }
+  cells
+}
+
+fn width(text: string): size {
+  let ascii = true
+  let controls = false
+  for cp in std/utf8/code-points(text) {
+    if unicode/is-control(cp.i()) { controls = true; break }
+    if cp >= 128 { ascii = false }
+  }
+  if not controls return if ascii text.len() else run-width(text)
+
+  // Red measures each grapheme separately when there are controls.
+  // A control never contributes cells, even for a tab or CRLF.
+  let cells: size = 0
+  let at: size = 0
+  while at < text.len() {
+    let end = unicode/next(text, at, 0, 1).end
+    if not unicode/is-control(unicode/decode(text, at).value) {
+      cells = cells + run-width(text.slice(at, end))
+    }
+    at = end
+  }
+  cells
+}
