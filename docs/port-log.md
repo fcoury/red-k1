@@ -6,9 +6,7 @@
 
 ## Rust Red bugs
 
-**The K1 decision for #553 still needs integrated verification.**
-
-| Upstream issue | What happens in Rust Red at `705bf1bd` | K1 behavior or decision |
+| Upstream issue | What happens in Rust Red at `705bf1bd` | Verified K1 behavior |
 | --- | --- | --- |
 | [#533](https://github.com/codersauce/red/issues/533) · Request | Vim leaves `"` unbound in Normal mode. Typing `"ap` appends a literal `p`. | K1 matches the default. Set [`vim_register_prefix = true`](#matching-rust-reds-default-keys) to use named registers. |
 | [#535](https://github.com/codersauce/red/issues/535) | Following a type link from hover can put Vim’s cursor on the wrong character. | The cursor marks [the character that `x` deletes](#hover-help-and-the-vim-edit-position). |
@@ -20,7 +18,7 @@
 | [#550](https://github.com/codersauce/red/issues/550) | A leading tab can make Visual Block delete text outside the highlight. | K1 [uses the same display columns](#matching-visual-block-highlights-to-edits) for highlighting and editing. |
 | [#551](https://github.com/codersauce/red/issues/551) | An attached client can exit with status 1 after a successful `:wq`. | K1 [requires a confirmed close](#confirming-a-session-close-after-saving) before reporting success. |
 | [#552](https://github.com/codersauce/red/issues/552) | A plugin can recover saved values after `remove --purge` and reinstall. | K1 [purges only the named plugin’s data](#purging-one-plugins-saved-data). |
-| [#553](https://github.com/codersauce/red/issues/553) | Resizing with NeoTree above the editor can hide a file that still accepts edits. | Shrink the panels to keep the edit cursor visible. |
+| [#553](https://github.com/codersauce/red/issues/553) | Resizing with NeoTree above the editor can hide a file that still accepts edits. | K1 [shrinks the dock](#keeping-the-edit-target-visible-after-a-resize) to keep the edit target visible. |
 
 <details>
 <summary>Browse milestones by topic</summary>
@@ -37,6 +35,16 @@
 </details>
 
 ## 22 December 2026
+
+### Keeping the edit target visible after a resize
+
+At `cec870e`, shrinking the terminal to 35 × 11 with NeoTree above the file keeps the first `t` in `the editor` visible. Both editors placed the cursor at column 5, row 5. Rust showed a blank row there. In both editors, pressing `x` and saving wrote `he editor`. Undo and a second save restored `the editor`. The original scroll position returned when the window grew and the save notice cleared.
+
+The [#553 comparison](../tests/parity/panels.py) passed 16 dock and preference checks. Seven resize screens matched directly. Five corrected screens combined the tree rows from a docked Rust session with the file rows from a second Rust session without the dock.
+
+The strict [RPC panel comparison](../tests/parity/rpc_panels.py) found 19 differences in 39 screens from the five oversized layouts. Across all 74 histories, 362 replies and 80 events matched. Of 578 screens, 559 matched directly. The other 19 were verified against Rust layouts reserving ten columns or five rows for the editor.
+
+An intermediate run passed 43 of 46 groups. The search test now waits for the result before navigating. K1 records a plugin’s explicit row selection immediately, so the plugin can read it back before the first draw. The final development run passed all 51 groups, including 95 Lua panel records and 224 screens, 803 NeoTree screens with 117 unchanged indexes, and 101 custom tree screens with 100 events. All 78 focused sanitizer checks passed.
 
 ### Purging one plugin’s saved data
 
@@ -290,7 +298,7 @@ None of the first 37 workflows matched completely. The [expanded comparison](../
 
 The run passed 72 process tests and 29 sanitizer checks. The [host tests](../tests/rpc-ui.k1) covered 64 successive replacements, stale shortcuts and reloading a plugin from the same path.
 
-The 50 development comparison groups included RPC edits, macros, 219 Lua picker screens with 4,454 callbacks and 224 Lua panel screens with 95 records. A separate rerun of 74 RPC text panel histories still had the [five oversized layouts](#docked-text-panels-from-rpc-plugins) open.
+The 50 development comparison groups included RPC edits, macros, 219 Lua picker screens with 4,454 callbacks and 224 Lua panel screens with 95 records. The [five oversized layouts](#docked-text-panels-from-rpc-plugins) remained open at this revision in a separate rerun of 74 RPC text panel histories.
 
 The frozen Apple Silicon archive at `adeee85` passed 488 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 110.583 seconds, with 429 passes and two skips. The signed desktop build and benchmarks passed. Both Windows x64 builds passed static checks and the Wine 8 smoke test, including console input, Lua operations, authenticated sessions, desktop input, undo and capture.
 
@@ -316,7 +324,7 @@ At `82a36e6`, two plugins can use the same panel ID without sharing actions. Eac
 
 The [strict comparison](../tests/parity/rpc_panels.py) passed 69 of 74 histories on the optimized Mac development build. All 362 replies and 80 events matched, along with 559 of 578 styled screens. The cases covered F1, clicks on the footer, syntax colors and tabs in code blocks.
 
-**Oversized panels still differ.** All 19 screen differences came from `overwide`, `overhigh`, `oversize`, `opposite` and `limit`. At 35 × 11 with NeoTree above the focused editor, Rust could hide the file while still accepting edits. Pressing `x` on a blank row and saving changed `the editor` to `he editor`. Undo restored the text. K1 shrinks the dock to keep the target visible. The [resize test](../tests/panel_layout_test.py) checks the cursor and saved bytes before and after undo.
+**Oversized panels.** All 19 screen differences came from `overwide`, `overhigh`, `oversize`, `opposite` and `limit`. The [resize test](../tests/panel_layout_test.py) checks the cursor and saved bytes before and after undo. The [later comparison](#keeping-the-edit-target-visible-after-a-resize) verified all 19 corrected layouts against separate Rust runs.
 
 An early run passed 37 of 38 process tests. After removing an experimental layout change, all 82 process tests and 30 targeted sanitizer checks passed. The [panel tests](../tests/rpc-panels.k1) covered 48 replacements, duplicate IDs across owners, stale F1 actions and the panel limit. Hover checks matched 155 screens and six saves, with three cursor corrections checked separately.
 
