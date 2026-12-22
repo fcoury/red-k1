@@ -14,7 +14,7 @@ from terminal_views import difference, grid, styled_cells
 
 @contextmanager
 def with_plugin(exe, reference, home, plugin, *, options=(), settings="", content="untouched\n",
-                name="sample.txt", setup=None, files=None, extra_env=None):
+                name="sample.txt", setup=None, files=None, extra_env=None, check_early_prefs=None):
     def prepare(folder, env):
         cfg = folder / ("config/red" if reference else "config/red-k1")
         cfg.mkdir(parents=True)
@@ -26,7 +26,7 @@ def with_plugin(exe, reference, home, plugin, *, options=(), settings="", conten
 
     with first_launch(exe, reference, workspace="work", name="work/" + name, home=home, content=content,
                       options=["key_hints.enabled=false", *options], startup_args=files, extra_env=extra_env,
-                      expect_welcome=False, prepare=prepare) as (ed, cfg):
+                      expect_welcome=False, prepare=prepare, check_early_prefs=check_early_prefs) as (ed, cfg):
         ed.sees("NORMAL" if "editing_model=helix" not in options else "NOR")
         settle(ed, 0.18)
 

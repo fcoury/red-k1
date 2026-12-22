@@ -173,8 +173,16 @@ def plugin_request(exe, reference, root, cfg, case):
     command = case == "plugin-command"
     script = PLUGIN + (COMMAND if command else READY)
     options = ["disable_ai=false"] if enabled else []
-    with with_plugin(exe, reference, root, script, settings=settings(cfg, case),
-                     options=options, setup=setup) as (ed, read):
+
+    def check_disabled_result(prefs):
+        # The disabled call completes locally and can reach storage before
+        # the first terminal frame. It must never start a provider.
+        result = prefs["plugin_storage"]["observe:result"]
+        assert not result["message"] and "disable_ai" in result["error"], result
+        assert not prefs.get("copilot_setup_hint_seen") and not requests(cfg)
+
+    with with_plugin(exe, reference, root, script, settings=settings(cfg, case), options=options,
+                     setup=setup, check_early_prefs=check_disabled_result if not enabled else None) as (ed, read):
         if command:
             assert requests(cfg) == []
             ed.send(CASES[case][0], frame=False)

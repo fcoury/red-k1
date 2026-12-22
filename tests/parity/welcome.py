@@ -27,7 +27,7 @@ OFFLINE = [
 def first_launch(
     exe, reference, scratch=None, *, options=(), name="demo.txt",
     content="untouched\n", prepare=None, extra_env=None, enable_plugins=(), expect_welcome=True, owner_ready=None, home=None,
-    startup_args=None, workspace=None, defaults=OFFLINE,
+    startup_args=None, workspace=None, defaults=OFFLINE, check_early_prefs=None,
 ):
     if home is not None:
         home.mkdir()
@@ -76,15 +76,16 @@ def first_launch(
                     raise RuntimeError(f"Session startup failed in {exe}")
                 time.sleep(0.02)
             prefs = directory / "preferences.json"
-            if reference and "disable_ai=false" in options and prefs.exists():
-                # With a discoverable provider Red can write its hint during
-                # the interval between opening the socket and first attach.
+            # A startup callback may finish between socket creation and
+            # attachment. Validate a single snapshot of these preferences.
+            if prefs.exists():
                 saved = json.loads(prefs.read_bytes())
-                assert saved.get("copilot_setup_hint_seen"), saved
-                assert not saved.get("welcome_completed"), saved
-                print("Red recorded Copilot availability before first attach.")
-            else:
-                assert not prefs.exists()
+                assert reference and not saved.get("welcome_completed"), saved
+                if check_early_prefs is not None:
+                    check_early_prefs(saved)
+                else:
+                    assert "disable_ai=false" in options and saved.get("copilot_setup_hint_seen"), saved
+                    print("Red recorded Copilot availability before first attach.")
             editor = Editor(root, ["--attach", "tour"], env, fresh=True)
             if expect_welcome:
                 editor.sees("WELCOME TO RED")
