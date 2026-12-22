@@ -32,6 +32,10 @@ The earlier run passed 113 focused checks before two tests were added. The final
 
 Each build ran five times in alternating order from fresh launches on a busy Apple Silicon Mac, before the final parser guard. This measures one navigation command and excludes display time.
 
+The final 62 comparison groups at `cbade0f` included the 544 structural screens and 188 saves, 580 syntax screens and 183 paste screens with 54 saves. The 540 default per-key states matched again.
+
+The frozen Apple Silicon archive passed 516 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 112.297 seconds, with 431 passes and two skips. The signed AppKit build passed hidden-window checks for Insert, Save All, menus, double-clicks, undo, two carets, command focus, literal input and capture. Benchmarks and static checks of both Windows x64 builds passed.
+
 ### Highlighting files without a final newline
 
 At `d7b9d27`, syntax colors in the editor stop at the last complete line. Tree-sitter still parses the entire document for structural commands. The [syntax comparison](../tests/parity/syntax_views.py) included 29 new frames across six histories in Rust, JSON, Bash and Lua. All 580 frames matched before the final helper extraction. Fourteen focused sanitizer checks passed afterward.
@@ -1828,6 +1832,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `88e19a8` | 6,172 | 2,669 | 3,499 | 4 |
 | `199fb22` | 6,172 | 2,480 | 3,688 | 4 |
 | `4ab50a2` | 6,172 | 2,448 | 3,720 | 4 |
 | `c021333` | 6,172 | 2,415 | 3,753 | 4 |
@@ -1869,6 +1874,8 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
+
+At `88e19a8`, the inventory added 189 partial records for Vim navigation, registers, structural queries, plugin controls and RPC. All 2,030 earlier records stayed unchanged. The 45 distinct test references resolved across seven revisions.
 
 At `199fb22`, 32 new partial records covered RPC documents, text panels and pickers. All 1,998 earlier records stayed unchanged. The 20 distinct test references resolved across four revisions.
 
