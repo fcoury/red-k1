@@ -38,6 +38,14 @@
 
 ## 22 December 2026
 
+### Generating commit messages from an enabled Lua plugin
+
+At `853189d`, any enabled Lua plugin can call `agent.generate_commit_message` with its own text when AI is enabled. The request can run at startup and uses the configured Codex provider. Set `disable_ai = true` to block these requests.
+
+The [generation comparison](../tests/parity/git_generation.py) used a local provider fixture. Across 26 workflows, 105 styled screens, 178 provider records and three commits in temporary repositories matched. The separate timeout test matched four screens and nine records. No live provider account was used.
+
+After a transient notice was missed in Rust, the startup, command and disabled cases checked saved callback results across six repeats each. The [ownership tests](../tests/agent-commit.k1) covered two workers using callback number 1. The focused run passed 13 sanitizer checks and 49 process tests. The manual Git comparison matched 119 screens, 119 index checks and nine commits.
+
 ### Restoring a panel’s own draft
 
 At `a205dad`, a live Lua panel can capture and restore its own unsent text and cursor position in graphemes. Reopening the panel can restore a draft into an unused composer. Newer edits, clearing the text or submitting the draft take precedence. Layout events carry no draft text.
@@ -45,6 +53,8 @@ At `a205dad`, a live Lua panel can capture and restore its own unsent text and c
 The [ownership checks](../tests/panel-drafts.k1) covered malformed drafts, replacement workers with the same name and 24 deferred restores with temporary storage reset and released. The focused run passed 88 sanitizer checks.
 
 The final development build passed 39 comparison groups. The 85 [transcript workflows](../tests/parity/lua_transcript.py) matched 432 styled screens, 146 events and all 32 owner drafts. Draft checks now run by default and with `--strict`. All 95 panel records, 224 panel screens and 26 shutdown records matched. Another 22 groups covered Lua state and scrolling.
+
+The frozen Apple Silicon archive at `a205dad` passed 524 tests per runtime configuration and 63 terminal replays. The process suite took 137.428 seconds, with 432 passes and two skips. Benchmarks and the signed AppKit build passed. Hidden-window checks covered Save All, independent undo, two-caret insertion, a rejected cut, late paste into a draft, accessibility, directory listing and frame capture.
 
 ### Moving after a Vim half-page scroll
 
@@ -661,7 +671,7 @@ At `7c0bcfa`, Debian x86-64 under QEMU passed 422 tests per runtime configuratio
 
 At `c1a234a`, press `c` in the bundled Git dashboard. **Write message** opens a local draft. **Generate message** sends the branch name, staged diff and up to 20 recent commit messages to the configured Codex provider by default. Review the staged diff for secrets first. Set `history_count = 0` under `[plugin_config.git.commit_generation]` to omit history.
 
-The provider uses a separate read-only thread with tools disabled. Review the returned draft, then use `:w` to commit or `:q` to cancel. The [comparison](../tests/parity/git_generation.py) used disposable local repositories and a simulated provider. Live accounts and third-party plugin access remained outside the trial.
+The provider uses a separate read-only thread with tools disabled. Review the returned draft, then use `:w` to commit or `:q` to cancel. The [comparison](../tests/parity/git_generation.py) used disposable local repositories and a simulated provider. Live accounts and third-party plugin access remained outside this trial. The [later Lua comparison](#generating-commit-messages-from-an-enabled-lua-plugin) included a separate plugin.
 
 The first K1 attempt returned an error and a blank draft. A later run matched 95 of 96 screens. Both editors shared the Git plugin’s color state between staged and unstaged changes. Twelve trials controlling the order of the two replies matched.
 
