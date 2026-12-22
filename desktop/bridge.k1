@@ -359,12 +359,16 @@
   fn check-menu-save(): bool {
     require disk/temporary-directory("rk-window-save") is :ok dir else { return false }
     defer { let _ = std/files/remove-dir(dir) }
+    // Let recovery create its own private child. A Windows temporary
+    // directory may inherit permissions that are too broad for drafts.
+    let state = "$dir/state"
+    defer { let _ = std/files/remove-dir(state) }
     let first = "$dir/first.txt"
     let second = "$dir/second.txt"
     defer { let _ = std/files/remove(first); let _ = std/files/remove(second) }
     let a = editor/new()
     defer editor/destroy(a)
-    a.state-dir = dir
+    a.state-dir = state
     a.config = std/json/to-value(.{
       formatting = .{ on_save = true, trim_trailing_whitespace = true },
       lsp = .{ enabled = false }
