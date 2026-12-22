@@ -46,6 +46,14 @@ The initial [live comparison](../tests/parity/vim_repeat_writes.py) passed 28 of
 
 Before the final refactor, the 32 histories matched 277 screens against each Rust reference, with one additional cursor check. Each history saved the first edit, the follow-up edit and both undo steps. All 128 saves matched each reference. Another 20 notice checks matched the isolated `8d4f5bb0` terminal. The focused run passed 67 sanitizer checks, including [48 replacement cycles](../tests/vim-repeat.k1) with different strings of equal length.
 
+The frozen Apple Silicon archive at `6d1b377` passed 563 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 117.274 seconds, with 442 passes and two skips. The desktop build, benchmarks and signed AppKit hidden-window checks passed, including a visual check of the capture.
+
+The same archive matched all 1,263 original key states. Repeat matched 1,612 states directly with 26 corrections checked separately. Number edits matched 1,105 with 13 separate checks, and movement matched 3,520 with three separate checks.
+
+All 83 comparison groups against the isolated `8d4f5bb0` terminal passed on this archive, before later paste changes. Repeat matched 277 screens and all 128 saves, with one separate cursor check. The [editor views](../tests/parity/editor_views.py) matched 287 screens and three saves, with five [Rust #535](https://github.com/codersauce/red/issues/535) corrections and two startup variations checked separately. The run also covered number edits, paste, block operations, transformations and text objects.
+
+All four Windows x64 binaries were checked byte for byte. The Wine 8 smoke test passed, including Lua file operations and a desktop capture showing the project tree and Unicode text.
+
 ### Changing numbers in Vim
 
 At `266830a`, Ctrl-A and Ctrl-X adjust decimal, binary and hexadecimal numbers. For example, incrementing `0X09` gives `0X0A`. In a Visual selection, `g` before the adjustment increases the step on successive matching rows. The [editing tests](../tests/vim-numbers.k1) cover padding, 64-bit boundaries, mapped keys, repeating with `.`, reselecting with `gv` and undo.
@@ -252,7 +260,7 @@ Rust Red advanced [ten commits](https://github.com/codersauce/red/compare/705bf1
 
 The configured Cargo registry lacked the locked Wasmtime 48.0.12 dependency. No matching release or Actions build was available for this revision. The comparison used an isolated terminal build without the desktop app, WebAssembly or standalone companion tools. Two conditional compilation guards covered command forwarding and its host adapter. The editor and Agent code stayed unchanged. All 492 retained packages matched the upstream lockfile by name, version, source and checksum.
 
-These checks establish results for the tested terminal workflows only. Full reference build verification and acceptance remain open.
+On December 22 at 19:54 UTC, a retry of `cargo build --release --locked -p red --bin red` on unmodified `8d4f5bb0` still stopped at Wasmtime 48.0.12. These checks establish results for the tested terminal workflows only. Full reference build verification and acceptance remain open.
 
 ### Writing to the clipboard from an RPC plugin
 
