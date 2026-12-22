@@ -28,6 +28,18 @@ The expanded suite went from 77 of 110 matches to 91 at `385a08e`, then 117 of 1
 
 In a separate Agent rerun, all 52 replies and three of four final screens matched. The plugin command case repeatedly differed on the elapsed-time label (`Worked for 1s` and `Worked for <1s`).
 
+### Timing 17 Agent plugin calls
+
+At `f564f53`, the editor immediately resumes partial provider writes and checks workers while their pipes are active. It waits 1 ms between polls during provider activity or tool startup. The [local fixture](../tests/parity/agent_tools.py) measured from receipt of `turn/start` to sending `turn/completed`. The `--timings` option excludes startup and rendering.
+
+| Optimized build | Median for 17 calls, five interleaved runs per build |
+| --- | ---: |
+| K1 development build equivalent to `d2fd367` | 1,685.1 ms |
+| Rust Red `705bf1bd` | 215.7 ms |
+| K1 `f564f53` | 160.0 ms |
+
+An intermediate build measured 139.1 ms and matched all 273 replies and 18 final screens. Five of 57 conversation tests still timed out because very fast turns lost their elapsed-time labels. The final build passed 20 retries, 46 sanitizer checks and 57 process tests. All 273 replies and 18 final screens matched again, including the durations shown to the user.
+
 ### Lua event recorders and command arguments
 
 At `f281c6d`, the [event recorder comparison](../tests/parity/lua_records.py) improved from five matching screens out of 22 to all 22. It checked the messages shown for cursor movement, mode changes and searches. For eight offline rejections, both editors returned the same JSON, standard error and exit code. The run passed 20 comparison groups, 33 sanitizer checks and 36 process tests.
@@ -1275,10 +1287,11 @@ At `872eada` and `e680bcf`, the Apple Silicon runs built the desktop app and ver
 
 ### Checking and rebuilding after an edit
 
-After a one-line version change, the K1 terminal at `be85cab` took **0.18 seconds to check and 0.56 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
+After a one-line version change, the K1 terminal at `f564f53` took **0.17 seconds to check and 0.60 seconds to build**. The [field log](../meta/k1_fieldlog) records the commands, first runs and source counts.
 
 | Terminal revision | Check | Build | Optimized build |
 | --- | ---: | ---: | ---: |
+| K1 `f564f53` | 0.17 s | 0.60 s | 3.23 s |
 | K1 `be85cab` | 0.18 s | 0.56 s | 3.04 s |
 | K1 `44ec59e` | 0.25 s | 0.69 s | 6.65 s |
 | K1 `f0bd7d1` | 0.17 s | 0.57 s | 3.18 s |
@@ -1292,7 +1305,7 @@ After a one-line version change, the K1 terminal at `be85cab` took **0.18 second
 | K1 `8998cbe` | 0.13 s | 0.38 s | 1.87 s |
 | Rust Red `705bf1bd` | 4.30 s | 7.61 s | 64.31 s |
 
-These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `be85cab`, checking took 0.18 seconds, building took 0.57 seconds and an optimized build took 1.86 seconds. The three optimized version edits took 4.77, 2.94 and 3.04 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
+These are medians of three runs on the same Apple M5 Max with normal caching. With no edits at `f564f53`, checking took 0.17 seconds, building took 0.60 seconds and an optimized build took 1.87 seconds. The three optimized version edits took 5.00, 3.10 and 3.23 seconds. The edit changed K1’s entry point and Rust’s library. The editors cover different features, so the table measures the time a developer waits in each project.
 
 **Paired follow-up.** A separate trial warmed both K1 builds and alternated which ran first in seven pairs of optimized edits. The medians were 4.98 seconds at `f0bd7d1` and 5.88 seconds at `44ec59e`. Subtracting the older time from the newer time within each pair gave a median difference of **+0.23 seconds**. The newer revision was slower in four of seven pairs. Machine load also varied, so these samples cannot isolate the cost of the code changes.
 
@@ -1300,6 +1313,7 @@ These are medians of three runs on the same Apple M5 Max with normal caching. Wi
 
 | Revision | K1 lines | C and Objective-C lines | Terminal check | Desktop check |
 | --- | ---: | ---: | ---: | ---: |
+| `f564f53` | 86,322 | 4,260 | 205 ms | 202 ms |
 | `be85cab` | 83,524 | 4,260 | 196 ms | 196 ms |
 | `44ec59e` | 80,483 | 4,260 | 220 ms | 255 ms |
 | `f0bd7d1` | 77,943 | 4,260 | 230 ms | 237 ms |
