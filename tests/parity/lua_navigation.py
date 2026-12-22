@@ -118,7 +118,7 @@ def run(exe, reference, home, case):
                 ed.sees("stored buffer list")
                 storage.append(read("rows"))
             settle(ed, 0.28 if step.startswith(":") else 0.18)
-            ed.wait(lambda: "Scanning..." not in ed.screen and "Searching..." not in ed.screen)
+            ed.wait(lambda: "Scanning…" not in ed.screen and "Searching…" not in ed.screen)
             views.append(frame(ed))
         for name, text in FILES.items():
             assert (home / "work" / name).read_bytes() == text.encode()
