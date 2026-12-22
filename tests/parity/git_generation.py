@@ -11,7 +11,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from git_commit import ENTER, ESC, MENU, OPEN, QUIT, SAVE, SOURCE, git, prepare, working_files
-from lua_host import BINARY, difference, frame, settle
+from lua_host import BINARY, difference, frame, settle, with_plugin
 from welcome import first_launch
 
 FIXTURE = Path(__file__).resolve().parents[1] / "git_generation_fixture.py"
@@ -44,15 +44,22 @@ CASES = {
     "config-error": [*DRAFT, QUIT],
     "thread-error": [*DRAFT, QUIT],
     "turn-error": [*DRAFT, QUIT],
+    "plugin-ready": [],
+    "plugin-command": [":RequestDraft\r"],
+    "plugin-disabled": [],
 }
 
 
-def configure(cfg, case):
+def install_fixture(cfg, case):
     cfg.mkdir(parents=True, exist_ok=True)
     helper = cfg / "codex"
     shutil.copyfile(FIXTURE, helper)
     helper.chmod(0o700)
     (cfg / "case").write_text(case)
+
+
+def settings(cfg, case):
+    helper = cfg / "codex"
     settings = f'[agent]\nbackend="codex"\ncommand={json.dumps(str(helper))}\n'
     if case == "legacy":
         settings += "native_codex=false\n"
@@ -62,7 +69,7 @@ def configure(cfg, case):
         # A partial plugin_config in Rust drops unrelated symbol defaults.
         settings += "[plugin_config.lsp_symbols.icons]\nenabled=true\n"
         settings += "[plugin_config.git.commit_generation]\nhistory_count=0\n"
-    (cfg / "config.toml").write_text(settings)
+    return settings
 
 
 def requests(cfg):
@@ -78,7 +85,18 @@ def requests(cfg):
     return messages
 
 
-def validate(messages, root, case, context):
+def records(exe, cfg, root, env):
+    events = requests(cfg)
+    if events:
+        # Each binary must announce its own release. Compare all other fields.
+        info = events[1]["params"]["clientInfo"]
+        version = subprocess.check_output([exe, "--version"], cwd=root, env=env, text=True).split()[1]
+        assert info["version"] == version, (info, version)
+        info["version"] = "$EDITOR_VERSION"
+    return events
+
+
+def validate(messages, root, case, context, *, cwd=None):
     if case in ("disabled", "unstaged"):
         assert messages == [], messages
         return
@@ -90,7 +108,7 @@ def validate(messages, root, case, context):
     assert len(turns) == (0 if case in BLOCKED else count), turns
     for req in starts:
         assert req["ephemeral"] and req["sandbox"] == "read-only" and req["approvalPolicy"] == "never", req
-        assert req["dynamicTools"] == req["environments"] == [] and req["cwd"] == str(root)
+        assert req["dynamicTools"] == req["environments"] == [] and req["cwd"] == (cwd or str(root))
         settings = req["config"]
         assert not any(settings["features"].values()) and settings["notify"] == []
         assert settings["mcp_servers"] == {"files": {"enabled": False}}
@@ -133,8 +151,53 @@ def git_program(cfg, case, env):
     env["PATH"] = f'{folder}:{env["PATH"]}'
 
 
+PLUGIN = """
+local red=require("red")
+local function request(ctx)
+    local context={branch="topic/α", staged_diff="fixture 🌊", recent_commits="sample"}
+    ctx.agent.generate_commit_message(".", context, function(data)
+        ctx.storage.set("result",data)
+    end)
+end
+"""
+READY = 'red.on("editor:ready",request)'
+COMMAND = 'red.command {name="RequestDraft",run=request}'
+
+
+def plugin_request(exe, reference, root, cfg, case):
+    # These plugins supply their own text. The workspace has no Git repository.
+    def setup(_folder, directory):
+        install_fixture(directory, case)
+
+    enabled = case != "plugin-disabled"
+    command = case == "plugin-command"
+    script = PLUGIN + (COMMAND if command else READY)
+    options = ["disable_ai=false"] if enabled else []
+    with with_plugin(exe, reference, root, script, settings=settings(cfg, case),
+                     options=options, setup=setup) as (ed, read):
+        if command:
+            assert requests(cfg) == []
+            ed.send(CASES[case][0], frame=False)
+        # Startup can finish before the first frame. Read the persisted
+        # callback instead of waiting for a transient message or sending input.
+        answer = read("result")
+        settle(ed, 0.1)
+        grid = frame(ed)
+        events = records(exe, cfg, root / "work", ed.env)
+        if enabled:
+            assert answer == {"message": f"{SUBJECT}\n\n{BODY}", "error": ""}, answer
+            validate(events, root / "work", case, {
+                "branch": "topic/α", "staged_changes": "fixture 🌊", "recent_commit_messages": "sample"
+            }, cwd=".")
+        else:
+            assert not events and not answer["message"] and "disable_ai" in answer["error"], (events, answer)
+        return [grid], events, answer
+
+
 def run(exe, reference, root, case):
     cfg = root / ("config/red" if reference else "config/red-k1")
+    if case.startswith("plugin-"):
+        return plugin_request(exe, reference, root, cfg, case)
     source = SOURCE + "// not in the index\n"
     options = ["key_hints.enabled=false", "completion.auto_trigger=false"]
     if case != "disabled":
@@ -148,7 +211,8 @@ def run(exe, reference, root, case):
             git(folder, env, "add", "sample.rs")
         (folder / "sample.rs").write_text(source)
         assert not git(folder, env, "remote")
-        configure(cfg, case)
+        install_fixture(cfg, case)
+        (cfg / "config.toml").write_text(settings(cfg, case))
         git_program(cfg, case, env)
 
     frames = []
@@ -199,15 +263,8 @@ def run(exe, reference, root, case):
         if case in ("review", "reverse"):
             signs = [cell[4] for cell in frames[-1][3] if cell[0] in (2, 4) and cell[1] == 0]
             assert signs == [b"229;72;77" if case == "reverse" else b"123;44;49"] * 2, signs
-        events = requests(cfg)
+        events = records(exe, cfg, root, ed.env)
         validate(events, root, case, context)
-        # Each binary must announce its own release. Compare every other
-        # field literally, including the provider's nested JSON strings.
-        if events:
-            info = events[1]["params"]["clientInfo"]
-            version = subprocess.check_output([exe, "--version"], cwd=root, env=ed.env, text=True).split()[1]
-            assert info["version"] == version, (info, version)
-            info["version"] = "$EDITOR_VERSION"
         return frames, events, head
 
 
@@ -216,11 +273,11 @@ def compare(red, cases):
     for name in cases:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-git-text-") as tmp:
             root = Path(tmp).resolve() / "home"
-            expected, wire, head = run(red, True, root, name)
+            expected, wire, result = run(red, True, root, name)
             root.rename(root.with_name("rust"))
             actual, other, current = run(BINARY, False, root, name)
             assert wire == other, (name, wire, other)
-            assert head == current, (name, head, current)
+            assert result == current, (name, result, current)
             messages += len(wire)
             commits += SAVE in CASES[name]
             for i, (a, b) in enumerate(zip(expected, actual, strict=True)):

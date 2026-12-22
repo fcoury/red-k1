@@ -39,15 +39,15 @@
     let _ = a.chat.receive(a, std/json/to-value(.{ id = "red-${q.wire}", result })).!
   }
 
-  fn ready(a: *editor/app, q: *conversation/query) {
+  fn ready(a: *editor/app, q: *conversation/query, id: size) {
     let mark = mem/current-arena().mark()
     accept(a, q, std/json/to-value(.{ config = .{ mcp_servers = json:object [] } }))
     mem/current-arena().pop-to-mark(mark)
     accept(a, q, std/json/to-value(.{ requirements = json:null }))
     mem/current-arena().pop-to-mark(mark)
-    accept(a, q, std/json/to-value(.{ thread = .{ id = "draft-${q.callback}" } }))
+    accept(a, q, std/json/to-value(.{ thread = .{ id = "draft-$id" } }))
     mem/current-arena().pop-to-mark(mark)
-    accept(a, q, std/json/to-value(.{ turn = .{ id = "turn-${q.callback}" } }))
+    accept(a, q, std/json/to-value(.{ turn = .{ id = "turn-$id" } }))
     mem/current-arena().pop-to-mark(mark)
   }
 
@@ -96,8 +96,8 @@
       let mark = mem/current-arena().mark()
       let first = start(a, w, 10)
       let second = start(a, w, 20)
-      ready(a, second)
-      ready(a, first)
+      ready(a, second, 20)
+      ready(a, first, 10)
       let sent = chat.child.outgoing.view()
       assert(sent.contains-string("change 10") and sent.contains-string("old 20"))
       chat.child.outgoing.consume(sent.len())
@@ -130,13 +130,42 @@
     assert-equals(lifetime/census/live, before)
   }
 
+  fn(test-runtime) equal-callback-numbers-in-different-plugins-stay-independent() {
+    let before = lifetime/census/live
+    let a = busy-editor()
+    let git = worker(a)
+    let notes = plugins/new-worker("other/notes.lua", "notes")
+    notes.ready = true
+    notes.pending = 1
+    a.workers.append-in(a.registry.space(), notes)
+    let first = start(a, git, 1)
+    let second = start(a, notes, 1)
+    ready(a, second, 14)
+    ready(a, first, 15)
+    notify(a, 14, "Notes response")
+    notify(a, 15, "Git response")
+    complete(a, 14)
+    assert(git.inbox.is-empty())
+    complete(a, 15)
+    for w in a.workers {
+      assert-equals(w.inbox.len, 1)
+      let message = std/json/parse[json](w.inbox.[0].data).!
+      assert-equals(value/number(value/field(message, "request_id"), 0), 1)
+      let data = value/field(message, "value")
+      assert-equals(value/prop(data, "message"), if w.instance == git.instance "Git response" else "Notes response")
+    }
+    assert(a.chat.requests.pending.is-empty())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
   fn(test-runtime) expiration-and-plugin-replacement-retire-only-their-own-drafts() {
     let before = lifetime/census/live
     let a = busy-editor()
     let chat = a.chat.&
     let w = worker(a)
     let stale = start(a, w, 1)
-    ready(a, stale)
+    ready(a, stale, 1)
     require stale.task is :commit draft else { crash("Expected a Git draft") }
     draft.deadline = 0
     assert(chat.requests.expire(a))
@@ -145,7 +174,7 @@
     assert(w.inbox.[0].data.contains-string("timed out after 45 seconds"))
     complete(a, 1)
     let cancelled = start(a, w, 2)
-    ready(a, cancelled)
+    ready(a, cancelled, 2)
     let next = worker(a)
     w.failed = true
     assert(chat.requests.expire(a))
@@ -196,10 +225,15 @@
     a.config = value/with-field(config/BUILTIN, "disable_ai", :bool true)
     let refused = chat.query-agent(a, w, method, args, 2).!
     assert(value/prop(refused, "error").contains-string("disable_ai"))
-    a.config = config/BUILTIN
-    let another = plugins/new-worker("other/git.lua", "git")
+    let another = plugins/new-worker("other/notes.lua", "notes")
     a.workers.append-in(a.registry.space(), another)
-    assert(chat.query-agent(a, another, method, args, 3) is :err _)
+    let disabled = chat.query-agent(a, another, method, args, 3).!
+    assert-equals(value/prop(disabled, "error"), value/prop(refused, "error"))
+    a.config = config/BUILTIN
+    assert(chat.query-agent(a, another, "AgentListModels", [], 4) is :err _)
+    chat.stage = :trust
+    let waiting = chat.query-agent(a, another, method, args, 5).!
+    assert-equals(value/prop(waiting, "error"), "Wait for the workspace trust decision")
     assert(chat.child.pid == 0 and chat.requests.pending.is-empty())
   }
 }
