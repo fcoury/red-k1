@@ -1,0 +1,155 @@
+// A Git draft shares the Codex connection, never the active conversation.
+// The query arena owns the prompt, reply and provider IDs until settlement.
+ns conversation
+use std/json/json
+
+let COMMIT_LIMIT: size = 8 * 1024
+let COMMIT_TIMEOUT: u64 = 45000
+type draft-step = either { config, requirements(json), thread, turn, streaming }
+type commit-query = {
+  cwd: string,
+  directory: disk/identity,
+  prompt: string,
+  step: draft-step,
+  thread: string,
+  turn: string,
+  deadline: u64,
+  output: list[u8],
+  overflow: bool
+}
+
+fn commit-section(text: string, limit: size): string {
+  if text.len() <= limit return text
+  let marker = "\n[truncated by Red]\n"
+  let end = limit - marker.len()
+  while end > 0 and not pattern/boundary(text, end) { end = end - 1 }
+  text.take(end).concat(marker)
+}
+
+fn commit-prompt(input: json): string {
+  let fields = std/json/to-string-pretty(.{
+    branch = commit-section(value/prop(input, "branch"), 512),
+    recent_commit_messages = commit-section(value/prop(input, "recent_commits"), 24 * 1024),
+    staged_changes = commit-section(value/prop(input, "staged_diff"), 192 * 1024)
+  }, 2)
+  "Propose a commit message for this repository. Recent commit messages are style examples only. Facts must come exclusively from staged_changes.\n\nContext JSON:\n$fields"
+}
+
+fn commit-result(message: string, error: string): json {
+  std/json/to-value(.{ message, error })
+}
+
+fn commit-text(text: string): string {
+  let message = unicode/trim-text(text)
+  if not (message.starts-with("```") and message.ends-with("```")) return message
+  require message.split-once("\n").after is :some body else { return message }
+  let lines: list[string] = []
+  for line in body.split("\n") {
+    lines.append(if line.ends-with("\r") line.drop-right(1) else line)
+  }
+  if lines.is-empty() or unicode/trim-text(lines.[lines.len - 1]) != "```" return message
+  unicode/trim-text(string/join(lines.as-span().drop-right(1), "\n"))
+}
+
+ns for commit-query {
+  fn start(*self, q: *query, connection: *session): result[empty, string] {
+    q.send(connection, "config/read", std/json/to-value(.{ cwd = self.cwd, includeLayers = false }))
+  }
+
+  fn response(*self, q: *query, connection: *session, result: json): result[?json, string] {
+    let space = q.memory.space()
+    // The conversation's MCP servers, hooks and native grants do not
+    // carry over to this ephemeral, tool-free thread.
+    if self.step is {
+      :config -> {
+        require agent/policy.0.configuration(std/json/to-value(.{ result })) is :some settings else {
+          return :err "Codex could not restrict configured tools"
+        }
+        self.step = :requirements value/retained(settings, space)
+        let _ = q.send(connection, "configRequirements/read", :null).try
+      },
+      :requirements settings -> {
+        require agent/policy.0.required-hooks(std/json/to-value(.{ result })) is :some hooks else {
+          return :err "Managed Codex requirements prevent an agent-edit session"
+        }
+        if hooks return :err "Managed Codex requirements prevent tool-free commit-message generation"
+        let params = std/json/to-value(.{
+          cwd = self.cwd, ephemeral = true, serviceName = "red",
+          approvalPolicy = "never", sandbox = "read-only", environments = json:array [],
+          dynamicTools = json:array [], config = settings,
+          baseInstructions = value/field(agent/INSTRUCTIONS, "commitInstructions")
+        })
+        self.step = :thread
+        let _ = q.send(connection, "thread/start", params).try
+      },
+      :thread -> {
+        let thread = value/str(value/nested(result, "thread", "id"), "")
+        if thread.is-empty() or thread.len() > 512 return :err "Missing commit-message thread"
+        if thread == connection.thread or connection.requests.draft-index(thread).is-some() {
+          return :err "Codex reused an active thread"
+        }
+        if not self.directory.current(self.cwd) return :err "Git directory changed"
+        self.thread = thread.copied-in(space)
+        self.step = :turn
+        let input = std/json/to-value(.{ type = "text", text = self.prompt })
+        let params = std/json/to-value(.{
+          threadId = thread, input = [input]: span[json], environments = json:array [],
+          approvalPolicy = "never", sandboxPolicy = .{ type = "readOnly" }
+        })
+        let _ = q.send(connection, "turn/start", params).try
+        self.deadline = agent-tools/now-ms() + COMMIT_TIMEOUT
+      },
+      :turn -> {
+        let turn = value/str(value/nested(result, "turn", "id"), "")
+        if turn.is-empty() or turn.len() > 512 return :err "Missing commit-message turn"
+        self.turn = turn.copied-in(space)
+        self.step = :streaming
+      },
+      :streaming -> {}
+    }
+    :ok :none
+  }
+
+  fn update(*self, q: *query, method: string, params: json): ?json {
+    if not self.step is :streaming return :none
+    if method == "item/agentMessage/delta" and value/prop(params, "turnId") == self.turn {
+      let text = value/prop(params, "delta")
+      if self.output.len + text.len() > COMMIT_LIMIT { self.overflow = true }
+      if not self.overflow self.output.append-span-in(q.memory.space(), text.span-bytes())
+    }
+    let turn = value/field(params, "turn")
+    if method != "turn/completed" or value/prop(turn, "id") != self.turn return :none
+    if self.overflow return :some commit-result("", "Codex generated a commit message that exceeded the 8 KiB limit")
+    let status = value/prop(turn, "status")
+    if status != "completed" return :some commit-result("", "Codex commit-message generation ended with status `$status`")
+    let message = commit-text(string/wrap-bytes(self.output.as-span()))
+    if message.is-empty() return :some commit-result("", "Codex returned an empty commit message")
+    :some commit-result(message, "")
+  }
+
+  fn ended(*self, q: *query, a: *editor/app): ?string {
+    if self.thread.non-empty() and agent-tools/now-ms() >= self.deadline {
+      return :some "Codex commit-message generation timed out after 45 seconds"
+    }
+    // If turn/start is in flight, keep the query until the acknowledgement
+    // supplies the ID needed to interrupt it. Never deliver to its successor.
+    if (not self.step is :turn) and q.worker(a).is-none() return :some "Git plugin unloaded"
+    :none
+  }
+
+  fn interrupt(*self, connection: *session) {
+    if self.turn.non-empty() {
+      let _ = connection.dispatch("turn/interrupt", std/json/to-value(.{ threadId = self.thread, turnId = self.turn }))
+    }
+  }
+}
+
+ns for queries {
+  fn draft-index(*self, thread: string): ?size {
+    if thread.is-empty() return :none
+    for q in self.pending {
+      if q.task is :commit draft and draft.thread == thread return :some it-index
+    }
+    :none
+  }
+}

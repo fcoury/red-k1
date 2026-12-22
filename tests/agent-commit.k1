@@ -1,0 +1,205 @@
+#if k1/test ns commit-tests {
+  use std/json/json
+  use conversation/commit-section
+  use conversation/commit-text
+
+  fn(test-runtime) staged-context-stops-at-a-scalar-boundary-and-limits-history-separately() {
+    let marker = "\n[truncated by Red]\n"
+    for budget in [512, 24 * 1024, 192 * 1024]: span[size] {
+      let prefix = editor/repeated("x", budget - marker.len() - 1)
+      let text = "${prefix}🌊$marker"
+      assert-equals(commit-section(text, budget), "$prefix$marker")
+      let exact = editor/repeated("x", budget)
+      assert-equals(commit-section(exact, budget), exact)
+    }
+    let input = std/json/to-value(.{
+      branch = "branch", staged_diff = "new\n🌊", recent_commits = "old", extra = "private"
+    })
+    let prompt = conversation/commit-prompt(input)
+    let fields = std/json/parse[json](prompt.split-once("Context JSON:\n").after.!).!
+    assert-equals(value/prop(fields, "staged_changes"), "new\n🌊")
+    assert-equals(value/prop(fields, "recent_commit_messages"), "old")
+    assert(fields.get("extra").is-none())
+    assert-equals(commit-text("```text\r\n hello \r\n\r\n body \r\n```\n"), "hello \n\n body")
+    assert-equals(commit-text("```x```"), "```x```")
+    assert-equals(commit-text("Title\n```"), "Title\n```")
+    assert-equals(commit-text(" ```\n\n``` "), "")
+  }
+
+  fn start(a: *editor/app, w: *plugins/worker, id: size): *conversation/query {
+    let mark = mem/current-arena().mark()
+    defer mem/current-arena().pop-to-mark(mark)
+    let input = std/json/to-value(.{ staged_diff = "change $id", recent_commits = "old $id" })
+    let chat = a.chat.&
+    assert(chat.query-agent(a, w, "GenerateCommitMessage", [:str a.root, input], id).! is :null)
+    chat.requests.pending.[chat.requests.pending.len - 1]
+  }
+
+  fn accept(a: *editor/app, q: *conversation/query, result: json) {
+    let _ = a.chat.receive(a, std/json/to-value(.{ id = "red-${q.wire}", result })).!
+  }
+
+  fn ready(a: *editor/app, q: *conversation/query) {
+    let mark = mem/current-arena().mark()
+    accept(a, q, std/json/to-value(.{ config = .{ mcp_servers = json:object [] } }))
+    mem/current-arena().pop-to-mark(mark)
+    accept(a, q, std/json/to-value(.{ requirements = json:null }))
+    mem/current-arena().pop-to-mark(mark)
+    accept(a, q, std/json/to-value(.{ thread = .{ id = "draft-${q.callback}" } }))
+    mem/current-arena().pop-to-mark(mark)
+    accept(a, q, std/json/to-value(.{ turn = .{ id = "turn-${q.callback}" } }))
+    mem/current-arena().pop-to-mark(mark)
+  }
+
+  fn notify(a: *editor/app, id: size, text: string) {
+    let mark = mem/current-arena().mark()
+    defer mem/current-arena().pop-to-mark(mark)
+    let params = std/json/to-value(.{ threadId = "draft-$id", turnId = "turn-$id", delta = text })
+    let _ = a.chat.receive(a, std/json/to-value(.{ method = "item/agentMessage/delta", params })).!
+  }
+
+  fn complete(a: *editor/app, id: size) {
+    let params = std/json/to-value(.{ threadId = "draft-$id", turn = .{ id = "turn-$id", status = "completed" } })
+    let _ = a.chat.receive(a, std/json/to-value(.{ method = "turn/completed", params })).!
+  }
+
+  fn worker(a: *editor/app): *plugins/worker {
+    let w = plugins/new-worker("builtin:git", "git")
+    w.ready = true
+    w.pending = 1
+    a.workers.append-in(a.registry.space(), w)
+    w
+  }
+
+  fn busy-editor(): *editor/app {
+    let a = editor/new()
+    let _ = a.install("", "unrelated work", :none)
+    a.root = disk/canonical(".").!
+    a.config = config/BUILTIN
+    let chat = a.chat.&
+    chat.stage = :working
+    chat.thread = "conversation"
+    chat.turn = "active"
+    chat.child = child/start(["cat"]).!
+    chat.sequence = 55
+    chat.expected = 55
+    a
+  }
+
+  fn(test-runtime) simultaneous-drafts-share-only-the-transport() {
+    let before = lifetime/census/live
+    let a = busy-editor()
+    let w = worker(a)
+    let chat = a.chat.&
+    let high: size = 0
+    for i in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let first = start(a, w, 10)
+      let second = start(a, w, 20)
+      ready(a, second)
+      ready(a, first)
+      let sent = chat.child.outgoing.view()
+      assert(sent.contains-string("change 10") and sent.contains-string("old 20"))
+      chat.child.outgoing.consume(sent.len())
+      notify(a, 10, "One ")
+      notify(a, 20, "Two")
+      notify(a, 10, "🌊")
+      mem/current-arena().pop-to-mark(mark)
+      complete(a, 20)
+      complete(a, 20)
+      complete(a, 10)
+      notify(a, 20, "late")
+      assert(chat.requests.pending.is-empty())
+      assert-equals(w.inbox.len, 2)
+      for packet in w.inbox {
+        let msg = std/json/parse[json](packet.data).!
+        assert-equals(value/number(value/field(msg, "request_id"), 0), if it-index == 0 20 else 10)
+        let data = value/field(msg, "value")
+        assert-equals(value/prop(data, "message"), if it-index == 0 "Two" else "One 🌊")
+        assert-equals(value/prop(data, "error"), "")
+        w.inbox.[it-index].storage.release()
+      }
+      w.inbox.clear()
+      mem/current-arena().pop-to-mark(mark)
+      if i == 0 { high = lifetime/census/live }
+      assert-equals(lifetime/census/live, high)
+    }
+    assert(chat.stage is :working and chat.expected == 55 and chat.turn == "active")
+    assert-equals(a.text().contents(), "unrelated work")
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) expiration-and-plugin-replacement-retire-only-their-own-drafts() {
+    let before = lifetime/census/live
+    let a = busy-editor()
+    let chat = a.chat.&
+    let w = worker(a)
+    let stale = start(a, w, 1)
+    ready(a, stale)
+    require stale.task is :commit draft else { crash("Expected a Git draft") }
+    draft.deadline = 0
+    assert(chat.requests.expire(a))
+    assert(chat.child.outgoing.view().contains-string("turn/interrupt"))
+    assert-equals(w.inbox.len, 1)
+    assert(w.inbox.[0].data.contains-string("timed out after 45 seconds"))
+    complete(a, 1)
+    let cancelled = start(a, w, 2)
+    ready(a, cancelled)
+    let next = worker(a)
+    w.failed = true
+    assert(chat.requests.expire(a))
+    notify(a, 2, "ignored")
+    complete(a, 2)
+    assert(next.inbox.is-empty() and w.inbox.len == 1)
+    assert(chat.requests.pending.is-empty())
+    assert(chat.stage is :working and chat.expected == 55 and chat.turn == "active")
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) unloading-while-starting-keeps-only-the-pending-interrupt() {
+    let before = lifetime/census/live
+    let a = busy-editor()
+    let chat = a.chat.&
+    let old = worker(a)
+    let q = start(a, old, 9)
+    accept(a, q, std/json/to-value(.{ config = .{ mcp_servers = json:object [] } }))
+    accept(a, q, std/json/to-value(.{ requirements = json:null }))
+    accept(a, q, std/json/to-value(.{ thread = .{ id = "draft-9" } }))
+    old.failed = true
+    let replacement = worker(a)
+    assert(not chat.requests.expire(a))
+    accept(a, q, std/json/to-value(.{ turn = .{ id = "turn-9" } }))
+    assert(chat.requests.expire(a))
+    assert(chat.child.outgoing.view().contains-string("turn/interrupt"))
+    complete(a, 9)
+    assert(old.inbox.is-empty() and replacement.inbox.is-empty())
+    assert(chat.requests.pending.is-empty())
+    assert(chat.stage is :working and chat.expected == 55 and chat.turn == "active")
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) empty-or-disallowed-drafts-never-start-the-provider() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("work", "unchanged", :none)
+    let chat = a.chat.&
+    let w = worker(a)
+    let params = std/json/to-value(.{ staged_diff = "  \t\n" })
+    let method = "GenerateCommitMessage"
+    let empty = chat.query-agent(a, w, method, [:str ".", params], 1).!
+    assert-equals(value/prop(empty, "error"), "there are no staged changes to describe")
+    let item = std/json/to-value(.{ staged_diff = "data" })
+    let args: span[json] = [:str ".", item]
+    a.config = value/with-field(config/BUILTIN, "disable_ai", :bool true)
+    let refused = chat.query-agent(a, w, method, args, 2).!
+    assert(value/prop(refused, "error").contains-string("disable_ai"))
+    a.config = config/BUILTIN
+    let another = plugins/new-worker("other/git.lua", "git")
+    a.workers.append-in(a.registry.space(), another)
+    assert(chat.query-agent(a, another, method, args, 3) is :err _)
+    assert(chat.child.pid == 0 and chat.requests.pending.is-empty())
+  }
+}

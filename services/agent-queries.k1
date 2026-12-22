@@ -1,13 +1,13 @@
 // Queries share the provider connection with active turns. Each Lua
-// callback has a stable worker identity and its own growing page arena.
-// The newest request ID follows pagination without changing the turn ID.
+// callback has a stable worker identity and its own arena. Pagination and
+// commit-message generation must not change the active turn or its ID.
 ns conversation
 use std/json/json
 use editor/app
 use plugins/worker
 
 type queries = { pending: list[*query] }
-type task = either { models(*model-query), sessions(*session-search), preview(*preview-query) }
+type task = either { models(*model-query), sessions(*session-search), preview(*preview-query), commit(*commit-query) }
 type query = {
   memory: lifetime/region,
   owner: string,
@@ -29,12 +29,19 @@ ns for query {
     memory.release()
   }
 
-  fn reply(*self, a: *app, data: json) {
+  fn worker(*self, a: *app): ?*worker {
     for w in a.workers {
-      if w.instance != self.owner or w.failed continue
-      a.send-step(w, std/json/to-string(.{ reply = self.method, request_id = self.callback, value = data }), false)
-      return
+      if w.instance == self.owner and not w.failed return :some w
     }
+    :none
+  }
+
+  fn reply(*self, a: *app, data: json) {
+    require self.worker(a) is :some w else { return }
+    let payload = if self.task is :commit _ and data.get("message").is-none() {
+      commit-result("", value/prop(data, "error"))
+    } else data
+    a.send-step(w, std/json/to-string(.{ reply = self.method, request_id = self.callback, value = payload }), false)
   }
 
   fn send(*self, connection: *session, method: string, params: json): result[empty, string] {
@@ -47,7 +54,8 @@ ns for query {
     if self.task is {
       :models request -> request.start(self, connection),
       :sessions request -> request.start(self, connection),
-      :preview request -> request.start(self, connection)
+      :preview request -> request.start(self, connection),
+      :commit request -> request.start(self, connection)
     }
   }
 
@@ -55,7 +63,8 @@ ns for query {
     if self.task is {
       :models request -> request.response(self, connection, result),
       :sessions request -> request.response(self, connection, result),
-      :preview request -> request.response(self, connection, result)
+      :preview request -> request.response(self, connection, result),
+      :commit request -> request.response(self, connection, result)
     }
   }
 }
@@ -83,6 +92,14 @@ ns for queries {
     while i > 0 {
       i = i - 1
       let query = self.pending.[i]
+      if query.task is :commit draft {
+        if draft.ended(query, a) is :some reason {
+          draft.interrupt(a.chat.&)
+          self.finish(a, i, query-error(reason))
+          continue
+        }
+        if draft.thread.non-empty() continue
+      }
       if query.wire != 0 and std/time/elapsed-ms(query.started) > 30000 {
         self.finish(a, i, query-error("Agent query timed out"))
       }
@@ -95,7 +112,21 @@ ns for session {
   fn query-agent(
     *self, a: *app, w: *worker, method: string, args: span[json], id: size
   ): result[json, string] {
-    if w.path != "builtin:agent" or value/yes(value/field(a.config, "disable_ai"), false) {
+    let disabled = value/yes(value/field(a.config, "disable_ai"), false)
+    let draft = commit-query.0
+    if method == "GenerateCommitMessage" {
+      if w.path != "builtin:git" return :err "Commit generation needs the built-in Git plugin"
+      let input = value/arg(args, 1)
+      if unicode/trim-text(value/prop(input, "staged_diff")).is-empty() {
+        return :ok commit-result("", "there are no staged changes to describe")
+      }
+      if disabled return :ok commit-result("", "agent support is disabled by `disable_ai = true`")
+      if self.stage is :trust return :ok commit-result("", "Wait for the workspace trust decision")
+      draft.cwd = value/str(value/arg(args, 0), "")
+      if draft.cwd.is-empty() or draft.cwd.contains-string("\0") return :err "Invalid Git directory"
+      draft.directory = disk/identify-root(draft.cwd).try
+      draft.prompt = commit-prompt(input)
+    } else if w.path != "builtin:agent" or disabled {
       return :err "Agent query is unavailable"
     }
     if self.root.non-empty() and self.root != a.root return :err "Agent workspace changed"
@@ -131,6 +162,11 @@ ns for session {
     let memory = lifetime/region.0
     let alloc = memory.space()
     let job: task = if method is {
+      "GenerateCommitMessage" -> {
+        draft.cwd = draft.cwd.copied-in(alloc)
+        draft.prompt = draft.prompt.copied-in(alloc)
+        :commit alloc.new(draft)
+      },
       "AgentListSessions" -> :sessions session-search/new(alloc, args),
       "AgentReadSessionPreview" -> :preview preview-query/new(alloc, args),
       _ -> {
@@ -175,6 +211,13 @@ ns for session {
     let id = value/prop(message, "id")
     for q in self.requests.pending {
       if q.wire == 0 or id != "red-${q.wire}" continue
+      if q.task is :commit draft {
+        if draft.step is :streaming return
+        if draft.ended(q, a) is :some reason {
+          self.requests.finish(a, it-index, query-error(reason))
+          return
+        }
+      }
       if message.get("error") is :some error {
         let code = value/number(value/field(error, "code"), 0)
         if q.task is :preview request and code == -32601 and not request.fallback {

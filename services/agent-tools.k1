@@ -86,7 +86,9 @@ ns for failure {
     if value/field(arguments, "path") is :str path {
       error = value/with-field(error, "path", :str label(path))
     }
-    std/json/to-string(.{ ok = false, error })
+    // This object travels inside a text field. Match the sorted keys
+    // of the reference serializer even when a path is present.
+    std/json/to-string(.{ error = json:object config/sorted(error), ok = false })
   }
 }
 
@@ -109,6 +111,9 @@ fn respond(connection: *conversation/session, id: json, tool: string, args: json
 }
 
 fn active-turn(a: *app, connection: *conversation/session, thread: string, turn: string): result[empty, failure] {
+  if connection.requests.draft-index(thread).is-some() {
+    return :err failed("tools are unavailable during commit-message generation")
+  }
   if connection.thread.is-empty() or thread != connection.thread {
     return :err failed("unknown Codex session")
   }

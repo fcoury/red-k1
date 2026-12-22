@@ -6,11 +6,13 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests/parity"))
 from conversation import messages, setup, terminal, wait
+from git_generation import run as generate_commit
 from inventory import RED
 
 
@@ -42,14 +44,18 @@ def export(checkout, check):
     assert tools == native["dynamicTools"]
     assert len(tools) == len({tool["name"] for tool in tools}) > 0
     assert all(tool["type"] == "function" and isinstance(tool["inputSchema"], dict) for tool in tools)
-    # Capture only the two static provider instructions and the tool schema.
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-contract-") as tmp:
+        _, wire, _ = generate_commit(exe, True, Path(tmp).resolve() / "home", "legacy")
+        commit, = [msg["params"] for msg in wire if msg.get("method") == "thread/start"]
+    # Capture only the static provider instructions and the tool schema.
     # Workspace-specific configuration and request IDs stay in the fixture.
     instructions = {
         "baseInstructions": editor["baseInstructions"],
+        "commitInstructions": commit["baseInstructions"],
         "developerInstructions": native["developerInstructions"],
     }
     assert all(text and request["cwd"] not in text for text in instructions.values()
-               for request in (editor, native))
+               for request in (editor, native, commit))
     assets = {"agent-tools.json": tools, "agent-instructions.json": instructions}
     for name, payload in assets.items():
         output = ROOT / "runtime" / name
@@ -59,7 +65,7 @@ def export(checkout, check):
                 raise SystemExit(f"{name} differs from the pinned Red")
         else:
             output.write_text(text)
-    print(f"Verified {len(tools)} editor tools and both Codex instructions at {sha[:8]}")
+    print(f"Verified {len(tools)} editor tools and three Codex instructions at {sha[:8]}")
 
 
 if __name__ == "__main__":

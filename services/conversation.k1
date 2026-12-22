@@ -137,7 +137,8 @@ ns for session {
 
   fn dispatch(*self, method: string, params: json): result[size, string] {
     self.sequence = self.sequence + 1
-    let line = std/json/to-string(.{ id = "red-${self.sequence}", method, params })
+    let id = "red-${self.sequence}"
+    let line = if (params is :null) std/json/to-string(.{ id, method }) else std/json/to-string(.{ id, method, params })
     if not self.child.send("$line\n") return :err "Cannot send a request to the agent"
     :ok self.sequence
   }
@@ -355,6 +356,7 @@ ns for session {
       :start -> {
         let thread = value/str(value/nested(result, "thread", "id"), "")
         if thread.is-empty() or thread.len() > 512 return :err "Missing agent thread"
+        if self.requests.draft-index(thread).is-some() return :err "Codex reused an active thread"
         if self.restoring.active() return self.inject(a, thread, result)
         self.thread = thread.copied-in(self.thread-memory.space())
         self.opening = false
@@ -398,7 +400,15 @@ ns for session {
       if not self.child.send(std/json/to-string(.{ id, error }).concat("\n")) return :err "Agent transport full"
       return :ok
     }
-    if self.restoring.active() or self.thread.is-empty() or value/prop(params, "threadId") != self.thread return :ok
+    let thread = value/prop(params, "threadId")
+    if self.requests.draft-index(thread) is :some i {
+      let q = self.requests.pending.[i]
+      if q.task is :commit draft and draft.update(q, method, params) is :some result {
+        self.requests.finish(a, i, result)
+      }
+      return :ok
+    }
+    if self.restoring.active() or self.thread.is-empty() or thread != self.thread return :ok
     if method == "serverRequest/resolved" {
       self.execution.resolved(value/field(params, "requestId"))
       return :ok

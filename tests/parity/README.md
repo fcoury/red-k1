@@ -110,6 +110,8 @@ Run `python3 tests/parity/editor_views.py .cache/reference/target/release/red` t
 
 Run `python3 tests/parity/plugin_dialogs.py .cache/reference/target/release/red` for the Lua input and confirmation APIs. Check the styled dialog, numeric handle, selected item, submitted text and cancellation, including callbacks that open a second dialog. The [ownership tests](../plugin-dialog.k1) repeat dismissal across scratch resets, replace a plugin with the same name and reject clipboard text arriving after a field changed.
 
+Run `python3 tests/parity/lua_composer.py .cache/reference/target/release/red` for [Lua composers](lua_composer.py). A second plugin listens for the same numeric event. Only the opener should receive text or cancellation. The driver also checks history recall, paste, resize, undo and cleanup of the reserved `picker:802` preference.
+
 Run `python3 tests/parity/neotree_files.py .cache/reference/target/release/red` to drive those prompts from the bundled tree. It checks the screen and file contents after every action in a temporary Git repository. The delete tests compare default cancellation with deliberate choices. Only the cancel path opens a trash confirmation.
 
 Run `python3 tests/parity/neotree_restore.py .cache/reference/target/release/red` with tmux to compare standalone `--resume` screens, cursor positions and schema 2 panel state. Selected cases open the snapshot from each editor in the other one. The test also checks the file bytes, unrelated extension data, disabled plugins, filtered marks, stale selections and paths that try to escape the workspace.
@@ -149,6 +151,8 @@ The `word-*` cases in that driver toggle Smart Words with `H`. They compare styl
 To verify the checked-in [word properties](../../document/word-data.k1) and run the full Unicode 17 word-boundary corpus, use `python3 tools/word_classes.py /path/to/unicode-segmentation-1.13.3 --verify`. The [offline exporter](../../tools/word_classes.py) checks both source hashes. Omit `--verify` to regenerate the table and its [license](../../licenses/unicode-segmentation.txt). The application build uses only the generated K1 data.
 
 Run `python3 tests/parity/git_commit.py .cache/reference/target/release/red` to compare the [manual commit editor](git_commit.py). The driver creates private repositories without remotes. It checks the index and working files at each step, then verifies each new commit's message, parent and tree. The cases include cancellation, undo, an unsaved split, and both ways of amending a commit.
+
+Run `python3 tests/parity/git_generation.py .cache/reference/target/release/red` to drive **Generate message** against a [local Codex process](../git_generation_fixture.py). Compare screen cells, prompt bytes, tool refusals and commit IDs. The driver verifies each client version against its own executable and ignores connection-local request IDs. A temporary Git wrapper fixes author and committer timestamps. It also runs the staged and unstaged gutter diffs in both completion orders because the Git plugin shares their color state. Pass `timeout` separately to observe both 45-second deadlines and late replies. [Ownership tests](../agent-commit.k1) interleave two drafts with an active conversation and replace the worker during startup.
 
 Run `python3 tests/parity/git_dashboard.py .cache/reference/target/release/red` to compare Git dashboard frames, cursors, exact index entries and working files in temporary repositories. The setup creates only local commits. No remotes are configured. The trials cover navigation, filtering, metadata, line and hunk staging, unstaging and deleted paths. Add case names to run a subset.
 
@@ -248,7 +252,7 @@ Run `python3 tests/parity/agent_tools.py .cache/reference/target/release/red plu
 
 [Language-server checks](agent_language.py) start separate Agent and language-server fixtures. They require an observed `didOpen`, check pull counts, compare full replies and final grids, and bound each receipt timestamp by the time of the trial. Cases include paging a changed generation, private related locations, hidden buffers, combined push and pull, edits, undo, redo and a server that never publishes. The offline case verifies that a status request does not start a server. Rename trials compare the ordered document notifications, preview diffs, affected files and unsaved results. Generated plan IDs must be distinct version 4 UUIDs and the fixture must send back the correct one. The test tracks each ID within its trial and normalizes the elapsed-time label. The [process checks](../agent_language_test.py) undo both files independently. [Sanitizer coverage](../agent-language.k1) encodes the reply after releasing the preview.
 
-Use the [schema extractor](../../tools/agent_tools.py) with `--check` to verify the bundled catalog and both sets of provider instructions against the pinned checkout. It runs a local fixture with a disposable home. Only tools with a registered K1 handler appear in a conversation.
+Use the [schema extractor](../../tools/agent_tools.py) with `--check` to verify the bundled catalog and the provider instructions for both conversation modes and Git drafts against the pinned checkout. It runs a local fixture with a disposable home. Only tools with a registered K1 handler appear in a conversation.
 
 ## Exercise the offline Copilot server
 
