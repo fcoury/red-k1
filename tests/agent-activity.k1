@@ -104,14 +104,39 @@
 }
 
 #if k1/test ns activity-tests {
+  fn plain-text(rows: span[editor/transcript-line]): span[string] {
+    let parts: list[string] = []
+    for row in rows { parts.append(row.content) }
+    parts.as-span()
+  }
+
+  fn(test-runtime) saved-transcript-offsets-survive-word-wrap-and-list-markers() {
+    let before = "Look at this assumption near the end of the first sentence λ\nand then read this line"
+    let prompt = std/json/to-value(.{ kind = "user", text = before })
+    let reply = std/json/to-value(.{ kind = "agent", format = "markdown", text = "One **bold** thing.\n\n- two" })
+    let queued = std/json/to-value(.{ kind = "queued", text = "Not sent" })
+    let blocks: span[std/json/json] = [prompt, reply, queued]
+    // Prompt 83, rendered answer 20, last grapheme of the queued text 7.
+    for width in [28, 42, 96]: span[size] {
+      let lines = editor/panel-lines(blocks, width, false, [])
+      let layout = editor/transcript-geometry.0 | .{ lines }
+      let end = layout.locate(110).!
+      assert-equals(layout.offset-at(end.row, end.column), 110)
+      assert-equals(lines.[end.row].content, "Not sent")
+      let bullet = layout.locate(98).!
+      assert-equals(bullet.column, 1)
+      assert-equals(lines.[bullet.row].content, "• two")
+    }
+  }
+
   fn(test-runtime) plain-rows-preserve-breaks-without-a-phantom-caret() {
     let rows = editor/plain-lines("  alpha  beta gamma\n\nlast\tline\n", 10)
     assert-equals(rows.len(), 5)
-    assert-equals(string/join(rows, "|"), "alpha beta|gamma||last line|")
+    assert-equals(string/join(plain-text(rows), "|"), "alpha beta|gamma||last line|")
     let family = "👨‍👩‍👧‍👦"
     let parts = editor/plain-lines("A${family}B é cafe abcdefghijklmnop", 6)
-    for part in parts { assert(editor/display-cells(part) <= 6) }
-    let joined = string/join(parts, "")
+    for part in parts { assert(editor/display-cells(part.content) <= 6) }
+    let joined = string/join(plain-text(parts), "")
     assert(joined.contains-string(family))
     assert(joined.contains-string("é"))
     assert(joined.contains-string("abcdefghijklmnop"))

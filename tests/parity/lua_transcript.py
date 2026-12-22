@@ -48,6 +48,34 @@ command("Turns",function()
         block("p3","agent","two"),
     })
 end)
+command("MultiPrompt",function()
+    red.ui.update_text_panel(id, {
+        block("main","user","Look at this assumption near the end of the first sentence λ\nand then read this line"),
+        {id="raw",kind="agent",format="markdown",text="One **bold** thing.\n\n- two"},
+        block("hidden","queued","Not sent"),
+    })
+end)
+command("NoPrompt",function()
+    red.ui.update_text_panel(id, {
+        block("agent","agent","A response without an owner"),
+        block("queue","queued","Not sent"),
+    })
+end)
+command("LongTurns",function()
+    local transcript = {}
+    for i=1,12 do
+        table.insert(transcript,block("user"..i,"user","Question "..i))
+        table.insert(transcript,block("agent"..i,"agent","Reply "..i))
+    end
+    red.ui.update_text_panel(id, transcript)
+end)
+command("Quote",function()
+    red.ui.update_text_panel(id, {
+        block("q","user","A question"),
+        {id="body",kind="agent",format="markdown",text="> thing\n\n---\n\n+ hello\n+ second\n\n3. three\n4. four"},
+        block("end","text","End")
+    })
+end)
 command("NoAnswer",function()
     red.ui.update_text_panel(id, {
         block("first","user","Question one"),
@@ -218,6 +246,17 @@ CASES = {
     "turn-reuse-version": "Compose Turns Focus TurnMenu ReuseText Submit Esc Undo Out",
     "turn-menu-help": "Open Turns Focus TurnMenu Help Esc Esc Out",
     "turn-confirm-help": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Help Esc Esc Out",
+    "turn-multi": "Compose MultiPrompt Focus TurnMenu ReuseText Submit Out",
+    "turn-queued": "Open MultiPrompt Focus Bottom TurnMenu Submit Out Paste",
+    "turn-markdown": "Open MultiPrompt Focus Bottom TurnMenu ArrowDown Submit Out Paste",
+    "turn-no-prompt": "Open NoPrompt Focus Bottom TurnMenu Out",
+    "turn-end": "Open LongTurns Focus Bottom TurnMenu Submit Out Paste",
+    "turn-start": "Open LongTurns Focus Top TurnMenu ArrowDown Submit Out Paste",
+    "turn-next": "Open LongTurns Focus Top Down Down TurnMenu ArrowDown Submit Out Paste",
+    "turn-repeat": "Compose LongTurns Focus Bottom TurnMenu ReuseText Submit Tab TurnMenu ReuseText Submit Out",
+    "turn-pointer": "Open Turns Focus TurnMenu ChooseAnswer Out Paste",
+    "turn-unanswered": "Open NoAnswer Focus Bottom TurnMenu Submit Out Paste",
+    "turn-quote": "Open Quote Focus Bottom Out",
     "turn-compact": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Reject Out",
     "turn-overflow": "Compose Turns Prompt Type Tab TurnMenu ReuseText Submit Confirm Out",
 }
@@ -239,6 +278,7 @@ KEYS = {
     "Tab": "\t",
     "Copy": "y",
     "TurnMenu": "m",
+    "ChooseAnswer": "\x1b[<0;40;10M\x1b[<0;40;10m\x1b[<0;40;10M\x1b[<0;40;10m",
     "ArrowDown": "\x1b[B",
     "ReuseText": "reu",
     "Confirm": "y",
@@ -286,6 +326,7 @@ def run(exe, reference, root, steps, size=(132, 25)):
 
 
 def check_turn(name, report):
+    multiline = "Look at this assumption near the end of the first sentence λ\nand then read this line"
     events = report["events"]
     prompts = [e["text"] for e in events if e["action"] == "submit"]
     assert prompts == (["Question one"] if name == "turn-reuse-submit" else []), (name, events)
@@ -294,6 +335,13 @@ def check_turn(name, report):
         "turn-copy-second": "Question two",
         "turn-copy-answer": "one 👋\n\ncontinuation",
         "turn-copy-latest": "two",
+        "turn-queued": multiline,
+        "turn-markdown": "One **bold** thing.\n\n- two",
+        "turn-end": "Question 12",
+        "turn-start": "Reply 1",
+        "turn-next": "Reply 2",
+        "turn-pointer": "one 👋\n\ncontinuation",
+        "turn-unanswered": "Unanswered",
         "turn-filter": "one 👋\n\ncontinuation",
     }
     text = "o" + pasted.get(name, "") + "ne\ntwo\n"
@@ -301,7 +349,10 @@ def check_turn(name, report):
     if name in ("turn-compact", "turn-overflow"):
         views = [e["text"] for e in events if e["action"] == "view"]
         assert views == ["hidden", "visible", "hidden"], views
-    draft = report["panels"]["panels"][0]["text"].get("composer")
+    panel = report["panels"]["panels"][0]["text"]
+    if name in ("turn-queued", "turn-markdown"):
+        assert panel["cursor"] == 110, panel
+    draft = panel.get("composer")
     if draft is None:
         assert not CASES[name].startswith("Compose"), name
         return False
@@ -311,6 +362,10 @@ def check_turn(name, report):
         expected = "Question one"
     if name == "turn-reuse-second":
         expected = "Question two"
+    if name == "turn-multi":
+        expected = multiline
+    if name == "turn-repeat":
+        expected = "Question 12"
     if name in ("turn-reuse-undo", "turn-reuse-default", "turn-reuse-esc", "turn-reuse-reject",
                 "turn-confirm-help", "turn-compact"):
         expected = "local 👋"

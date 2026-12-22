@@ -83,6 +83,8 @@ def reply(method, params, case):
             return dict(contents=dict(kind="plaintext",value="**literal**  # header\ncode: `a`"))
         if case == "hover-legacy":
             return dict(contents=["First *paragraph*",dict(language="rust",value="fn demo() {}"),"    "])
+        if case == "hover-list":
+            return dict(contents=dict(kind="markdown", value="### A heading\n\nFirst.\n\n---\n\n> note\n\n1. text\n2. second"))
         if case == "hover-code":
             return dict(contents=dict(kind="markdown",value="# Title\n\n```rust\nfn demo() { let x = 2; }\n```\n\n- **bold** and *italic*\n- [local](docs/a)"))
         if case == "hover-scroll":

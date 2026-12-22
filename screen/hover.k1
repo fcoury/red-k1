@@ -23,7 +23,7 @@ ns for layout {
       let width = line.indent
       for c in line.cells { width = width + c.width }
       self.width = self.width.max(width)
-      self.lines.append(.{ text = line, action, rule = false, code, spans, detail = :none })
+      self.lines.append(.{ text = line, action, rule = line.rule, code, spans, detail = :none })
     }
   }
 
@@ -163,13 +163,15 @@ fn draw-line(f: *frame, x: size, y: size, width: size, line: row, chosen: bool) 
   if chosen f.fill-styled(x, y, width, :dialog-selected-text, bg)
   let r = line.text
   let heading = r.heading
-  let _ = f.label(x, y, width, r.marker, if heading :syntax-keyword else :dialog-text, bg, heading)
+  let marker: role = if heading :syntax-keyword else if r.quote :hint else :dialog-text
+  let _ = f.label(x, y, width, r.marker, marker, bg, heading)
   let col = r.indent
   for cell in r.cells {
     if col + cell.width > width break
     let link = line.action.is-some() or cell.style is :link
     let fg: role = if chosen :selected-link else if link :surface-accent
       else if heading :syntax-keyword
+      else if r.quote :hint
       else if line.code or cell.style is :code { :syntax-string }
       else :dialog-text
     if line.code {

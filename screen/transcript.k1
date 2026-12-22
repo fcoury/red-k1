@@ -8,12 +8,12 @@ use std/json/json
 type line-style = either(u8) { normal, activity, error, top, heading, prompt, bottom }
 type transcript-line = {
   style: line-style, content: string, label: string, action: string, turn: size,
-  rich: ?text-panel/row, code: ?span[highlight/run]
+  rich: ?text-panel/row, code: ?span[highlight/run], soft-space: bool
 }
 
 ns for transcript-line {
   fn start(self): size {
-    if self.rich is :some row return row.indent + 1
+    if self.rich is :some row { return if row.list-marker() 1 else row.indent + 1 }
     if (self.style is :prompt) 3 else 1
   }
 
@@ -98,8 +98,9 @@ fn panel-lines(
       }
       for row in rows {
         let content = string-builder/new()
+        if row.list-marker() content.write(row.marker)
         for cell in row.cells { content.write(cell.text) }
-        output.append(.0 | .{ rich = :some row, code, content = content.build() })
+        output.append(.0 | .{ rich = :some row, code, content = content.build(), soft-space = row.soft-space })
       }
       continue
     }
@@ -115,7 +116,7 @@ fn panel-lines(
       else if kind == "activity" :activity else if kind == "error" :error else :normal
     let room = width - (if prompt 6 else 2)
     for line in plain-lines(text, room.max(1)) {
-      output.append(.0 | .{ style, turn, content = line })
+      output.append(line | .{ style, turn })
     }
     if prompt output.append(.0 | .{ style = :bottom, turn })
   }
@@ -140,8 +141,8 @@ fn selected-turn(layer: *plugins/view, lines: span[transcript-line]): size {
 // A submitted paragraph collapses spaces before wrapping. Each hard
 // newline still starts a row, even at the end. Only an editable draft
 // needs an extra caret row when its text exactly fills the last column.
-fn plain-lines(text: string, width: size): span[string] {
-  let lines: list[string] = []
+fn plain-lines(text: string, width: size): span[transcript-line] {
+  let lines: list[transcript-line] = []
   let rest = text
   loop {
     let line = rest.split-once("\n")
@@ -156,15 +157,17 @@ fn plain-lines(text: string, width: size): span[string] {
         space = false
       }
     }
-    for part in prompt-rows(words.build(), width) { lines.append(part.text.trim-ascii-space()) }
+    for part in prompt-rows(words.build(), width) {
+      lines.append(.0 | .{ content = part.text.trim-ascii-space(), soft-space = part.text.ends-with(" ") })
+    }
     require line.after is :some tail else { break }
     rest = tail
   }
   lines.as-span()
 }
 
-// Saved offsets count selectable graphemes. Dividers, prompt borders and
-// cell padding never contribute to the position in the underlying text.
+// A space consumed by a word wrap has no screen cell but still takes
+// one position in the saved transcript. Hard line breaks take none.
 ns for transcript-geometry {
   fn offset-at(self, row: size, column: size): size {
     let offset: size = 0
@@ -175,7 +178,7 @@ ns for transcript-geometry {
         let at = unicode/at-column(line.content, col, 1).min(end)
         return offset + unicode/grapheme-index(line.content, at)
       }
-      offset = offset + unicode/grapheme-index(line.content, line.content.len())
+      offset = offset + unicode/grapheme-index(line.content, line.content.len()) + (if line.soft-space 1 else 0)
     }
     offset
   }
@@ -187,10 +190,11 @@ ns for transcript-geometry {
       let text = line.content
       if text.is-empty() continue
       let length = unicode/grapheme-index(text, text.len())
-      let byte = unicode/grapheme-byte(text, left.min(length - 1))
+      let extent = length + (if line.soft-space 1 else 0)
+      let byte = unicode/grapheme-byte(text, left.min(extent - 1))
       last = :some .{ row = it-index, column = line.start() + unicode/column(text, byte, 1) }
-      if left < length break
-      left = left - length
+      if left < extent break
+      left = left - extent
     }
     last
   }
