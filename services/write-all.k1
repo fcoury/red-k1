@@ -1,0 +1,145 @@
+// A save-all command visits the originally dirty documents without
+// switching windows. External formatters run one at a time. Multiple
+// documents may wait for replies from the same language server.
+ns editor
+
+type write-target = { document: size, generation: size, revision: size, saved: size, name: string }
+type write-group = {
+  memory: lifetime/region,
+  targets: list[write-target],
+  phase: either(u8) { idle, saving, quitting },
+  next: size,
+  force: bool,
+  close: bool,
+  failure: string
+}
+
+ns for write-group {
+  fn clear(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn add(*self, b: *item, name: string) {
+    let alloc = self.memory.space()
+    self.targets.append-in(alloc, .{
+      document = b.data.id, generation = b.generation, revision = b.data.revision,
+      saved = b.save-generation, name = name.copied-in(alloc)
+    })
+  }
+
+  fn fail(*self, why: string) {
+    if self.failure.is-empty() { self.failure = why.copied-in(self.memory.space()) }
+  }
+}
+
+fn buffer-count(n: size): string { if n == 1 "1 buffer" else "$n buffers" }
+
+ns for app {
+  fn writing(*self, b: *item): bool {
+    b.pending-save.is-some() or (self.formatter.saving and self.formatter.buffer-id == b.data.id)
+  }
+
+  fn write-all(*self, force: bool, close: bool) {
+    let group = self.writes.&
+    if not group.phase is :idle {
+      self.notice("A write is already pending")
+      return
+    }
+    for b in self.buffers {
+      if b.scratch.is-none() and b.data.dirty group.add(b, "")
+    }
+    self.start-writes(force, close)
+  }
+
+  fn start-writes(*self, force: bool, close: bool) {
+    self.writes.phase = :saving
+    self.writes.force = force
+    self.writes.close = close
+    let _ = self.poll-writes()
+  }
+
+  // A clean file may still have an explicit pending :w. Conversely,
+  // a dirty document with no requested save must block a normal quit.
+  fn wait-for-writes(*self): bool {
+    let group = self.writes.&
+    if not group.phase is :idle { group.close = true; return true }
+    for b in self.buffers {
+      if self.writing(b) group.add(b, "")
+      else if b.data.dirty and (b.listed-file() or not self.session.enabled) {
+        group.clear()
+        return false
+      }
+    }
+    if group.targets.is-empty() return false
+    group.phase = :quitting
+    true
+  }
+
+  fn poll-writes(*self): bool {
+    let group = self.writes.&
+    if group.phase is :idle or self.formatter.child.pid > 0 return false
+    if group.phase is :quitting {
+      for target in group.targets {
+        require self.lookup(target.document) is :some b else { group.clear(); return true }
+        if b.save-generation != target.saved continue
+        if self.writing(b) return false
+        // A stale response, a failed write or cancellation must never
+        // turn a later unrelated save into a quit command.
+        group.clear()
+        self.notice("quit cancelled: ${disk/basename(b.file.path)} was not saved")
+        return true
+      }
+      group.clear()
+      self.quit-all(false)
+      return true
+    }
+    while group.next < group.targets.len {
+      let target = group.targets.[group.next]
+      group.next = group.next + 1
+      require self.lookup(target.document) is :some b else {
+        group.fail("buffer list changed while :wa was saving files")
+        continue
+      }
+      if b.save-generation != target.saved continue
+      let typing = self.mode is :insert and self.view().buffer-id == b.data.id
+      if b.generation != target.generation or b.data.revision != target.revision or (b.data.recording and not typing) {
+        group.fail("buffer changed while :wa was saving files")
+        continue
+      }
+      if self.schedule-save(b, target.name, false, group.force) {
+        if self.formatter.child.pid > 0 return true
+      } else if self.save(b, target.name, group.force) is :err why { group.fail(why) }
+    }
+    self.finish-writes()
+    true
+  }
+
+  fn finish-writes(*self) {
+    let group = self.writes.&
+    let written: size = 0
+    let pending: size = 0
+    for target in group.targets {
+      require self.lookup(target.document) is :some b else {
+        group.fail("buffer list changed while :wa was saving files")
+        continue
+      }
+      if b.save-generation != target.saved { written = written + 1 }
+      else if self.writing(b) { pending = pending + 1 }
+      else group.fail("Could not write buffer ${target.document}")
+    }
+    let details: list[string] = []
+    if group.targets.is-empty() details.append("no modified buffers")
+    if written > 0 {
+      if group.failure.is-empty() details.append("wrote ${buffer-count(written)}")
+      else details.append("wrote $written of ${buffer-count(group.targets.len)}")
+    }
+    if pending > 0 details.append("${buffer-count(pending)} awaiting format-on-save")
+    if group.failure.non-empty() details.append(group.failure)
+    let message = ":wa — ${string/join(details.as-span(), "; ")}"
+    let close = group.close and group.failure.is-empty()
+    if group.failure.non-empty() self.warn(message) else self.success(message)
+    group.clear()
+    if close self.quit-all(false)
+  }
+}

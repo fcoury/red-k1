@@ -33,6 +33,10 @@ if "fail" in sys.argv:
     sys.exit(4)
 if "wait" in sys.argv:
     time.sleep(0.5)
+if "hold" in sys.argv:
+    until = time.monotonic() + 10
+    while not Path("release").exists() and time.monotonic() < until:
+        time.sleep(0.01)
 if "binary" in sys.argv:
     sys.stdout.buffer.write(b"\\xff")
 else:
@@ -124,6 +128,36 @@ else:
         original = self.log.stat().st_mtime_ns
         e.quit(":wq!\r")
         self.assertEqual(self.log.stat().st_mtime_ns, original)
+
+    def test_write_all_never_saves_edits_made_while_waiting_for_another_file(self):
+        other = self.root / "other.rs"
+        other.write_bytes(b"before\n")
+        e = self.start("hold")
+        e.send("iOne ")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        e.send(":e other.rs\r")
+        e.sees("other.rs")
+        e.send("iTwo ")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        e.send(":wqa\r")
+        e.wait(self.log.exists)
+        self.assertEqual(json.loads(self.log.read_text())["args"][1], str(self.file))
+        e.send("0iNew ")
+        e.sees("New Two before")
+        e.send("\x1b")
+        e.sees("NORMAL")
+        (self.root / "release").touch()
+        e.sees("buffer changed")
+        self.assertIsNone(e.proc.poll())
+        self.assertEqual(self.file.read_bytes(), "One after 雪\r\n".encode())
+        self.assertEqual(other.read_bytes(), b"before\n")
+        e.send(":w!\r")
+        e.saved(other)
+        self.assertEqual(other.read_bytes(), b"New Two before\n")
+        self.assertIsNone(e.proc.poll())
+        e.quit()
 
     def test_lsp_provider_does_not_run_the_external_tool(self):
         e = self.start(provider="lsp")

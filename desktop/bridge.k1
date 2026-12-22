@@ -115,14 +115,19 @@
     }
   }
 
+  fn destination(b: *editor/item, save-as: bool): ?string {
+    if (not save-as) and b.file.path.non-empty() return :some ""
+    let name = if b.file.path.is-empty() "Untitled" else disk/basename(b.file.path)
+    :some string/from-c(os/destination(name.to-c()).try)
+  }
+
   fn save(a: *editor/app, b: *editor/item, save-as: bool): bool {
     if b.directory.is-some() { a.notice(editor/DIRECTORY_READONLY); return false }
-    let path = ""
-    if save-as or b.file.path.is-empty() {
-      let name = if b.file.path.is-empty() "Untitled" else disk/basename(b.file.path)
-      require os/destination(name.to-c()) is :some p else { return false }
-      path = string/from-c(p)
-    }
+    require destination(b, save-as) is :some path else { return false }
+    let typing = b.data.recording and a.mode is :insert
+    if typing { let _ = a.commit() }
+    defer { if typing a.begin(:user) }
+    if a.schedule-save(b, path, false, false) return true
     if a.save(b, path, false) is :err err { a.warn(err); return false }
     true
   }
@@ -138,11 +143,20 @@
   }
 
   fn close(a: *editor/app) {
+    if a.wait-for-writes() return
     if a.dirty-buffer() is :none { a.quit-all(false); return }
     if os/decision() is {
       1 -> {
-        for b in a.buffers { if b.data.dirty and not save(a, b, false) return }
-        a.quit-all(false)
+        // Ask for every missing path before writing. A native dialog
+        // can reuse its answer buffer on the next call.
+        for b in a.buffers {
+          if not b.data.dirty continue
+          require destination(b, false) is :some path else { a.writes.clear(); return }
+          a.writes.add(b, path)
+        }
+        if a.mode is :insert { let _ = a.commit() }
+        a.start-writes(false, true)
+        if (not a.quit) and a.mode is :insert { a.begin(:user) }
       },
       2 -> a.quit-all(true),
       _ -> {}
@@ -342,6 +356,52 @@
     file.data.text.matches("source") and (not file.data.dirty) and probe.msg == "Paste destination changed"
   }
 
+  fn check-menu-save(): bool {
+    require disk/temporary-directory("rk-window-save") is :ok dir else { return false }
+    defer { let _ = std/files/remove-dir(dir) }
+    let first = "$dir/first.txt"
+    let second = "$dir/second.txt"
+    defer { let _ = std/files/remove(first); let _ = std/files/remove(second) }
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.state-dir = dir
+    a.config = std/json/to-value(.{
+      formatting = .{ on_save = true, trim_trailing_whitespace = true },
+      lsp = .{ enabled = false }
+    })
+    let b = a.install(first, "base  \n", :none)
+    a.key("i")
+    a.key("X")
+    menu(a, "save")
+    if (not a.mode is :insert) or b.data.dirty {
+      eprintln("Save did not preserve Insert mode and clear the dirty bit: ${a.msg}")
+      return false
+    }
+    if (std/files/read-to-string(first).as-ok() ? "") != "Xbase\n" {
+      eprintln("Save did not trim the test file")
+      return false
+    }
+    a.key("Y")
+    a.key("<Esc>")
+    a.key("u")
+    if not b.data.text.matches("Xbase\n") {
+      eprintln("Undo changed text from before Save")
+      return false
+    }
+    a.key("0")
+    a.key("x")
+    let other = a.install(second, "two  \n", :none)
+    a.key("i")
+    a.key("Z")
+    menu(a, "wa")
+    if b.data.dirty or other.data.dirty or a.active().data.id != other.data.id {
+      eprintln("Save All left a dirty file or changed focus: ${a.msg}")
+      return false
+    }
+    (std/files/read-to-string(first).as-ok() ? "") == "base\n" and
+    (std/files/read-to-string(second).as-ok() ? "") == "Ztwo\n"
+  }
+
   fn check-directory(): bool {
     require disk/temporary-directory("rk-desktop") is :ok path else { return false }
     defer { let _ = std/files/remove-dir(path) }
@@ -417,6 +477,8 @@
     a.key("<Esc>")
     a.key("u")
     if not a.text().matches(initial) return 1
+    if not check-menu-save() { eprintln("Menu save check failed"); return 1 }
+    println("Save in Insert, independent undo and Save All passed")
     if not check-directory() { eprintln("Directory open check failed"); return 1 }
     println("Directory listing, blocked Save As and double click passed")
     if not check-pointer() { eprintln("Native Alt-click check failed"); return 1 }

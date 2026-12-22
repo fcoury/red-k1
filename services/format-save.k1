@@ -109,7 +109,8 @@ ns for app {
     for b in self.buffers {
       require b.pending-save is :some job and job.server.as[ptr] == s.as[ptr] and job.request == id else { continue }
       job.request = 0
-      if (not job.current(b)) or b.data.recording {
+      let typing = self.mode is :insert and self.view().buffer-id == b.data.id
+      if (not job.current(b)) or (b.data.recording and not typing) {
         self.cancel-format-save(b)
         self.warn("Save cancelled. Document changed while formatting")
         return true
@@ -130,7 +131,13 @@ ns for app {
         self.warn("Save cancelled. $reason")
         return true
       }
-      if changes.non-empty() self.apply-language-changes(b, changes.as-span())
+      if changes.non-empty() {
+        // A native save may keep Insert active. Place the formatter in
+        // its own undo transaction, then resume typing in a fresh one.
+        if typing { let _ = self.commit() }
+        self.apply-language-changes(b, changes.as-span())
+        if typing self.begin(:user)
+      }
       self.write-formatted(b, job, "")
       return true
     }
@@ -146,7 +153,9 @@ ns for app {
       self.warn("Save cancelled. Destination changed while formatting")
       return
     }
-    if job.renaming job.target.publish(b.data.&, job.path)
+    // A successful format is still an edit when the file has changed
+    // on disk. Publish it in reply order even when the write will fail.
+    job.document(b).publish(b.data.&, job.path)
     job.writing = true
     if self.save(b, job.name, false) is :err reason {
       self.cancel-format-save(b)

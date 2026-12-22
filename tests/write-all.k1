@@ -1,0 +1,50 @@
+#if k1/test ns test-write-all {
+  fn(test-runtime) delayed-quit-releases-the-whole-group-after-a-missing-or-cancelled-save() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("first.txt", "draft\n", :none)
+    let other = a.install("second.txt", "draft\n", :none)
+    a.say("ready")
+    let baseline = lifetime/census/live
+    for pass in 0.until(64) {
+      let mark = mem/current-arena().mark()
+      let name = "Save as $pass.txt"
+      a.writes.add(b, name)
+      a.writes.add(other, "")
+      a.writes.phase = :quitting
+      mem/current-arena().pop-to-mark(mark)
+      let goal = a.writes.targets.[0]
+      assert-equals(goal.name, "Save as $pass.txt")
+      assert-equals(goal.document, b.data.id)
+      if pass % 2 == 0 { a.writes.targets.[0].document = 3000 }
+      else { b.save-generation = b.save-generation + 1 }
+      assert(a.poll-writes())
+      assert(not a.quit)
+      assert(a.writes.phase is :idle)
+      assert-equals(lifetime/census/live, baseline)
+      other.save-generation = other.save-generation + 1
+      assert(not a.poll-writes())
+      assert(not a.quit)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) a-fresh-edit-in-an-unrelated-buffer-prevents-a-deferred-quit() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let left = a.install("first.txt", "draft\n", :none)
+    let right = a.install("second.txt", "another\n", :none)
+    a.writes.add(left, "")
+    a.writes.phase = :quitting
+    a.key("i")
+    a.key("!")
+    a.key("<Esc>")
+    left.save-generation = left.save-generation + 1
+    assert(a.poll-writes())
+    assert(a.writes.phase is :idle)
+    assert(not a.quit)
+    assert(right.data.dirty)
+    assert(right.data.text.matches("!another\n"))
+  }
+}

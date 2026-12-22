@@ -319,11 +319,15 @@ ns for app {
     self.poll-format-saves() or update
   }
 
-  fn schedule-save(*self, name: string, close: bool, force: bool): bool {
-    let b = self.active()
+  fn schedule-save(*self, b: *item, name: string, close: bool, force: bool): bool {
+    if b.directory.is-some() or b.scratch.is-some() or b.preview.is-some() return false
     let cfg = value/field(self.config, "formatting")
     let fallback = value/yes(value/nested(self.config, "lsp", "format_on_save"), false)
-    if force { self.formatter.destroy(); self.cancel-format-save(b); return false }
+    if force {
+      if self.formatter.buffer-id == b.data.id self.formatter.destroy()
+      self.cancel-format-save(b)
+      return false
+    }
     if b.pending-save.is-some() {
       self.notice("format-on-save is already pending for this buffer")
       return true
@@ -336,8 +340,8 @@ ns for app {
     }
     if target.is-empty() or b.conflict return false
     if self.vim.depth == 0 {
-      self.trim-before-save(target)
-      if self.external-format(target, true, close) return true
+      self.trim-before-save(b, target)
+      if self.external-format(b, target, true, close) return true
     }
     self.start-format-save(b, name, target, close)
   }
@@ -345,7 +349,7 @@ ns for app {
   fn request-language(*self, action: lsp/action, arg: string) {
     if action is :hover { self.request-hover(); return }
     let b = self.active()
-    if action is :format and self.external-format(b.file.path, false, false) return
+    if action is :format and self.external-format(b, b.file.path, false, false) return
     if action is :completion { self.request-completion(); return }
     let field = if action is {
       :format -> "documentFormattingProvider",

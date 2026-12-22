@@ -371,7 +371,7 @@ int rk_gui_start(int hidden, int font) {
         menu(root, @"Red K1", @[@[@"About Red K1", @"", @"version"], @[@"Quit Red K1", @"q", @"quit"]]);
         menu(root, @"File", @[@[@"New Buffer",@"n",@"enew"], @[@"Open…",@"o",@"open"],
              @[@"Find File…",@"p",@"files"], @[@"Save",@"s",@"save"], @[@"Save As…",@"S",@"saveas"],
-             @[@"Close Window",@"w",@"close"]]);
+             @[@"Save All",@"",@"wa"], @[@"Close Window",@"w",@"close"]]);
         menu(root, @"Edit", @[@[@"Undo",@"z",@"undo"], @[@"Redo",@"Z",@"redo"], @[@"Cut",@"x",@"cut"],
              @[@"Copy",@"c",@"copy"], @[@"Paste",@"v",@"paste"], @[@"Select All",@"a",@"select"], @[@"Find…",@"f",@"search"]]);
         menu(root, @"View", @[@[@"Project Tree",@"e",@"tree"], @[@"Commands…",@"P",@"commands"],

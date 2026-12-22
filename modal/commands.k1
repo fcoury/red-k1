@@ -42,18 +42,10 @@ ns for app {
   fn write-command(*self, cmd: string, path: string, force: bool) {
     if cmd == "wqa" or cmd == "wqall" or cmd == "wa" or cmd == "wall" or cmd == "xa" {
       if path.non-empty() { self.warn("Write all does not take a path"); return }
-      let failure: ?string = :none
-      let written: size = 0
-      for b in self.buffers {
-        if b.scratch.is-some() or not b.data.dirty continue
-        if self.save(b, "", force) is {
-          :ok -> { written = written + 1 },
-          :err reason -> { if failure.is-none() { failure = :some reason.copied() } }
-        }
-      }
-      if failure is :some reason { self.warn("Wrote $written. $reason"); return }
-      self.say("Wrote $written buffers")
-      if cmd != "wa" and cmd != "wall" self.quit-all(false)
+      // Rust's :wall dispatches SaveAll even with a bang. Only the
+      // write-and-quit variants can force all files in one operation.
+      let close = cmd != "wa" and cmd != "wall"
+      self.write-all(force and close, close)
       return
     }
     let b = self.active()
@@ -61,7 +53,7 @@ ns for app {
       if b.scratch.is-some() { self.notice(SCRATCH_WRITE); return }
       if b.preview.is-some() { self.notice(PREVIEW_READONLY); return }
       if b.directory.is-some() { self.notice(DIRECTORY_READONLY); return }
-      if self.schedule-save(path, cmd == "wq" or cmd == "x", force) return
+      if self.schedule-save(b, path, cmd == "wq" or cmd == "x", force) return
       if self.save(b, path, force) is :err reason { self.warn(reason); return }
     }
     if cmd == "wq" or cmd == "x" self.close-view(false)

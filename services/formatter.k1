@@ -13,6 +13,9 @@ type job = {
   revision: size,
   generation: size,
   window: size,
+  batch: bool,
+  insert: bool,
+  saved: size,
   started: u64,
   saving: bool,
   close: bool
@@ -52,10 +55,9 @@ fn environment(overrides: json, path: string, root: string): result[?span[string
   child/environment(overrides, fn[path, root] text. expand(text, path, root))
 }
 
-fn launch(a: *editor/app, path: string, saving: bool, close: bool): result[?job, string] {
+fn launch(a: *editor/app, b: *editor/item, path: string, saving: bool, close: bool): result[?job, string] {
   let provider = value/str(value/nested(a.config, "formatting", "provider"), "auto")
   if provider == "lsp" return :ok :none
-  let b = a.active()
   let id = if path == b.file.path b.syntax.lang else language/syntax-for(path, b.data.text.contents(), a.config)
   let spec = value/field(value/nested(a.config, "languages", id), "formatter")
   let command = value/prop(spec, "command")
@@ -93,7 +95,10 @@ fn launch(a: *editor/app, path: string, saving: bool, close: bool): result[?job,
     buffer-id  = b.data.id,
     revision   = b.data.revision,
     generation = b.generation,
-    window     = a.focus,
+    window     = a.window-identity(),
+    batch      = saving and a.writes.phase is :saving,
+    insert     = a.mode is :insert,
+    saved      = b.save-generation,
     started    = std/time/read-cpu-counter(),
     saving,
     close
