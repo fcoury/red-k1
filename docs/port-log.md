@@ -30,7 +30,13 @@ The frozen Apple Silicon archive passed 411 runtime tests per mode, 22 keyboard 
 
 **Rapid input.** Earlier trials delivered 130 of 192 notifications and 135 of 512. An intermediate build delivered 4,066 of 4,096. At `205d3ef`, K1 shares the common prefixes of queued queries. One long write blocked in the test driver, so it now drains terminal output while sending the remaining input. Three consecutive runs each matched ten screens and 4,308 callbacks.
 
-The expanded 60 workflows matched all 211 screens and 4,451 callbacks. The 47 regression groups included 304 project search screens, 235 symbol screens and 163 dialog screens. All 41 sanitizer checks passed. Of 54 process tests, 52 passed and two were skipped. A separate trial at `f43ae11` exceeded the Lua encoder’s instruction budget when generating 52,000 rows.
+The expanded 60 workflows matched all 211 screens and 4,451 callbacks. The 47 regression groups included 304 project search screens, 235 symbol screens and 163 dialog screens. All 41 sanitizer checks passed. Of 54 process tests, 52 passed and two were skipped.
+
+**Large menus.** The original Lua encoder opened 10,000 rows but exhausted its instruction budget at 20,000 and 52,000. At `56ea234`, [K1 encodes plain requests](../services/lua-frame.k1) through Lua’s raw API without extra C code or a higher instruction limit. Lua still handles floating-point formatting and malformed or unsupported values.
+
+The three additional cases checked which ID reached the plugin. The initial selection returned `52000` from 52,000 rows. Filtering 21,000 choices returned `20555`. Replacing the list returned `21000`. All 63 cases matched 219 screens and 4,454 callbacks.
+
+The paired rerun passed 90 groups including 75 JSON checks. On Mac, 44 focused sanitizer checks passed, including 32 [JSON fallback cycles](../tests/plugin-json.k1). Of 52 process tests, 50 passed and two were skipped.
 
 ### Writing and amending a Git commit
 
