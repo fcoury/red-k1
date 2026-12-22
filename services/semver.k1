@@ -160,18 +160,18 @@ fn read(text: string): result[requirement, string] {
 ns for requirement {
   fn accepts(self, value: version): bool {
     let allowed = value.pre.is-empty()
+    let core = value.numbers
     for part in self.parts {
       if not part.accepts(value) return false
-      if part.bound.pre.non-empty() and part.bound.numbers.[0] == value.numbers.[0] and
-         part.bound.numbers.[1] == value.numbers.[1] and part.bound.numbers.[2] == value.numbers.[2] {
-        allowed = true
+      // A prerelease needs a comparator naming this exact major, minor and patch.
+      if part.bound.pre.non-empty() {
+        let bound = part.bound.numbers
+        if bound.&.as-span() == core.&.as-span() { allowed = true }
       }
     }
     allowed
   }
-}
 
-ns for requirement {
   // Show the normalized range in a diagnostic. Build metadata never
   // changes precedence, and a bare numeric bound implies a caret.
   fn label(self): string {
