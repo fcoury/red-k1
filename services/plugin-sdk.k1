@@ -104,7 +104,7 @@ fn lines(items: json, separator: string): string {
 // The worker uses distinct string keys for routing. A plugin receives
 // only the numeric handle returned by its public API.
 fn answer(w: *worker, method: string, data: json): string {
-  if method == "OpenPicker" return std/json/to-string(.{ id = "picker-${w.picker-id}", value = data })
+  if method == "OpenPicker" return std/json/to-string(.{ id = picker-tag(data), value = data })
   if method == "OpenInput" or method == "OpenConfirm" or method == "OpenComposer" {
     return std/json/to-string(.{ id = w.dialog, value = data })
   }
@@ -130,18 +130,16 @@ fn file-workspace(a: *app): json {
   std/json/to-value(.{ file, root, cwd = a.root })
 }
 
-fn open-picker(a: *app, w: *worker, title: string, args: span[json], event: ?size): size {
-  let handle = event ? w.next-dialog(true)
+fn open-picker(a: *app, w: *worker, title: string, args: span[json], handle: size, dynamic: bool) {
   let items = value/arg(args, 0)
   let options = value/arg(args, 1)
   let handlers = value/arg(args, 2)
   a.plugin-picker(w, std/json/to-value(.{ id = "picker-$handle", title, items, options }))
   a.chooser.listeners = .{
-    query   = event.is-some() or value/yes(value/field(handlers, "query"), false),
-    changed = event.is-some() or value/yes(value/field(handlers, "changed"), false),
-    event
+    query   = dynamic or value/yes(value/field(handlers, "query"), false),
+    changed = dynamic or value/yes(value/field(handlers, "changed"), false),
+    event   = if dynamic :some handle else :none
   }
-  handle
 }
 
 fn open-composer(
@@ -164,7 +162,54 @@ fn open-composer(
   :ok
 }
 
+fn open-dialog(
+  a: *app, w: *worker, method: string, args: span[json], id: size, handle: size
+): result[json, string] {
+  let first = value/arg(args, 0)
+  let second = value/arg(args, 1)
+  let third = value/arg(args, 2)
+  let text = value/str(first, "")
+  if method is {
+    "OpenThemeBrowser" -> {
+      a.begin-picker(:themes, "")
+      let p = a.chooser.&
+      p.owner = w.instance.copied-in(p.results.space())
+      p.tag = "picker-$handle".copied-in(p.results.space())
+    },
+    "OpenPicker" -> {
+      if w.path.starts-with("fixture:") {
+        for item in value/elements(second) {
+          let path = value/str(value/nested(item, "preview", "path"), "")
+          if path.starts-with("/") or path.starts-with("~") return :err "Preview is outside the fixture workspace"
+          for part in path.split("/") {
+            if part == ".." return :err "Preview is outside the fixture workspace"
+          }
+        }
+      }
+      open-picker(a, w, text, args.drop(1), handle, dynamic = false)
+    },
+    "OpenComposer" -> {
+      let _ = open-composer(a, w, text, args.drop(1), id, :none).try
+    },
+    "OpenInput" or "OpenConfirm" -> {
+      w.choice.clear()
+      if method == "OpenConfirm" { let _ = w.choice.open(third).try }
+      w.set-text(w.dialog.&, "input-$id")
+      w.set-text(w.dialog-title.&, text)
+      w.confirm = method == "OpenConfirm"
+      w.composer.close()
+      let initial = value/str(second, "")
+      if w.confirm w.set-text(w.input.text.&, initial)
+      else w.update-field(editor/text-field/new(initial))
+      a.say("")
+    },
+    _ -> { return :err "Unknown plugin dialog" }
+  }
+  :ok :int handle
+}
+
 fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result[json, string] {
+  if a.dialog-ids.reserve(method) is :some handle return open-dialog(a, w, method, args, id, handle)
   let first = value/arg(args, 0)
   let second = value/arg(args, 1)
   let third = value/arg(args, 2)
@@ -254,27 +299,6 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       w.from-id = a.view().buffer-id
       w.from-revision = a.active().data.revision
     },
-    "OpenThemeBrowser" -> {
-      let handle = w.next-dialog(true)
-      a.begin-picker(:themes, "")
-      let p = a.chooser.&
-      p.owner = w.instance.copied-in(p.results.space())
-      p.tag = "picker-$handle".copied-in(p.results.space())
-      return :ok :int handle
-    },
-    "OpenPicker" -> {
-      if w.path.starts-with("fixture:") {
-        for item in value/elements(second) {
-          let path = value/str(value/nested(item, "preview", "path"), "")
-          if path.starts-with("/") or path.starts-with("~") return :err "Preview is outside the fixture workspace"
-          for part in path.split("/") {
-            if part == ".." return :err "Preview is outside the fixture workspace"
-          }
-        }
-      }
-      let handle = open-picker(a, w, text, args.drop(1), :none)
-      return :ok :int handle
-    },
     "ClosePicker" -> {
       if a.mode is :picker and a.chooser.tag == picker-tag(first) and a.chooser.owner == w.instance {
         a.chooser.close()
@@ -324,23 +348,6 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
           let _ = a.chooser.select-plugin-id(value/str(second, ""))
         }
       }
-    },
-    "OpenComposer" -> {
-      let _ = open-composer(a, w, text, args.drop(1), id, :none).try
-      return :ok :int w.next-dialog(false)
-    },
-    "OpenInput" or "OpenConfirm" -> {
-      w.choice.clear()
-      if method == "OpenConfirm" { let _ = w.choice.open(third).try }
-      w.set-text(w.dialog.&, "input-$id")
-      w.set-text(w.dialog-title.&, text)
-      w.confirm = method == "OpenConfirm"
-      w.composer.close()
-      let initial = value/str(second, "")
-      if w.confirm w.set-text(w.input.text.&, initial)
-      else w.update-field(editor/text-field/new(initial))
-      a.say("")
-      return :ok :int w.next-dialog(w.confirm)
     },
     "OpenWorkspace" or "CreatePanel" or "CreateTextPanel" or "CreateOverlay" or "CreateWindowBar" -> {
       let kind: plugins/surface = if method is {

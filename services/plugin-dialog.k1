@@ -19,17 +19,29 @@ fn event-id(arg: json): size {
   if id >= -2147483648 and id <= 2147483647 id else 1
 }
 
-fn dialog-number(value: size): size { if value == 2147483647 1 else value + 1 }
+// Picker and input IDs span all Lua workers in one editor. Watch IDs
+// use the negative side of the picker sequence, leaving explicit positive
+// watch IDs available to older plugins.
+type dialog-kind = either(u8) { picker, composer }
+type handles = { picker: size, composer: size }
 
-ns for worker {
-  // Confirmations share the picker's callback space. Single-line fields
-  // and composers have an independent sequence in this plugin instance.
-  fn next-dialog(*self, picker: bool): size {
-    let id = if picker self.picker-id.& else self.composer-id.&
-    id.* = dialog-number(id.*)
-    id.*
+ns for handles {
+  fn next(*self, kind: dialog-kind): size {
+    let slot = if (kind is :picker) self.picker.& else self.composer.&
+    slot.* = if slot.* == 2147483647 1 else slot.* + 1
+    slot.*
   }
 
+  fn reserve(*self, method: string): ?size {
+    if method is {
+      "OpenPicker" or "OpenConfirm" or "OpenThemeBrowser" -> :some self.next(:picker),
+      "OpenComposer" or "OpenInput" -> :some self.next(:composer),
+      _ -> :none
+    }
+  }
+}
+
+ns for worker {
   fn update-field(*self, field: editor/text-field) {
     if self.input.text != field.text { self.input-revision = self.input-revision + 1 }
     self.set-text(self.input.text.&, field.text)

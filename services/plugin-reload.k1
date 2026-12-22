@@ -101,7 +101,7 @@ ns for sources {
 // State moves between the two isolated VMs through an ordinary reply.
 // Host effects belong to this attempt and disappear on rejection.
 type transition = either(u8) { idle, need-state, exporting, need-teardown, deactivating, publish }
-type effect = { method: string, args: string, id: size, callback: bool }
+type effect = { method: string, args: string, id: size, callback: bool, dialog: ?size }
 type reload = {
   candidate: bool,
   export-state: bool,
@@ -110,8 +110,6 @@ type reload = {
   peer: size,
   memory: lifetime/region,
   bytes: size,
-  picker-id: size,
-  composer-id: size,
   effects: list[effect]
 }
 
@@ -124,12 +122,12 @@ ns for reload {
     self.peer = 0
   }
 
-  fn collect(*self, name: string, args: span[json], id: size, callback: bool): result[empty, string] {
+  fn collect(*self, name: string, args: span[json], id: size, callback: bool, dialog: ?size): result[empty, string] {
     let text = std/json/to-string(args)
     let bytes = self.bytes + name.len() + text.len()
     if bytes > FRAME_LIMIT or self.effects.len >= 4096 return :err "Plugin activation exceeds size limit"
     let alloc = self.memory.space()
-    self.effects.append-in(alloc, .{ method = name.copied-in(alloc), args = text.copied-in(alloc), id, callback })
+    self.effects.append-in(alloc, .{ method = name.copied-in(alloc), args = text.copied-in(alloc), id, callback, dialog })
     self.bytes = bytes
     :ok
   }
@@ -160,24 +158,19 @@ fn deferred-effect(kind: string, method: string): bool {
 }
 
 ns for worker {
-  fn stage-action(*self, method: string, args: span[json], id: size, callback: bool): result[string, string] {
-    let stage = self.reload.&
-    // Reserve callback handles privately. The live counters advance only
-    // when the queued actions are published in their original order.
-    if stage.effects.is-empty() {
-      stage.picker-id = self.picker-id
-      stage.composer-id = self.composer-id
-    }
-    let _ = stage.collect(method, args, id, callback).try
+  fn stage-action(
+    *self, ids: *handles, method: string, args: span[json], id: size, callback: bool
+  ): result[string, string] {
+    // Reserve once, even if another worker opens a dialog before this
+    // activation publishes. Rejection may leave a gap in the sequence.
+    let dialog = ids.reserve(method)
+    let _ = self.reload.collect(method, args, id, callback, dialog).try
     if callback return :ok "{\"wait\":true}"
-    if method == "OpenPicker" or method == "OpenConfirm" or method == "OpenThemeBrowser" {
-      stage.picker-id = dialog-number(stage.picker-id)
-      let tag = if (method == "OpenConfirm") "input-$id" else "picker-${stage.picker-id}"
-      return :ok std/json/to-string(.{ id = tag, value = stage.picker-id })
-    }
-    if method == "OpenComposer" or method == "OpenInput" {
-      stage.composer-id = dialog-number(stage.composer-id)
-      return :ok std/json/to-string(.{ id = "input-$id", value = stage.composer-id })
+    if method == "UnwatchDirectory" and not self.ready return :ok plugin-watch/closed(args)
+    if dialog is :some handle {
+      let picker = method == "OpenPicker" or method == "OpenThemeBrowser"
+      let tag = if picker "picker-$handle" else "input-$id"
+      return :ok std/json/to-string(.{ id = tag, value = handle })
     }
     :ok "{\"value\":null}"
   }

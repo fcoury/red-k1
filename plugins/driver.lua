@@ -174,6 +174,7 @@ local function answer(reply)
         end
         return
     end
+    if reply.forget then listeners[reply.forget] = nil end
     if reply.cancel then
         local list = deferred[reply.target] or {}
         for i, pending in ipairs(list) do

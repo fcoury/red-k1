@@ -85,9 +85,15 @@ ns for watch {
   }
 }
 
+// Lua keeps the dynamic handler until the host accepts the close.
+fn closed(args: span[json]): string {
+  let id = plugins/event-id(value/arg(args, 0))
+  std/json/to-string(.{ forget = "filesystem:changed:$id" })
+}
+
 fn change(w: *worker, args: span[json], add: bool): result[json, string] {
   let key = value/arg(args, if add 1 else 0)
-  let id = value/number(key, 1)
+  let id = plugins/event-id(key)
   let path = value/str(value/arg(args, 0), ".")
   if add and path.contains-string("\0") return :err "Invalid watch path"
   for i in 0.until(w.watches.len) {

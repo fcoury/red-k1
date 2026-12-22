@@ -171,7 +171,7 @@ ns for app {
       "OpenDynamicPicker" or "OpenAgentComposer" -> {
         let event = plugins/event-id(value/arg(args, 1))
         if method == "OpenDynamicPicker" {
-          let _ = sdk/open-picker(self, w, text, args.drop(2), :some event)
+          sdk/open-picker(self, w, text, args.drop(2), event, dynamic = true)
         } else {
           let _ = sdk/open-composer(self, w, text, args.drop(2), id, :some event).try
         }
@@ -276,6 +276,7 @@ ns for app {
         self.messages.resolve-issue(w.path, text)
         return :ok :null
       },
+      "watch_id" -> { return :ok :int (0 - self.dialog-ids.next(:picker)) },
       "WatchDirectory" or "UnwatchDirectory" -> {
         if method == "UnwatchDirectory" self.tree-paths.invalidate()
         return plugin-watch/change(w, args, method == "WatchDirectory")
@@ -458,7 +459,7 @@ ns for app {
     let hook = w.reload.running-hook() or
                (w.activating and w.configured-lua() and value/yes(value/field(result, "lifecycle"), false))
     if hook and plugins/deferred-effect(kind, method) {
-      if w.stage-action(method, args, id, kind == "start") is {
+      if w.stage-action(self.dialog-ids.&, method, args, id, kind == "start") is {
         :ok text -> w.resume-step(text),
         :err reason -> {
           if w.reload.running-hook() w.resume-step(std/json/to-string(.{ reject = reason }))
@@ -510,6 +511,7 @@ ns for app {
         })
       }
     }
+    if method == "UnwatchDirectory" and reply is :ok _ { message = plugin-watch/closed(args) }
     if deferred-request(method) and reply is :ok :null { message = "{\"wait\":true}" }
     if method == "CancelWorkspaceSearch" or method == "CancelGitStatus" {
       let target = if (method == "CancelGitStatus") "GetGitStatus" else "SearchWorkspaceContent"

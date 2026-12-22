@@ -196,13 +196,45 @@
     a.plugin-choice("selected", "")
     assert(current.inbox.is-empty() and a.mode is :normal)
     let own = sdk/host(a, current, "OpenPicker", [:str "New", items], 9).!
-    assert-equals(value/number(own, 0), 1)
+    assert-equals(value/number(own, 0), 2)
     let _ = sdk/host(a, current, "UpdatePickerStatus", [own, :str "ready"], 10).!
     assert-equals(a.chooser.status, "ready")
     a.plugin-choice("selected", "")
     assert-equals(current.inbox.len, 1)
-    assert-equals(current.next-dialog(false), 1)
-    assert-equals(current.next-dialog(true), 2)
+    assert-equals(a.dialog-ids.next(:composer), 1)
+    assert-equals(a.dialog-ids.next(:picker), 3)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}
+
+#if k1/test ns test-plugin-dialog {
+  fn(test-runtime) a-staged-dialog-keeps-its-reservation-across-other-requests() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let doc = a.install("", "text\n", :none)
+    let w = plugins/new-worker("one.lua", "one")
+    a.workers.append-in(a.registry.space(), w)
+    w.from-id = doc.data.id
+    w.from-revision = doc.data.revision
+    w.input-at-dispatch = a.clock.last-input
+    let mark = mem/current-arena().mark()
+    let items = std/json/to-value([.{ id = "row", label = "Queued" }]: span[{ id: string, label: string }])
+    let request = w.stage-action(a.dialog-ids.&, "OpenPicker", [:str "Test", items], 7, false).!
+    let reply = std/json/parse[std/json/json](request).!
+    assert-equals(value/prop(reply, "id"), "picker-1")
+    mem/current-arena().pop-to-mark(mark)
+    assert-equals(a.dialog-ids.next(:picker), 2)
+    w.ready = true
+    w.pending = 1
+    a.flush-activation(w)
+    assert-equals(a.chooser.tag, "picker-1")
+    assert-equals(a.chooser.owner, w.instance)
+    a.plugin-choice("selected", "")
+    assert-equals(w.inbox.len, 1)
+    assert-equals(a.dialog-ids.next(:picker), 3)
+    assert-equals(a.dialog-ids.next(:composer), 1)
     editor/destroy(a)
     assert-equals(lifetime/census/live, before)
   }
