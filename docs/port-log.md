@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Protecting active messages and keeping plugin issues separate
+
+Publishing a 1,025th Lua issue used to displace an active one. At `59adcff`, all 1,024 active entries survive. A new plugin issue appears briefly when history is full. Dismissing an entry frees its slot. The editor keeps its own latest error separately.
+
+The [message comparison](../tests/parity/messages.py) matched 381 screens and three exact saves across 49 histories, including 27 screens with a full history. A [K1 test](../tests/messages.k1) kept a job running alongside 1,023 issues while replacing the editor’s latest error 32 times. The run passed 23 comparison groups, 12 sanitizer checks and 71 process tests.
+
+At `04d118a`, [two installed RPC plugins](../tests/parity/rpc_messages.py) both published an issue named `build`. Each could update or resolve only its own issue. An invalid update preserved the existing remedy. The editor advertises `red/MessageShow`, `red/IssuePublish` and `red/IssueResolve`.
+
+The first comparison found 117 differences, including the advertised methods. The final run matched 75 replies and 94 screens. Status line checks matched another 42 replies and 50 lines. The macro check, 79 sanitizer checks and 63 process tests passed. The [ownership test](../tests/rpc-messages.k1) verified that the issue stayed active through 64 attempts by the other plugin to resolve it.
+
 ### Resizing splits and releasing an interrupted drag
 
 At `60abffe`, losing focus ends a resize gesture. A later drag or release can no longer move the old divider. The [window comparison](../tests/parity/windows.py) went from 144 matching screens out of 231 to all 239 across 22 workflows, including an interrupted drag.
