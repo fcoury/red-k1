@@ -20,6 +20,14 @@
 
 ## 22 December 2026
 
+### Saving Lua plugin state on exit
+
+At `a4f0a0c`, active workers run [`before_exit` hooks](../services/plugin-exit.k1) in order by configured plugin name. Each plugin writes to its own storage. K1 checkpoints the session and then deactivates the workers. All workers share a 750 ms deadline for each phase. A [protocol test](../tests/plugin-exit.k1) confirmed that a worker still deactivated after a hook failed and that a late write could not replace the saved value.
+
+The [storage comparison](../tests/parity/plugin_exit.py) matched 26 final results, including 23 standalone runs and three session stop or detach cases. These covered hooks that crashed, blocked or suspended. The driver checked each snapshot timestamp against that run’s clock and compared the remaining fields. Fourteen immediate-quit checks ran before the final cleanup. The Mac development build passed 37 comparison groups, 77 sanitizer checks and 98 process tests, with two skips.
+
+**Exit status still differs.** In three trials with `--attach` and `:wq`, both editors saved the same 17 bytes. Rust reported `Broken pipe` and exited with status 1. K1 received a stop acknowledgement and exited with status 0.
+
 ### Keeping split windows on the same text after a reload
 
 All five early Vim split tests scrolled differently. Rewriting 120 rows moved the other pane from line 56 to line 120. At `901c39b`, the focused pane keeps its row and grapheme column when possible. Other panes follow surviving text. For a dense rewrite with the same number of lines, K1 compares the affected rows when a character comparison would exceed its budget.
@@ -29,6 +37,10 @@ The [14 split histories](../tests/parity/split_reload.py) matched 116 screens ex
 The expanded file and window tests matched 460 screens, 962 callbacks and ten saves. These totals include 52 new screens, 49 callbacks and six saves. The language server comparison matched 877 screens, 160 requests and 68 saves, with six cursor corrections checked separately.
 
 The frozen Apple Silicon archive passed 457 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two skips. The desktop build and benchmarks passed. Both Windows x64 binaries passed cross-build and executable format checks.
+
+The frozen `901c39b` build under Debian x86-64 in QEMU passed 456 tests per runtime configuration and 22 keyboard cases. The process suite had 428 passes and one skip. The guest binary matched the export (SHA-256 prefix `174f5dfd`). The package checksum and all 63 terminal replays before and after installation passed.
+
+Wine 8 tested the original Windows terminal and desktop builds. Checks passed for files, private state, plugin workers, console input, writes and exit, Lua file operations, authenticated session startup and shutdown, desktop editing, undo and project tree capture.
 
 ### Reporting window and viewport changes to Lua
 
