@@ -6,7 +6,7 @@ use std/json/json
 type file = { path: string, label: string, source: string }
 type package = {
   id: string,
-  draft: bool,
+  trace-errors: bool,
   entry: file,
   modules: list[{ key: string, value: json }],
   tests: list[file],
@@ -69,7 +69,7 @@ ns for package {
     let modules: json = :object self.modules.as-span()
     std/json/to-string(.{
       id      = self.id,
-      draft   = self.draft,
+      trace_errors = self.trace-errors,
       entry   = self.entry,
       modules,
       tests   = self.tests.as-span()
@@ -77,10 +77,15 @@ ns for package {
   }
 }
 
+fn bundled-source(name: string): result[string, string] {
+  if not plugins/permitted(name) return :err "invalid bundle name"
+  require assets/bundled("plugins/$name.lua") is :some data else { return :err "no bundled Lua plugin $name" }
+  :ok data
+}
+
 fn bundled(name: string): result[package, string] {
-  if not plugins/permitted(name) return :err "Expected a bundled plugin name"
+  let data = bundled-source(name).try
   let root = "plugins/$name"
-  require assets/bundled("$root.lua") is :some data else { return :err "Unknown bundled plugin: $name" }
   let path = "red-bundled:///$root.lua"
   let pkg = package.0 | .{ id = name, entry = source-file(path, path, data).try, bytes = data.len() }
   for item in assets/BUNDLE {
@@ -174,11 +179,13 @@ fn package-at(input: string): result[package, string] {
     if path == dir {
       path = if disk/os/kind("$dir.lua".to-c()) == 0 "$dir.lua" else "$dir/init.lua"
     }
-    if not path.ends-with(".lua") return :err "Expected a Lua entry or package directory"
+    if not path.ends-with(".lua") return :err "expected a Lua entry or package directory"
     if disk/basename(path) != "init.lua" { dir = path.drop-right(4) }
     id = disk/basename(dir)
   }
   if not plugins/permitted(id) return :err "Invalid plugin name"
+  let kind = disk/os/kind(path.to-c())
+  if kind < 0 return :err "read Lua source ${disk/basename(path)}: ${disk/message(kind)} (os error ${kind.negated()})"
   let data = disk/read(path, 4194304).try.content
   let result = package.0 | .{ id, declared, entry = source-file(path, path, data).try, bytes = data.len() }
   if disk/os/kind(dir.to-c()) == 1 {

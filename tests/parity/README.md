@@ -70,6 +70,10 @@ Run `python3 tests/parity/plugin_json.py .cache/reference/target/release/red` to
 
 Run `python3 tests/parity/plugin_helpers.py .cache/reference/target/release/red` to compare Lua text helpers. The driver checks offline return values and helper calls, then compares the same commands on screen. It covers Unicode whitespace, contextual lowercase and UTF-8 offsets inside a scalar.
 
+Run `python3 tests/parity/plugin_author.py .cache/reference/target/release/red` to compare plugin author commands, both output streams, exit codes and files in temporary homes. The driver requests examples for every Lua symbol and event. It accounts for the temporary roots and executable name in command suggestions, usage and guides. The generated project files must match byte for byte.
+
+Run `python3 tests/parity/lua_arguments.py .cache/reference/target/release/red` to compare live command input, typed values, error messages and the next valid command after each rejection.
+
 Run `python3 tests/parity/lua_records.py .cache/reference/target/release/red` to compare the four event recorders. The live tests check the styled message for cursor, mode and search events. Offline tests compare the exit status, exact JSON and standard error when a recorder needs a live editor.
 
 Run `python3 tests/parity/plugin_events.py .cache/reference/target/release/red` to compare the movement events a Lua plugin receives. The handler checks three synchronous snapshots for each queued movement and reports the editor’s grapheme position, the UTF-16 column and the byte offset. A second command reads the current cursor, viewport and windows through the request API. The driver compares both styled screens in each scenario.

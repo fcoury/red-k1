@@ -1,6 +1,10 @@
 -- Trusted Lua bridge. The plugin receives only the bindings installed below.
 -- The host owns every file it can require and every operation it can request.
 local null, array_type = json_null, json_array
+-- Keep the error handler private. Lua looks up global function names
+-- when printing a traceback, including the native frame for xpcall.
+local traceback = source_trace
+source_trace = nil
 local function array(t)
     return setmetatable(t or {}, array_type)
 end
@@ -8,7 +12,7 @@ end
 local function decode(text)
     assert(type(text) == "string", "Expected JSON text")
     local value, reason = json_decode(text)
-    if value == nil then error(source_trace(reason or "Invalid JSON"), 0) end
+    if value == nil then error(traceback(reason or "Invalid JSON"), 0) end
     return value
 end
 
@@ -35,7 +39,7 @@ end
 local function invalid(context, reason)
     if type(context) == "string" then reason = "field " .. context
     elseif context then reason = "item [" .. context .. "]" end
-    error(source_trace(reason), 0)
+    error(traceback(reason), 0)
 end
 
 -- Explicit null, empty arrays and empty objects have distinct wire values.
@@ -122,14 +126,14 @@ local function instance(package, entry)
     local function execute(src)
         sources[src.path] = true
         local chunk, err = load(src.source, "@" .. src.path, "t", env)
-        if not package.draft then
+        if not package.trace_errors then
             if not chunk then error(err, 0) end
             return chunk()
         end
         if not chunk then error(src.path .. ": syntax error: " .. err, 0) end
         -- The error handler runs before Lua unwinds the plugin stack.
-        -- Omit the loader's own frames from the draft diagnostic.
-        local ok, result = xpcall(chunk, source_trace)
+        -- Omit the loader's own frames from the source diagnostic.
+        local ok, result = xpcall(chunk, traceback)
         if not ok then
             local limit = result:find("\n\t[C]: in global 'xpcall'", 1, true)
                 or result:find("\n\t[C]: in function 'xpcall'", 1, true)

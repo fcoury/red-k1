@@ -48,6 +48,28 @@ fn signature(spec: json): string {
   "${value/prop(spec, "symbol")}(${string/join(args, ", ")}) -> ${value/prop(spec, "returns")}$end"
 }
 
+// include_dir lists files before descending into each subdirectory.
+// Match that order so the same production example wins when several
+// plugins call the requested function.
+fn collect-lua(dir: string, sources: *list[assets/asset]) {
+  let children: list[string] = []
+  for file in assets/BUNDLE {
+    if (not file.path.starts-with(dir)) or not file.path.ends-with(".lua") continue
+    let child = file.path.drop(dir.len()).split-once("/")
+    if child.after.is-none() sources.append(file)
+    else if not children.as-span().contains(child.before) children.append(child.before)
+  }
+  for child in children { collect-lua("$dir$child/", sources) }
+}
+
+fn lua-sources(): span[assets/asset] {
+  let sources: list[assets/asset] = []
+  collect-lua("plugins/", sources.&)
+  sources.as-span()
+}
+
+let LUA_SOURCES: span[assets/asset] = lua-sources()
+
 fn describe(name: string, example: bool): result[json, string] {
   if EVENTS.get(name) is :some fields {
     return :ok :object [
@@ -67,14 +89,13 @@ fn describe(name: string, example: bool): result[json, string] {
       extras.append(.{ key = "example", value = :str template.code })
     } else {
       let needle = ".${value/prop(item, "symbol")}("
-      for file in assets/BUNDLE {
-        if not file.path.starts-with("plugins/") continue
+      for file in LUA_SOURCES {
         if not file.contents.contains-string(needle) continue
-        let lines = file.contents.split("\n").to-list()
+        let lines = file.contents.drop-right-while(fn ch. ch == '\n').split("\n").to-list()
         for line in lines {
           if not line.contains-string(needle) continue
           let sample = lines.as-span().slice((it-index - 2).max(0), (it-index + 5).min(lines.len))
-          extras.append(.{ key = "source", value = :str "${file.path}:${it-index + 1}" })
+          extras.append(.{ key = "source", value = :str "${file.path.drop("plugins/".len())}:${it-index + 1}" })
           extras.append(.{ key = "example", value = :str string/join(sample, "\n") })
           break
         }
@@ -82,7 +103,11 @@ fn describe(name: string, example: bool): result[json, string] {
       }
     }
   }
-  :ok item.merge(:object extras.as-span())
+  // Merging appends new fields. Preserve Red's key order for --json.
+  require item.merge(:object extras.as-span()) is :object fields else { return :err "Invalid Lua API entry" }
+  let sorted = list/from-span(fields)
+  sorted.sort-by(fn field. field.key)
+  :ok :object sorted.as-span()
 }
 
 fn search(query: string): json {

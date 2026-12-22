@@ -39,6 +39,16 @@ fn example(name: string, test: bool): result[json, string] {
     return :ok :str(if test t.test else t.code)
   }
   let id = name.drop(1)
+  let pieces = id.split-once("/")
+  let source = lua/bundled-source(pieces.before).try
+  if pieces.after is :some child {
+    let module = child
+    while module.ends-with(".lua") { module = module.drop-right(4) }
+    require assets/bundled("plugins/${pieces.before}/$module.lua") is :some body else {
+      return :err "unknown bundled module"
+    }
+    return :ok :str body
+  }
   if test {
     let examples: list[string] = []
     for entry in assets/BUNDLE {
@@ -46,9 +56,7 @@ fn example(name: string, test: bool): result[json, string] {
     }
     return :ok :str string/join(examples, "\n")
   }
-  let file = if id.ends-with(".lua") id else "$id.lua"
-  require assets/bundled("plugins/$file") is :some data else { return :err "Unknown bundled plugin: $id" }
-  :ok :str data
+  :ok :str source
 }
 
 fn sdk(args: span[string]): result[json, string] {
@@ -68,13 +76,10 @@ fn sdk(args: span[string]): result[json, string] {
 
 fn create(path: string, name: string): result[json, string] {
   let t = template(name).try
-  let id = disk/basename(path)
-  if not assets/valid(id) return :err "Expected a new directory name"
-  if id.len() > 128 or id.starts-with(".") return :err "Invalid plugin ID"
-  for c in id {
-    if not (c.is-ascii-letter() or (c >= '0' and c <= '9') or c == '-' or c == '_') {
-      return :err "Invalid plugin ID"
-    }
+  let id = disk/basename(path.drop-right-while(fn c. c == '/'))
+  if id.is-empty() or id == "." or id == ".." return :err "expected a new directory name"
+  if not packages/valid-id(id) {
+    return :err "plugin id must contain only lowercase ASCII letters, digits, `-`, or `_`"
   }
   if disk/os/kind(path.to-c()) != -2 return :err "$path already exists"
   let words: list[string] = []
@@ -83,7 +88,6 @@ fn create(path: string, name: string): result[json, string] {
   }
   let title = string/join(words, " ")
   let command = string/join(words, "")
-  if command.is-empty() return :err "Invalid plugin ID"
   let manifest = "[plugin]\nid = \"$id\"\nname = \"$title\"\nversion = \"0.1.0\"\nred_api = \"^0.23.0\"\nentry = \"init.lua\"\n"
   let parent = std/files/dir-of(path)
   let _ = assets/ensure-dir(parent).try
@@ -199,18 +203,53 @@ fn diagnostic(reason: string): string {
     for key in ["path", "line", "column"]: span[string] {
       if re.group(reason, it-index + 1) is :some hit {
         let s = reason.slice(hit.from, hit.to)
+        // A loader error prefixes the Lua source location with its context.
+        if it-index == 0 { for part in s.split(": ") { s = part } }
         let v: json = if it-index == 0 :str s else :int terminal/number(s, 0)
         fields.append(.{ key, value = v })
       }
     }
   }
+  fields.sort-by(fn field. field.key)
   std/json/to-string(json:object fields.as-span())
+}
+
+// Reject a misplaced flag before running a command that could write files.
+fn json-option(tokens: span[string], repeated: bool): ?cli/problem {
+  if tokens.is-empty() return :some cli/syntax("unexpected argument '--json' found", "plugin <COMMAND>")
+  let topic = tokens.[0]
+  let child = if tokens.len() > 1 tokens.[1] else ""
+  let key = if child.non-empty() and (topic == "skill" or topic == "sdk" or topic == "api") "plugin $topic $child"
+            else "plugin $topic"
+  let usage = manual/usage(key)
+  if topic == "example" {
+    if child.non-empty() { usage = "plugin example <NAME|--test>" }
+    return :some cli/unexpected("--json", usage)
+  }
+  if topic == "sdk" or topic == "skill" {
+    if key == "plugin sdk export" {
+      if tokens.len() > 2 { usage = "$key <PATH>" }
+      return :some cli/unexpected("--json", usage)
+    }
+    if key == "plugin skill show" return :some cli/unexpected("--json", usage)
+    if topic == "skill" and tokens.contains("--dir") { usage = "$key <--dir <DIR>>" }
+    return :some cli/syntax("unexpected argument '--json' found", usage)
+  }
+  if repeated return :some cli/syntax("the argument '--json' cannot be used multiple times", usage)
+  :none
 }
 
 fn run(args: span[string]): i32 {
   let machine = false
   let tokens: list[string] = []
-  for arg in args { if arg == "--json" { machine = true } else tokens.append(arg) }
+  for arg in args {
+    if arg != "--json" { tokens.append(arg); continue }
+    if json-option(tokens.as-span(), machine) is :some issue {
+      eprintln(issue.message)
+      return issue.code
+    }
+    machine = true
+  }
   let result = dispatch(tokens.as-span())
   if machine {
     let status = if result is {
