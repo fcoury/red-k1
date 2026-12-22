@@ -35,29 +35,41 @@ fn pair(t: *doc/text, pos: size, left: u8, right: u8): ?target {
   :none
 }
 
-fn object(t: *doc/text, pos: size, key: string, around: bool, count: size): ?target {
-  let row = t.row(pos)
-  if key == "w" or key == "W" {
-    let big = key == "W"
-    let start = word-start(t, pos, big)
-    let at = pos
-    for 1.until(count) {
-      let n = forward-word(t, at, big)
-      if n == t.len() break
-      at = n
+// Inner objects count whitespace as a group. Only a subsequent group
+// may step across a line break. Around objects pair spaces with words.
+fn word-object(t: *doc/text, pos: size, big: bool, around: bool, count: size): ?target {
+  if pos >= t.len() return :none
+  let first = t.start(t.row(pos))
+  let initial = class(t, pos, big)
+  let start = group-start(t, pos, big, initial, first)
+  let stop = pos
+  for i in 0.until(count.max(1)) {
+    if stop >= t.len() break
+    if around or (i > 0 and line-break(t, stop)) {
+      if class(t, stop, big) is :space { stop = word-stop(t, stop, big) }
     }
-    let stop = word-stop(t, at, big)
-    if around {
-      let before = stop
-      while stop < t.end(t.row(at)) and class(t, stop, true) == 0 { stop = next-byte(t, stop) }
-      if before == stop {
-        while start > t.start(t.row(start)) and class(t, prev-byte(t, start), true) == 0 {
-          start = prev-byte(t, start)
-        }
-      }
+    let kind = class(t, stop, big)
+    while stop < t.len() and (not line-break(t, stop)) and class(t, stop, big) == kind {
+      stop = next-byte(t, stop)
     }
-    return :some between(start, stop)
   }
+  if around and not initial is :space {
+    let before = stop
+    while stop < t.len() and (not line-break(t, stop)) and class(t, stop, big) is :space {
+      stop = next-byte(t, stop)
+    }
+    if stop == before { start = group-start(t, start, big, :space, first) }
+  }
+  :some between(start, stop)
+}
+
+fn line-break(t: *doc/text, at: size): bool {
+  t.byte-at(at) == 10 or t.byte-at(at) == 13
+}
+
+fn object(t: *doc/text, pos: size, key: string, around: bool, count: size): ?target {
+  if key == "w" or key == "W" return word-object(t, pos, key == "W", around, count)
+  let row = t.row(pos)
   if key == "p" {
     let a = row
     let b = row
@@ -122,7 +134,7 @@ ns for app {
       "e" or "E" -> :some between(pos, next-byte(t, self.word(key, count))),
       "w" or "W" -> {
         let big = key == "W"
-        if self.op == "c" and class(t, pos, big) != 0 {
+        if self.op == "c" and not class(t, pos, big) is :space {
           let final = if count == 1 pos else self.word(key, count - 1)
           return :some between(pos, word-stop(t, final, big))
         }

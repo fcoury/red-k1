@@ -27,22 +27,27 @@ fn first-text(t: *doc/text, row: size): size {
   i
 }
 
-fn class(t: *doc/text, at: size, big: bool): size {
-  if at >= t.len() return 0
-  let c = t.byte-at(at)
-  if c <= 32 return 0
-  if big or c >= 128 or (c >= 48 and c <= 57) or (c >= 65 and c <= 90) or c == 95 or (c >= 97 and c <= 122) 1 else 2
+type word-kind = either(u8) { space, keyword, punctuation, other }
+
+fn class(t: *doc/text, at: size, big: bool): word-kind {
+  let cp = code-at(t, at)
+  if cp < 0 or unicode/whitespace(cp) return :space
+  if big or keyword-char(cp) return :keyword
+  if cp > 32 and cp < 127 :punctuation else :other
 }
 
-fn word-start(t: *doc/text, at: size, big: bool): size {
+fn group-start(t: *doc/text, at: size, big: bool, kind: word-kind, limit: size): size {
   let n = at
-  let kind = class(t, at, big)
-  while n > 0 {
+  while n > limit {
     let prev = prev-byte(t, n)
     if class(t, prev, big) != kind break
     n = prev
   }
   n
+}
+
+fn word-start(t: *doc/text, at: size, big: bool): size {
+  group-start(t, at, big, class(t, at, big), 0)
 }
 
 fn word-stop(t: *doc/text, at: size, big: bool): size {
@@ -54,12 +59,12 @@ fn word-stop(t: *doc/text, at: size, big: bool): size {
 
 fn forward-word(t: *doc/text, at: size, big: bool): size {
   let n = word-stop(t, at, big)
-  if class(t, n, big) == 0 word-stop(t, n, big) else n
+  if (class(t, n, big) is :space) word-stop(t, n, big) else n
 }
 
 fn backward-word(t: *doc/text, at: size, big: bool): size {
   let n = prev-byte(t, at)
-  if class(t, n, big) == 0 { n = prev-byte(t, word-start(t, n, big)) }
+  if class(t, n, big) is :space { n = prev-byte(t, word-start(t, n, big)) }
   word-start(t, n, big)
 }
 
@@ -67,16 +72,16 @@ ns for app {
   fn at-row(*self, row: size): size {
     let t = self.text()
     let w = self.view()
-    let current = t.row(w.cursor)
-    if w.preferred < 0 {
-      w.preferred = unicode/column(
-        t.line(current),
-        w.cursor - t.start(current),
-        self.indent-options().tabs()
-      )
-    }
     let r = row.max(0).min(t.rows() - 1)
-    t.start(r) + unicode/at-column(t.line(r), w.preferred, self.indent-options().tabs())
+    if w.preferred is :line-end return t.end(r)
+    let tabs = self.indent-options().tabs()
+    let column = if w.preferred is :cells goal goal else {
+      let current = t.row(w.cursor)
+      let col = unicode/column(t.line(current), w.cursor - t.start(current), tabs)
+      w.preferred = :cells col
+      col
+    }
+    t.start(r) + unicode/at-column(t.line(r), column, tabs)
   }
 
   fn vertical(*self, delta: size) {
@@ -146,7 +151,7 @@ ns for app {
         "b" or "B" or "<C-Left>" -> backward-word(t, p, big),
         "e" or "E" -> {
           let n = next-byte(t, p)
-          if class(t, n, big) == 0 { n = word-stop(t, n, big) }
+          if class(t, n, big) is :space { n = word-stop(t, n, big) }
           if n < t.len() prev-byte(t, word-stop(t, n, big)) else t.len()
         },
         _ -> forward-word(t, p, big)

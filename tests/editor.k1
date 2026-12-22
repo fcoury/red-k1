@@ -750,3 +750,71 @@
     assert-equals(lifetime/census/live, initial)
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) inner-words-count-indentation-without-the-previous-newline() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let text = "before\r\n  sample name\r\n"
+    let b = a.install("", text, :none)
+    keys(a, ["j", "d", "i", "w"])
+    assert(b.data.text.matches("before\r\nsample name\r\n"))
+    a.key("u")
+    assert(b.data.text.matches(text))
+    keys(a, ["0", "d", "2", "i", "w"])
+    assert(b.data.text.matches("before\r\n name\r\n"))
+    keys(a, ["u", "0", "c", "a", "w", "X", "<Esc>"])
+    assert(b.data.text.matches("before\r\nX name\r\n"))
+    a.key("u")
+    assert(b.data.text.matches(text))
+  }
+
+  fn(test-runtime) word-objects-use-the-first-scalar-of-each-grapheme() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let nbsp = terminal/codepoint(0xa0)
+    assert-equals(nbsp.len(), 2)
+    let b = a.install("", "a🌊écde${nbsp}雪.終\n", :none)
+    keys(a, ["l", "d", "i", "w"])
+    assert(b.data.text.matches("aécde${nbsp}雪.終\n"))
+    keys(a, ["u", "0", "2", "l", "v", "i", "w", "d"])
+    assert(b.data.text.matches("a🌊${nbsp}雪.終\n"))
+    keys(a, ["d", "i", "w"])
+    assert-equals(b.data.text.contents(), "a🌊雪.終\n")
+    keys(a, ["d", "i", "W"])
+    assert(b.data.text.matches("\n"))
+  }
+
+  fn(test-runtime) end-of-line-goal-is-local-to-a-window() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "ab\n\nlonger\nlast\n", :none)
+    keys(a, ["\$", "j", "j"])
+    assert-equals(a.view().cursor, 9)
+    assert(a.view().preferred is :line-end)
+    keys(a, ["<C-w>", "v"])
+    assert(a.view().preferred is :unset)
+    keys(a, ["<C-w>", "w", "j", "x"])
+    assert(b.data.text.matches("ab\n\nlonger\nlas\n"))
+    assert(a.view().preferred is :unset)
+    keys(a, ["u", "g", "g", "<End>", "h", "2", "j"])
+    assert-equals(a.view().cursor, 4)
+  }
+
+  fn(test-runtime) visual-swap-is-opt-in() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "abcde", :none)
+    keys(a, ["l", "v", "2", "l"])
+    a.say("still here")
+    keys(a, ["o", "O"])
+    assert-equals(a.msg, "still here")
+    assert-equals(a.view().anchor, 1)
+    assert-equals(a.view().cursor, 3)
+    a.config = value/with-field(a.config, "vim_visual_swap", :bool true)
+    a.key("o")
+    assert-equals(a.view().anchor, 3)
+    assert-equals(a.view().cursor, 1)
+    assert(not b.data.dirty)
+  }
+}

@@ -58,6 +58,10 @@ type item = {
 
 type rect = { x: size, y: size, width: size, height: size }
 
+// Vertical moves retain an explicit column or track the last character
+// of each line, even after crossing an empty line.
+type column-goal = either { unset, cells(size), line-end }
+
 type window = {
   jumps,
   identity: size,
@@ -73,7 +77,7 @@ type window = {
   buffer-id: size,
   cursor: size,
   anchor: size,
-  preferred: size,
+  preferred: column-goal,
   screen-goal: ?size,
   top: size,
   skip: size,
@@ -391,6 +395,7 @@ ns for app {
 
   fn normal(*self) {
     let refresh = self.mode is :command or self.mode is :search or self.mode is :insert or self.visual()
+    if self.visual() { self.view().preferred = :unset }
     self.keep-visual()
     self.mode = :normal
     self.reset-keys()
@@ -414,7 +419,7 @@ ns for app {
     self.view().wheel-scrolled = false
     self.view().cursor = at
     self.clamp(self.mode is :insert or self.hx.enabled)
-    self.view().preferred = -1
+    self.view().preferred = :unset
     self.view().screen-goal = :none
     if self.hx.enabled { self.hx.input-version = self.hx.input-version + 1 }
   }
@@ -519,7 +524,7 @@ ns for app {
         if w.top < d.at + d.removed { w.reflow = :origin-removed; w.skip = 0 }
         w.top = doc/map-anchor(w.top, d)
       }
-      w.preferred = -1
+      w.preferred = :unset
       w.screen-goal = :none
     }
   }
@@ -671,7 +676,7 @@ ns for app {
       view.anchor = view.cursor
       view.top = next.text.start(b.data.text.row(view.top).min(next.text.rows() - 1))
       view.skip = 0
-      view.preferred = -1
+      view.preferred = :unset
       view.screen-goal = :none
     }
     b.data.destroy()
@@ -703,7 +708,6 @@ ns for app {
       wrap      = w.wrap,
       buffer-id = b.data.id,
       cursor    = b.cursor,
-      preferred = -1,
       area      = w.area
     }
     self.splash = false

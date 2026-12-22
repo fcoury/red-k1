@@ -97,7 +97,7 @@ ns for app {
     }
     if cmd == "bufdo" { self.buffer-do(call.range, arg); return }
     if cmd == "j" or cmd == "join" { self.join-lines(call); return }
-    if call.range.non-empty() { self.warn("command ${value/quote(cmd)} does not support a line range"); return }
+    if call.range.non-empty() { self.command-error("command ${value/quote(cmd)} does not support a line range"); return }
     if (not batch) and self.scratch-command(input) return
     if self.guide-command(cmd, arg) return
     // Rust exposes these actions through keys and the palette. Its Ex
@@ -320,10 +320,19 @@ ns for app {
     if mode is :search { self.search.preview = :none }
     self.prompts.cycle.clear()
     self.prompts.skip = false
+    self.prompts.resume-select = self.hx.enabled and mode is :command and self.mode is :visual
     self.reset-keys()
     self.mode = mode
     self.prompt = self.prompt-storage.store(initial)
     self.prompt-at = initial.len()
+  }
+
+  // Helix keeps its directed selections while the command line has focus.
+  fn leave-prompt(*self) {
+    let select = self.mode is :command and self.prompts.resume-select
+    self.prompts.resume-select = false
+    self.normal()
+    if select { self.mode = :visual }
   }
 
   fn prompt-edit(*self, from: size, to: size, value: string) {
@@ -362,13 +371,13 @@ ns for app {
           self.restore-search()
           self.backward = self.search.old-direction
         }
-        self.normal()
+        self.leave-prompt()
       },
       "<Enter>" or "<C-j>" or "<C-m>" -> {
         let mode = self.mode
         let command = text.copied()
         if mode is :command or mode is :search { self.record-prompt(mode is :command, command) }
-        self.normal()
+        self.leave-prompt()
         if (mode is :command) self.command(command)
         else {
           self.restore-search()

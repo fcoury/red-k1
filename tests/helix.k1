@@ -47,3 +47,23 @@
     assert-equals(s.ranges.[1].lo(), 8)
   }
 }
+
+#if k1/test ns test-helix {
+  fn(test-runtime) a-command-preserves-select-mode-and-range-direction() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    a.hx.enabled = true
+    let _ = a.install("", "abcdef\n", :none)
+    test-editor/keys(a, ["l", "l", "l", "v", "h", "h"])
+    let initial = a.hx-set().active()
+    assert(initial.reversed())
+    for key in ["<Esc>", "<BS>", "<Enter>"]: span[string] {
+      test-editor/keys(a, [":", key])
+      assert(a.mode is :visual)
+      assert-equals(a.hx-set().active().anchor, initial.anchor)
+      assert-equals(a.hx-set().active().head, initial.head)
+    }
+    test-editor/keys(a, ["<Esc>", ":", "<Enter>"])
+    assert(a.mode is :normal)
+  }
+}

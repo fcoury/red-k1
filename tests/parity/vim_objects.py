@@ -1,0 +1,115 @@
+"""Compare Vim text objects and cursor goals with edits, exact files and undo."""
+
+import argparse
+from pathlib import Path
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from git_dashboard import settle
+from terminal_views import difference, saved_grid
+from welcome import first_launch, BINARY
+
+TEXT = "a🌊écde\n  second line\n\tlast\n"
+ESC, END = "\x1b", "\x1b[F"
+WORDS = "before\n  second line  \n\n next.name_2(value);\nfinal line\n"
+TOKENS = "a🌊écde\nhello,world!  next\n  βeta  雪.終\ntabs\t\there\nlast\n"
+GOALS = "ab\nlonger line\n\nx\n\tother\n🌊\nécho\nlast\n"
+CASES = {
+    "indent": (TEXT, ["j", "diw"]),
+    "indent-change": (TEXT, ["j", "ciwX", ESC]),
+    "indent-select": (TEXT, ["j", "viw", "d"]),
+    "indent-wide": (TEXT, ["j", "viW", "x"]),
+    "indent-around": (TEXT, ["j", "daw"]),
+    "indent-count": (WORDS, ["j", "d2iw"]),
+    "around": (WORDS, ["j", "w", "daw"]),
+    "trailing": (WORDS, ["j", "$", "diw"]),
+    "middle": (WORDS, ["j", "w", "d2iw"]),
+    "third": (WORDS, ["j", "w", "3diw"]),
+    "cross": (WORDS, ["j", "2w", "d2aw"]),
+    "punctuation": (TOKENS, ["j", "5l", "diw"]),
+    "punctuation-count": (TOKENS, ["j", "d2iw"]),
+    "punctuation-big": (TOKENS, ["j", "diW"]),
+    "punctuation-around": (TOKENS, ["j", "5l", "daW"]),
+    "ideogram": (TOKENS, ["2j", "2w", "diw"]),
+    "accent": (TOKENS, ["2l", "viw", "x"]),
+    "wave": (TOKENS, ["l", "diw"]),
+    "tabs": (TOKENS, ["3j", "4l", "diw"]),
+    "nonbreaking": ("left\u00a0right\nkeep\n", ["4l", "diw"]),
+    "end": (TEXT, ["$", "j", "x"]),
+    "end-key": (TEXT, [END, "j", "x"]),
+    "end-visual": (TEXT, ["v", "$", "j", "d"]),
+    "end-line": (TEXT, ["V", "$", "j", ESC, "x"]),
+    "end-count": (GOALS, ["$", "3j", "j", "x"]),
+    "end-empty": (GOALS, ["$", "2j", "j", "k", "k", "x"]),
+    "end-wide": (GOALS, ["$", "5j", "j", "x"]),
+    "end-wide-direct": (GOALS, ["6G", "$", "x"]),
+    "end-wide-vertical": (GOALS, ["$", "5j", "x"]),
+    "end-wide-multi": ("abc\nab🌊\nz\n", ["$", "j", "x"]),
+    "end-tab-direct": ("a\t\nz\n", ["$", "x"]),
+    "end-tab-vertical": ("abc\na\t\nz\n", ["$", "j", "x"]),
+    "end-reset": (GOALS, ["$", "h", "j", "x"]),
+    "end-top": (TEXT, ["$", "G", "k", "x"]),
+    "end-up": (TEXT, ["G", "$", "k", "x"]),
+    "end-undo": (GOALS, ["$", "j", "x", "u", "k", "j", "x"]),
+    "end-escape": (GOALS, ["$", ESC, "j", "x"]),
+    "end-exit-visual": (GOALS, ["v", "$", ESC, "j", "x"]),
+    "end-enter-visual": (GOALS, ["$", "v", "j", "d"]),
+    "end-up-in-visual": (TEXT, ["j", "v", "$", "k", "d"]),
+    "end-down-in-visual": (TEXT, ["j", "v", "$", "j", "d"]),
+    "wide-escape": (TEXT, ["j", "v", "2l", "k", ESC, "x"]),
+    "wide-escape-next": (TEXT, ["j", "v", "2l", "k", ESC, "j", "x"]),
+    "swap": (TEXT, ["l", "v", "2l", "o", "j", "d"]),
+    "swap-upper": (TEXT, ["l", "v", "2l", "O", "j", "d"]),
+    "swap-back": (TEXT, ["j", "v", "k", "o", "l", "d"]),
+    "swap-lines": (TEXT, ["l", "V", "j", "o", "j", "d"]),
+}
+
+
+def run(exe, reference, home, name, case):
+    source, steps = case
+    options = ["key_hints.enabled=false", "completion.auto_trigger=false", "formatting.on_save=false"]
+    views, writes = [], []
+    with first_launch(exe, reference, name="file.txt", home=home, options=options, content=source) as (ed, _):
+        path = home / "file.txt"
+        ed.send("q")
+        ed.sees("NORMAL")
+        for key in [*steps, ":w!\r", "u", ":w!\r"]:
+            ed.send(key, frame=False)
+            if key.startswith(":w"):
+                ed.saved(path)
+                writes.append(path.read_bytes())
+            settle(ed, 0.13)
+            views.append(saved_grid(ed, path))
+        assert writes[0] != writes[1] == source.encode(), (name, writes)
+    return views, writes
+
+
+def compare(red, names, cases=CASES):
+    total = saved = mismatches = different = 0
+    for name in names:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-word-") as tmp:
+            home = Path(tmp).resolve() / "work"
+            original, wanted = run(red, True, home, name, cases[name])
+            home.rename(home.with_name("red"))
+            actual, results = run(BINARY, False, home, name, cases[name])
+            for i, (a, b) in enumerate(zip(original, actual, strict=True)):
+                total += 1
+                if diff := difference(a, b):
+                    mismatches += 1
+                    print(name, i, diff)
+            saved += len(wanted)
+            if wanted != results:
+                print(name, "saves", wanted, results)
+                different += sum(a != b for a, b in zip(wanted, results, strict=True))
+    print(f"{total-mismatches}/{total} Vim object grids and {saved-different}/{saved} exact saves matched.")
+    if mismatches or different:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("red", type=Path)
+    parser.add_argument("cases", nargs="*")
+    args = parser.parse_args()
+    compare(args.red.resolve(), args.cases or CASES)

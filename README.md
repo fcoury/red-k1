@@ -150,7 +150,7 @@ Start with [examples/config.toml](examples/config.toml). Options load in order f
 
 Use `extensions` and `shebangs` inside `[languages.NAME]`. Language-server document selectors use `file_extensions`.
 
-Helix defaults to no wrapping and five rows of scrolloff. Vim mode leaves `"` unbound by default. Set `vim_register_prefix = true` to enable named-register shortcuts such as `"ap` and `"+y`. Ordinary yanks sync to the clipboard by default. To keep them local, set `clipboard.sync_on_yank = false`.
+Helix defaults to no wrapping and five rows of scrolloff. Vim mode leaves `"` unbound by default. Set `vim_register_prefix = true` to enable named-register shortcuts such as `"ap` and `"+y`. Set `vim_visual_swap = true` to let `o` swap the cursor and anchor in Visual mode. Ordinary yanks sync to the clipboard by default. To keep them local, set `clipboard.sync_on_yank = false`.
 
 ## Coding tools
 

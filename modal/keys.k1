@@ -210,7 +210,10 @@ ns for app {
       "j" or "<Down>" -> self.vertical(count),
       "k" or "<Up>" -> self.vertical(0 - count),
       "0" or "<Home>" -> self.moved(t.start(row)),
-      "\$" or "<End>" -> self.moved(t.end((row + count - 1).min(t.rows() - 1))),
+      "\$" or "<End>" -> {
+        self.moved(t.end((row + count - 1).min(t.rows() - 1)))
+        w.preferred = :line-end
+      },
       "^" -> self.moved(first-text(t, row)),
       "w" or "W" or "e" or "E" or "b" or "B" or "<C-Right>" or "<C-Left>" -> self.moved(self.word(key, count)),
       "g" -> { self.pending = "g"; return },
@@ -276,6 +279,13 @@ ns for app {
     }
     if self.tree.focus { self.tree-key(key); return }
     self.splash = false
+    // Unbound Visual keys leave the message and count untouched. Give
+    // user mappings and pending motions (such as fo) their usual chance.
+    if (not self.hx.enabled) and self.visual() and self.pending.is-empty() and
+       (key == "O" or (key == "o" and not value/yes(value/field(self.config, "vim_visual_swap"), false))) {
+      let _ = self.remap(key)
+      return
+    }
     // Normal-mode Escape leaves a Vim notice in place. Felix consumes
     // Escape as a command even when the selection is already collapsed.
     let keep = key == "<Esc>" and (self.mode is :normal) and not self.hx.enabled

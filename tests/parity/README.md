@@ -108,6 +108,8 @@ Run `python3 tests/parity/directory_buffers.py .cache/reference/target/release/r
 
 Run `python3 tests/parity/long_lines.py .cache/reference/target/release/red` to compare wrapping around 16 KiB, screen motions, splits, mouse input, exact saves and undo. When a Vim jump leaves the edit target off screen in Rust, the driver also approaches the same byte from below and compares the full revealed grid. For the [Helix wheel discrepancy](https://github.com/codersauce/red/issues/536) it checks the pre-scroll selection and the exact replacement or insertion byte.
 
+Run `python3 tests/parity/vim_objects.py .cache/reference/target/release/red` to compare inner and around words, counted objects, Visual motions, and the column remembered after `$` or End. Each case compares styled screens and cursor positions, saves the result, undoes it and checks both files byte for byte. The default leaves Visual `o` unbound. Set `vim_visual_swap = true` to enable the K1 shortcut.
+
 Run `python3 tests/parity/scrolling.py .cache/reference/target/release/red` to compare Vim paging, line scrolling, jumps and the mouse wheel. Tests include custom scroll distances, zero wheel movement, wrapping, wide characters, scroll margins and split focus. A pending count must survive physical Page keys that have no default Vim binding.
 
 Run `python3 tests/parity/helix_wheel.py .cache/reference/target/release/red` for Helix wheel input before and after a selection exists. Compare the viewport, clicks, multiple ranges, Insert, replacement, saves and undo. For [Rust #536](https://github.com/codersauce/red/issues/536), the test takes the true selection and status from the preceding Rust frame. It checks the corrected cells separately while requiring the same file bytes for every edit.
