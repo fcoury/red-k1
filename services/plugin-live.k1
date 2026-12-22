@@ -447,6 +447,7 @@ ns for app {
       if expired { unchanged = false }
     }
     if method.is-empty() {
+      if not self.flush-writes(w, w.serial) return
       if w.reload.running-hook() {
         self.finish-handoff(w, result, :none)
         return
@@ -496,12 +497,14 @@ ns for app {
       :ok :null
     } else if unchanged and agent-query(method) self.chat.query-agent(self, w, method, args, id)
     else if (not expired) and (unchanged or background-start(w, method) or self.conversation-update(w, method, args)) {
-      self.live-action(w, method, args, id)
+      if method == "SetStorage" and w.ready w.writes.hold(w.serial, args)
+      else self.live-action(w, method, args, id)
     }
     else if w.ready {
       // An edit can overtake a yielded handler, e.g. Undo right after the
       // history view closes. Retire that event and keep the worker and queue.
       w.set-text(w.staged.&, "")
+      w.writes.clear()
       self.cancel-playback(w.ticket)
       w.resume-step("{\"abandon\":true}")
       return

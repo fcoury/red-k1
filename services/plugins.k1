@@ -133,6 +133,7 @@ type worker = {
   automatic: bool,
   announce: bool,
   language-calls: list[plugin-lsp/call],
+  writes: storage-batch,
   staged: string,
   staged-warning: bool,
   fatal: string,
@@ -272,6 +273,7 @@ ns for worker {
 
   fn destroy(*self) {
     self.retire-prompt()
+    self.writes.clear()
     self.reload.clear()
     for i in 0.until(self.language-calls.len) { self.language-calls.[i].memory.release() }
     for i in 0.until(self.watches.len) { self.watches.[i].&.destroy() }
@@ -337,8 +339,10 @@ ns for worker {
   // Public request IDs span workers. Keep them separate from the
   // JSON-RPC serial that routes replies on this worker's pipe.
   fn resume-call(*self, request: ?size, reply: string) {
-    if request is :some id self.resume-step(`{"issued":$id,"response":$reply}`)
-    else self.resume-step(reply)
+    require request is :some id else { self.resume-step(reply); return }
+    if self.writes.items.non-empty() {
+      self.resume-step(`{"issued":$id,"through":${self.serial},"response":$reply}`)
+    } else self.resume-step(`{"issued":$id,"response":$reply}`)
   }
 
   // A chain of host calls shares its original handler's deadline.

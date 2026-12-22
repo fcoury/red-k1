@@ -101,11 +101,20 @@ ns for app {
   fn plugin-storage(*self, w: *worker, method: string, params: json): result[string, rpc-error] {
     let owner = self.storage-owner(w)
     let key = if w.rpc storage-key(method, owner, params).try else value/prop(params, "key")
+    if (not w.rpc) and method == "red/StorageGet" and w.writes.latest(key) is :some held return :ok held
     if recovery/prepare(self.state-dir) is :err why return :err storage-error(why)
-    let file = storage-file(self.state-dir, owner, key).try
     // Leave space in the Lua frame for the envelope. RPC counts the
     // serialized value alone, including quotes and escape sequences.
-    let limit = if w.rpc RPC_VALUE_LIMIT else plugins/FRAME_LIMIT - 1024
+    let limit = if w.rpc RPC_VALUE_LIMIT else plugins/LUA_STORAGE_LIMIT
+    if method == "red/StorageSet" {
+      let data = std/json/to-string(value/field(params, "value"))
+      if data.len() > limit return :err .{
+        code = -32602, message = "$method value may not exceed $limit serialized bytes"
+      }
+      let _ = write-slot(self.state-dir, owner, key, data).try
+      return :ok "null"
+    }
+    let file = storage-file(self.state-dir, owner, key).try
     if method == "red/StorageGet" {
       if disk/os/kind(file.to-c()) == -2 return :ok "null"
       let contents = if disk/read(file, limit) is {
@@ -120,19 +129,45 @@ ns for app {
       require std/json/parse[json](contents) is :ok v else { return :err storage-error("Invalid storage entry") }
       return :ok std/json/to-string(v)
     }
-    if method == "red/StorageDelete" {
-      if disk/os/kind(file.to-c()) != -2 and std/files/remove(file) is :err _ {
-        return :err storage-error("Could not delete plugin storage")
-      }
-      return :ok "null"
-    }
-    let data = std/json/to-string(value/field(params, "value"))
-    if data.len() > limit return :err .{
-      code = -32602, message = "$method value may not exceed $limit serialized bytes"
-    }
-    if disk/os/checkpoint(file.to-c(), data.data-ptr(), data.len()) < 0 {
-      return :err storage-error("Could not write plugin storage")
+    if method != "red/StorageDelete" return :err storage-error("Unknown storage method")
+    if disk/os/kind(file.to-c()) != -2 and std/files/remove(file) is :err _ {
+      return :err storage-error("Could not delete plugin storage")
     }
     :ok "null"
   }
+
+  fn flush-writes(*self, w: *worker, through: size): bool {
+    let batch = w.writes.&
+    if batch.items.is-empty() return true
+    if w.stopping is :discard { batch.clear(); return true }
+    if recovery/prepare(self.state-dir) is :err reason { w.reject-call(reason); return false }
+    let owner = self.storage-owner(w)
+    while batch.first < batch.items.len {
+      let entry = batch.items.[batch.first]
+      if entry.serial > through return true
+      batch.first = batch.first + 1
+      // Consecutive replacements of the same key have no intervening
+      // reader. Checkpoint just the value visible at this boundary.
+      if batch.first < batch.items.len {
+        let next = batch.items.[batch.first]
+        if next.serial <= through and next.key == entry.key continue
+      }
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      if write-slot(self.state-dir, owner, entry.key, entry.data) is :err problem {
+        w.reject-call(problem.message)
+        return false
+      }
+    }
+    batch.clear()
+    true
+  }
+}
+
+fn write-slot(root: string, owner: string, key: string, data: string): result[empty, rpc-error] {
+  let file = storage-file(root, owner, key).try
+  if disk/os/checkpoint(file.to-c(), data.data-ptr(), data.len()) < 0 {
+    return :err storage-error("Could not write plugin storage")
+  }
+  :ok
 }

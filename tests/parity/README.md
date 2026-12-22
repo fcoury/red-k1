@@ -193,6 +193,8 @@ Run `python3 tests/parity/git_dashboard.py .cache/reference/target/release/red` 
 
 Run `python3 tests/parity/rpc_storage.py .cache/reference/target/release/red` for configuration and storage replies across two locally installed RPC packages, normal removal, reinstall and purge. The strict comparison reports an open difference for `purge`. Rust says saved data was purged, but after reinstall the removed plugin can still read its old value from preferences. K1 clears that plugin's stored values. The test uses disposable homes and keys.
 
+Run `python3 tests/parity/storage_order.py .cache/reference/target/release/red` to compare every stored slot after successful and failed commands, nested callbacks, delayed replies and canceled searches. Each case seeds an existing value so a discarded write is distinguishable from deletion. The [lifetime tests](../plugin-storage.k1) reset scratch between staging and reading, exercise a second owner and check the batch limits.
+
 Run `python3 tests/parity/lua_storage.py .cache/reference/target/release/red` for Lua storage keys across restarts. Check case differences, Unicode normalization, path separators, empty strings and embedded NULs. Four invalid calls are checked live and offline. The [K1 storage tests](../plugin-storage.k1) also exercise case-preserving legacy filenames and RPC limits.
 
 Run `python3 tests/parity/rpc_messages.py .cache/reference/target/release/red` for native plugin notices. Two isolated packages use the same issue key. The driver checks that only the publisher can resolve an issue, an invalid update leaves the old remedy intact, and transient messages never enter history. Compare the advertised notification methods, exact responses, severity markers and the styled message browser.

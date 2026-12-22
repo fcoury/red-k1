@@ -164,7 +164,7 @@ local function input(frame)
     end
 end
 
-local function answer(reply)
+local function answer(reply, issued, through)
     local task = assert(current, "Unexpected host response")
     current = nil
     if reply.abandon or reply.reject then
@@ -194,6 +194,16 @@ local function answer(reply)
         dialogs[key] = task.dialog
         if task.dialog.waiting then return end
     end
+    if issued and not reply.wait then
+        -- Live replies run in request order. Even an immediate reply
+        -- may have older callbacks ahead of the suspended caller.
+        if through then tasks[#tasks + 1] = { commit = through } end
+        if not task.callback then
+            task.args = reply.error ~= nil and table.pack(reply.value, reply.error) or table.pack(reply.value)
+            tasks[#tasks + 1] = task
+            return
+        end
+    end
     if task.callback then
         -- Only a suspended task belongs to tasks.latest. A callback
         -- passed to the SDK has its own lifetime and receives its reply.
@@ -211,6 +221,7 @@ end
 local function advance()
     while #tasks > 0 do
         local task = table.remove(tasks, 1)
+        if task.commit then return encode(task) end
         if live(task) then
             local results = table.pack(coroutine.resume(task.thread, table.unpack(task.args,1,task.args.n)))
             if not results[1] then
@@ -337,9 +348,10 @@ end
 
 function step_runtime(message)
     local frame = loader.decode(message)
-    if current and frame.issued then
+    local issued, through = frame.issued, frame.through
+    if current and issued then
         -- Use the host ID for both the return value and any continuation.
-        current.id, frame = frame.issued, frame.response
+        current.id, frame = issued, frame.response
     end
     -- A JSON null is a value in request replies and event payloads.
     -- Absent command arguments and cancelled dialogs use Lua nil.
@@ -350,7 +362,7 @@ function step_runtime(message)
         end
     end
     if current then
-        answer(frame)
+        answer(frame, issued, through)
     elseif frame.picker_updates or frame.buffer_changes then
         for _,update in ipairs(frame.picker_updates or frame.buffer_changes) do input(update) end
     else

@@ -445,6 +445,13 @@ ns for app {
     }
     let id = value/number(value/field(msg, "id"), -1)
     if id != w.pending or id < 1 { w.failed = true; return true }
+    // A live Lua dispatch can still be draining when shutdown starts.
+    // A callback boundary belongs to this pipe, never to an RPC client.
+    if msg.get("error").is-some() w.writes.clear()
+    else if w.ready and (not w.rpc) and value/field(msg, "result").get("commit") is :some through {
+      if self.flush-writes(w, value/number(through, 0)) w.resume-step("{}")
+      return w.failed
+    }
     if (not w.stopping is :running) and (w.ready or w.activating or msg.get("error").is-some()) {
       self.shutdown-reply(w, msg)
       return true
