@@ -66,3 +66,69 @@ fn reload(old: string, next: string): ?span[change] {
   }
   :some result.as-span()
 }
+
+// Adjacent splits and language edits follow surviving text. Refine a
+// replacement once and share its byte ranges across all affected panes.
+type cursor-map = either(u8) {
+  parts(span[change]),
+  rows({ old: view, next: view }),
+  single(doc/delta)
+}
+
+fn offsets(old: string, next: string): cursor-map {
+  if old.len().max(next.len()) <= 65536 {
+    if reload(old, next) is :some parts return :parts parts
+    // Dense rewrites can exceed the edit budget even in a small file.
+    // Preserve the row when the replacement has one line for each
+    // original line. Compare only the rows containing live anchors.
+    if view/new(old) is :some a and view/new(next) is :some b and a.len() > 1 and a.len() == b.len() {
+      return :rows .{ old = a, next = b }
+    }
+  }
+  :single changed-range(old, next)
+}
+
+fn changed-range(old: string, next: string): doc/delta {
+  // Bound the work for a large or expensive replacement. Keep the
+  // unchanged prefix and suffix on Unicode scalar boundaries.
+  let prefix: size = 0
+  let limit = old.len().min(next.len())
+  while prefix < limit and old.[prefix] == next.[prefix] { prefix = prefix + 1 }
+  while prefix > 0 and prefix < old.len() and old.[prefix].as-u8() & 192 == 128 { prefix = prefix - 1 }
+  let suffix: size = 0
+  while suffix < limit - prefix and old.[old.len() - suffix - 1] == next.[next.len() - suffix - 1] {
+    suffix = suffix + 1
+  }
+  while suffix > 0 and next.[next.len() - suffix].as-u8() & 192 == 128 { suffix = suffix - 1 }
+  .{ at = prefix, removed = old.len() - prefix - suffix, inserted = next.len() - prefix - suffix }
+}
+
+ns for cursor-map {
+  fn follow(self, byte: size): size {
+    if self is {
+      :single delta -> doc/map-mark(byte, delta, true),
+      :rows lines -> {
+        if byte >= lines.old.data.len() return lines.next.data.len()
+        let lo: size = 0
+        let hi = lines.old.len()
+        while lo + 1 < hi {
+          let mid = (lo + hi) / 2
+          if lines.old.starts.[mid] <= byte { lo = mid } else { hi = mid }
+        }
+        let relative = byte - lines.old.starts.[lo]
+        let delta = changed-range(lines.old.line(lo), lines.next.line(lo))
+        lines.next.starts.[lo] + doc/map-mark(relative, delta, true)
+      },
+      :parts changes -> {
+        let pos = byte
+        for i in 0.until(changes.len()) {
+          let part = changes.[changes.len() - i - 1]
+          pos = doc/map-mark(pos, .{
+            at = part.left, removed = part.left-end - part.left, inserted = part.right-end - part.right
+          }, true)
+        }
+        pos
+      }
+    }
+  }
+}

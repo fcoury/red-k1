@@ -227,7 +227,8 @@ ns for app {
     let before = if focused self.view().cursor else b.cursor
     // A Vim reload keeps the row and grapheme column in the new text.
     // Record that destination in the transaction so redo lands there too.
-    let point = if self.hx.enabled doc/caret.0 else t.caret-at(before)
+    let top = if focused self.view().top else b.top
+    let point = if self.hx.enabled doc/caret.0 else t.caret-at(before) | .{ vtop = t.row(top) }
     b.data.begin(before, source)
     let previous = old.slice(left, old.len() - right)
     let next = text.slice(left, text.len() - right)
@@ -240,11 +241,19 @@ ns for app {
         let _ = self.change(b, b.data.revision, left, left + previous.len(), next)
       }
     } else {
-      let _ = self.change(b, b.data.revision, left, left + previous.len(), next)
+      self.replace-in-views(b, left, left + previous.len(), next, :siblings)
     }
     if not self.hx.enabled {
       let at = workspace/byte-for(t, point.y, point.x)
-      if focused { self.view().cursor = at } else { b.cursor = at }
+      let first = t.start(point.vtop.min(t.row(at)))
+      if focused {
+        self.view().cursor = at
+        self.view().top = first
+        self.view().reflow = :steady
+      } else {
+        b.cursor = at
+        b.top = first
+      }
     }
     if focused {
       self.clamp(false)

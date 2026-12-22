@@ -52,13 +52,27 @@
 
 #if k1/test ns test-language-edits {
   fn(test-runtime) server-cursors-follow-common-text-in-byte-coordinates() {
-    assert-equals(editor/language-offset(0, "foo", "two"), 2)
-    assert-equals(editor/language-offset(0, "foo", "longer"), 1)
+    assert-equals(line-diff/offsets("foo", "two").follow(0), 2)
+    assert-equals(line-diff/offsets("foo", "longer").follow(0), 1)
     let old = "a👋foo 猫\nright"
     let next = "xyz👋foo 猫\nend"
-    assert-equals(editor/language-offset("a👋".len(), old, next), "xyz👋".len())
-    assert-equals(editor/language-offset("a👋foo ".len(), old, next), "xyz👋foo ".len())
-    assert-equals(editor/language-offset(0, "foo", "👋"), "👋".len())
+    let map = line-diff/offsets(old, next)
+    assert-equals(map.follow("a👋".len()), "xyz👋".len())
+    assert-equals(map.follow("a👋foo ".len()), "xyz👋foo ".len())
+    assert-equals(line-diff/offsets("foo", "👋").follow(0), "👋".len())
+  }
+
+  fn(test-runtime) the-large-replacement-fallback-keeps-complete-utf8-boundaries() {
+    let prefix = editor/repeated("a", 65536)
+    // é and ä share their first byte. A common byte prefix may split
+    // the scalar, but the mapped cursor must never land inside it.
+    let old = prefix.concat("é末")
+    let next = prefix.concat("äx末")
+    let map = line-diff/offsets(old, next)
+    assert(map is :single _)
+    assert-equals(map.follow(1), 1)
+    assert-equals(map.follow(prefix.len()), prefix.len() + "äx".len())
+    assert-equals(map.follow(old.len()), next.len())
   }
 
   fn(test-runtime) rename-input-is-owned-by-the-original-document() {

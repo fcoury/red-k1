@@ -63,6 +63,20 @@ WINDOWS = {
 }
 CASES = {
     **WINDOWS,
+    "split-start": [":vs\r", "j3l", "rewrite", WIN + "w", "x", WRITE, "u", WRITE],
+    "split-word": ["j3l", ":vs\r", "rewrite", WIN + "w", "x", WRITE, "u", WRITE],
+    "split-explicit": [
+        "jll",
+        ":vs\r",
+        "ihead" + ESC,
+        "rewrite",
+        RELOAD,
+        WIN + "w",
+        "x",
+        WRITE,
+        "u",
+        WRITE,
+    ],
     "hidden": [":e two.txt\r", "update", ":b#\r", "u"],
     "background": ["j3l", ":e two.txt\r", "update", ":b#\r"],
     "helix-hidden": [":e two.txt\r", "update", ":b#\r", "u"],
@@ -88,7 +102,8 @@ CASES = {
     "short-burst": ["i" + "a" * 60 + ESC, "u"],
     "burst": ["i" + "a" * 300 + ESC, "u"],
 }
-EXTERNAL = {"update": UPDATED, "again": "second update\nmore\n", "short": SHORT}
+REWRITTEN = "updated 2\nnext\nmore\n"
+EXTERNAL = {"rewrite": REWRITTEN, "update": UPDATED, "again": "second update\nmore\n", "short": SHORT}
 INITIAL = {"unicode": "🌊ábc\n", "partial": "no newline"}
 
 
@@ -143,6 +158,13 @@ def run(exe, reference, root, case):
                 data = path.read_bytes()
                 if case == "vim-edit":
                     assert data == (DISTANT if not files else UPDATED).encode(), data
+                if case in ("split-start", "split-word", "split-explicit"):
+                    edited = (
+                        REWRITTEN.replace("updated", "updaed")
+                        if case == "split-start"
+                        else REWRITTEN.replace("more", "mre")
+                    )
+                    assert data == (REWRITTEN if files else edited).encode(), data
                 files.append(data)
             frames.append(frame(ed))
             events.append(history)

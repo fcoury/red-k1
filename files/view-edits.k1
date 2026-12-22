@@ -1,0 +1,52 @@
+ns editor
+
+type follow-edit = either(u8) { all, siblings }
+type edit-target = { slot: size, cursor: size, top: size, wrapped: bool, line-end: bool }
+
+fn follow-position(map: line-diff/cursor-map, edit: doc/delta, at: size): size {
+  if at < edit.at or at >= edit.at + edit.removed return doc/map-anchor(at, edit)
+  edit.at + map.follow(at - edit.at)
+}
+
+ns for app {
+  // A reload restores the focused cursor separately. An LSP edit follows
+  // the old text in every pane, including the one that issued the request.
+  fn replace-in-views(*self, b: *item, from: size, to: size, text: string, scope: follow-edit) {
+    let mark = mem/current-arena().mark()
+    defer mem/current-arena().pop-to-mark(mark)
+    let positions: list[edit-target] = []
+    let t = b.data.text.&
+    if (not self.hx.enabled) and from != to {
+      let edit: doc/delta = .{ at = from, removed = to - from, inserted = text.len() }
+      let map: ?line-diff/cursor-map = :none
+      for slot in self.windows() {
+        if scope is :siblings and slot == self.focus continue
+        let w = self.panes.[slot].view.&
+        if w.buffer-id != b.data.id continue
+        let top = w.top + w.skip
+        if (top < from or top >= to) and (w.cursor < from or w.cursor >= to) continue
+        if map.is-none() { map = :some line-diff/offsets(t.slice(from, to), text) }
+        positions.append(.{
+          slot, wrapped = w.skip != 0, line-end = w.preferred is :line-end,
+          cursor = follow-position(map.!, edit, w.cursor),
+          top = follow-position(map.!, edit, top)
+        })
+      }
+    }
+    if not self.change(b, b.data.revision, from, to, text) return
+    for target in positions {
+      let w = self.panes.[target.slot].view.&
+      w.cursor = target.cursor
+      let row = t.row(target.cursor).min(t.rows() - 1)
+      if target.line-end {
+        let line = t.line(row)
+        w.cursor = t.start(row) + unicode/previous(line, line.len())
+        w.preferred = :line-end
+      }
+      let first = t.row(target.top).min(row)
+      w.top = t.start(first)
+      w.skip = if target.wrapped (target.top - w.top).min(t.line(first).len()) else 0
+      w.reflow = :steady
+    }
+  }
+}

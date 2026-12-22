@@ -63,59 +63,12 @@ ns for app {
       b.data.begin(if active self.view().cursor else b.cursor, :lsp)
       for i in 0.until(plan.changes.len) {
         let patch = plan.changes.[plan.changes.len - 1 - i]
-        self.language-edit(b, patch)
+        self.replace-in-views(b, patch.start, patch.stop, patch.text, :all)
       }
       if active { self.clamp(self.hx.enabled); self.restore-hx-cursor() }
       let _ = b.data.commit(if active self.view().cursor else b.cursor)
     }
     if self.extra-language-commands() self.say("$total edits in ${plans.len} buffers. Review before :wa")
     :ok
-  }
-}
-
-// Rust follows replacements with right-affine Vim positions. A server
-// can replace a whole line to change two words, leaving the cursor over
-// untouched text between them. Refine just the affected cursor spans.
-fn language-offset(at: size, old: string, next: string): size {
-  let mark = mem/current-arena().mark()
-  defer mem/current-arena().pop-to-mark(mark)
-  if old.len().max(next.len()) <= 65536 and line-diff/reload(old, next) is :some parts {
-    let pos = at
-    for i in 0.until(parts.len()) {
-      let part = parts.[parts.len() - i - 1]
-      pos = doc/map-mark(pos, .{
-        at = part.left, removed = part.left-end - part.left, inserted = part.right-end - part.right
-      }, true)
-    }
-    return pos
-  }
-  let prefix: size = 0
-  let limit = old.len().min(next.len())
-  while prefix < limit and old.[prefix] == next.[prefix] { prefix = prefix + 1 }
-  if at < prefix return at
-  let suffix: size = 0
-  while suffix < limit - prefix and old.[old.len() - suffix - 1] == next.[next.len() - suffix - 1] {
-    suffix = suffix + 1
-  }
-  let end = next.len() - suffix
-  while end < next.len() and next.[end].as-u8() & 192 == 128 { end = end + 1 }
-  (next.len() - (old.len() - at)).max(end)
-}
-
-ns for app {
-  fn language-edit(*self, b: *item, patch: lsp/patch) {
-    let positions: list[{ window: size, byte: size }] = []
-    if (not self.hx.enabled) and patch.start != patch.stop {
-      for id in self.windows() {
-        let w = self.panes.[id].view.&
-        if w.buffer-id != b.data.id or w.cursor < patch.start or w.cursor >= patch.stop continue
-        let raw = b.data.text.slice(patch.start, patch.stop)
-        let offset = language-offset(w.cursor - patch.start, raw, patch.text)
-        positions.append(.{ window = id, byte = patch.start + offset })
-      }
-    }
-    if self.change(b, b.data.revision, patch.start, patch.stop, patch.text) {
-      for p in positions { self.panes.[p.window].view.cursor = p.byte }
-    }
   }
 }
