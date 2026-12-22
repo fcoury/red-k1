@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Which settings Lua plugins can read
+
+At `c442c48`, [Lua configuration reads](../services/plugin-config.k1) expose the same 14 public fields as Rust Red. A plugin must ask for `file_workspace` by name to get the active file’s workspace. An empty key and private settings such as `plugin_permissions`, `lsp` and `agent` return `null`.
+
+The [configuration comparison](../tests/parity/plugin_config.py) matched replies and styled screens for all 14 histories. Two offline trials, automatic reopen and `--resume` also matched. The driver verified the executable and log paths before comparing the other fields.
+
+Opening another file preserved the launch count. The reply reflected `:set rnu` and `:set nornu`, while previewing a theme left the saved theme unchanged. The tests disabled the bundled symbol listener to isolate callback order. Numbering across multiple workers remains open.
+
+Before the final whitespace change, the Mac development run passed 82 sanitizer checks and 94 process tests with two skips. Ten additional checks covered settings inspection. The 26 comparison groups included 256 dependency screens, 48 workspace screens with 12 replies and 26 shutdown records. The final compiler check passed.
+
 ### Saving Lua plugin state on exit
 
 At `a4f0a0c`, active workers run [`before_exit` hooks](../services/plugin-exit.k1) in order by configured plugin name. Each plugin writes to its own storage. K1 checkpoints the session and then deactivates the workers. All workers share a 750 ms deadline for each phase. A [protocol test](../tests/plugin-exit.k1) confirmed that a worker still deactivated after a hook failed and that a late write could not replace the saved value.
