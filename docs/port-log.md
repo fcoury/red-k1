@@ -20,6 +20,14 @@
 
 ## 22 December 2026
 
+### Lua return values and plugin test memory
+
+At `c575c49`, Lua helpers preserve the number of returned values. The [Mac development comparison](../tests/parity/lua_values.py) went from 12 matches in 17 cases to all 19 expanded cases, checking offline replies, stored values and styled screens. All 406 [plugin author checks](../tests/parity/plugin_author.py) matched, including 24 cases comparing `check`, `test` and `try`.
+
+Each test can yield up to 63 fixtures and use its 64th resume to return. The [limit check](../tests/catalog_test.py) ran two tests with 63 fixtures each and verified that a 64th fixture in one test was rejected. K1 now releases editor scratch storage between fixture runs.
+
+Three runs of each development build on the same Mac measured peak resident memory for 126 small fixtures through `plugin test`. The median fell from 17,694,720 bytes to 7,421,952 bytes. The focused run also passed 51 comparison groups, 28 sanitizer checks and 78 process tests with two skips.
+
 ### Inlay hints and files without a syntax provider
 
 At `608b9b9`, the bundled plugin displays type hints at line ends. To show parameter names, set `parameter_hints = true` under `[plugin_config.inlay_hints]`. Hints stay out of saved text. Rendering a hint never executes a command or applies an edit contained in its metadata.
@@ -29,6 +37,8 @@ The Mac development build matched 55 screens, 31 callbacks and 40 language-serve
 With [Apple clangd 21.0.0](../tests/parity/clang_inlay.py), both default asynchronous mode and `--sync` matched all 13 screens and four saves each. The test changed a call from two arguments to one and checked formatting and undo. The focused run passed 36 sanitizer checks, 113 process tests and 32 cleanup cycles.
 
 **Files without a syntax provider.** At `ed33c26`, files keep their language services but display plain text by default. Set `k1_lexical_highlighting = true` for K1’s extra keyword and string colors. The first 40 C, header and C++ screens differed from Rust. The integrated development build matched all 388 [syntax screens](../tests/parity/syntax_views.py), including 140 new cases. The checks also covered trusted grammars.
+
+The frozen Apple Silicon archive at `608b9b9` passed 427 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 105.996 seconds, with 420 passes and two skips. Desktop signature verification and benchmarks passed.
 
 ### Lua decorations and inline Markdown
 
