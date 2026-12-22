@@ -6,12 +6,21 @@
 
 ## Rust Red bugs
 
-| Upstream issue | What happens in Rust Red at `705bf1bd` | How K1 handles it |
+**K1 decisions for #547–#553 still need integrated verification.**
+
+| Upstream issue | What happens in Rust Red at `705bf1bd` | K1 behavior or decision |
 | --- | --- | --- |
 | [#533](https://github.com/codersauce/red/issues/533) · Request | Vim leaves `"` unbound in Normal mode. Typing `"ap` appends a literal `p`. | K1 matches the default. Set [`vim_register_prefix = true`](#matching-rust-reds-default-keys) to use named registers. |
 | [#535](https://github.com/codersauce/red/issues/535) | Following a type link from hover can put Vim’s cursor on the wrong character. | The cursor marks [the character that `x` deletes](#hover-help-and-the-vim-edit-position). |
 | [#536](https://github.com/codersauce/red/issues/536) | After wheel scrolling in Helix, the cursor can show line 10 while edits land on line 7. | K1 [keeps the selection](#where-helix-edits-after-wheel-scrolling) and hides the cursor when the target scrolls offscreen. |
 | [#546](https://github.com/codersauce/red/issues/546) | Typing `dd` just after Ctrl-T can delete a line before Document Symbols opens. | K1 [queues the filter for the picker](#keeping-document-symbols-input-out-of-the-file). Escape cancels the request. |
+| [#547](https://github.com/codersauce/red/issues/547) | Filter keys can edit the file when the theme or buffer picker is disabled. | Block input until Escape. Keep the picker disabled. |
+| [#548](https://github.com/codersauce/red/issues/548) | Vim hides a NUL byte, so two edit targets can share a cursor cell. | Show control characters as dots in Vim and Helix. |
+| [#549](https://github.com/codersauce/red/issues/549) | Vim’s `$x` can target an invisible CR or CRLF line ending. | Delete the last visible character and preserve the line ending. |
+| [#550](https://github.com/codersauce/red/issues/550) | A leading tab can make Visual Block delete text outside the highlight. | Use the full display width for both highlighting and editing. |
+| [#551](https://github.com/codersauce/red/issues/551) | An attached client can exit with status 1 after a successful `:wq`. | Report success only after the session confirms the close. |
+| [#552](https://github.com/codersauce/red/issues/552) | A plugin can recover saved values after `remove --purge` and reinstall. | Remove only the specified plugin’s persisted data. |
+| [#553](https://github.com/codersauce/red/issues/553) | Resizing with NeoTree above the editor can hide a file that still accepts edits. | Shrink the panels to keep the edit cursor visible. |
 
 <details>
 <summary>Browse milestones by topic</summary>
