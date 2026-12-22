@@ -20,11 +20,21 @@
 
 ## 22 December 2026
 
+### Reporting window and viewport changes to Lua
+
+At `98c4149`, [window notifications](../services/plugin-events.k1) report which action changed the layout, focus or visible rows. For an Ex command, plugins receive both the inner actions and the enclosing command. The [file and window comparison](../tests/parity/file_events.py) matched 408 screens, 913 ordered event payloads and four saves, including the earlier file cases. The focused run passed 140 sanitizer checks and 100 process tests, with one skip.
+
+The broader run passed 71 of 74 groups. Two invocations passed unsupported arguments to the Helix reload driver. A Rust Find Files check timed out. All 14 focused groups passed on the same revision after running the reload driver as a whole and repeating all Lua navigation groups. No assertions changed. The rerun matched 126 navigation screens, 39 histories, five list replies, 32 reload screens and ten saves.
+
+The frozen Apple Silicon archive passed 456 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two skips. Desktop verification and benchmarks passed. GTK under Xvfb passed its smoke test with a 1080 × 655 capture. The extracted application passed SHA-256 verification (digest prefix `ce1f097b`).
+
 ### Delivering each edit to Lua and undoing a whole insertion
 
 In a 300-character typing burst, Lua initially received 132 changes. A 256-byte buffer limit split the insertion and undo reached revision 302. At `24b302f`, K1 grows the buffer as needed. Lua saw all 300 changes in order, and one undo restored the original text at revision 301.
 
 Vim now keeps the cursor’s row and grapheme column across a reload and redo when the new text allows it. The [file event comparison](../tests/parity/file_events.py) matched 144 screens, 430 events and four saves. A [queue test](../tests/plugin-changes.k1) held the worker busy while K1 queued 512 edits in eight packets. Every edit retained its revision and cursor column. The run passed 140 sanitizer tests, 78 process tests and 26 lifetime and queue checks.
+
+**Typing with plugins enabled.** Five alternating trials before and after `24b302f` used a 1 MiB text file on Mac with `barbecue`, `indent_guides` and `inlay_hints` enabled. Each trial sent 64 keys and checked the saved bytes. The median of the per-run medians went from 0.110 to 0.106 ms at 80 × 24 and from 0.146 to 0.147 ms at 160 × 50. A Debian guest was running. These times end at terminal output and exclude display time.
 
 The [Helix reload test](../tests/parity/helix_reload.py) initially expected a final LF where Rust had preserved CRLF. At `c372bfd`, the test keeps the original line endings in its final byte check. All 32 screens and ten saves matched.
 
@@ -48,7 +58,9 @@ The frozen Apple Silicon archive at `d0ae8a7` passed 454 tests per runtime confi
 
 **Debian filesystem timing.** At `d0ae8a7`, the Debian x86-64 guest stopped at 452 of 453 ordinary tests. In 43 of 48 instrumented trials, the first two metadata writes had the same inode, timestamps and 96-byte length. Vim repeat counts of zero and one both meant one space. The watcher could not distinguish the two writes using that metadata.
 
-At `573863d`, only the test changed to give all 48 replacements distinct lengths. Both focused tests passed in the guest.
+At `573863d`, only the test changed to give all 48 replacements distinct lengths. Both focused tests passed in the guest. The editor binaries from the two runs were byte-identical (SHA-256 prefix `809e312e`).
+
+The full Debian retry under QEMU passed 453 tests per runtime configuration, 22 keyboard cases and 428 process tests, with one Mac-specific skip. Package verification passed, along with all 63 terminal replays before and after installation.
 
 ### Starting a plugin on its first command or event
 
