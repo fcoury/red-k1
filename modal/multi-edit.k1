@@ -1,0 +1,225 @@
+ns editor
+use doc/directed
+
+type multi-operation = either(u8) { type-text, backspace, change, delete, discard, select, after, before, lines }
+
+ns for multi-operation {
+  fn label(self): string {
+    if self is {
+      :type-text or :backspace -> "multi-cursor insert",
+      :change -> "multi-cursor change",
+      :delete or :discard -> "delete multi-cursor selections",
+      :lines -> "paste lines at multi-cursors",
+      _ -> "paste at multi-cursors"
+    }
+  }
+}
+type multi-target = { index: size, range: directed, value: ?string }
+
+// Keep the original selection index even when a movement has made two
+// ranges cross. Each source byte is removed once. Each supplied segment
+// gets its own insertion, including at coincident positions.
+type multi-edit = { edits: list[doc/patch], ranges: list[directed], primary: size }
+
+ns for multi-edit {
+  fn plan(targets: *list[multi-target], primary: size, operation: multi-operation): multi-edit {
+    let result = multi-edit.0 | .{ primary }
+    let sorted = true
+    for part in targets.* {
+      result.ranges.append(.0)
+      if it-index > 0 and part.range.lo() < targets.[it-index - 1].range.lo() { sorted = false }
+    }
+    if not sorted targets.sort-by(fn part. part.range.lo())
+    let shift: size = 0
+    let covered: size = 0
+    for part in targets.* {
+      let first = part.range.lo().max(covered)
+      let stop = part.range.hi().max(covered)
+      let start = first + shift
+      let out = result.ranges.[part.index].&
+      require part.value is :some text else {
+        // A short block register leaves the other regions untouched.
+        out.* = .{ anchor = start, head = stop + shift }
+        continue
+      }
+      result.edits.append(.{ start = first, stop, text })
+      covered = stop
+      shift = shift + text.len() - (stop - first)
+      out.* = if operation is {
+        :type-text or :backspace or :change or :delete or :discard -> collapsed(start + text.len()),
+        :select -> .{ anchor = start, head = start + text.len() },
+        :before -> collapsed(start),
+        :after -> collapsed(start + unicode/previous(text, text.len())),
+        :lines -> collapsed(start + (if text.starts-with("\n") 1 else 0))
+      }
+    }
+    result
+  }
+
+  // Coincident cursors still have distinct heads while selecting. After
+  // deletion or typing, keep a single insertion point for the next key.
+  fn collapse(*self, t: *doc/text, lines: span[directed]) {
+    let n: size = 0
+    let previous: size = -1
+    let active = self.primary
+    for r in self.ranges {
+      // Linewise paste inserts once per selection, then keeps one
+      // cursor per original source row on the first inserted line.
+      let key = if lines.is-empty() r.lo() else t.row(lines.[it-index].lo())
+      if key != previous {
+        self.ranges.[n] = r
+        n = n + 1
+      }
+      if it-index == active { self.primary = n - 1 }
+      previous = key
+    }
+    self.ranges.len = n
+  }
+}
+
+ns for app {
+  fn commit-multi(*self) {
+    let v = self.vim.&
+    let suppressed = v.suppress
+    v.suppress = true
+    let _ = self.commit-at(self.view().cursor)
+    v.suppress = suppressed
+    let insertion = self.view().cursor
+    self.clamp(false)
+    if self.view().cursor < insertion { self.view().preferred = :line-end }
+  }
+
+  fn multi-yank(*self) {
+    let t = self.text()
+    let parts: list[string] = []
+    for r in self.active().selected.ranges { parts.append(t.slice(r.lo(), r.hi())) }
+    self.set-multi-register(0, parts.as-span())
+    self.sync-yank(self.vim.registers.[0].value)
+  }
+
+  fn multi-apply(*self, targets: *list[multi-target], operation: multi-operation) {
+    let t = self.text()
+    let s = self.active().selected.&
+    let plan = multi-edit/plan(targets, s.primary, operation)
+    let limit = if self.prompt-buffer composer/LIMIT else disk/LIMIT
+    if t.check-patches(plan.edits.as-span(), limit) is :err reason { self.warn(reason); return }
+    if (operation is :delete) self.multi-yank()
+    let extending = self.multi.extending
+    let insert = operation is :type-text or operation is :backspace or operation is :change
+    if insert or operation is :delete or operation is :discard { plan.collapse(t, []) }
+    else if operation is :lines and not self.multi-collapsed() {
+      plan.collapse(t, s.ranges.as-span())
+    }
+    self.begin-labeled(:user, operation.label())
+    // The plan already maps every endpoint. Avoid rebasing the whole
+    // selection set once for every edit in the same transaction.
+    s.ranges.clear()
+    self.edit-backwards(plan.edits.as-span())
+    s.restore(.{ ranges = plan.ranges, primary = plan.primary })
+    self.multi.revision = self.active().data.revision
+    self.multi.matches = .0
+    self.multi.extending = extending and operation is :select
+    self.mode = if insert :insert else :normal
+    self.hx-cursor()
+    if not insert self.commit-multi()
+  }
+
+  fn multi-replace(*self, operation: multi-operation, text: string) {
+    let t = self.text()
+    let parts: list[multi-target] = []
+    for r in self.active().selected.ranges {
+      let range: directed = if (operation is :backspace) .{ anchor = prev-byte(t, r.lo()), head = r.lo() } else r
+      parts.append(.{ index = it-index, range, value = :some text })
+    }
+    self.multi-apply(parts.&, operation)
+  }
+
+  fn multi-input(*self, text: string, erase: bool) {
+    if self.active().selected.ranges.is-empty() {
+      if erase self.edit-tab(true) else self.type-text(text)
+      self.multi.revision = self.active().data.revision
+    } else self.multi-replace(if erase :backspace else :type-text, text)
+  }
+
+  fn multi-insert-key(*self, key: string): bool {
+    if key == "<Esc>" {
+      self.mode = :normal
+      self.commit-multi()
+      if self.active().selected.ranges.is-empty() self.clear-multi()
+    } else if key == "<Tab>" or key == "<Enter>" {
+      // Native indentation applies to the primary cursor. Keep the same
+      // transaction open, but retire the other ranges after the edit.
+      self.insert-key(key)
+      if self.active().data.revision != self.multi.revision {
+        self.active().selected.destroy()
+        self.multi.revision = self.active().data.revision
+      }
+    } else if key == "<BS>" self.multi-input("", true)
+    else if literal(key) self.multi-input(key, false)
+    else if key == "<C-k>" or key == "<C-Space>" or key == "<C-e>" return false
+    else if key != "<C-l>" and key.len() == 5 and key.starts-with("<C-") and key.[3].is-ascii-letter() {
+      self.multi-input(key.slice(3, 4), false)
+    }
+    true
+  }
+
+  fn multi-collapse(*self, key: string) {
+    let s = self.active().selected.&
+    if key == "y" self.multi-yank()
+    else {
+      self.begin-labeled(:user, if (key == "i") "multi-cursor insert" else "multi-cursor append")
+      self.mode = :insert
+    }
+    for i in 0.until(s.ranges.len) {
+      let r = s.ranges.[i].&
+      r.* = collapsed(if key == "a" r.hi() else r.lo())
+    }
+    self.multi.matches = .0
+    self.multi.extending = false
+    self.hx-cursor()
+    let t = self.text()
+    let w = self.view()
+    // Normal mode cannot display the final empty line. On entry to
+    // Insert, reveal that extra screen row just as a wrapped motion does.
+    if self.mode is :insert and t.row(w.cursor) >= t.rows() and (w.wrap ? self.options.wrap) {
+      self.layout()
+      let view = measure(self, self.focus)
+      if view.width > 0 self.shift-rows(view, true, 1)
+    }
+  }
+
+  fn multi-put(*self, after: bool) {
+    let reg = self.vim.registers.[0].&
+    if reg.value.is-empty() return
+    let t = self.text()
+    let s = self.active().selected.&
+    let selecting = not self.multi-collapsed()
+    let pieces: list[string] = []
+    if reg.data is :multi values pieces.append-span(values)
+    else if reg.block {
+      for row in reg.value.split("\n") { pieces.append(row) }
+    }
+    let targets: list[multi-target] = []
+    for r in s.ranges {
+      let text: ?string = :some reg.value
+      let range = r
+      if reg.lines {
+        let row = t.row(r.lo())
+        require put-lines(t, row, reg.value, 1, true) is :some lines else { return }
+        range = collapsed(lines.at)
+        text = :some lines.text
+      } else {
+        if reg.block { text = if it-index < pieces.len :some pieces.[it-index] else :none }
+        if not selecting {
+          let row = t.row(r.lo())
+          let start = t.start(row)
+          let end = t.end(row)
+          let at = if r.lo() == end and end > start prev-byte(t, end) else r.lo()
+          range = collapsed(if after and at < end next-byte(t, at) else at)
+        }
+      }
+      targets.append(.{ index = it-index, range, value = text })
+    }
+    self.multi-apply(targets.&, if reg.lines :lines else if selecting :select else if after :after else :before)
+  }
+}

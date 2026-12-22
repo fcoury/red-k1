@@ -374,8 +374,9 @@ ns for app {
     }
     if (not self.hx.enabled) and self.mode is :normal and self.pending.is-empty() and self.op.is-empty() and
        self.directory-key(key) return
-    if self.remap(key) return
     if self.multi-key(key) return
+    if self.remap(key) return
+    if self.multi-input-key(key) return
     if self.hx.enabled and self.hx-key(key) return
     if self.mode is :insert and key == "<C-e>" {
       self.mapped-action(value/nested(value/field(config/BUILTIN, "keys"), "insert", "Ctrl-e"), 0)
@@ -426,7 +427,11 @@ ns for app {
           self.filter-edited()
         }
       },
-      :insert -> { if self.hx.enabled or self.multi.id != 0 self.hx-put([text], "cursor", 1) else self.type-text(text) },
+      :insert -> {
+        if self.hx.enabled self.hx-put([text], "cursor", 1)
+        else if self.owns-multi() self.multi-input(text, false)
+        else self.type-text(text)
+      },
       :select-query -> {
         self.prompt-edit(self.prompt-at, self.prompt-at, text)
         self.hx-refilter()

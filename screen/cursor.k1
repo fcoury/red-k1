@@ -78,6 +78,41 @@ fn cursor-shape(name: string): size {
   }
 }
 
+// Each overlapping range adds the same theme layer. Resolve it against
+// the previous fill, including translucent themes and coincident carets.
+ns for frame {
+  fn overlay-selection(*self, x: size, y: size, width: size, count: size, caret: bool) {
+    if x < 0 or x >= self.cols or y < 0 or y >= self.rows return
+    let c = self.cells.[y * self.cols + x]
+    let bg = channels(self.rgb(c.bg))
+    let fg = channels(self.foreground(c))
+    let key = if caret "editorCursor.foreground" else "editor.selectionBackground"
+    let requested = if self.swatch(key) is :some tint tint.raw
+                    else theme-color/solid(channels(self.rgb(:text)))
+    let ink-key = if caret "editorCursor.background" else "editor.selectionForeground"
+    let tint = self.swatch(ink-key)
+    let previous = channel-color.0
+    let prior-ink = channel-color.0
+    let steps = count - 1
+    while steps > 0 {
+      let next = requested.over(bg).contrast(bg, 3.0)
+      let text = if tint is :some value value.raw.over(next)
+                 else if caret channels(self.rgb(:paper)) else fg
+      let ink = text.contrast(next, 4.5)
+      steps = steps - 1
+      if steps < count - 2 and next.same(previous) and ink.same(prior-ink) {
+        steps = steps % 2
+      }
+      previous = bg
+      prior-ink = fg
+      bg = next
+      fg = ink
+    }
+    let index = self.ink-index(fg.decimal(), bg.decimal())
+    for col in x.until((x + width).min(self.cols)) { self.cells.[y * self.cols + col].ink = index }
+  }
+}
+
 fn terminal-cursor(a: *editor/app, f: *frame) {
   if a.guide.practice is :some practice and not f.hide {
     terminal-cursor(practice, f)
@@ -118,7 +153,7 @@ fn terminal-cursor(a: *editor/app, f: *frame) {
   let x = f.cursor-x.max(0).min(f.cols - 1)
   let y = f.cursor-y.max(0).min(f.rows - 1)
   let cell = f.cells.[y * f.cols + x].&
-  let surface = channels(f.rgb(cell.bg))
+  let surface = channels(f.background(cell.*))
   let requested = if f.palette is :some palette and palette.caret-fill is :some tint tint.over(surface)
                   else channels(f.rgb(:caret))
   let fill = requested.contrast(surface, 3.0)

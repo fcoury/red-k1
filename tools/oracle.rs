@@ -22,6 +22,20 @@ fn event(raw: &str) -> Event {
         "<Up>" => KeyCode::Up,
         "<Down>" => KeyCode::Down,
         "<Delete>" => KeyCode::Delete,
+        "<C-Up>" | "<C-Down>" | "<S-Up>" | "<S-Down>" | "<S-Left>" | "<S-Right>" => {
+            modifiers = if raw.starts_with("<C-") {
+                KeyModifiers::CONTROL
+            } else {
+                KeyModifiers::SHIFT
+            };
+            match &raw[3..raw.len() - 1] {
+                "Up" => KeyCode::Up,
+                "Down" => KeyCode::Down,
+                "Left" => KeyCode::Left,
+                "Right" => KeyCode::Right,
+                _ => unreachable!(),
+            }
+        }
         _ if raw.starts_with("<C-") => {
             modifiers = KeyModifiers::CONTROL;
             KeyCode::Char(raw.chars().nth(3).unwrap())

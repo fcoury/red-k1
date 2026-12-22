@@ -1,6 +1,34 @@
 ns editor
+use doc/directed
 
-type multi = { id: size, memory: lifetime/region, word: string, whole: bool, label: string }
+// Ranges use the document's half-open UTF-8 offsets. A session belongs
+// to exactly one revision and one window, even across a split.
+type multi = {
+  id: size, window: size, generation: size, revision: size,
+  memory: lifetime/region, matches: occurrences, extending: bool
+}
+
+fn collapsed(at: size): directed { .{ anchor = at, head = at } }
+
+fn multi-step(t: *doc/text, at: size, key: string): size {
+  let row = t.row(at)
+  let start = t.start(row)
+  let end = t.end(row)
+  if end == start return start
+  let last = prev-byte(t, end)
+  if key is {
+    "0" -> start,
+    "\$" -> last,
+    "h" or "<Left>" or "<S-Left>" -> prev-byte(t, at).max(start),
+    "w" -> forward-word(t, at, false).min(last),
+    "e" -> {
+      let n = next-byte(t, at)
+      if class(t, n, false) is :space { n = word-stop(t, n, false) }
+      if n >= end last else prev-byte(t, word-stop(t, n, false))
+    },
+    _ -> next-byte(t, at).min(last)
+  }
+}
 
 ns for app {
   fn clear-multi(*self) {
@@ -10,112 +38,154 @@ ns for app {
     self.multi = .0
   }
 
-  fn next-occurrence(*self) {
+  fn begin-multi(*self) {
     let b = self.active()
-    let t = self.text()
-    let s = b.selected.&
-    let at = self.view().cursor
-    if self.multi.id != b.data.id or self.multi.word.is-empty() {
-      self.clear-multi()
-      let visual = self.mode is :visual
-      let r = if visual self.selection() else between(
-        word-start(t, at, false),
-        word-stop(t, at, false)
-      )
-      if r.to <= r.from or t.row(r.from) != t.row(r.to) or r.to - r.from > 4096 return
-      self.multi.id = b.data.id
-      self.multi.whole = not visual
-      self.multi.word = t.slice(r.from, r.to).copied-in(self.multi.memory.space())
-      s.set([.{ anchor = r.from, head = r.to }], 0)
-      self.normal()
-      self.hx-cursor()
-      if not visual return
+    self.multi = .0 | .{
+      id = b.data.id, window = self.window-identity(),
+      generation = b.generation, revision = b.data.revision
     }
-    if s.ranges.len >= 10000 { self.warn("Too many selections"); return }
-    let term = self.multi.word
-    let source = t.contents()
-    let from = s.active().hi()
-    let i = from
-    let wrapped = false
-    loop {
-      if source.drop(i).index-of-string(term) is :some rel {
-        let start = i + rel
-        if wrapped and start >= from break
-        i = start + term.len()
-        if self.multi.whole and (word-start(t, start, false) != start or word-stop(t, start, false) != i) continue
-        let duplicate = false
-        for r in s.ranges {
-          if r.lo() < i and r.hi() > start {
-            duplicate = true
-            break
-          }
-        }
-        if duplicate continue
-        let out: list[doc/directed] = []
-        let insert: size = 0
-        for r in s.ranges { if r.lo() < start { out.append(r); insert = insert + 1 } }
-        out.append(.{ anchor = start, head = i })
-        for r in s.ranges { if r.lo() >= start out.append(r) }
-        s.set(out.as-span(), insert)
-        self.hx-cursor()
-        return
-      } else if not wrapped { wrapped = true; i = 0 }
-      else break
-    }
-    self.say("All matches selected")
   }
 
-  fn multi-key(*self, key: string): bool {
-    if self.hx.enabled return false
-    if key == "<C-n>" and (self.mode is :visual or self.mode is :normal) {
-      self.next-occurrence()
-      return true
-    }
-    if (key == "<C-Up>" or key == "<C-Down>") and (self.mode is :normal) {
-      self.multi.id = self.active().data.id
-      let _ = self.hx-key(if (key == "<C-Down>") "C" else "<A-C>")
-      return true
-    }
-    if self.multi.id == 0 return false
-    if self.view().buffer-id != self.multi.id { self.clear-multi(); return false }
-    if self.mode is :insert {
-      self.hx-insert-key(key)
-      if (self.mode is :normal) self.clamp(false)
-      return true
-    }
-    if (self.mode is :normal) and
-       (key == "c" or key == "d" or key == "i" or key == "a" or key == "u" or key == "U" or
-        key == "<C-r>" or key == "y" or key == "p" or key == "P" or key == "~") {
-      // The selection engine is shared with Helix. Preserve the Vim
-      // action in history even if the edit finishes on a later keystroke.
-      self.multi.label = if key is {
-        "i" -> "multi-cursor insert",
-        "a" -> "multi-cursor append",
-        "c" -> "multi-cursor change",
-        "d" -> "delete multi-cursor selections",
-        "p" or "P" -> "paste at multi-cursors",
-        _ -> ""
-      }
-      if key == "y" or (key == "d" and not self.active().readonly) {
-        self.set-multi-register(0, self.hx-values("."))
-      }
-      // Ctrl-R is Vim's redo alias. In Helix Normal mode it is unbound.
-      let handled = self.hx-key(if (key == "<C-r>") "U" else key)
-      self.multi.label = ""
-      if key == "y" {
-        // Vim collapses each copied match to its start. Helix keeps the
-        // selected range, so this belongs to the Vim command adapter.
-        let selected = self.hx-set()
-        for i in 0.until(selected.ranges.len) {
-          let at = selected.ranges.[i].lo()
-          selected.ranges.[i] = .{ anchor = at, head = at }
+  fn owns-multi(*self): bool {
+    let m = self.multi.&
+    if m.id == 0 or m.window != self.view().identity or m.id != self.view().buffer-id return false
+    let b = self.active()
+    m.revision == b.data.revision and m.generation == b.generation
+  }
+
+  fn current-multi(*self): bool {
+    self.owns-multi() and self.active().selected.ranges.non-empty()
+  }
+
+  fn multi-collapsed(*self): bool {
+    for r in self.active().selected.ranges { if r.head != r.anchor return false }
+    true
+  }
+
+  fn add-multi(*self, next: directed) {
+    let s = self.active().selected.&
+    let index = match-index(s.ranges.as-span(), next.lo(), fn r. r.lo())
+    if index < s.ranges.len and s.ranges.[index] == next { s.primary = index; return }
+    if s.ranges.len >= 10000 { self.warn("Too many selections"); return }
+    // Both vertical points and occurrence matches arrive disjoint.
+    // Most forward additions append without copying existing ranges.
+    let end = s.ranges.len
+    s.storage.reserve(s.ranges.&, end + 1)
+    s.ranges.append-in(s.storage.space(), next)
+    for i in 0.until(end - index) { s.ranges.[end - i] = s.ranges.[end - i - 1] }
+    s.ranges.[index] = next
+    s.primary = index
+  }
+
+  fn vertical-cursor(*self, delta: size) {
+    if self.multi.id != 0 and (self.multi.extending or not self.multi-collapsed()) return
+    let t = self.text()
+    let tabs = self.indent-options().tabs()
+    let origin = self.view().cursor
+    let goal = block-edge(t, origin, tabs)
+    let row = if self.multi.id == 0 goal.row else t.row(self.active().selected.active().head)
+    row = row + delta
+    while row >= 0 and row < t.starts.len {
+      let line = t.line(row)
+      let offset = unicode/at-column(line, goal.col, tabs)
+      if (goal.col == 0 or offset < line.len()) and unicode/column(line, offset, tabs) == goal.col {
+        if self.multi.id == 0 {
+          self.begin-multi()
+          self.active().selected.set([collapsed(origin)], 0)
         }
+        self.add-multi(collapsed(t.start(row) + offset))
         self.hx-cursor()
+        // The empty row after a final newline can receive Insert
+        // input. Normal mode still shows the last real line.
+        if row >= t.rows() self.moved(t.start(t.rows() - 1))
+        return
       }
-      if (self.mode is :normal) self.clamp(false)
-      return handled
+      row = row + delta
     }
-    self.clear-multi()
+  }
+
+  fn extend-multi(*self, key: string) {
+    let t = self.text()
+    let s = self.active().selected.&
+    let collapse = key == "<Tab>" and self.multi.extending
+    // Keep coincident heads distinct until an edit. A later motion can
+    // separate them again, and the active index does not change.
+    for i in 0.until(s.ranges.len) {
+      let r = s.ranges.[i].&
+      let head = caret(t, r.*)
+      if collapse { r.* = collapsed(head); continue }
+      if key == "o" { r.* = r.flip(); continue }
+      if head >= t.end(t.row(head)) continue
+      let dest = if key == "<Tab>" head else multi-step(t, head, key)
+      if not self.multi.extending { r.* = point(t, head) }
+      r.* = extension(t, r.*, dest)
+    }
+    self.multi.extending = not collapse
+    self.multi.matches = .0
+    self.hx-cursor()
+  }
+
+  // While a session is active, these keys have priority over Normal
+  // mappings. The entry actions themselves can be rebound by the user.
+  fn multi-key(*self, key: string): bool {
+    if self.hx.enabled or self.multi.id == 0 return false
+    if not self.owns-multi() { self.clear-multi(); return false }
+    if not self.mode is :normal return false
+    if key == "<C-n>" or key == "<C-Up>" or key == "<C-Down>" return false
+    if key == "<Esc>" { self.clear-multi(); return true }
+    if self.multi.matches.word.non-empty() and (key == "n" or key == "N" or key == "q" or key == "Q") {
+      self.move-occurrence(key)
+      return true
+    }
+    let motion = if key is {
+      "h" or "l" or "<Left>" or "<Right>" or "w" or "e" or "0" or "\$" or "o" -> self.multi.extending,
+      "<Tab>" or "<S-Left>" or "<S-Right>" -> true,
+      _ -> false
+    }
+    if motion { self.extend-multi(key); return true }
+    let edit = if key is {
+      "x" or "d" or "y" -> {
+        let full = true
+        for r in self.active().selected.ranges { if r.lo() == r.hi() { full = false; break } }
+        full
+      },
+      "i" or "a" or "c" or "p" or "P" -> true,
+      _ -> false
+    }
+    if not edit { self.clear-multi(); return false }
+    if key != "y" and self.block-edit(self.active(), "Read-only buffer") return true
+    if key is {
+      "i" or "a" or "y" -> self.multi-collapse(key),
+      "p" or "P" -> self.multi-put(key == "p"),
+      "c" -> self.multi-replace(:change, ""),
+      _ -> self.multi-replace(if (key == "d") :delete else :discard, "")
+    }
+    true
+  }
+
+  fn multi-action(*self, action: string): bool {
+    if self.hx.enabled return false
+    if action is {
+      "SelectNextOccurrence" -> {
+        if (self.mode is :normal or self.mode is :visual) self.next-occurrence()
+      },
+      "AddCursorDown" or "AddCursorUp" -> {
+        if (self.mode is :normal) self.vertical-cursor(if (action == "AddCursorDown") 1 else -1)
+      },
+      _ -> { return false }
+    }
+    self.reset-keys()
+    true
+  }
+
+  fn multi-input-key(*self, key: string): bool {
+    if self.hx.enabled return false
+    if (self.mode is :insert) and self.owns-multi() return self.multi-insert-key(key)
+    if self.mode is :normal or self.mode is :visual {
+      if key == "<C-n>" return self.multi-action("SelectNextOccurrence")
+      if key == "<C-Up>" return self.multi-action("AddCursorUp")
+      if key == "<C-Down>" return self.multi-action("AddCursorDown")
+    }
     false
   }
 }

@@ -433,7 +433,7 @@ fn selected(a: *app, t: *doc/text, at: size, row: size): bool {
     let field = a.snippet.stops.[a.snippet.current]
     if at >= field.from and at < field.to return true
   }
-  if a.hx.enabled or a.multi.id == w.buffer-id {
+  if a.hx.enabled {
     let ranges = a.active().selected.ranges
     let lo: size = 0
     let hi = ranges.len
@@ -454,7 +454,7 @@ fn selected(a: *app, t: *doc/text, at: size, row: size): bool {
 // cell after the final glyph, or have an empty caret at end of file.
 type helix-cell = either(u8) { none, selected, point, empty }
 
-fn hx-cell(ranges: span[doc/directed], first: size, end: size): helix-cell {
+fn range-index(ranges: span[doc/directed], first: size): size {
   let lo: size = 0
   let hi = ranges.len()
   while lo < hi {
@@ -463,6 +463,11 @@ fn hx-cell(ranges: span[doc/directed], first: size, end: size): helix-cell {
     if range.hi() < first or (range.hi() == first and range.lo() != first) { lo = mid + 1 }
     else { hi = mid }
   }
+  lo
+}
+
+fn hx-cell(ranges: span[doc/directed], first: size, end: size): helix-cell {
+  let lo = range-index(ranges, first)
   if lo >= ranges.len() return :none
   let range = ranges.[lo]
   if range.lo() > first return :none
@@ -472,6 +477,31 @@ fn hx-cell(ranges: span[doc/directed], first: size, end: size): helix-cell {
 }
 
 type source-colors = { fg: screen/role, bg: screen/role }
+
+type multi-cover = { depth: size, collapsed: bool }
+
+ns for multi-cover {
+  // Extend mode can move several heads to the same column. Find
+  // both edges of the run without walking every range for each cell.
+  fn at(ranges: span[doc/directed], first: size): multi-cover {
+    let i = range-index(ranges, first)
+    if i >= ranges.len() or ranges.[i].lo() > first return .0
+    let r = ranges.[i]
+    let end = i + 1
+    if end < ranges.len() and ranges.[end].lo() <= first {
+      end = match-index(ranges, first + 1, fn r. r.lo())
+    }
+    .{ depth = end - i, collapsed = r.anchor == r.head }
+  }
+
+  fn colors(self, fallback: source-colors, active: bool): source-colors {
+    if self.depth == 0 return fallback
+    if self.collapsed return .{ fg = :hx-empty-ink, bg = :hx-empty }
+    if fallback.bg is :pair-paper return .{ fg = :hx-pair-ink, bg = :hx-pair-selection }
+    if active .{ fg = :hx-active-ink, bg = :hx-active-selection }
+    else .{ fg = :hx-selection-ink, bg = :hx-selection }
+  }
+}
 
 fn helix-colors(kind: helix-cell, fallback: source-colors, active: bool): source-colors {
   if fallback.bg is :pair-paper {

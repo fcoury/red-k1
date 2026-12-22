@@ -58,7 +58,9 @@ fn draw-source(
   let t = b.data.text.&
   let area = w.area
   let cursor-row = t.row(w.cursor)
-  let ranges: span[doc/directed] = if focus and a.hx.enabled b.hx-ranges(w.identity) else []
+  let multi = focus and a.current-multi()
+  let ranges: span[doc/directed] = if focus and a.hx.enabled b.hx-ranges(w.identity)
+                                   else if multi b.selected.ranges.as-span() else []
   let picker-open = a.mode is :picker and (a.chooser.location-picker() or a.chooser.commands.non-empty() or a.chooser.kind is :themes or a.chooser.kind is :packs)
   let active = focus and part.row == cursor-row and (a.hx.enabled or not a.visual()) and (not a.completion.filtering(a)) and
     (not a.hover.open()) and (not a.comment-view.open) and (not a.inline-browser.open) and
@@ -94,6 +96,7 @@ fn draw-content(
   let area = w.area
   let t = b.data.text.&
   highlights.start(part.start)
+  let multi = (not a.hx.enabled) and ranges.non-empty()
   let left = part.left(w.left)
   if part.projection is :some cells {
     draw-markup(a, f, part, cells, area.x + l.gutter, y, l.width, paper, highlights, w.left)
@@ -135,7 +138,8 @@ fn draw-content(
       let last = part.start + g.end
       let colors: source-colors = .{ fg = token.color, bg = highlights.background(first, last, paper) }
       let marked = if l.brackets is :some pair (first == pair.first or first == pair.last) else false
-      let selection = hx-cell(ranges, first, last)
+      let cover = if multi multi-cover/at(ranges, first) else multi-cover.0
+      let selection: helix-cell = if multi :none else hx-cell(ranges, first, last)
       // A block cursor replaces this cell. An unseen bracket fill must
       // not affect the contrast of the cursor layered over the selection.
       if marked and w.cursor == first and (a.mode is :normal or a.visual()) and
@@ -149,6 +153,8 @@ fn draw-content(
         if field is :some s and first >= s.from and first < s.to {
           colors.bg = if (selection is :point) :hx-field-point else :hx-field
         }
+      } else if multi {
+        colors = cover.colors(colors, active)
       } else if focus and (in-block or selected(a, t, first, part.row)) {
         if marked and a.visual() { colors = .{ fg = :hx-pair-ink, bg = :hx-pair-selection } }
         else { colors.bg = if a.visual() :hx-selection else :selection }
@@ -184,6 +190,7 @@ fn draw-content(
           if bg is :pair-paper { cell.ink = f.bracket-ink(token.color, surface) }
         }
       }
+      if cover.depth > 1 f.overlay-selection(x, y, cells, cover.depth, cover.collapsed)
     }
     col = end
     at = g.end

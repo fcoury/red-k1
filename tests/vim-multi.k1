@@ -1,0 +1,179 @@
+#if k1/test ns test-vim-multi {
+  let N: string = "<C-n>"
+  let DOWN: string = "<C-Down>"
+
+  fn(test-runtime) skip-follows-direction-and-retains-the-other-matches() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("words", "foo foo foo foo", :none)
+    test-editor/keys(a, [N, N, "N", "q"])
+    assert-equals(b.selected.primary, 1)
+    assert-equals(b.selected.ranges.len, 2)
+    assert-equals(a.view().cursor, 14)
+    test-editor/keys(a, ["Q", "c", "X", "<Esc>"])
+    assert(b.data.text.matches("foo X foo foo"))
+    a.key("u")
+    assert(not b.data.dirty)
+    assert(not a.current-multi())
+  }
+
+  fn(test-runtime) literal-matches-must-not-split-combining-characters() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("marks", "a á a", :none)
+    test-editor/keys(a, ["v", N, "c", "X", "<Esc>"])
+    assert(b.data.text.matches("X á X"))
+    a.key("u")
+    assert(not b.data.dirty)
+    // Undo returned to the last match. The next selection wraps to
+    // the first, but gv must restore the exact single-grapheme seed.
+    let seed = a.view().cursor
+    assert-equals(seed, 6)
+    test-editor/keys(a, ["v", N])
+    assert-equals(a.view().cursor, 0)
+    test-editor/keys(a, ["<Esc>", "g", "v"])
+    assert(a.mode is :visual)
+    assert-equals(a.view().anchor, seed)
+    assert-equals(a.view().cursor, seed)
+  }
+
+  fn(test-runtime) smartcase-checks-unicode-and-does-not-change-the-search-pattern() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("case", "ÉÉ éé ÉÉ", :none)
+    a.options.ignorecase = true
+    a.options.smartcase = true
+    a.pattern = a.pattern-storage.store("still searching")
+    test-editor/keys(a, [N, N, "c", "X", "<Esc>"])
+    assert(b.data.text.matches("X éé X"))
+    assert-equals(a.pattern, "still searching")
+  }
+
+  fn(test-runtime) the-primary-window-and-revision-own-the-targets() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("original", "foo foo", :none)
+    test-editor/keys(a, [N, N])
+    assert(a.current-multi())
+    assert(a.split(true))
+    assert(not a.current-multi())
+    test-editor/keys(a, ["i", "X", "<Esc>"])
+    assert(b.data.text.matches("Xfoo foo"))
+    test-editor/keys(a, ["u", "0", N, N])
+    assert(a.current-multi())
+    a.begin(:plugin)
+    assert(a.edit(0, 0, "before "))
+    let _ = a.commit()
+    assert(not a.current-multi())
+    test-editor/keys(a, ["<Esc>"])
+    assert-equals(b.selected.ranges.len, 0)
+    assert(b.data.text.matches("before foo foo"))
+  }
+
+  fn(test-runtime) overlapping-selections-delete-their-union-in-one-transaction() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("words", "foo foo xyz", :none)
+    test-editor/keys(a, [N, N, "0", "d"])
+    assert(b.data.text.matches("oo xyz"))
+    assert-equals(b.selected.ranges.len, 1)
+    assert-equals(a.vim.registers.[0].value, "f\nfoo f")
+    test-editor/keys(a, ["u"])
+    assert(not b.data.dirty)
+    assert-equals(b.data.current, 0)
+  }
+
+  fn(test-runtime) the-unnamed-register-survives-black-hole-delete-and-short-block-paste() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("words", "foo foo foo", :none)
+    a.set-multi-register(0, ["A", "BB"])
+    test-editor/keys(a, [N, N, N, "p"])
+    assert(b.data.text.matches("A BB foo"))
+    test-editor/keys(a, ["u", "g", "g", "0", N, N, N, "x", "P"])
+    assert(b.data.text.matches("A BB "))
+    assert-equals(a.vim.registers.[0].value, "A\nBB")
+    test-editor/keys(a, ["u", "u"])
+    assert(not b.data.dirty)
+  }
+
+  fn(test-runtime) vertical-motion-skips-short-rows-and-a-single-undo-restores-insert() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("lines", "abcdef\nab\n\nabcdef", :none)
+    test-editor/keys(a, ["4", "l", DOWN, "i", "<Right>", "<Delete>", "雪", "<Esc>"])
+    assert(b.data.text.matches("abcd雪ef\nab\n\nabcd雪ef"))
+    assert-equals(b.data.nodes.[b.data.current].changes.len, 2)
+    a.key("u")
+    assert(not b.data.dirty)
+  }
+
+  fn(test-runtime) a-match-on-a-long-row-and-a-sparse-neighbor-wrap-both-ways() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let far = editor/repeated("other\n", 2048)
+    let long = editor/repeated("a", 8192)
+    let source = "needle\n${far}${long} needle\n"
+    let b = a.install("far", source, :none)
+    test-editor/keys(a, [N, "N"])
+    assert-equals(a.view().cursor, source.len() - 2)
+    test-editor/keys(a, ["n"])
+    assert-equals(a.view().cursor, 5)
+    assert-equals(b.selected.ranges.len, 2)
+    test-editor/keys(a, ["c", "X", "<Esc>"])
+    assert(b.data.text.matches("X\n${far}${long} X\n"))
+    test-editor/keys(a, ["u"])
+    assert(b.data.text.matches(source))
+  }
+
+  fn(test-runtime) a-visual-seed-takes-precedence-over-earlier-overlapping-hits() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("overlap", "aaaaa\n", :none)
+    test-editor/keys(a, ["l", "v", "l", N, "N"])
+    assert-equals(b.selected.ranges.len, 1)
+    assert-equals(b.selected.active().lo(), 1)
+    test-editor/keys(a, ["c", "X", "<Esc>"])
+    assert(b.data.text.matches("aXaa\n"))
+  }
+
+  fn(test-runtime) equal-visible-colors-share-a-run-but-distinct-faces-do-not() {
+    let f = screen/frame/new(2, 1, false)
+    f.put(0, 0, "X", 1, :under-caret, :caret, false)
+    f.put(1, 0, "Y", 1, :hx-empty-ink, :hx-empty, false)
+    assert(f.encode(0).ends-with("XY"))
+    let line = session/encode-line(f.&, 0)
+    assert-equals(line.spans.len(), 1)
+    assert-equals(line.spans.[0].text, "XY")
+    for i in 0.until(3) {
+      let second = f.cells.[1].&
+      second.bold = i == 0
+      second.italic = i == 1
+      second.underline = i == 2
+      assert(not f.encode(0).ends-with("XY"))
+      assert-equals(session/encode-line(f.&, 0).spans.len(), 2)
+    }
+  }
+
+  fn(test-runtime) selection-storage-is-bounded-and-released-between-sessions() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("many", editor/repeated("foo ", 128), :none)
+    a.key("0") // Allocate the ordinary Vim input tape before measuring.
+    let idle = lifetime/census/live
+    let reserved: size = 0
+    for pass in 0.until(16) {
+      let scratch = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(scratch)
+      for 0.until(128) { test-editor/keys(a, [N]) }
+      assert-equals(b.selected.ranges.len, 128)
+      let total = b.selected.storage.reserved() + a.multi.memory.reserved()
+      if pass == 0 { reserved = total }
+      assert-equals(total, reserved)
+      test-editor/keys(a, ["q", "Q", "<Esc>", "0"])
+      assert-equals(lifetime/census/live, idle)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+}

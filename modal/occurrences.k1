@@ -1,0 +1,144 @@
+ns editor
+use doc/directed
+
+// Vim selects a keyword run or just the punctuation or space under the
+// cursor. The endpoints are always complete graphemes.
+fn occurrence-at(t: *doc/text, at: size): directed {
+  if at >= t.end(t.row(at)) return .{ anchor = at, head = at }
+  if class(t, at, false) is :keyword {
+    return .{ anchor = word-start(t, at, false), head = word-stop(t, at, false) }
+  }
+  point(t, at)
+}
+
+fn occurrence-boundary(t: *doc/text, at: size): bool {
+  if at == 0 or at >= t.len() return true
+  if t.byte-at(at) < 128 and t.byte-at(at - 1) < 128 return true
+  let row = t.row(at)
+  let offset = at - t.start(row)
+  unicode/floor(t.line(row), offset) == offset
+}
+
+type occurrences = {
+  seed: directed,
+  word: string,
+  whole: bool,
+  nocase: bool,
+  backward: bool
+}
+
+ns for occurrences {
+  // Every seed is single-line. Scan complete rows in small groups so
+  // going backwards near EOF does not revisit the whole document. Keep
+  // only the chosen offsets after a slice across the gap is released.
+  fn neighbor(*self, t: *doc/text, active: directed): directed {
+    require pattern/compile(pattern/literal(self.word), self.nocase) is :ok compiled else { return active }
+    let re = compiled
+    defer re.destroy()
+    for pass in 0.until(2) {
+      let before = if pass == 0 self.backward else not self.backward
+      let low = if before 0 else active.hi()
+      let high = if before active.lo() else t.len()
+      while low < high {
+        let scratch = mem/current-arena().mark()
+        defer mem/current-arena().pop-to-mark(scratch)
+        let from = if self.backward t.start(t.row((high - 4096).max(low))).max(low) else low
+        let to = if self.backward high else t.after(t.row((low + 4095).min(high - 1))).min(high)
+        if self.scan(t, re.&, from, to) is :some found return found
+        if self.backward { high = from } else { low = to }
+      }
+    }
+    active
+  }
+
+  fn scan(*self, t: *doc/text, re: *pattern/matcher, from: size, to: size): ?directed {
+    // A literal Visual seed can overlap an earlier leftmost match.
+    // Resolve that line from its start, then prefer the original seed.
+    let crossed = (not self.whole) and from == self.seed.hi()
+    let base = if crossed t.start(t.row(from)) else from
+    let source = t.slice(base, to)
+    let result: ?directed = :none
+    if self.seed.lo() >= from and self.seed.hi() <= to { result = :some self.seed }
+    let offset: size = 0
+    while re.find(source, offset) is :some hit {
+      let start = base + hit.from
+      let end = base + hit.to
+      offset = hit.to
+      if start < from or not occurrence-boundary(t, start) continue
+      if not occurrence-boundary(t, end) {
+        offset = next-byte(t, start) - base
+        continue
+      }
+      if self.whole {
+        if start > 0 and class(t, prev-byte(t, start), false) is :keyword continue
+        if end < t.len() and class(t, end, false) is :keyword continue
+      }
+      if start < self.seed.hi() and end > self.seed.lo() continue
+      let candidate: directed = .{ anchor = start, head = end }
+      if result is :some other {
+        if (not self.backward) and other.lo() < start return result
+        if self.backward and other.lo() > start continue
+      }
+      if not self.backward return :some candidate
+      result = :some candidate
+    }
+    result
+  }
+}
+
+ns for app {
+  fn move-occurrence(*self, key: string) {
+    let s = self.active().selected.&
+    let search = self.multi.matches.&
+    let next = s.active()
+    if key == "Q" {
+      if s.ranges.len == 1 { self.clear-multi(); return }
+      s.ranges.remove(s.primary)
+      s.primary = (s.primary - 1).max(0)
+    } else {
+      if key != "q" { search.backward = key == "N" }
+      next = search.neighbor(self.text(), next)
+      if key == "q" s.ranges.remove(s.primary)
+      self.add-multi(next)
+    }
+    self.hx-cursor()
+  }
+
+  fn next-occurrence(*self) {
+    let b = self.active()
+    let t = b.data.text.&
+    let s = b.selected.&
+    if self.multi.id != 0 {
+      if self.multi.matches.word.non-empty() { self.move-occurrence("n"); return }
+      if self.multi-collapsed() {
+        for r in s.ranges { s.ranges.[it-index] = occurrence-at(t, r.head) }
+        self.multi.extending = true
+        self.hx-cursor()
+        return
+      }
+    }
+    self.clear-multi()
+    let visual = self.mode is :visual
+    let seed = if visual {
+      let area = self.selection()
+      if t.row(area.from) != t.row(area.to) {
+        self.notice("multi-cursor occurrence selection requires a single-line Visual selection")
+        return
+      }
+      self.normal()
+      .{ anchor = area.from, head = area.to }: directed
+    } else occurrence-at(t, self.view().cursor)
+    if seed.lo() == seed.hi() return
+    self.begin-multi()
+    let word = t.slice(seed.lo(), seed.hi()).copied-in(self.multi.memory.space())
+    self.multi.matches = .{
+      seed, word,
+      whole = (not visual) and keyword-char(code-at(t, seed.lo())),
+      nocase = self.options.ignorecase and ((not self.options.smartcase) or pattern/lowercase-query(word)),
+      backward = false
+    }
+    self.multi.extending = true
+    s.set([seed], 0)
+    if visual self.move-occurrence("n") else self.hx-cursor()
+  }
+}

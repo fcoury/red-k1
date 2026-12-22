@@ -156,9 +156,12 @@ type cell = {
 }
 
 ns for cell {
+  fn same-face(self, other: cell): bool {
+    self.bold == other.bold and self.italic == other.italic and self.underline == other.underline
+  }
+
   fn same-style(self, other: cell): bool {
-    self.fg == other.fg and self.ink == other.ink and self.bg == other.bg and
-      self.bold == other.bold and self.italic == other.italic and self.underline == other.underline
+    self.fg == other.fg and self.ink == other.ink and self.bg == other.bg and self.same-face(other)
   }
 }
 
@@ -356,13 +359,20 @@ ns for frame {
     out.build()
   }
 
+  // A session client receives the same runs the terminal writes. A
+  // logical role can change at a cursor without changing either color.
+  fn same-run(*self, a: cell, b: cell): bool {
+    if a.same-style(b) return true
+    a.same-face(b) and self.foreground(a) == self.foreground(b) and self.background(a) == self.background(b)
+  }
+
   fn encode(*self, y: size): string {
     let out = string-builder/with-capacity(self.cols + 128)
     let previous = cell.0
     for x in 0.until(self.cols) {
       let c = self.cells.[y * self.cols + x]
       if c.tail continue
-      if x == 0 or not c.same-style(previous) {
+      if x == 0 or not self.same-run(c, previous) {
         out.write(terminal/ESC)
         out.write("[0")
         if c.bold out.write(";1")

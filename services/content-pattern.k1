@@ -196,15 +196,6 @@ ns for expression {
   }
 }
 
-fn literal(term: string): string {
-  let out = string-builder/new()
-  for c in term {
-    if "\\.^\$|()[]{}*+?".contains(c) out.write("\\")
-    out.write-char(c)
-  }
-  out.build()
-}
-
 fn content-pattern(term: string, regex: bool): result[pattern/matcher, string] {
   if term.contains('\n') return :err NEWLINE
   if term.contains-string("\0") return :err NUL
@@ -212,10 +203,5 @@ fn content-pattern(term: string, regex: bool): result[pattern/matcher, string] {
     let exp = expression.0 | .{ term }
     return exp.compile()
   }
-  let insensitive = true
-  for c in std/utf8/code-points(term) {
-    let code = c.i()
-    if unicode/proc/lower(code) != code { insensitive = false; break }
-  }
-  pattern/build(literal(term), insensitive, :disk)
+  pattern/build(pattern/literal(term), pattern/lowercase-query(term), :disk)
 }

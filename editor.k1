@@ -457,7 +457,6 @@ ns for app {
   fn begin(*self, origin: doc/origin) {
     let label = if (not origin is :user) ""
                 else if self.hx.enabled "Helix edit"
-                else if self.multi.label.non-empty() self.multi.label
                 else "vim edit"
     self.begin-labeled(origin, label)
   }
@@ -596,6 +595,15 @@ ns for app {
   fn edit(*self, from: size, to: size, insert: string): bool {
     let b = self.active()
     self.change(b, b.data.revision, from, to, insert)
+  }
+
+  // Callers validate the full batch first. Patches use positions in
+  // the original document, so earlier offsets must be applied last.
+  fn edit-backwards(*self, edits: span[doc/patch]) {
+    for i in 0.until(edits.len()) {
+      let e = edits.[edits.len() - 1 - i]
+      let _ = self.edit(e.start, e.stop, e.text)
+    }
   }
 
   fn commit(*self): bool {
