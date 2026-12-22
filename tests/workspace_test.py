@@ -65,9 +65,9 @@ class WorkspaceTest(unittest.TestCase):
         e.quit(":exi\r")
 
     def test_picker_preview_split_and_source_highlight(self):
-        e = self.start("a.txt")
+        e = self.start("-c", "vim_file_picker_splits=true", "a.txt")
         e.send("\x10mr")
-        e.sees("Find files")
+        e.sees("Find Files")
         e.sees("fn main()")
         e.send("\x16")
         e.sees("NORMAL")

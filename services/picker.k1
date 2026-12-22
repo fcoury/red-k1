@@ -42,6 +42,7 @@ type choice = {
 }
 type hit = { index: size, score: size }
 type state = {
+  files: file-picker/view,
   use-rg: bool,
   owner: string,
   symbol-list: bool,
@@ -132,7 +133,7 @@ ns for state {
   fn config-picker(*self): bool { self.kind is :inspect and self.inspection is :config }
 
   fn location-picker(*self): bool {
-    self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or self.symbols() or self.file-search or self.config-picker()
+    self.kind is :destinations or self.kind is :actions or self.kind is :diagnostics or self.kind is :changed or self.symbols() or self.file-search or self.config-picker() or self.files.enabled
   }
 
   fn compact(*self): bool {
@@ -147,6 +148,7 @@ ns for state {
   }
 
   fn close(*self) {
+    self.files.close()
     self.job.destroy()
     self.options.clear()
     self.themes.preview.colors.clear()
@@ -254,6 +256,7 @@ ns for state {
   }
 
   fn move(*self, amount: size) {
+    if self.files.enabled { self.move-file(amount); return }
     if self.hits.len > 0 {
       let old = self.index
       if self.location-picker() or self.commands.non-empty() {
@@ -376,6 +379,7 @@ ns for state {
 
   fn poll(*self, query: string): bool {
     if self.refresh-preview-size() return true
+    if self.files.enabled return self.poll-files(query)
     if self.kind is :changed { return self.poll-changes(query) }
     if self.busy and (self.kind is :actions or self.symbols()) return self.advance-spinner()
     if self.pending and std/time/elapsed-ms(self.touched) >= 150 {

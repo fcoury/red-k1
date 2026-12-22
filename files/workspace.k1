@@ -64,16 +64,19 @@ ns for app {
       if not self.split-window(vertical, same) return :err "Too many splits"
     }
     let b = if existing is :some loaded {
+      if excluded { loaded.excluded-alias = true }
       self.switch-to(loaded)
       loaded
-    } else self.install(path, contents, stamp)
-    // Keep the user's spelling for display. Writes and provider checks
-    // still use the resolved backing file and its identity.
-    if alias and existing.is-none() {
-      let display = path-spelling(self.root, name)
-      if display != path { b.spelling = display.copied-in(b.metadata.space()) }
+    } else {
+      // Detect syntax using the visible name. Writes and provider checks
+      // still use the resolved backing file and its identity.
+      let display = if alias path-spelling(self.root, name) else path
+      let opened = self.register-file(self.allocate-buffer-id(), path, display, contents, stamp)
+      opened.excluded-alias = excluded
+      self.switch-to(opened)
+      self.attach-language(opened, false)
+      opened
     }
-    if excluded { b.excluded-alias = true }
     if self.hx.enabled and visiting self.hx-cursor()
     if existing.is-none() and self.workers.non-empty() {
       self.plugin-event("file:opened", std/json/to-string(.{
@@ -129,6 +132,7 @@ ns for app {
     let contents = b.data.text.contents()
     let stamp = disk/write(path, prior, baseline, contents, force).try
     if path != b.file.path {
+      self.file-indexes.invalidate(std/files/dir-of(path))
       self.rebind(b, path)
     }
     self.saved-file(b, contents, stamp)
@@ -138,6 +142,7 @@ ns for app {
 
   fn saved-file(*self, b: *item, contents: string, stamp: disk/stamp) {
     self.resolve-file-notice(b)
+    self.file-indexes.saved(b.file.path, not b.file.present)
     b.file.info = stamp
     b.file.present = true
     b.data.mark-saved(contents)

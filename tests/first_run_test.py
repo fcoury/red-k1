@@ -163,7 +163,7 @@ class FirstRunTest(unittest.TestCase):
         e.sees("Discover every command")
         for keys, title, instruction in [
             (" ?", "Commands", "open the fuzzy file picker"),
-            ("\x10", "Find files", "search the project"),
+            ("\x10", "Find Files", "search the project"),
             (" g", "Search project", "Code intelligence"),
         ]:
             e.send(keys)
@@ -208,7 +208,7 @@ class FirstRunTest(unittest.TestCase):
         e.sees("Commands")
         e.send("\x1b")
         e.send("\x10")
-        e.sees("Find files")
+        e.sees("Find Files")
         e.send("\x1b")
         # A job can paint its results before the terminal delivers Esc.
         # Wait for the coach, so the next command cannot enter the filter.

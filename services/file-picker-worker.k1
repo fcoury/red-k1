@@ -1,0 +1,56 @@
+// Each page answers one request from the editor. While the walk is in
+// progress this handshake bounds unsent work. The next request always
+// contains the latest query, including edits made during the previous one.
+ns file-picker
+
+type server = {
+  files: index, input: child/queue, last: u64, checkpoint: size, stopped: bool
+}
+
+ns for server {
+  fn read(*self): ?request {
+    let bytes: array[u8, 8192] = .0
+    loop {
+      if self.input.take-line("\n") is :some line return std/json/parse[request](line).as-ok()
+      let n = std/fd/read(.{ raw = 0 }, bytes.data-ptr(), 8192).raw
+      if n <= 0 or self.input.view().len() + n > 128 * 1024 return :none
+      if not self.input.append(string/wrap-raw(bytes.data-ptr(), n)) return :none
+    }
+  }
+
+  fn publish(*self, done: bool, error: string): bool {
+    let mark = mem/current-arena().mark()
+    defer mem/current-arena().pop-to-mark(mark)
+    require self.read() is :some req else { return false }
+    let page = self.files.results(req, done, error)
+    let text = std/json/to-string(page).concat("\n")
+    std/fd/write-all(.{ raw = 1 }, text.span-bytes()).is-ok()
+  }
+
+  fn visit(*self, entry: discovery/item): bool {
+    if entry.kind == "file" self.files.add(tree-paths/display(entry.relative))
+    // Publish small workspaces in a single group. A large scan can
+    // display its first page before the remaining folders have loaded.
+    if self.files.paths.len < self.checkpoint and std/time/elapsed-ms(self.last) < 100 return true
+    if not self.publish(false, "") { self.stopped = true; return false }
+    self.last = std/time/read-cpu-counter()
+    self.checkpoint = self.files.paths.len.max(PAGE) * 2
+    true
+  }
+}
+
+fn worker(options: string): i32 {
+  require std/json/parse[filters](options) is :ok flags else { return 2 }
+  require disk/resolve(".") is :ok root else { return 1 }
+  let server = server.0 | .{ last = std/time/read-cpu-counter(), checkpoint = PAGE }
+  defer { server.input.destroy(); server.files.release() }
+  let state = server.&
+  let visibility = discovery/filters.{ hidden = flags.hidden, ignored = flags.ignored, follow = false }
+  if not discovery/walk(root, :files visibility, fn[state] entry. state.visit(entry)) {
+    let _ = server.publish(true, "failed to walk $root")
+    return 1
+  }
+  if server.stopped return 0
+  while server.publish(true, "") {}
+  0
+}

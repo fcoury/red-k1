@@ -27,7 +27,7 @@ OFFLINE = [
 def first_launch(
     exe, reference, scratch=None, *, options=(), name="demo.txt",
     content="untouched\n", prepare=None, extra_env=None, enable_plugins=(), expect_welcome=True, owner_ready=None, home=None,
-    startup_args=None,
+    startup_args=None, workspace=None,
 ):
     if home is not None:
         home.mkdir()
@@ -61,8 +61,8 @@ def first_launch(
                 option = "disabled_plugins=" + json.dumps([p for p in disabled if p not in enable_plugins])
             args.extend(["-c", option])
         proc = subprocess.Popen(
-            [*args, *([source] if startup_args is None else startup_args)], env=env, cwd=root,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            [*args, *([source] if startup_args is None else startup_args)], env=env,
+            cwd=root / workspace if workspace else root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         )
         editor = None
         try:

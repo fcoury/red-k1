@@ -11,7 +11,7 @@ ns for app {
     }
     self.start-prompt(:picker, query)
     if kind is {
-      :files -> p.find-files(),
+      :files -> p.start-files(self.file-indexes.&, self.root, file-picker/load(self.root), false),
       :changed -> p.changed-files(self.root),
       :grep -> {
         p.use-rg = value/str(value/nested(self.config, "search", "backend"), "") == "rg"
@@ -57,7 +57,12 @@ ns for app {
     let p = self.chooser.&
     let kind = p.kind
     if kind is :packs { if split.is-empty() self.choose-package(); return }
-    require p.current() is :some entry else { return }
+    if p.files.enabled and not p.accept-file(self.prompt) return
+    require p.current() is :some entry else {
+      if p.files.enabled and split.non-empty() self.cancel-picker()
+      return
+    }
+    let line = if p.files.enabled file-picker/parse(self.prompt).line ? 0 else entry.row
     if self.prompts.persist and p.history-key.non-empty() and self.prompt.trim-ascii-space().non-empty() {
       let _ = preferences/append-history("picker_history", p.history-key, self.prompt)
     }
@@ -116,10 +121,10 @@ ns for app {
         if split.non-empty() and not self.split(split == "v") return
         if entry.id != 0 and self.lookup(entry.id) is :some b self.switch-to(b)
         else if self.open(path) is :err err { self.warn(err); return }
-        if entry.row > 0 {
+        if line > 0 {
           // Switching files already recorded the departing selection.
           let record = (kind is :destinations or kind is :diagnostics) and from == self.view().buffer-id
-          self.land-at(entry.row - 1, entry.column, entry.utf16, record)
+          self.land-at(line - 1, entry.column, entry.utf16, record)
         }
       }
     }
@@ -138,6 +143,7 @@ ns for app {
   }
 
   fn filter-picker(*self) {
+    if self.chooser.files.enabled { self.chooser.filter-files(); return }
     if self.chooser.kind is :themes {
       self.chooser.rank(self.prompt, true)
       self.preview-theme()
@@ -166,6 +172,26 @@ ns for app {
       else if key == "y" { self.choose-package() }
       else if key == "<Esc>" or key == "n" or key == "<C-c>" self.cancel-picker()
       return
+    }
+    if p.files.enabled {
+      if key == ">" and self.prompt.is-empty() {
+        self.begin-picker(:commands, "")
+        return
+      }
+      if key == "<C-s>" or key == "<C-v>" {
+        if (not self.hx.enabled) and not value/yes(value/field(self.config, "vim_file_picker_splits"), false) return
+      }
+      if key == "<C-e>" or key == "<F6>" or key == "<C-r>" {
+        let filters = p.files.filters
+        let refresh = key == "<C-r>"
+        if not refresh {
+          let show = key != "<F6>" and not filters.hidden
+          filters = .{ hidden = show, ignored = show }
+          if self.prompts.persist file-picker/save(self.root, filters)
+        }
+        p.start-files(self.file-indexes.&, self.root, filters, refresh)
+        return
+      }
     }
     if p.kind is :plugin and key.starts-with("<") {
       for action in p.bindings {

@@ -81,18 +81,22 @@ fn draw-location-source(
 fn draw-location-picker(a: *app, f: *frame) {
   let p = a.chooser.&
   let actions = p.kind is :actions
+  let files = p.files.enabled
   let symbols = p.symbols()
   let config = p.config-picker()
   let diagnostics = p.kind is :diagnostics
   let changed = p.kind is :changed
   let status = if (p.kind is :destinations) "${p.total}/${p.entries.len}" else ""
   if symbols or changed or p.file-search { status = p.status }
+  if files {
+    status = if p.status.non-empty() p.status else if p.total > 0 "${p.total}/${p.files.total}" else ""
+  }
   if changed and p.hits.non-empty() { status = "${p.total}/${p.entries.len}" }
   if p.busy {
     let label = if actions "Loading actions..." else status
     status = "${screen/SPINNER.[p.spinner]} $label"
   }
-  let label = if diagnostics or symbols or p.file-search or config p.title else picker/title(p.kind)
+  let label = if diagnostics or symbols or files or p.file-search or config p.title else picker/title(p.kind)
   let errors = p.diagnostic-scope is :errors
   let hint = if diagnostics { if errors "Filter errors" else "Filter diagnostics" } else ""
   if symbols or p.file-search { hint = value/prop(p.options.data, "placeholder") }
@@ -100,6 +104,11 @@ fn draw-location-picker(a: *app, f: *frame) {
     hint = if a.startup.flags.is-empty() "Filter configuration problems" else "Filter configuration problems and CLI overrides"
   }
   let area = draw-filter(a, f, label, hint, status, false)
+  if files and p.hits.is-empty() {
+    let text = if p.issue.non-empty() "Failed to load files" else if p.busy "Loading files..." else "No matching files"
+    let _ = f.label(area.x + 1, area.y, area.width - 1, text, :choice, :popup, false)
+    return
+  }
   if changed and p.hits.is-empty() {
     let _ = f.label(area.x + 1, area.y, area.width - 1, "No changed files", :choice, :popup, false)
     return
@@ -109,7 +118,7 @@ fn draw-location-picker(a: *app, f: *frame) {
     let _ = f.label(area.x + 1, area.y, area.width - 1, if errors "No errors" else "No diagnostics", :choice, :popup, false)
     return
   }
-  if p.busy and not symbols {
+  if p.busy and (not symbols) and not files {
     let _ = f.label(area.x + 1, area.y, area.width - 1, "Fetching available code actions...", :choice, :popup, false)
     return
   }
@@ -152,6 +161,7 @@ fn draw-location-picker(a: *app, f: *frame) {
   }
   let columns = if symbols or config symbol-widths(p, (list.width - 4).max(0)) else symbol-columns.0
   let style = picker-style(a)
+  let query = if files file-picker/parse(a.prompt).path else a.prompt
   let icons = value/yes(value/field(value/nested(a.config, "picker", "icons"), "color"), true)
   for i in p.first.until((p.first + list.height).min(p.hits.len)) {
     let item = p.entries.[p.hits.[i].index]
@@ -173,7 +183,7 @@ fn draw-location-picker(a: *app, f: *frame) {
       let tone: role = if not icons fg else if diagnostics diagnostic-icon-color(item.diagnostic.level, fg)
                        else if not actions :surface-accent else if item.category == "Preferred" :added else :text
       let _ = f.label(list.x + 2, y, 2, "$icon ", tone, bg, false)
-      if (changed or p.file-search) and icons {
+      if (changed or files or p.file-search) and icons {
         if badge.ink.non-empty() {
           let color = screen/channels(badge.ink)
           if selected { color = color.contrast(screen/channels(f.rgb(bg)), 4.5) }
@@ -189,9 +199,9 @@ fn draw-location-picker(a: *app, f: *frame) {
       continue
     }
     let used = f.label(x, y, width, item.title, fg, bg, false)
-    if changed {
+    if changed or files {
       let note = if width > used + 1 f.label(x + used + 1, y, width - used - 1, item.annotation, :gutter, bg, false) else 0
-      mark-location(f, item, a.prompt, y, x, used, x + used + 1, note)
+      mark-location(f, item, query, y, x, used, x + used + 1, note)
     } else if diagnostics {
       let room = (width - display-cells(item.title) - 2).max(0)
       let note = if display-cells(item.annotation) <= room item.annotation else item.detail

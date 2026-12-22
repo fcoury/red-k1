@@ -1,0 +1,124 @@
+#if k1/test ns test-file-picker {
+  fn(test-runtime) numeric-suffix-does-not-change-file-ranking() {
+    let baseline = lifetime/census/live
+    let index = file-picker/index.0
+    for path in ["src/old/main.rs", "src/main.rs", "main.rs", "a:b", "src/doc.txt"]: span[string] {
+      index.add(path)
+    }
+    let req = file-picker/request.0 | .{ query = "main", generation = 1 }
+    let matches = index.results(req, true, "")
+    assert-equals(matches.matches, 3)
+    assert-equals(matches.paths.[0], "main.rs")
+    assert-equals(matches.paths.[1], "src/main.rs")
+    assert-equals(matches.paths.[2], "src/old/main.rs")
+    for text in ["main:2", "main:", "main:0", "main:99999999999999999999999999"]: span[string] {
+      let next = index.results(req | .{ query = text }, true, "")
+      assert-equals(next.matches, 3)
+      assert-equals(next.paths.[0], "main.rs")
+    }
+    assert-equals(file-picker/parse("a:b:3").path, "a:b")
+    assert-equals(file-picker/parse("a:b:3").line.!, 3)
+    assert-equals(file-picker/parse("a:0").line.!, 1)
+    assert(file-picker/parse("a:").line.is-none())
+    assert(file-picker/parse(":2").line.is-none())
+    assert-equals(file-picker/parse("a:-3").path, "a:-3")
+    assert(file-picker/parse("a:999999999999999999999").line.! > disk/LIMIT)
+    index.release()
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) ranking-owns-all-paths-but-publishes-a-bounded-page() {
+    let baseline = lifetime/census/live
+    let index = file-picker/index.0
+    for i in 0.until(1300) {
+      let mark = mem/current-arena().mark()
+      index.add("src/file-${10000 + i}.rs")
+      mem/current-arena().pop-to-mark(mark)
+    }
+    let warm: size = 0
+    for i in 0.until(16) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let req = file-picker/request.0 | .{ generation = i, selected = 1024 }
+      let initial = index.results(req, true, "")
+      assert-equals(initial.generation, i)
+      assert-equals(initial.paths.len(), file-picker/PAGE)
+      assert-equals(initial.paths.[1024 - initial.offset], "src/file-11024.rs")
+      let after = index.results(req | .{ query = "file-11" }, true, "")
+      assert(after.matches < 1300)
+      let one = index.results(req | .{ query = "file-11024" }, true, "")
+      assert-equals(one.matches, 1)
+      assert-equals(one.paths.[0], "src/file-11024.rs")
+      let back = index.results(req | .{ query = "file", keep = "src/file-10001.rs" }, true, "")
+      assert-equals(back.matches, 1300)
+      assert-equals(back.selected, 1)
+      if i == 0 { warm = index.ranking.reserved() }
+      assert-equals(index.ranking.reserved(), warm)
+    }
+    index.release()
+    assert-equals(lifetime/census/live, baseline)
+  }
+
+  fn(test-runtime) only-accept-a-complete-refinement() {
+    let before = lifetime/census/live
+    let cache = file-picker/cache.0
+    let slot = cache.slots.[0].&
+    let p = picker/state.0
+    p.begin(:files)
+    p.preview-hidden = true
+    p.files = .0 | .{ enabled = true, source = :some slot, cache = :some cache.& }
+    let page = file-picker/page.0 | .{ paths = ["alpha.rs", "beta.rs"], matches = 2, total = 2 }
+    p.install-page(page, slot, "")
+    p.filter-files()
+    assert(not p.accept-file("b"))
+    p.install-page(page | .{ done = true }, slot, "a")
+    p.filter-files()
+    assert(not p.accept-file("b"))
+    p.install-page(page | .{ done = true }, slot, "")
+    p.filter-files()
+    assert(not p.accept-file("missing"))
+    assert(p.accept-file("beta:5"))
+    assert-equals(p.current().!.search-path, "beta.rs")
+    slot.stale = true
+    assert(not p.accept-file("alpha"))
+    p.close()
+    cache.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) keep-selection-when-the-final-page-was-already-in-flight() {
+    let before = lifetime/census/live
+    let cache = file-picker/cache.0
+    let slot = cache.slots.[0].&
+    let p = picker/state.0
+    p.begin(:files)
+    p.preview-hidden = true
+    p.files = .0 | .{ enabled = true, source = :some slot, cache = :some cache.&, generation = 7 }
+    let page = file-picker/page.0 | .{ paths = ["beta", "gamma"], matches = 2, total = 2, generation = 7 }
+    p.install-page(page, slot, "")
+    slot.proc = child/start(["cat"]).!
+    slot.busy = true
+    let final = page | .{ done = true, paths = ["alpha", "beta", "gamma"], matches = 3, total = 3 }
+    assert(slot.proc.incoming.append(std/json/to-string(final).concat("\n")))
+    p.move(1)
+    assert-equals(p.current().!.title, "gamma")
+    let _ = p.poll-files("")
+    assert(p.pending and slot.busy)
+    let start = std/time/read-cpu-counter()
+    while (not slot.proc.incoming.view().contains('\n')) and std/time/elapsed-ms(start) < 3000 {
+      slot.proc.pump()
+      std/thread/sleep-ms(1)
+    }
+    let next = std/json/parse[file-picker/request](slot.proc.incoming.take-line("\n").!).!
+    assert-equals(next.keep, "gamma")
+    assert-equals(next.generation, 8)
+    let ready = final | .{ generation = next.generation, selected = 2 }
+    assert(slot.proc.incoming.append(std/json/to-string(ready).concat("\n")))
+    assert(p.poll-files(""))
+    assert((not p.pending) and not p.busy)
+    assert-equals(p.current().!.title, "gamma")
+    p.close()
+    cache.destroy()
+    assert-equals(lifetime/census/live, before)
+  }
+}

@@ -136,8 +136,8 @@ ns for app {
       let actions = inline-actions(self.inline-form)
       actions.sort-by(fn item. "${item.label} ${item.key}")
       for item in actions { help.local(item.key, item.label, item.token) }
-    } else if self.mode is :picker and self.chooser.file-search {
-      help.picker-actions(self.chooser.&, source is :picker-bar)
+    } else if self.mode is :picker and (self.chooser.file-search or self.chooser.files.enabled) {
+      help.picker-actions(self.chooser.&, source is :picker-bar, self.hx.enabled)
     } else if self.visible-workspace() is :some target {
       index = -1
       help.workspace-actions(target.layer)
@@ -196,7 +196,7 @@ ns for app {
     if help.composer-id.is-empty() and help.workspace-id.is-empty() and help.dialog-id.is-empty() help.add(.0 | .{
       group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true
     })
-    if help.picker-owner.non-empty() {
+    if help.picker-owner.non-empty() or (self.mode is :picker and self.chooser.files.enabled) {
       help.rows.sort-by(fn item. "${item.group}\0${item.label}\0${item.key}")
     }
     if self.rename.open {
@@ -401,9 +401,9 @@ ns for help-entry {
 ns for shortcut-browser {
   // A search reply can replace the picker rows and bindings while the
   // shortcut browser is open. Retain the command keys in its own arena.
-  fn picker-actions(*self, p: *picker/state, bar: bool) {
+  fn picker-actions(*self, p: *picker/state, bar: bool, helix: bool) {
     let a = self.memory.space()
-    self.surface = p.title.copied-in(a)
+    self.surface = if p.files.enabled "Files" else p.title.copied-in(a)
     self.picker-owner = p.owner.copied-in(a)
     self.picker-tag = p.tag.copied-in(a)
     // Clicking the bar opens a reference for that region. Its reset
@@ -414,6 +414,16 @@ ns for shortcut-browser {
       if bar and action.name == "reset_filters" continue
       let token = if bar "" else action.tokens.[0].copied-in(a)
       self.local(action.key.copied-in(a), action.label.copied-in(a), token)
+    }
+    if p.files.enabled and not bar {
+      self.local("F6", "Reset filters", "<F6>")
+      self.local("Ctrl+e", "Toggle hidden and ignored files", "")
+      self.local("Ctrl+r", "Refresh file index", "")
+      self.local(">", "Open commands when the query is empty", "")
+      if helix {
+        self.local("Ctrl+v", "Open in a vertical split", "")
+        self.local("Ctrl+s", "Open in a horizontal split", "")
+      }
     }
     for entry in picker/REFERENCE {
       self.add(.0 | .{ group = entry.group, key = entry.key, label = entry.label, here = true })

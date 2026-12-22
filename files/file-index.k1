@@ -1,0 +1,118 @@
+// The editor keeps only a page of matches. Discovery, ranking and all
+// candidate paths live in a child process, even during a cache refresh.
+ns file-picker
+
+let PAGE: size = 256
+type filters = { hidden: bool, ignored: bool }
+type query = { path: string, line: ?size }
+type request = { generation: size, query: string, selected: size, keep: string }
+type page = {
+  generation: size,
+  paths: span[string],
+  offset: size,
+  selected: size,
+  total: size,
+  matches: size,
+  bytes: size,
+  done: bool,
+  error: string
+}
+
+fn parse(text: string): query {
+  let end = text.len()
+  while end > 0 and text.[end - 1].is-ascii-digit() { end = end - 1 }
+  if end <= 1 or text.[end - 1] != ':' return .{ path = text, line = :none }
+  let path = text.take(end - 1)
+  if end == text.len() return .{ path, line = :none }
+  // Even an overflowing line number lands at EOF.
+  let n: size = 0
+  for c in text.drop(end) { n = (n * 10 + c.to-ascii-digit().!.as-size()).min(disk/LIMIT + 1) }
+  .{ path, line = :some n.max(1) }
+}
+
+fn parent(path: string, name: string): string { path.take((path.len() - name.len() - 1).max(0)) }
+
+type hit = { path: string, score: size }
+type index = {
+  names: lifetime/region,
+  paths: list[string],
+  ranking: lifetime/region,
+  hits: list[hit],
+  prior: lifetime/bytes,
+  query: string,
+  scanned: size,
+  bytes: size
+}
+
+ns for index {
+  fn release(*self) {
+    self.ranking.release()
+    self.prior.release()
+    self.names.release()
+    self.* = .0
+  }
+
+  fn add(*self, path: string) {
+    let alloc = self.names.space()
+    self.paths.append-in(alloc, path.copied-in(alloc))
+    self.bytes = self.bytes + path.len() + types/stride[string] + types/stride[hit]
+  }
+
+  fn rank(*self, text: string) {
+    if self.scanned == self.paths.len and text == self.query return
+    self.ranking.reserve(self.hits.&, self.paths.len)
+    let alloc = self.ranking.space()
+    // A longer prefix can only narrow the previous matches. A deletion
+    // or replacement must reconsider the whole index.
+    if text != self.query {
+      if self.query.non-empty() and text.starts-with(self.query) {
+        let kept: size = 0
+        for hit in self.hits {
+          let name = disk/basename(hit.path)
+          if skim/match-path(hit.path, name, parent(hit.path, name), text) is :some m {
+            self.hits.[kept] = .{ path = hit.path, score = m.best }
+            kept = kept + 1
+          }
+        }
+        self.hits.len = kept
+      } else {
+        self.hits.clear()
+        self.scanned = 0
+      }
+      self.query = self.prior.store(text)
+    }
+    for path in self.paths.as-span().drop(self.scanned) {
+      let score: size = 0
+      if text.non-empty() {
+        let name = disk/basename(path)
+        require skim/match-path(path, name, parent(path, name), text) is :some m else { continue }
+        score = m.best
+      }
+      self.hits.append-in(alloc, .{ path, score })
+    }
+    self.scanned = self.paths.len
+    let empty = text.is-empty()
+    self.hits.sort-with(fn[empty] (left, right) {
+      if left.score != right.score return right.score.compare(left.score)
+      if (not empty) and left.path.len() != right.path.len() return left.path.len().compare(right.path.len())
+      left.path.compare(right.path)
+    })
+  }
+
+  fn results(*self, req: request, done: bool, error: string): page {
+    self.rank(parse(req.query).path)
+    let selected = req.selected.min(self.hits.len - 1).max(0)
+    if req.keep.non-empty() {
+      for hit in self.hits {
+        if hit.path == req.keep { selected = it-index; break }
+      }
+    }
+    let offset = (selected - PAGE / 2).min(self.hits.len - PAGE).max(0)
+    let paths: list[string] = []
+    for hit in self.hits.as-span().drop(offset).take(PAGE) { paths.append(hit.path) }
+    .{
+      generation = req.generation, paths = paths.as-span(), offset, selected,
+      total = self.paths.len, matches = self.hits.len, bytes = self.bytes, done, error
+    }
+  }
+}

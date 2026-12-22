@@ -150,3 +150,36 @@ fn(test-runtime) visible-match-positions() {
   assert-equals(marks(text, "az", 0), 1u64)
   assert-equals(marks(text, "az", 64), 1u64)
 }
+
+// Reject impossible subsequences before allocating the two scoring rows.
+// This byte-level pass can admit extra Unicode candidates. The scalar
+// matcher below is still responsible for deciding whether they match.
+fn possible(text: string, query: string): bool {
+  if text.len() < query.len() return false
+  let at: size = 0
+  for c in text {
+    if at == query.len() break
+    if c.to-ascii-lower() == query.[at].to-ascii-lower() { at = at + 1 }
+  }
+  at == query.len()
+}
+
+type path-score = { best: size, filename: ?size, full: bool }
+
+// File discovery uses the stronger score. Symbol pickers also need the
+// filename score on its own to group matches by name before parent path.
+fn match-path(path: string, name: string, parent: string, text: string): ?path-score {
+  let scratch = mem/current-arena()
+  let mark = scratch.mark()
+  defer scratch.pop-to-mark(mark)
+  let folder = path.non-empty() and parent.non-empty()
+  if possible(name, text) and score(name, text) is :some matched {
+    let bonus = matched + 1
+    if folder and possible(parent, text) and score(path, text) is :some all and all > bonus {
+      return :some .{ best = all, filename = :some bonus, full = true }
+    }
+    return :some .{ best = bonus, filename = :some bonus, full = false }
+  }
+  if (not folder) or not possible(path, text) return :none
+  :some .{ best = score(path, text).try, filename = :none, full = true }
+}

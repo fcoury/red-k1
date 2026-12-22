@@ -5,7 +5,7 @@ use std/files
 use directory/join
 
 type filters = { hidden: bool, ignored: bool, follow: bool }
-type purpose = either { paths, content(filters) }
+type purpose = either { paths, files(filters), content(filters) }
 type item = { name: string, relative: string, absolute: string, kind: string }
 type folder = {
   parent: ?*folder, mark: arena-mark, absolute: string, relative: string, handle: files/dir-handle
@@ -21,7 +21,11 @@ fn ancestor(parent: *folder, target: string): bool {
 }
 
 fn walk(root: string, purpose, visit: some fn item -> bool): bool {
-  let filter = if purpose is :content options options else filters.0 | .{ hidden = true }
+  let filter = if purpose is {
+    :paths -> filters.0 | .{ hidden = true },
+    :files options -> options,
+    :content options -> options
+  }
   let scratch = mem/current-arena()
   let start = scratch.mark()
   defer scratch.pop-to-mark(start)
@@ -54,7 +58,7 @@ fn walk(root: string, purpose, visit: some fn item -> bool): bool {
     let path = join(parent.absolute, name)
     let kind = disk/os/kind(path.to-c())
     if kind < 0 {
-      if purpose is :paths return false
+      if not purpose is :content _ return false
       continue
     }
     // The path picker lists aliases without traversing them. Content
@@ -79,7 +83,7 @@ fn walk(root: string, purpose, visit: some fn item -> bool): bool {
           if not filter.ignored rules.enter(logical)
           current = :some scratch.new(folder.{ parent = current, mark, absolute = path, relative, handle = child })
         },
-        :err _ -> if purpose is :paths return false
+        :err _ -> if not purpose is :content _ return false
       }
     }
   }

@@ -263,6 +263,20 @@ python3 tests/parity/completion_server.py .cache/reference/target/release/red
 
 The [word cases](completion.py) compare each terminal grid, menu colors, bold matches, selection, caret, undo and redo. The [local server](completion_server.py) waits for an explicit release before it answers. The test compares the visible choices before and after the reply, UTF-16 request positions, trigger characters, saved bytes and undo. Cases cover typing during a request, retaining a manually selected word and dismissing a pending update.
 
+## Compare Find Files
+
+```fish
+./tools/k1 test . --sanitize -- test-file-picker
+python3 tests/parity/find_files.py .cache/reference/target/release/red
+python3 tests/parity/file_picker_filters.py .cache/reference/target/release/red
+python3 tests/parity/file_picker_race.py .cache/reference/target/release/red
+python3 tests/parity/file_picker_large.py .cache/reference/target/release/red --files 50001
+```
+
+[Find Files](find_files.py) compares styled screens, cursor placement, filter settings and search history. The two sessions use the same project path with their configuration outside the search root. Cases include Vim and Helix split keys, line suffixes, aliases, paging, saved names, ignore rules, help and preview toggles. [Checkout filters](file_picker_filters.py) opens the same repository from two directories and a linked worktree, checking which settings survive across owners.
+
+[Fast Enter](file_picker_race.py) sends the final filter characters and Enter together. Either editor can still be waiting for the current results. The driver records any second Enter separately and requires the same final file, grid and history. [Large projects](file_picker_large.py) creates the requested number of temporary files plus an initial file and a target, then adds a new file for refresh. It checks the completed list, query, jump to line 3, cached reopening, refresh and new match. Its times measure one pass to terminal output and include polling. They exclude display latency.
+
 ## Compare command discovery
 
 ```fish

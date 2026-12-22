@@ -57,7 +57,7 @@ class PaletteTest(unittest.TestCase):
         e = self.start('[keys.normal]\n"Ctrl-p"="Undo"\n"F6"="FilePicker"\n')
         e.send(" ?Ctrl-p")
         e.sees("Undo")
-        self.assertNotIn("Find files", e.screen)
+        self.assertNotIn("Find Files", e.screen)
         e.send("\x1b")
         e.send(" ?:welcome")
         e.sees("Welcome to Red")
@@ -71,7 +71,7 @@ class PaletteTest(unittest.TestCase):
         e.send("\x10second.txt")
         e.sees("a second document")  # the preview requires a populated hit list
         e.send("\r")
-        e.wait(lambda: "Find files" not in e.screen and "a second document" in e.screen)
+        e.wait(lambda: "Find Files" not in e.screen and "a second document" in e.screen)
         self.assertEqual(self.history(), {"command-palette": ["wrap"], "find_files": ["second.txt"]})
         for trigger, previous in ((" ?", "wrap"), ("\x10", "second.txt")):
             e.send(trigger + "draft")

@@ -1,0 +1,160 @@
+// A completed scan belongs to the editor. A picker borrows one of
+// these fixed slots until close or a filter change. The worker waits
+// on stdin between requests, retaining its paths and ranking off-thread.
+ns file-picker
+use std/time
+
+let CACHE_BYTES: size = 1024 * 1024 * 1024
+let CACHE_AGE: u64 = 30000
+
+type slot = {
+  proc: child/process,
+  memory: lifetime/region,
+  root: string,
+  filters,
+  bytes: size,
+  used: u64,
+  finished: u64,
+  busy: bool,
+  stale: bool
+}
+
+type cache = { slots: array[slot, 4] }
+
+ns for slot {
+  fn destroy(*self) {
+    self.proc.destroy()
+    self.memory.release()
+    self.* = .0
+  }
+
+  fn fresh(*self): bool {
+    self.finished != 0 and (not self.stale) and time/elapsed-ms(self.finished) < CACHE_AGE
+  }
+
+  fn release(*self) {
+    // A cancelled traversal cannot publish into a future picker.
+    if self.busy or not self.fresh() self.destroy()
+  }
+}
+
+ns for cache {
+  fn destroy(*self) {
+    for i in 0.until(self.slots.len()) { self.slots.[i].&.destroy() }
+  }
+
+  fn invalidate(*self, dir: string) {
+    for i in 0.until(self.slots.len()) {
+      let entry = self.slots.[i].&
+      if entry.root.is-empty() continue
+      if dir.is-empty() or file-op/inside(dir, entry.root) or file-op/inside(entry.root, dir) {
+        entry.stale = true
+      }
+    }
+  }
+
+  fn saved(*self, path: string, created: bool) {
+    let name = disk/basename(path)
+    if created or name == ".gitignore" or name == ".ignore" or name == "exclude" {
+      self.invalidate(std/files/dir-of(path))
+    }
+  }
+
+  fn trim(*self, selected: *slot) {
+    loop {
+      let total: size = 0
+      let oldest: ?*slot = :none
+      for i in 0.until(self.slots.len()) {
+        let entry = self.slots.[i].&
+        total = total + entry.bytes
+        if entry.bytes == 0 or entry.as[ptr] == selected.as[ptr] continue
+        if oldest is :some older and older.used <= entry.used continue
+        oldest = :some entry
+      }
+      if total <= CACHE_BYTES break
+      require oldest is :some victim else { selected.stale = true; break }
+      victim.destroy()
+    }
+  }
+
+  fn acquire(*self, root: string, filters, refresh: bool): result[*slot, string] {
+    let next = self.slots.[0].&
+    for i in 0.until(self.slots.len()) {
+      let entry = self.slots.[i].&
+      if entry.root == root and entry.filters.hidden == filters.hidden and entry.filters.ignored == filters.ignored {
+        if (not refresh) and entry.fresh() {
+          entry.used = time/read-cpu-counter()
+          return :ok entry
+        }
+        entry.destroy()
+      }
+      if entry.used < next.used { next = entry }
+    }
+    next.destroy()
+    let args: span[string] = [std/sys/exe-path(), "--file-picker-worker", std/json/to-string(filters)]
+    next.proc = child/spawn(args, root, :none).try
+    next.root = root.copied-in(next.memory.space())
+    next.filters = filters
+    next.used = time/read-cpu-counter()
+    :ok next
+  }
+}
+
+// Visibility follows the checkout, so opening the picker from a nested
+// folder uses the same setting while a linked worktree stays independent.
+fn preference-path(root: string, save: bool): ?string {
+  let project = editor/git-root(root) ? root
+  let dir = preferences/directory().as-ok().try
+  let folder = "$dir/picker-filters"
+  if save and assets/ensure-dir(folder) is :err _ return :none
+  if disk/os/kind(folder.to-c()) != 1 return :none
+  :some "$folder/${workspace/project-key(project)}-files.json"
+}
+
+fn load(root: string): filters {
+  require preference-path(root, false) is :some path and disk/os/kind(path.to-c()) == 0 else { return .0 }
+  require disk/read(path, 65536) is :ok image else { return .0 }
+  require std/json/parse[{ hidden: ?bool, ignored: ?bool }](image.content) is :ok flags else { return .0 }
+  .{ hidden = flags.hidden ? false, ignored = flags.ignored ? false }
+}
+
+fn save(root: string, filters) {
+  require preference-path(root, true) is :some path else { return }
+  let kind = disk/os/kind(path.to-c())
+  if kind != -2 and kind != 0 return
+  let data = std/json/to-string(filters)
+  let _ = disk/os/checkpoint(path.to-c(), data.data-ptr(), data.len())
+}
+
+ns for filters {
+  fn badges(self): string {
+    if self.hidden { if self.ignored "+hidden  +ignored" else "+hidden" }
+    else if self.ignored "+ignored" else ""
+  }
+}
+
+type view = {
+  enabled: bool,
+  filters,
+  source: ?*slot,
+  cache: ?*cache,
+  generation: size,
+  complete-query: ?string,
+  offset: size,
+  selected: size,
+  total: size,
+  moved: bool,
+  refreshing: bool,
+  sent: u64
+}
+
+ns for view {
+  fn close(*self) {
+    if self.source is :some entry entry.release()
+    self.* = .0
+  }
+
+  fn active-pipe(*self): bool {
+    if self.source is :some entry entry.proc.active-pipe() else false
+  }
+}

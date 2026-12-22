@@ -44,7 +44,13 @@ ns for state {
     self.preview-key = item.path
     self.preview = ""
     let alloc = self.preview-memory.space()
-    let page = if read-preview(item.path, start, height) is {
+    // File discovery lists file aliases without descending into linked
+    // directories. Resolve the preview separately from the display name.
+    let path = item.path
+    if self.files.source is :some slot and disk/os/kind(path.to-c()) == 2 {
+      path = disk/workspace-file(slot.root, path) ? path
+    }
+    let page = if read-preview(path, start, height) is {
       :err reason -> {
         self.preview = "Unable to preview ${item.path}: $reason".copied-in(alloc)
         return

@@ -55,23 +55,12 @@ let MATCH_GROUP: size = 1i64.shift-left(32)
 ns for choice {
   fn match-path(self, query: string): ?path-match {
     if query.is-empty() return :some .0
-    let scratch = mem/current-arena()
-    let mark = scratch.mark()
-    defer scratch.pop-to-mark(mark)
-    let parent = self.search-path.non-empty() and self.annotation.non-empty()
-    if skim/score(self.title, query) is :some name {
-      // A reference always carries a directory field, even at the project
-      // root. A filename hit outranks a directory-only hit there too.
+    let match = skim/match-path(self.search-path, self.title, self.annotation, query).try
+    if match.filename is :some name {
       let group = if self.title == query 3 else if self.title.equals-ignore-ascii-case(query) 2
                   else if self.search-path.non-empty() 1 else 0
-      let full = false
-      if parent and skim/score(self.annotation, query).is-some() and
-         skim/score(self.search-path, query) is :some all {
-        full = all > name + 1
-      }
-      return :some .{ score = group * MATCH_GROUP + name + 1, full }
+      return :some .{ score = group * MATCH_GROUP + name, full = match.full }
     }
-    if not parent return :none
-    :some .{ score = skim/score(self.search-path, query).try, full = true }
+    :some .{ score = match.best, full = true }
   }
 }

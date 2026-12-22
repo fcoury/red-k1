@@ -156,6 +156,7 @@ type app = {
   git-job,
   git-listings: git-status/cache,
   tree-paths: tree-paths/service,
+  file-indexes: file-picker/cache,
   tree: tree/state,
   workers: list[*plugins/worker],
   lua-generation: size,
@@ -309,6 +310,7 @@ fn destroy(a: *app) {
   clear-confirm(a.confirm.&)
   destroy-search(a.search.&)
   a.chooser.close()
+  a.file-indexes.destroy()
   a.completion.close()
   free-vim(a.vim.&)
   a.message-storage.release()
@@ -613,12 +615,17 @@ ns for app {
   // Tools may need a document for annotations or an edit without
   // replacing the focused window or recording an alternate file.
   fn register-buffer(*self, id: size, path: string, contents: string, metadata: ?disk/stamp): *item {
+    self.register-file(id, path, path, contents, metadata)
+  }
+
+  fn register-file(*self, id: size, path: string, display: string, contents: string, metadata: ?disk/stamp): *item {
     self.next-id = self.next-id.max(id)
     let owner = lifetime/region.0
     let b = owner.pin(item.0)
     b.owner = owner
     b.data = doc/document/new(id, contents)
-    b.syntax = self.syntax-for(path, contents)
+    if display != path { b.spelling = display.copied-in(b.metadata.space()) }
+    b.syntax = self.syntax-for(display, contents)
     b.indentation = indentation-for(self.config, self.options, b.syntax.lang)
     b.file.path = b.filename.store(path)
     if metadata is :some info { b.file.present = true; b.file.info = info }
