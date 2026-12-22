@@ -20,6 +20,14 @@
 
 ## 22 December 2026
 
+### Validating RPC messages and late replies
+
+At `7c06d22`, K1 checks each [RPC message](../services/rpc-wire.k1) before dispatch. The 8 MiB limit includes the final newline. The editor matches pending commands by their exact string IDs and ignores valid replies to retired requests. Internal Lua workers still use numeric IDs.
+
+All 45 [live RPC histories](../tests/parity/rpc_protocol.py) matched, including the [16 unchanged Rust v1 fixtures](../tests/parity/rpc_v1_envelopes.jsonl). They covered unknown methods, invalid messages, late replies, subsequent commands and why a worker stopped. These checks do not guarantee that a departing worker receives a final error response.
+
+The focused run passed 49 process tests and 24 sanitizer checks. In [64 rounds](../tests/rpc-wire.k1), a numeric ID and a previous string ID both left the current call pending. Only the matching string ID completed it.
+
 ### Sending a picker choice to the right plugin
 
 At `adeee85`, `PickerOpen` accepts up to 4,096 items. K1 checks the entire request before replacing a list. Enter sends the selection to the connection that opened the picker. Escape and Ctrl-C send a cancellation without the highlighted item. Replacing a picker sends neither event.
@@ -29,6 +37,8 @@ None of the first 37 workflows matched completely. The [expanded comparison](../
 The run passed 72 process tests and 29 sanitizer checks. The [host tests](../tests/rpc-ui.k1) covered 64 successive replacements, stale shortcuts and reloading a plugin from the same path.
 
 The 50 development comparison groups included RPC edits, macros, 219 Lua picker screens with 4,454 callbacks and 224 Lua panel screens with 95 records. A separate rerun of 74 RPC text panel histories still had the [five oversized layouts](#docked-text-panels-from-rpc-plugins) open.
+
+The frozen Apple Silicon archive at `adeee85` passed 488 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 110.583 seconds, with 429 passes and two skips. The signed desktop build and benchmarks passed. Windows x64 verification covered static checks only.
 
 ### Finding the reason a plugin stopped
 
@@ -78,7 +88,7 @@ Each connection can watch two documents. Within a 50 ms window, the [watch](../s
 
 All 19 initial workflows failed with 166 differences. The [expanded comparison](../tests/parity/rpc_documents.py) used two isolated local packages. Across 33 workflows it matched 238 document replies, 282 styled screens, 13 events and two exact saves. Cases included aliases, CRLF, splits, renames, invalid requests and separate event streams for each plugin.
 
-The 26 sanitizer checks included [tests](../tests/rpc-documents.k1) for 1,024 revisions on one watch and the 8 MiB response limit. The size includes the encoded request ID and string quotes. A response exactly at the limit succeeded and one extra byte produced an error. Another 73 process tests and 11 pinned Rust tests passed.
+The 26 sanitizer checks included [tests](../tests/rpc-documents.k1) for 1,024 revisions on one watch and the 8 MiB response limit. At this revision the test counted the encoded request ID and string quotes. A response exactly at the limit succeeded and one extra byte produced an error. The [later framing check](#validating-rpc-messages-and-late-replies) also counts the final newline. Another 73 process tests and 11 pinned Rust tests passed at `36f3762`.
 
 The frozen Apple Silicon archive at `36f3762` passed 480 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 429 passes and two skips. The desktop build and benchmarks passed.
 
@@ -1718,6 +1728,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `199fb22` | 6,172 | 2,480 | 3,688 | 4 |
 | `4ab50a2` | 6,172 | 2,448 | 3,720 | 4 |
 | `c021333` | 6,172 | 2,415 | 3,753 | 4 |
 | `68c5366` | 6,172 | 2,335 | 3,833 | 4 |
@@ -1758,6 +1769,8 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
+
+At `199fb22`, 32 new partial records covered RPC documents, text panels and pickers. All 1,998 earlier records stayed unchanged. The 20 distinct test references resolved across four revisions.
 
 At `4ab50a2`, the inventory added 33 partial records and refreshed 12. The other 1,953 records stayed unchanged. The 55 distinct test references in these changes resolved across seven revisions.
 
