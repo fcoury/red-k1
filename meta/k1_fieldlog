@@ -124,6 +124,22 @@ results in the [port log](../docs/port-log.md).
   worker and picker IDs before dispatch. The replacement test switches
   between the two shortcut lists without growing that arena.
 
+## 2026-12-21 · Unicode tables and Lua sessions at be85cab
+
+- **Typed spans keep lookup tables compact.** The [width tables](../document/width-data.k1)
+  use `span[u32]` for scalar ranges, `span[u8]` for individual widths and
+  `span[u16]` for transitions. [The loop](../document/display-width.k1)
+  widens one entry with `.as-size()` before splitting the low three bits
+  from the next state. The trade-off is visible in the [generator](../tools/widths.py).
+  It checks that a class fits in eight bits and a transition in sixteen.
+- **Absent fields and nulls differ.** K1's generated JSON encoder writes
+  `:none` as `null`. The Rust [window format](https://github.com/codersauce/red/blob/705bf1bd/src/window.rs)
+  omits the scroll distance until the first counted scroll. In the
+  [shared snapshot writer](../sessions/snapshot.k1), a record handles
+  the required fields and two conditional additions handle the defaults.
+  The [Lua checks](../tests/parity/lua_state.py) compare the actual keys
+  before and after a counted scroll.
+
 ## Source size and compile time
 
 | Revision | K1 lines | Native C/ObjC lines |
@@ -138,6 +154,7 @@ results in the [port log](../docs/port-log.md).
 | 03dc752 | 74,580 | 4,051 |
 | f0bd7d1 | 77,943 | 4,260 |
 | 44ec59e | 80,483 | 4,260 |
+| be85cab | 83,524 | 4,260 |
 
 Count physical lines, including comments, blanks and tests. Use
 `git grep -c '^' REV -- '*.k1'` and sum the counts. For native code use
@@ -167,6 +184,8 @@ Count physical lines, including comments, blanks and tests. Use
 | f0bd7d1 | Desktop | 237 ms | 208 ms |
 | 44ec59e | Terminal | 220 ms | 274 ms |
 | 44ec59e | Desktop | 255 ms | 251 ms |
+| be85cab | Terminal | 196 ms | 205 ms |
+| be85cab | Desktop | 196 ms | 203 ms |
 
 Run [`python3 tools/check_time.py`](../tools/check_time.py) and repeat with
 `--desktop`. Each number is the median wall time of five `--no-cache` runs
@@ -212,7 +231,11 @@ a [broken asset manifest](k1_wishlist.md#language-gaps).
 | 44ec59e | `./tools/k1 check .` | 9.53 s | 0.24 s | 0.25 s |
 | 44ec59e | `./tools/k1 build .` | 9.65 s | 0.72 s | 0.69 s |
 | 44ec59e | `./tools/k1 build . --optimize` | 19.29 s | 3.18 s | 6.65 s |
+| be85cab | `./tools/k1 check .` | 6.93 s | 0.18 s | 0.18 s |
+| be85cab | `./tools/k1 build .` | 6.30 s | 0.57 s | 0.56 s |
+| be85cab | `./tools/k1 build . --optimize` | 11.02 s | 1.86 s | 3.04 s |
 
+At `be85cab`, the three optimized edits took 4.77, 2.94 and 3.04 s.
 At `44ec59e`, the three optimized edits took 6.68, 5.60 and 6.65 s.
 At `f0bd7d1`, the three optimized edits took 4.69, 3.12 and 3.18 s.
 At `03dc752`, the three optimized edits took 7.66, 4.13 and 3.54 s.
