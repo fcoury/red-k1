@@ -4,10 +4,15 @@
   fn(test-runtime) editor-state-keeps-registry-indices-and-only-exposes-file-metadata() {
     let before = lifetime/census/live
     let a = editor/new()
-    let first = a.install("file.txt", "private text\nother\né🌊x\n", :none)
+    // The snapshot includes the working directory, which can itself
+    // contain "draft". Look for the buffers' distinct content instead.
+    a.root = "/project/drafts"
+    let private = "private text from the first buffer"
+    let draft = "unsaved text in the unnamed buffer"
+    let first = a.install("file.txt", "$private\nother\né🌊x\n", :none)
     a.view().cursor = a.text().start(2) + "é🌊".len()
     a.view().top = a.text().start(1)
-    let _ = a.install("", "draft\n", :none)
+    let _ = a.install("", "$draft\n", :none)
     let _ = a.install("second.txt", "another\n", :none)
     let capacity = a.registry.reserved()
     for _ in 0.until(32) {
@@ -25,8 +30,9 @@
       assert(files.[0].get("undo_history").is-none())
       assert(files.[0].get("contents").is-none())
       let body = std/json/to-string(data)
-      assert(not body.contains-string("private text"))
-      assert(not body.contains-string("draft"))
+      assert-equals(value/prop(data, "cwd"), a.root)
+      assert(not body.contains-string(private))
+      assert(not body.contains-string(draft))
       assert-equals(a.registry.reserved(), capacity)
       assert-equals(first.data.revision, 0)
     }
