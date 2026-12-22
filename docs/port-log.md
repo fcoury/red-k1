@@ -36,6 +36,22 @@
 
 ## 22 December 2026
 
+### Waiting for an RPC edit before the next Helix command
+
+[Upstream PR #554](https://github.com/codersauce/red/pull/554) advanced Rust Red to `5da5f2e1` by changing one test file. The editor and dependency inputs stayed at `8d4f5bb0`. The [K1 comparison](../tests/parity/rpc_helix.py) at `87efa34` now waits for the RPC command reply after the edit appears.
+
+Against both `705bf1bd` and the isolated `8d4f5bb0` terminal, seven replies and 15 screens matched. One more screen checked the actual edit targets separately. Rust left an extra cursor at the old column. Both editors saved `plugin-hZllZ` after changing the two selected vowels and `plugin-hello` after undo.
+
+After Save As and a switch to another file, the editor rejected a delayed edit with no explicit target. The first test used the old filename. The corrected test looks up the document by ID and checks its new filename. All 16 groups passed against `8d4f5bb0`, including 238 document replies, 282 screens, two saves and 13 events, plus 208 edit replies, 242 screens, three saves and three events.
+
+### Matching diagnostic icons and completion selection colors
+
+An early Mac development run passed 34 of 38 groups and matched 868 of 877 ordinary language screens. The four failing groups involved hint colors, a code action list stuck on loading after filtering, Rename help capitalization and the contrast of selected completion details.
+
+At `ef8dc28`, a frozen Apple Silicon build passed all 33 [language comparison groups](../tests/parity/helix_language.py) against the isolated Rust `8d4f5bb0` terminal. Across 162 histories, 921 screens matched directly, along with 161 requests and 68 saves. Six [Rust #535](https://github.com/codersauce/red/issues/535) cursor corrections were verified separately. Cases covered light mode, ASCII and Unicode icons, icons and colors disabled separately, and code actions with the prompt at the top.
+
+An earlier development build passed 71 sanitizer checks and matched 442 Helix completion screens with 79 requests and 65 saves, plus 117 Vim completion screens.
+
 ### Restoring inline annotations without repeating the edit
 
 At `2e60977`, pressing `p` or `s` in inline history restores a change summary or comment. The [Mac development comparison](../tests/parity/inline_recovery.py) opened the same recorded K1 transaction in both editors, using the isolated Rust `8d4f5bb0` terminal. It checked file bytes, transaction IDs, undo, resolution and session exports. Restoring the annotation made no new calls to the offline provider.
