@@ -142,7 +142,7 @@ class GrammarTest(unittest.TestCase):
         self.cli("language", "check-indent", spec)
         (self.config / "themes").mkdir()
         (self.config / "themes/fixture.json").write_text(
-            '{"type":"dark","colors":{"descriptionForeground":"#123456"}}'
+            '{"type":"dark","colors":{"descriptionForeground":"#123456"},"tokenColors":[]}'
         )
         e = Editor(self.root, ["-c", "theme=fixture.json", "demo.acme"])
         self.addCleanup(e.close)

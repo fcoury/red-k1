@@ -34,6 +34,7 @@ CASES = {
     "clean": ("wrap=true\n", 152, 26, [], CLI),
     "short": ("wrap=true\n", 92, 16, [], CLI),
     "flags": (SOURCE, 130, 32, [], CLI),
+    "after-open": (SOURCE, 220, 28, [], [OPEN, "cfg102 scrolloff", "\r", OPEN + "tabstop", "\r"]),
     "resize": (SOURCE, 96, 31, [], [OPEN, (122, 31), (84, 25), "tabstop", DOWN, ESC]),
     "preview": (SOURCE, 112, 25, [], [OPEN, ESC+"p", DOWN, ESC+"p", ESC]),
     "cli-scroll": (SOURCE, 72, 17, [], [OPEN, "disabled", "\x06", "\x02", ESC]),

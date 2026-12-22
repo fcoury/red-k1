@@ -173,7 +173,9 @@ class InspectionTest(unittest.TestCase):
         e.sees("3:1")
         e.sees("# User note")
         e.send(":config-diagnostics\rtabstop")
-        e.sees("tabstop=5  -c/--config")
+        # The picker aligns every annotation to the widest visible label.
+        e.sees("›   tabstop=5")
+        self.assertRegex(e.screen, r"›   tabstop=5 +-c/--config\b")
         e.send("\r")
         e.sees("startup override -c tabstop=5")
         e.quit()
