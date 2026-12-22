@@ -134,6 +134,10 @@ Run `python3 tests/parity/git_hunks.py .cache/reference/target/release/red` to c
 
 Run `python3 tests/parity/git_range.py .cache/reference/target/release/red` to review local revisions, staged files and working-tree changes. Each case compares the two sides, preview targets, selected lines and the result of returning to the dashboard. The driver checks the Git index and working files after each step, then verifies the commit ID. [Row tests](../workspace-pairs.k1) cover missing final newlines, uneven replacements and metadata updates.
 
+The `word-*` cases in that driver toggle Smart Words with `H`. They compare styled cells after navigation, wrapping and horizontal scrolling, including Unicode and tabbed lines. [K1 tests](../workspace-words.k1) check the byte ranges and the fallback to line colors for blocks over 128 lines per side or 32 KiB, pairs over 8 KiB and replacement groups over 262,144 token comparisons.
+
+To verify the checked-in [word properties](../../document/word-data.k1) and run the full Unicode 17 word-boundary corpus, use `python3 tools/word_classes.py /path/to/unicode-segmentation-1.13.3 --verify`. The [offline exporter](../../tools/word_classes.py) checks both source hashes. Omit `--verify` to regenerate the table and its [license](../../licenses/unicode-segmentation.txt). The application build uses only the generated K1 data.
+
 Run `python3 tests/parity/git_dashboard.py .cache/reference/target/release/red` to compare Git dashboard frames, cursors, exact index entries and working files in temporary repositories. The setup creates only local commits. No remotes are configured. The trials cover navigation, filtering, metadata, line and hunk staging, unstaging and deleted paths. Add case names to run a subset.
 
 Run `python3 tests/parity/rpc_status.py .cache/reference/target/release/red` to install two RPC fixtures in temporary homes and compare exact replies and styled status lines. The driver checks ordering, placement, narrow terminals, rejected updates, repeated clears and disconnects. It also checks that invalid request framing removes only the offending plugin's text.

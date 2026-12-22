@@ -19,6 +19,28 @@ def pointer(x, y, button=0):
     return press + (f"\x1b[<{button};{x};{y}m" if button == 0 else "")
 
 
+WORDS = {
+    "word-count": ("let count = 1;", "let count = 4;"),
+    "word-unicode": ('    let café = "旧";', '  let café = "新";'),
+    "word-insert": ("let count = 1;\nreturn count;", "\nlet count = 4;\nreturn count;"),
+    "word-realign": ("let count = 1;\nreturn count;", "log_start();\nlet count = 4;\nreturn count + 1;"),
+    "word-phrase": ("    call(old first, keep);", "  call(new second, keep);"),
+    "word-unrelated": ("destroy_world(old);", "render_frame(next);"),
+    "word-whitespace": ("    do_work();", "\tdo_work();  "),
+    "word-guard": ("if (valid(item)) {\n    return item;\n}", "if (!valid(item)) continue;\nreturn item;"),
+    "word-comment": ("// it’s ready for preview now", "// it’s ready for review now"),
+    "word-emoji": ('let mood = "☀️";', 'let mood = "👩‍💻";'),
+    "word-number": ("let cost = 123.45;", "let cost = 1,245.67;"),
+    "word-wrap": ("let numbers = [" + "key, " * 13 + "old];", "let numbers = [" + "key, " * 13 + "new];"),
+    "word-tabs": ("\tlet value = first;\n\tlet tail = 1;", "\tlet value = other;\n\tlet tail = 2;"),
+    "word-tab-wrap": ("\t" + "name " * 17 + "old();", "\t" + "name " * 17 + "new();"),
+    "word-mixed": ('call("one", "two", "old", "three");', 'call("one", "two", "new", "three");'),
+    "word-spaces": ("let  a = tea, rest;", "let a = coffee, rest;"),
+    "word-link": ('show("🌊🌊 章", 1234, ok);', 'show("🌊🌊 字", 1276, ok);'),
+    "word-repeat": ("let x = first + x;", "let x = second + x;"),
+    "word-cjk": ('let msg = "你好世界";', 'let msg = "你好朋友";'),
+    "word-light": ("let sum = x + 1;", "let sum = x + 2;"),
+}
 MANY = "".join(f"let item_{i} = {i};\n" for i in range(1, 100))
 CASES = {
     "start": [DIFF, "q", "q"],
@@ -68,11 +90,14 @@ CASES = {
     "dangling-path": [":GitDiff HEAD --\r"],
     "reject-extra": [":GitDiff HEAD HEAD other\r"],
     "missing-revision": [":GitDiff HEAD absent\r"],
+    **{name: [*IN, "H", "j", "l", "v", "gg", "W", "$", "H"] for name in WORDS},
 }
 REJECTED = {"no-revisions", "reject-options", "dangling-path", "reject-extra", "missing-revision"}
 
 
 def worktree(case):
+    if case in WORDS:
+        return WORDS[case][1] + "\n"
     if case == "unequal":
         return SOURCE.replace("fresh();", "fresh();\n    extra();\n    π();")
     if case == "no-final-newline":
@@ -93,15 +118,16 @@ def worktree(case):
 def run(exe, reference, home, case):
     source = worktree(case)
     options = ["key_hints.enabled=false"]
-    if case == "light":
+    if case == "light" or case.endswith("-light"):
         options.append("theme=red-light.json")
     if case.startswith("target"):
         options.append("markdown_link_split_focus=target")
 
     def setup(root, env):
         prepare(root, env, "one")
-        if case in {"page", "all-lines", "hunks"}:
-            (root / "sample.rs").write_text(MANY)
+        if case in {"page", "all-lines", "hunks"} or case in WORDS:
+            initial = WORDS[case][0] + "\n" if case in WORDS else MANY
+            (root / "sample.rs").write_text(initial)
             git(root, env, "add", "sample.rs")
             when = dict(env, GIT_AUTHOR_DATE="2020-02-02T10:00:00+0000", GIT_COMMITTER_DATE="2020-02-02T10:00:00+0000")
             git(root, when, "commit", "-qm", "Numbered lines")

@@ -1,0 +1,107 @@
+// Unicode word boundaries (UAX #29). A segment borrows the original bytes,
+// including whitespace and punctuation. Consumers decide which to keep.
+ns unicode/words
+
+type segment = { start: size, text: string, whitespace: bool, alphanumeric: bool }
+type properties = { category, alphanumeric: bool, picture: bool }
+
+fn lookup(cp: i32): properties {
+  let low: size = 0
+  let high = RANGES.len()
+  while low + 1 < high {
+    let middle = (low + high) / 2
+    if RANGES.[middle].as-size() >> 8 <= cp.as-size() { low = middle }
+    else { high = middle }
+  }
+  let bits = RANGES.[low].as-size()
+  .{ category = CLASSES.[bits & 31], alphanumeric = bits & 32 != 0, picture = bits & 64 != 0 }
+}
+
+ns for category {
+  fn line-break(self): bool { self is :cr or self is :lf or self is :newline }
+  fn ignored(self): bool { self is :extend or self is :format or self is :joiner }
+  fn alphabetic(self): bool { self is :letter or self is :hebrew }
+  fn word(self): bool { self.alphabetic() or self is :numeric or self is :katakana }
+  fn between-letters(self): bool { self is :mid-letter or self is :mid-both or self is :quote }
+  fn between-numbers(self): bool { self is :mid-num or self is :mid-both or self is :quote }
+}
+
+fn following(text: string, from: size): category {
+  let at = from
+  while at < text.len() {
+    let next = unicode/decode(text, at)
+    let kind = lookup(next.value).category
+    if not kind.ignored() return kind
+    at = next.end
+  }
+  :other
+}
+
+type history = { previous: category, left: category, raw: category, odd-regional: bool }
+
+ns for history {
+  fn joins(self, props: properties, text: string, end: size): bool {
+    let right = props.category
+    // The newline, pictograph and space rules precede ignoring format
+    // characters, so these tests use the immediately preceding scalar.
+    if self.raw is :cr and right is :lf return true
+    if self.raw.line-break() or right.line-break() return false
+    if self.raw is :joiner and props.picture return true
+    if self.raw is :space and right is :space return true
+    if right.ignored() return true
+
+    let left = self.left
+    let prior = self.previous
+    if left.alphabetic() {
+      if right.alphabetic() or right is :numeric return true
+      if left is :hebrew and right is :quote return true
+      if right.between-letters() return following(text, end).alphabetic()
+      if left is :hebrew and right is :double-quote return following(text, end) is :hebrew
+    }
+    if prior.alphabetic() and left.between-letters() and right.alphabetic() return true
+    if prior is :hebrew and left is :double-quote and right is :hebrew return true
+    if left is :numeric {
+      if right.alphabetic() or right is :numeric return true
+      if right.between-numbers() return following(text, end) is :numeric
+    }
+    if prior is :numeric and left.between-numbers() and right is :numeric return true
+    if left is :katakana and right is :katakana return true
+    if right is :connector and (left.word() or left is :connector) return true
+    if left is :connector and right.word() return true
+    self.odd-regional and right is :regional
+  }
+
+  fn advance(*self, kind: category) {
+    self.raw = kind
+    if kind.ignored() return
+    self.previous = self.left
+    self.left = kind
+    self.odd-regional = kind is :regional and not self.odd-regional
+  }
+}
+
+fn split(text: string): span[segment] {
+  let parts: list[segment] = []
+  let prior = history.0
+  let start: size = 0
+  let at: size = 0
+  let whitespace = true
+  let word = false
+  while at < text.len() {
+    let cp = unicode/decode(text, at)
+    let props = lookup(cp.value)
+    if at > start and not prior.joins(props, text, cp.end) {
+      parts.append(.{ start, text = text.slice(start, at), whitespace, alphanumeric = word })
+      start = at
+      prior = .0
+      whitespace = true
+      word = false
+    }
+    word = word or props.alphanumeric
+    whitespace = whitespace and unicode/whitespace(cp.value)
+    prior.advance(props.category)
+    at = cp.end
+  }
+  if start < at parts.append(.{ start, text = text.drop(start), whitespace, alphanumeric = word })
+  parts.as-span()
+}

@@ -1,0 +1,75 @@
+#if k1/test ns test-word-diff {
+  use std/json/json
+
+  fn patch(old: span[string], new: span[string]): span[json] {
+    let lines: list[json] = []
+    for text in old { lines.append(std/json/to-value(.{ text, kind = "removed" })) }
+    for text in new { lines.append(std/json/to-value(.{ text, kind = "added" })) }
+    lines.as-span()
+  }
+
+  fn verify(old: span[string], new: span[string], expected: span[string]) {
+    let memory = lifetime/region.0
+    defer memory.release()
+    let lines = patch(old, new)
+    let spans = word-diff/changes(lines, memory.space())
+    assert-equals(spans.len(), expected.len())
+    for ranges in spans {
+      let items: list[string] = []
+      let text = value/prop(lines.[it-index], "text")
+      for range in ranges { items.append(text.slice(range.start, range.end)) }
+      assert-equals(string/join(items.as-span(), "|"), expected.[it-index])
+    }
+  }
+
+  fn(test-runtime) phrases-preserve-unicode-byte-offsets-and-skip-reindentation() {
+    verify(["    let café = \"旧\";"], ["  let café = \"新\";"], ["旧", "新"])
+    verify(["    call(old first, keep);"], ["  call(new second, keep);"], ["old first", "new second"])
+    verify(["    do_work();"], ["\tdo_work();  "], ["", ""])
+    verify(["destroy_world(old);"], ["render_frame(next);"], ["", ""])
+    verify(["  "], [""], ["", ""])
+    verify(["    let count = 1;", "    return count;"], ["", "let count = 4;", "return count;"], ["1", "", "", "4", ""])
+    verify(["let count = 1;", "return count;"], ["log_start();", "let count = 4;", "return count + 1;"],
+           ["1", "", "", "4", " + 1"])
+  }
+
+  fn(test-runtime) comparison-limits-fall-back-to-line-colors() {
+    let large = editor/repeated("x", 4100)
+    verify(["let old = $large;"], ["let new = $large;"], ["", ""])
+    let many = editor/repeated("x ", 514)
+    verify(["$many = old;"], ["$many = new;"], ["", ""])
+    let lines = buffer/filled(129, "let count = 1;")
+    let expected = buffer/filled(130, "")
+    verify(lines.as-span(), ["let count = 2;"], expected.as-span())
+    let long = buffer/filled(32, editor/repeated("first ", 180))
+    verify(long.as-span(), ["first value"], expected.as-span().take(33))
+  }
+
+  fn(test-runtime) changed-words-belong-to-one-model-and-survive-scratch-reset() {
+    let initial = lifetime/census/live
+    let state = plugins/workspace.0
+    let held: size = 0
+    for iter in 0.until(48) {
+      let frame = mem/current-arena().mark()
+      let lines = patch(["let name = one;"], ["let name = two;"])
+      state.words = false
+      state.index-lines(std/json/to-value(.{ lines }))
+      assert(state.changed-words.is-empty())
+      for n in 0.until(5) {
+        state.words = n % 2 == 0
+        state.index-words(lines)
+        if iter == 0 and n == 0 { held = state.detail-table.reserved() }
+        assert-equals(state.detail-table.reserved(), held)
+      }
+      mem/current-arena().pop-to-mark(frame)
+      assert-equals(state.changed-words.len(), 2)
+      for row in state.changed-words {
+        assert-equals(row.len(), 1)
+        assert-equals(row.[0].start, 11)
+        assert-equals(row.[0].end, 14)
+      }
+    }
+    state.clear()
+    assert-equals(lifetime/census/live, initial)
+  }
+}

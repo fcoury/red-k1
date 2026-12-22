@@ -1,0 +1,190 @@
+// Word highlights describe the original UTF-8 patch. They never edit a
+// line or alter the index used for staging and preview requests.
+ns word-diff
+use std/json/json
+
+let MAX_BLOCK_LINES: size = 128
+let MAX_BLOCK_BYTES: size = 32768
+let MAX_PAIR_BYTES: size = 8192
+let MAX_COMPARISONS: size = 262144
+let MIN_SCORE: size = 65
+
+type range = { start: size, end: size }
+type line = {
+  text: string,
+  words: span[string],
+  offsets: span[size],
+  terms: span[string],
+  alphanumeric: span[bool]
+}
+
+ns for line {
+  fn tokenize(text: string): line {
+    let body = unicode/trim-text(text)
+    let base: size = 0
+    while base < text.len() {
+      let cp = unicode/decode(text, base)
+      if not unicode/whitespace(cp.value) break
+      base = cp.end
+    }
+    let tokens = unicode/words/split(body)
+    let words: list[string] = list/new(tokens.len())
+    let offsets: list[size] = list/new(tokens.len() + 1)
+    let terms: list[string] = []
+    let alphanumeric: list[bool] = []
+    for token in tokens {
+      words.append(token.text)
+      offsets.append(base + token.start)
+      if token.whitespace continue
+      terms.append(token.text)
+      alphanumeric.append(token.alphanumeric)
+    }
+    offsets.append(base + body.len())
+    .{
+      text, words = words.as-span(), offsets = offsets.as-span(),
+      terms = terms.as-span(), alphanumeric = alphanumeric.as-span()
+    }
+  }
+
+  // Ignore whitespace while matching lines. A common run of punctuation
+  // alone is not enough to call two lines a replacement.
+  fn score(*self, other: *line): size {
+    if self.text.len() + other.text.len() > MAX_PAIR_BYTES return 0
+    let n = self.terms.len()
+    let m = other.terms.len()
+    if n == 0 or m == 0 or 200 * n.min(m) < MIN_SCORE * (n + m) return 0
+    let mark = mem/current-arena().mark()
+    defer mem/current-arena().pop-to-mark(mark)
+    require line-diff/compare(self.terms, other.terms) is :ok edits else { return 0 }
+    let equal = n
+    let shared = false
+    let at: size = 0
+    for change in edits {
+      equal = equal - (change.left-end - change.left)
+      for i in at.until(change.left) { if self.alphanumeric.[i] { shared = true; break } }
+      at = change.left-end
+    }
+    for i in at.until(n) { if self.alphanumeric.[i] { shared = true; break } }
+    let score = 200 * equal / (n + m)
+    if shared and score >= MIN_SCORE score else 0
+  }
+
+  fn ranges(*self, edits: span[line-diff/change], before: bool, alloc: *arena): span[range] {
+    let result: list[range] = []
+    for edit in edits {
+      let first = self.offsets.[if before edit.left else edit.right]
+      let last = self.offsets.[if before edit.left-end else edit.right-end]
+      if first == last continue
+      if result.non-empty() {
+        let prior = result.[result.len - 1].&
+        let gap = self.text.slice(prior.end, first)
+        if gap.len() <= 3 and gap.drop-while(fn c. c == ' ' or c == '\t').is-empty() {
+          prior.end = last
+          continue
+        }
+      }
+      result.append(.{ start = first, end = last })
+    }
+    result.as-span().copied-in(alloc)
+  }
+}
+
+type group = { rows: span[line], terms: size, start: size }
+
+fn group-at(lines: span[json], first: size, end: size): group {
+  let rows: list[line] = list/new(end - first)
+  let terms: size = 0
+  for i in first.until(end) {
+    let data = line/tokenize(value/prop(lines.[i], "text"))
+    rows.append(data)
+    terms = terms + data.terms.len()
+  }
+  .{ rows = rows.as-span(), terms, start = first }
+}
+
+type output = { lines: span[json], changes: buffer[span[range]], alloc: *arena }
+
+ns for output {
+  // Choose the best ordered set of matches. Either side may have extra
+  // lines, even when Git grouped them into one replacement.
+  fn align(self, old: group, new: group) {
+    if old.terms * new.terms > MAX_COMPARISONS return
+    let n = old.rows.len()
+    let m = new.rows.len()
+    let width = m + 1
+    let scores = buffer/allocate[size](n * m)
+    let best = buffer/filled((n + 1) * width, 0)
+    for row in 0.until(n) {
+      let i = n - 1 - row
+      for column in 0.until(m) {
+        let j = m - 1 - column
+        let score = old.rows.[i].&.score(new.rows.[j].&)
+        scores.[i * m + j] = score
+        let at = i * width + j
+        best.[at] = best.[at + width].max(best.[at + 1]).max(score + best.[at + width + 1])
+      }
+    }
+    let i: size = 0
+    let j: size = 0
+    while i < n and j < m {
+      let at = i * width + j
+      let score = scores.[i * m + j]
+      if score > 0 and best.[at] == score + best.[at + width + 1] {
+        let mark = mem/current-arena().mark()
+        let left = old.rows.[i].&
+        let right = new.rows.[j].&
+        if line-diff/compare(left.words, right.words) is :ok edits {
+          self.changes.[old.start + i] = left.ranges(edits, true, self.alloc)
+          self.changes.[new.start + j] = right.ranges(edits, false, self.alloc)
+        }
+        mem/current-arena().pop-to-mark(mark)
+        i = i + 1
+        j = j + 1
+      } else if best.[at + width] >= best.[at + 1] { i = i + 1 }
+      else { j = j + 1 }
+    }
+  }
+
+  fn block(self, first: size, middle: size, end: size) {
+    if first == middle or middle == end or (middle - first).max(end - middle) > MAX_BLOCK_LINES return
+    let mark = mem/current-arena().mark()
+    defer mem/current-arena().pop-to-mark(mark)
+    let bytes: size = 0
+    let trimmed: list[string] = list/new(end - first)
+    for i in first.until(end) {
+      let text = value/prop(self.lines.[i], "text")
+      bytes = bytes + text.len()
+      if bytes > MAX_BLOCK_BYTES return
+      trimmed.append(unicode/trim-text(text))
+    }
+    // Anchor equal trimmed lines before matching changed words. This
+    // keeps reindenting a block from shifting every following pair.
+    let old = trimmed.as-span().take(middle - first)
+    let new = trimmed.as-span().drop(middle - first)
+    require line-diff/compare(old, new) is :ok edits else { return }
+    for edit in edits {
+      if edit.left == edit.left-end or edit.right == edit.right-end continue
+      let inner = mem/current-arena().mark()
+      let left = group-at(self.lines, first + edit.left, first + edit.left-end)
+      let right = group-at(self.lines, middle + edit.right, middle + edit.right-end)
+      self.align(left, right)
+      mem/current-arena().pop-to-mark(inner)
+    }
+  }
+}
+
+fn changes(lines: span[json], alloc: *arena): span[span[range]] {
+  let cells = alloc.alloc-buffer[span[range]](lines.len())
+  cells.fill([])
+  let out = output.{ lines, changes = cells, alloc }
+  let i: size = 0
+  while i < lines.len() {
+    if value/prop(lines.[i], "kind") != "removed" { i = i + 1; continue }
+    let first = i
+    while i < lines.len() and value/prop(lines.[i], "kind") == "removed" { i = i + 1 }
+    let middle = i
+    while i < lines.len() and value/prop(lines.[i], "kind") == "added" { i = i + 1 }
+    out.block(first, middle, i)
+  }
+  cells.as-span()
+}

@@ -220,7 +220,7 @@ type patch-column = either(u8) { both, before, after }
 type patch-frame = { f: *frame, state: *plugins/workspace, rows: span[json], digits: size }
 type patch-cell = {
   width: size, room: size, prefix: string, parts: span[string], offset: size,
-  colors: plugins/line-highlights, ink: screen/patch-ink
+  colors: plugins/line-highlights, ink: screen/patch-ink, changes: span[word-diff/range]
 }
 
 ns for patch-frame {
@@ -253,9 +253,12 @@ ns for patch-frame {
     let prefix = if side is { :both -> "$old $new $sign ", :before -> "$old $sign ", :after -> "$new $sign " }
     let room = (width - display-cells(prefix) - (if (side is :both) 1 else 0)).max(1)
     let text = value/prop(line, "text")
-    let offset = if state.wrap 0 else unicode/at-column(text, state.left, 1)
-    let parts: span[string] = if state.wrap cell-rows(text, room) else [text.drop(offset)]
-    .{ width, room, prefix, parts, offset, colors, ink }
+    let offset = if state.wrap 0 else unicode/metrics/slice-start(text, state.left)
+    let parts: span[string] = if state.wrap wrap-cells(text, room, skip-controls = true) else [text.drop(offset)]
+    let changes: span[word-diff/range] = if state.words and index < state.changed-words.len() and not (selected or current) {
+      state.changed-words.[index]
+    } else []
+    .{ width, room, prefix, parts, offset, colors, ink, changes }
   }
 }
 
@@ -270,7 +273,7 @@ ns for patch-cell {
     }
     if part >= self.parts.len() or gutter >= self.width return
     let text = self.parts.[part]
-    diff-code(f, x + gutter, y, self.room, text, self.offset, self.colors, self.ink)
+    diff-code(f, x + gutter, y, self.room, text, self.offset, self.colors, self.ink, self.changes)
     self.offset = self.offset + text.len()
   }
 }
@@ -302,8 +305,9 @@ fn workspace-segments(
 
 fn diff-code(
   f: *frame, x: size, y: size, width: size, text: string, start: size,
-  colors: plugins/line-highlights, ink: screen/patch-ink
+  colors: plugins/line-highlights, ink: screen/patch-ink, changes: span[word-diff/range]
 ) {
+  let change: size = 0
   let at: size = 0
   let column: size = 0
   let token = highlight/token.0
@@ -311,13 +315,16 @@ fn diff-code(
     if at >= token.end {
       token = highlight/override(colors.spans, colors.base + start, at, .{ color = :text, end = text.len() })
     }
-    let glyph = unicode/next(text, at, column, 1)
+    let glyph = unicode/metrics/glyph(text, at)
+    if not glyph.printable { at = glyph.end; continue }
     if column + glyph.cells > width break
-    let bytes = if glyph.printable text.slice(at, glyph.end) else " "
+    let bytes = text.slice(at, glyph.end)
     let face = f.syntax-face(token.color)
     f.put(x + column, y, bytes, glyph.cells, token.color, :paper, face.bold)
     let cell = f.cells.[y * f.cols + x + column].&
-    cell.ink = if (token.color is :text) ink.base else ink.code
+    while change < changes.len() and changes.[change].end <= start + at { change = change + 1 }
+    cell.ink = if change < changes.len() and changes.[change].start < start + glyph.end ink.word
+               else if (token.color is :text) ink.base else ink.code
     cell.italic = face.italic
     cell.underline = face.underline
     column = column + glyph.cells

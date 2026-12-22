@@ -1,0 +1,34 @@
+#if k1/test ns word-boundaries {
+  fn check(pieces: span[string]) {
+    let text = string/join(pieces, "")
+    let actual = unicode/words/split(text)
+    if actual.len() != pieces.len() {
+      eprintln("Expected ${std/json/to-string(pieces)}, got ${std/json/to-string(actual)}")
+    }
+    assert-equals(actual.len(), pieces.len())
+    let start: size = 0
+    for word in actual {
+      assert-equals(word.start, start)
+      assert-equals(word.text, pieces.[it-index])
+      start = start + word.text.len()
+    }
+    assert-equals(start, text.len())
+  }
+
+  fn(test-runtime) offsets-follow-unicode-word-boundaries() {
+    check([])
+    check(["foo_bar", "  ", "it’s", " ", "1,245.67", "!", "\r\n"])
+    check(["café", "　", "日", "本", "語", "👩‍💻", "🇨🇦", "🇧🇷"])
+    check(["בחור", " ", "ג׳", " ", "한글", " ", "カタカナ"])
+    // The offline table verifier supplies Unicode's full corpus.
+    require std/sys/env("RED_K1_WORD_BOUNDARIES") is :some path else { return }
+    let source = disk/read(path, 4194304).!.content
+    let cases = std/json/parse[span[span[string]]](source).!
+    for pieces in cases {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      check(pieces)
+    }
+    println("Checked ${cases.len()} Unicode word boundaries")
+  }
+}

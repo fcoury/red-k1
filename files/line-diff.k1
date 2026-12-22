@@ -75,16 +75,33 @@ fn edits(a: view, b: view): span[change] {
   }
 }
 
+// A source view borrows contiguous lines. Trimmed lines and Unicode
+// words can be discontiguous, but use the same edit frontier and trace.
+ability sequence {
+  fn count-units(self): size
+  fn unit(self, index: size): string
+}
+
+impl sequence for view {
+  fn count-units(self: view): size { self.len() }
+  fn unit(self: view, index: size): string { self.line(index) }
+}
+
+impl sequence for span[string] {
+  fn count-units(self: span[string]): size { self.len() }
+  fn unit(self: span[string], index: size): string { self.[index] }
+}
+
 // A preview may show a whole replacement when the search budget is
 // exhausted. A caller that remaps selections must detect that fallback.
-fn compare(a: view, b: view): result[span[change], change] {
+fn compare[t: sequence](a: t, b: t): result[span[change], change] {
   let started = time/read-cpu-counter()
   let common: size = 0
-  while common < a.len().min(b.len()) and a.line(common) == b.line(common) { common = common + 1 }
-  if common == a.len() and common == b.len() return :ok []
-  let n = a.len() - common
-  let m = b.len() - common
-  while n > 0 and m > 0 and a.line(common + n - 1) == b.line(common + m - 1) {
+  while common < a.count-units().min(b.count-units()) and a.unit(common) == b.unit(common) { common = common + 1 }
+  if common == a.count-units() and common == b.count-units() return :ok []
+  let n = a.count-units() - common
+  let m = b.count-units() - common
+  while n > 0 and m > 0 and a.unit(common + n - 1) == b.unit(common + m - 1) {
     n = n - 1
     m = m - 1
   }
@@ -99,7 +116,7 @@ fn compare(a: view, b: view): result[span[change], change] {
     for i in 0.until(d + 1) {
       let x = if insertion(prev, i) prev.[i] else prev.[i - 1] + 1
       let y = x - (i * 2 - d)
-      while x < n and y < m and a.line(common + x) == b.line(common + y) {
+      while x < n and y < m and a.unit(common + x) == b.unit(common + y) {
         x = x + 1
         y = y + 1
       }

@@ -12,6 +12,7 @@ type workspace = {
   transaction-rows: bool, suspended: bool,
   diff-layout, before: bool, digits: size,
   pairs: span[patch-row], pair-storage: buffer[patch-row],
+  changed-words: span[span[word-diff/range]],
   line: size, top: size, left: size, anchor: ?size, pending: workspace-prefix,
   filter-memory: lifetime/bytes, query: string,
   table: lifetime/region, visible: span[size],
@@ -87,6 +88,7 @@ ns for workspace {
     self.indices = .0
     self.pair-storage = .0
     self.pairs = []
+    self.changed-words = []
     self.detail-order = []
     self.digits = 2
     let highest: size = 0
@@ -101,6 +103,15 @@ ns for workspace {
     self.indices = alloc.alloc-buffer[size](lines.len())
     if not self.diff-layout is :regular { self.pair-storage = alloc.alloc-buffer[patch-row](lines.len()) }
     self.show-lines(lines)
+    self.index-words(lines)
+  }
+
+  // Keep the ranges for this patch when the user toggles back to line
+  // colors. A replacement patch releases them with its syntax spans.
+  fn index-words(*self, lines: span[json]) {
+    if self.words and lines.non-empty() and self.changed-words.is-empty() {
+      self.changed-words = word-diff/changes(lines, self.detail-table.space())
+    }
   }
 
   fn show-lines(*self, lines: span[json]) {

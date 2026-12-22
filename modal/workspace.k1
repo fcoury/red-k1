@@ -131,16 +131,21 @@ ns for app {
       :select -> { state.anchor = :some state.line },
       :deselect -> { state.anchor = :none },
       :wrap -> { state.wrap = not state.wrap; state.left = 0 },
-      :words -> { state.words = not state.words },
+      :words -> {
+        state.words = not state.words
+        state.index-words(layer.detail-lines())
+      },
       :left or :right or :start or :end -> {
         if state.wrap return true
         state.left = if action is {
           :left -> (state.left - 4).max(0), :right -> state.left + 4,
           :end -> {
-            let line = value/arg(layer.detail-lines(), state.line)
+            let lines = layer.detail-lines()
             let width = if layout.detail is :some area area.width else 0
-            let room = state.code-width(width)
-            (display-cells(value/prop(line, "text")) - room).max(0)
+            let extent: size = 0
+            if paired { extent = unicode/metrics/width(value/prop(value/arg(lines, state.line), "text")) }
+            else { for line in lines { extent = extent.max(unicode/metrics/width(value/prop(line, "text"))) } }
+            (extent - state.code-width(width)).max(0)
           },
           _ -> 0
         }

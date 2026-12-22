@@ -77,3 +77,26 @@ fn width(text: string): size {
   }
   cells
 }
+
+// Display strings omit control characters. Retain the byte boundary
+// even for a zero-width glyph so hit testing and highlights stay aligned.
+fn glyph(text: string, at: size): unicode/cluster {
+  let cluster = unicode/next(text, at, 0, 1)
+  if not cluster.printable return cluster | .{ cells = 0 }
+  if cluster.end == at + 1 return cluster
+  let cells = width(text.slice(at, cluster.end))
+  cluster | .{ cells, printable = cells > 0 }
+}
+
+// A horizontal scroll into the second cell of a wide glyph skips the
+// partial glyph. An editor caret uses the opposite boundary rule.
+fn slice-start(text: string, column: size): size {
+  let cells: size = 0
+  let at: size = 0
+  while at < text.len() and cells < column {
+    let next = glyph(text, at)
+    cells = cells + next.cells
+    at = next.end
+  }
+  at
+}
