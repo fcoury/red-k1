@@ -36,6 +36,20 @@
 
 ## 22 December 2026
 
+### Navigating message history
+
+At `036f556`, `g` and Home select the first message, while `G` and End select the last. The development build also updated selection and severity colors. The [message comparison](../tests/parity/messages.py) matched 392 screens and three saves. The [RPC comparison](../tests/parity/rpc_messages.py) matched another 94 screens and 75 replies. All 73 focused sanitizer checks passed.
+
+### Reading a Lua worker’s final reply
+
+The Apple Silicon archive at `0373f39` stopped at 540 of 541 ordinary tests. A worker could exit before the editor read its final reply, leaving a completed request marked pending. The [regression test](../tests/plugin-exit.k1) reproduced that order. At `9f0da78`, K1 reads complete replies left in the pipe and rejects an unfinished frame.
+
+Twelve sanitizer checks passed, followed by 30 repeat runs of all 12 and 36 process tests. All 27 shutdown records matched the isolated Rust terminal at `8d4f5bb0`. The [attached client exit status](#confirming-a-session-close-after-saving) was checked separately.
+
+The frozen Mac archive at `9f0da78` passed 542 ordinary tests, 542 optimized tests, 22 keyboard cases and 63 terminal replays. The process suite had 437 passes, two skips and three failures. Two test files still expected the old query marker and empty theme message.
+
+At `fa59ef9`, only the [palette tests](../tests/palette_test.py) and [theme tests](../tests/theme_test.py) changed. They now expect `/` before a query and `No matches · Ctrl+r shows all` for an empty theme result. After 12 focused checks passed, the same archived binary (digest prefix `c7b530d78978`) passed 440 process tests with two skips in 131.831 seconds. All 542 sanitizer checks, the desktop build and benchmarks passed.
+
 ### Wrapping dialogs and showing keyboard shortcuts
 
 At `0373f39`, the Mac development build was compared with the [isolated Rust terminal at `8d4f5bb0`](#testing-the-updated-rust-editor). An earlier run passed 28 of 31 groups, with differences in confirmation wrapping, input scrolling and F1 labels. All 21 groups in the focused rerun passed.
@@ -81,6 +95,8 @@ The first run passed 32 of 33 comparison groups. The file-open case produced ide
 The frozen Apple Silicon archive at `8bc3061` passed 538 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 130.962 seconds, with 436 passes and two skips. The desktop build, hidden AppKit window test, benchmarks and static checks of both Windows x64 binaries passed.
 
 The [Lua read comparison](../tests/parity/lua_reads.py) ran again on the same `8bc3061` binary. It matched 180 screens, 69 live replies and 12 offline fixtures. Ten additional screens checked corrected Visual Block highlights. At `04a0227`, two evidence records were updated to reference this run. The inventory totals stayed unchanged.
+
+The `8bc3061` Windows x64 builds passed under Wine 8.0. Tests covered private console input, writing and exit, Lua file operations, session startup and shutdown, desktop input, undo and project tree capture. The capture was inspected visually.
 
 ### Keeping the edit target visible after a resize
 
