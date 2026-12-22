@@ -38,6 +38,14 @@
 
 ## 22 December 2026
 
+### Restoring a panel’s own draft
+
+At `a205dad`, a live Lua panel can capture and restore its own unsent text and cursor position in graphemes. Reopening the panel can restore a draft into an unused composer. Newer edits, clearing the text or submitting the draft take precedence. Layout events carry no draft text.
+
+The [ownership checks](../tests/panel-drafts.k1) covered malformed drafts, replacement workers with the same name and 24 deferred restores with temporary storage reset and released. The focused run passed 88 sanitizer checks.
+
+The final development build passed 39 comparison groups. The 85 [transcript workflows](../tests/parity/lua_transcript.py) matched 432 styled screens, 146 events and all 32 owner drafts. Draft checks now run by default and with `--strict`. All 95 panel records, 224 panel screens and 26 shutdown records matched. Another 22 groups covered Lua state and scrolling.
+
 ### Moving after a Vim half-page scroll
 
 At `df24310`, Ctrl-D and Ctrl-U keep the cursor’s screen row during the scroll. The next action restores the usual margin. The [undo record](../tests/scroll.k1) keeps the previous viewport.
@@ -68,7 +76,7 @@ Typing `abc`, then pressing Escape, `u`, `x` and Enter used to submit `a` in K1 
 
 At `56996ff`, the [Lua panel comparison](../tests/parity/lua_transcript.py) expanded from 14 matching workflows out of 40 to 85 histories. All 432 styled screens matched. The driver checked 146 reference events and exact local pastes while streaming text, replacing actions, hiding panels and restoring focus. These tests used no live provider or system clipboard.
 
-**Unsent drafts still differ in 32 snapshots.** Rust includes the text and cursor in the panel state available to Lua. K1 omits them. The comparison checks both representations separately. With `--strict`, a four-report sample matched only two reports despite matching all 19 screens.
+At `56996ff`, K1 still omitted the panel’s own composer from 32 snapshots. The [later owner checks](#restoring-a-panels-own-draft) cover all 32 drafts.
 
 During development, five Agent shortcut checks failed. After those fixes, one of 53 lifecycle screens still differed until global shortcuts cleared a stale notice. The final focused run passed 15 Agent comparison groups, including 88 prompt and 53 lifecycle screens. It also passed 88 sanitizer checks, including [48 replacements](../tests/plugin-panels.k1) and a rejected action update. An earlier build passed 64 process tests and 69 RPC panel histories, excluding the five oversized layouts.
 
