@@ -521,8 +521,13 @@ end}
         self.addCleanup(other.close)
         other.sees("NORMAL")
         other.send(":ThemeBrowser\r")
-        other.sees('× unknown command "ThemeBrowser"')
+        other.sees("Esc to resume · Theme picker unavailable")
         self.assertNotIn("Custom browser", other.screen)
+        other.send("dd", frame=False)
+        other.pump_for(0.1)
+        self.assertNotIn("[+]", other.screen)
+        other.send("\x1b", frame=False)
+        other.wait(lambda: "Esc to resume" not in other.screen)
         other.quit()
 
     def test_bundled_project_search_opens_utf8_byte_location(self):
