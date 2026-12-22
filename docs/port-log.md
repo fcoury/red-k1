@@ -20,6 +20,18 @@
 
 ## 22 December 2026
 
+### Navigating and editing code by syntax in Vim
+
+At `cbade0f`, `]f` jumps to the next function, `dif` deletes its body and `vaf` selects the whole function. Press Space followed by `]a` to swap a parameter with the next one. These commands depend on the active grammar and its queries. They stop above 2 MiB and have time and capture limits. Verification covered 27 [query files and their licenses](../runtime/queries/textobjects/README.md). Queries compiled for 16 language IDs.
+
+The [live comparison](../tests/parity/vim_structure.py) improved from four matching workflows out of 76 to all 76. The expanded run matched 544 screens and 188 saves in 94 workflows. The [per-key comparison](../tests/parity/structure_state.py) matched 540 states across 89 histories with default bindings. The four custom query cases and one remapping ran only in the live editors. Both drivers now open each fixture with its specified filename.
+
+The earlier run passed 113 focused checks before two tests were added. The final [structural tests](../tests/structure.k1) passed all seven sanitizer checks. Ten Rust editing tests and 11 Rust structural tests also passed.
+
+**One counted jump.** In a 21,627-byte Rust file with 801 functions, the benchmark sent `300]f` from line 1 and waited for `301:1` and `fn f0300` in terminal output. Searching at each stop took a median of 346.50 ms, querying once took 21.17 ms and Rust Red took 15.39 ms. The test also checked two Ctrl-O jumps followed by Tab.
+
+Each build ran five times in alternating order from fresh launches on a busy Apple Silicon Mac, before the final parser guard. This measures one navigation command and excludes display time.
+
 ### Highlighting files without a final newline
 
 At `d7b9d27`, syntax colors in the editor stop at the last complete line. Tree-sitter still parses the entire document for structural commands. The [syntax comparison](../tests/parity/syntax_views.py) included 29 new frames across six histories in Rust, JSON, Bash and Lua. All 580 frames matched before the final helper extraction. Fourteen focused sanitizer checks passed afterward.
