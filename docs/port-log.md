@@ -46,6 +46,8 @@ On the Apple Silicon development build, the [clipboard comparison](../tests/pari
 
 The first run passed 32 of 33 comparison groups. The file-open case produced identical final events and passed three isolated retries. After the driver waited for receipt of `file:opened`, all 33 groups passed. All 53 activation histories matched across 135 messages, including the ordered method list with `red/ClipboardWrite`. The run also matched 12 shutdown histories, 75 message replies and 94 screens. It passed 74 sanitizer checks and 78 process tests.
 
+The frozen Apple Silicon archive at `8bc3061` passed 538 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 130.962 seconds, with 436 passes and two skips. The desktop build, benchmarks and static checks of both Windows x64 binaries passed.
+
 ### Keeping the edit target visible after a resize
 
 At `cec870e`, shrinking the terminal to 35 × 11 with NeoTree above the file keeps the first `t` in `the editor` visible. Both editors placed the cursor at column 5, row 5. Rust showed a blank row there. In both editors, pressing `x` and saving wrote `he editor`. Undo and a second save restored `the editor`. The original scroll position returned when the window grew and the save notice cleared.
@@ -57,6 +59,10 @@ The strict [RPC panel comparison](../tests/parity/rpc_panels.py) found 19 differ
 An intermediate run passed 43 of 46 groups. The search test now waits for the result before navigating. K1 records a plugin’s explicit row selection immediately, so the plugin can read it back before the first draw. The final development run passed all 51 groups, including 95 Lua panel records and 224 screens, 803 NeoTree screens with 117 unchanged indexes, and 101 custom tree screens with 100 events. All 78 focused sanitizer checks passed.
 
 The frozen Apple Silicon archive at `cec870e` passed 534 tests per runtime configuration and 63 terminal replays. The process suite took 124.471 seconds, with 433 passes and two skips. The desktop build and benchmarks passed.
+
+**Debian refresh test.** The `cec870e` guest run stopped after 532 ordinary tests passed and one failed. The file picker still showed `old` when the test expected `new`. Letting the stand-in worker echo its request before supplying the final page reproduced the failure on a Mac.
+
+At `7c252c2`, only the [file picker test](../tests/file-picker.k1) changed. It now reads and verifies the echoed request before supplying the final page. All eight sanitizer checks passed on Mac, followed by 24 more successful runs of the same eight checks.
 
 ### Purging one plugin’s saved data
 
