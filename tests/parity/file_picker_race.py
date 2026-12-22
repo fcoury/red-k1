@@ -24,7 +24,7 @@ def run(exe, reference, home):
         assert "old.rs" in ed.screen and "main.rs" in ed.screen
         ed.send("main\r", frame=False)
         settle(ed, 0.2)
-        ed.wait(lambda: "src/foo/main.rs" in ed.screen or ("› srcmain" in ed.screen and "1/8" in ed.screen))
+        ed.wait(lambda: "src/foo/main.rs" in ed.screen or ("/ srcmain" in ed.screen and "1/8" in ed.screen))
         pending = "Find Files" in ed.screen
         if pending:
             assert "1/8" in ed.screen and "old.rs" not in ed.screen and "sample.rs" not in ed.screen

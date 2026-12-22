@@ -108,7 +108,7 @@ def run(exe, reference, parent):
                 if command == SEARCH:
                     ed.sees(f"{int(expanded)} matches")
                 else:
-                    ed.wait(lambda: "Scanning..." not in ed.screen and "source.txt" in ed.screen)
+                    ed.wait(lambda: "Scanning…" not in ed.screen and "source.txt" in ed.screen)
                 assert ("+hidden" in ed.screen) == ("+ignored" in ed.screen) == expanded, ed.screen
                 assert (".hidden.txt" in ed.screen) == expanded
                 frames.append((*grid(ed), styled_cells(ed)))

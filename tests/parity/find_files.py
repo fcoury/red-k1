@@ -63,7 +63,10 @@ CASES = {
     "links": (110, 29, [OPEN, "alias", ENTER]),
     "blank": (90, 24, [OPEN, "  ", ESC]),
     "many": (119, 28, [OPEN, "piece", "\x04", "\x04", "\x15", "036", ENTER]),
+    # With a footer, each page at 119×28 moves 16 results. Keep
+    # the old 31-page sequence and also cross the 500-entry boundary.
     "many-pages": (119, 28, [OPEN, "piece", *(["\x04"] * 31), ENTER]),
+    "past-500": (119, 28, [OPEN, "piece", *(["\x04"] * 32), ENTER]),
     "last-result": (120, 31, [OPEN, "piece", *(["\x04"] * 30), DOWN, ENTER]),
     "preserve": (112, 24, [OPEN, "main", DOWN, ":2", ENTER]),
     "overflow": (110, 24, [OPEN, "alpha:999999999999999999999999999999", ENTER]),
@@ -138,7 +141,7 @@ def setup(home, env, name):
         folder.mkdir()
         (folder / "short.md").write_text("title\n")
         (root / "short.txt").write_text("text\n")
-    if name in ("many", "many-pages", "last-result"):
+    if name in ("many", "many-pages", "past-500", "last-result"):
         for i in range(560):
             (root / f"piece{i:03}.txt").write_text(f"row {i}\n")
     if name == "long":
@@ -172,12 +175,14 @@ def run(exe, reference, name, home):
                 ed.send(step, frame=False)
             if name == "refine-and-open" and step == "main":
                 ed.sees("1/8")
-                ed.sees("› srcmain")
+                ed.sees("/ srcmain")
             settle(ed, 0.27 if step in (OPEN, HX, REFRESH, TOGGLE, F6) else 0.15)
-            ed.wait(lambda: all(s not in ed.screen for s in ("Scanning...", "Searching...", "Refreshing...", "Loading files...")))
+            ed.wait(lambda: all(s not in ed.screen for s in ("Scanning…", "Searching…", "Refreshing…", "Loading files…")))
             frames.append((*grid(ed), styled_cells(ed)))
-        if name in ("many-pages", "last-result"):
-            assert "piece5" in ed.screen and "Find Files" not in ed.screen, ed.screen
+        if name in ("many-pages", "past-500", "last-result"):
+            index = {"many-pages": 496, "past-500": 512, "last-result": 559}[name]
+            assert f"piece{index}.txt" in ed.screen and f"row {index}" in ed.screen, ed.screen
+            assert "Find Files" not in ed.screen, ed.screen
         if name == "write":
             assert (root / "newname").read_text() == "x\n"
         if name == "ignore-save":

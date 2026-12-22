@@ -32,8 +32,8 @@ def run(binary, reference, home, root, additions, count):
         additions.rename(root / "added")
         try:
             ed.send(REFRESH + "zzret", frame=False)
-            ed.wait(lambda: "Refreshing..." in ed.screen and "› zzret" in ed.screen
-                    and "zz-retain.txt" in ed.screen and "initial.txt" not in ed.screen.split("› zzret")[0])
+            ed.wait(lambda: "Refreshing…" in ed.screen and "/ zzret" in ed.screen
+                    and "zz-retain.txt" in ed.screen and "initial.txt" not in ed.screen.split("/ zzret")[0])
             states.append("filtered")
             ed.send(ESC, frame=False)
             ed.wait(lambda: "Find Files" not in ed.screen)
@@ -42,7 +42,7 @@ def run(binary, reference, home, root, additions, count):
             # A fast scan can finish before Escape reaches the owner.
             # If we see a second refresh, it must serve the old list.
             complete = f"{count + 3}/{count + 3}"
-            ed.wait(lambda: complete in ed.screen or ("Refreshing..." in ed.screen and "zz-retain.txt" in ed.screen),
+            ed.wait(lambda: complete in ed.screen or ("Refreshing…" in ed.screen and "zz-retain.txt" in ed.screen),
                     timeout=60)
             states.append("refresh" if complete not in ed.screen else "complete")
             ed.wait(lambda: complete in ed.screen, timeout=60)

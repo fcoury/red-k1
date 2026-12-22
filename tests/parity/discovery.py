@@ -18,7 +18,7 @@ def selected(editor, query, titles):
     editor.send(" ?")
     editor.sees("Commands")
     editor.send(query)
-    editor.sees("› " + query)
+    editor.sees("/ " + query)
     rows = [s.split("›", 1)[1].strip() for s in editor.lines.values() if "›" in s]
     rows = [s for s in rows if not s.startswith(query + " ") and s != query]
     if not rows:

@@ -36,7 +36,7 @@ def run(binary, reference, home, root, count):
             start = time.monotonic()
             ed.send(keys, frame=False)
             ed.wait(lambda: ready in ed.screen and not any(
-                message in ed.screen for message in ("Loading files...", "Searching...", "Scanning...", "Refreshing...")
+                message in ed.screen for message in ("Loading files…", "Searching…", "Scanning…", "Refreshing…")
             ), timeout=60)
             frames.append((*grid(ed), styled_cells(ed)))
             return (time.monotonic() - start) * 1000
