@@ -1,0 +1,75 @@
+#if k1/test ns test-navigation {
+  use test-editor/keys
+
+  fn(test-runtime) counted-boundaries-retain-intermediate-jumps-and-one-operator() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let source = "One. Two\ncontinued!\n\nNext?\nFinal"
+    let _ = a.install("words.txt", source, :none)
+    keys(a, ["3", ")"])
+    let t = a.text()
+    assert-equals(a.view().cursor, t.start(3))
+    assert-equals(a.view().jumps.len, 3)
+    assert-equals(a.view().jumps.path.[1].byte, "One. ".len())
+    assert-equals(a.view().jumps.previous.!.byte, t.start(2))
+    keys(a, ["'", "'"])
+    assert-equals(a.view().cursor, t.start(2))
+    assert-equals(a.view().jumps.len, 3)
+    keys(a, ["g", "g", "d", "2", ")"])
+    assert(t.matches("\nNext?\nFinal"))
+    assert(a.vim.registers.[0].lines)
+    a.key("u")
+    assert(t.matches(source))
+  }
+
+  fn(test-runtime) empty-lines-are-word-stops-with-their-own-register-shape() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let source = "abc\n\n  def ghi\n"
+    let _ = a.install("words.txt", source, :none)
+    keys(a, ["2", "d", "w"])
+    assert(a.text().matches("  def ghi\n"))
+    assert(a.vim.registers.[0].lines)
+    assert-equals(a.vim.registers.[0].value, "abc\n\n")
+    assert-equals(a.view().cursor, 2)
+    keys(a, ["u", "w", "c", "w", "X", "<Esc>"])
+    assert(a.text().matches("abc\nX\n  def ghi\n"))
+    a.key("u")
+    assert(a.text().matches(source))
+  }
+
+  fn(test-runtime) find-matches-the-leading-scalar-and-deletes-the-whole-grapheme() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let source = "Z é a é end 👨‍👩‍👧!"
+    let _ = a.install("text.txt", source, :none)
+    keys(a, ["d", "f", "e"])
+    assert(a.text().matches(" a é end 👨‍👩‍👧!"))
+    assert-equals(a.vim.registers.[0].value, "Z é")
+    keys(a, ["u", "f", "👨", "x"])
+    assert(a.text().matches("Z é a é end !"))
+    a.key("u")
+    assert(a.text().matches(source))
+  }
+
+  fn(test-runtime) counted-vertical-motion-applies-the-margin-at-both-file-edges() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("words.txt", editor/repeated("line\n", 60), :none)
+    a.options = config/settings(config/BUILTIN)
+    a.surface-size(80, 24)
+    let _ = editor/paint(a)
+    keys(a, ["5", "5", "j"])
+    let _ = editor/paint(a)
+    assert-equals(a.text().row(a.view().top), 36)
+    a.key("j")
+    let _ = editor/paint(a)
+    assert-equals(a.text().row(a.view().top), 38)
+    keys(a, ["5", "2", "k"])
+    let _ = editor/paint(a)
+    assert-equals(a.text().row(a.view().top), 2)
+    a.key("k")
+    let _ = editor/paint(a)
+    assert-equals(a.text().row(a.view().top), 0)
+  }
+}

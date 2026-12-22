@@ -19,6 +19,9 @@ BOUNDS = [SIZE, DOWN, "4" + DOWN, "3" + UP, "20" + UP, "31G", "60" + DOWN, "3" +
 SCREEN = [SIZE, "24G", "H", "3H", "L", "3L", "M", "\x0f", "\t"]
 WRAP = [(28, 12), DOWN, DOWN, "3" + DOWN, "2" + UP, "4" + UP, "6" + DOWN]
 CASES = {
+    "margin-first": [(80, 24), "19j", "2H", "20j", "H", "gg", "21j", "2H"],
+    "margin-last": [(80, 24), "75j", "H", "gg", "75j", "L", "G", "2H", "M"],
+    "margin-last-small": [(54, 12), "75j", "H", "L", "gg", "76j", "2H", "3L"],
     "jump-wrap-top": [(46, 16), "j", "gj", "G", "gg"],
     "jump-wrap-count": [(46, 16), "2gj", "G", "2gg"],
     "jump-wrap-mapped": [(46, 16), "j", "gj", "G", "\x18"],
@@ -97,7 +100,7 @@ CASES.update(EXTRA)
 def configuration(name):
     options = ["key_hints.enabled=false", "scrolloff=" + str(0 if name == "no-margin" else 3)]
     wrapped = name in ("wrap", "bounds-wrap", "bar", "soft", "tab", "view-wrap", "short-wrapped")
-    if name.startswith("jump-wrap-"):
+    if name.startswith(("jump-wrap-", "margin-")):
         wrapped = True
     if name.startswith("wheel") and name != "wheel-off":
         wrapped = True

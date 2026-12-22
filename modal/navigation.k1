@@ -53,21 +53,31 @@ fn prior-end(t: *doc/text, at: size, big: bool, count: size): size {
   p
 }
 
+// A run of empty lines is one stop, followed by the start of the
+// next paragraph. Indentation belongs to that paragraph. Within it,
+// skip Unicode whitespace after a terminator and its closing quotes.
 fn sentence-start(t: *doc/text, pos: size): bool {
   if pos == 0 return true
-  if t.byte-at(pos) <= 32 or t.byte-at(pos - 1) > 32 return false
-  let byte = pos
-  let lines: size = 0
-  while byte > 0 and t.byte-at(byte - 1) <= 32 {
-    if t.byte-at(byte - 1) == 10 { lines = lines + 1 }
-    byte = byte - 1
+  if t.byte-at(pos - 1) == 10 {
+    let row = t.row(pos)
+    let empty = t.start(row) == t.end(row)
+    let previous = t.start(row - 1) == t.end(row - 1)
+    if empty or previous return empty != previous
   }
-  if lines > 1 return true
-  while byte > 0 {
-    let c = t.byte-at(byte - 1)
+  if unicode/whitespace(code-at(t, pos)) return false
+  let at = pos
+  while at > 0 {
+    let prior = scalar-before(t, at)
+    if not unicode/whitespace(code-at(t, prior)) break
+    if prior > 0 and t.byte-at(prior - 1) == 10 and (t.byte-at(prior) == 10 or t.byte-at(prior) == 13) return false
+    at = prior
+  }
+  if at == pos return false
+  while at > 0 {
+    let c = t.byte-at(at - 1)
     if c == 46 or c == 33 or c == 63 return true
     if c != 41 and c != 93 and c != 39 and c != 34 return false
-    byte = byte - 1
+    at = at - 1
   }
   false
 }
@@ -76,12 +86,32 @@ fn sentence(t: *doc/text, pos: size, forward: bool, count: size): size {
   let p = pos
   let n = count
   while n > 0 {
-    p = if forward p + 1 else p - 1
-    if p <= 0 return 0
-    if p >= t.len() return t.len()
+    p = if forward next-scalar(t, p) else scalar-before(t, p)
+    if p == 0 or p >= t.len() return p
     if sentence-start(t, p) { n = n - 1 }
   }
   p
+}
+
+ns for app {
+  // A counted navigation adds each intermediate stop to the jump list.
+  // An operator resolves the whole count into one edit without jumping.
+  fn text-boundary(*self, key: string, count: size) {
+    let t = self.text()
+    let forward = key == "}" or key == ")"
+    let section = key == "}" or key == "{"
+    let editing = self.op.non-empty()
+    let steps = if editing count else 1
+    for 0.until(count) {
+      let from = self.location-here()
+      let at = if section paragraph(t, from.byte, forward, steps) else sentence(t, from.byte, forward, steps)
+      if editing { self.destination(at, false, false, numbered = true); return }
+      self.moved(at)
+      if self.view().cursor == from.byte break
+      self.view().jumps.remember(from)
+    }
+    self.reset-keys()
+  }
 }
 
 ns for app {

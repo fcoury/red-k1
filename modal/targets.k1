@@ -1,5 +1,19 @@
 ns editor
 
+// Exclusive motions reaching column zero select complete lines when
+// starting in the indentation. Otherwise leave the last separator intact.
+fn exclusive(t: *doc/text, cursor: size, destination: size): target {
+  let r = between(cursor, destination)
+  if r.to > r.from and t.start(t.row(r.to)) == r.to {
+    let row = t.row(r.from)
+    if r.from <= first-text(t, row) {
+      r.from = t.start(row)
+      r.lines = true
+    } else { r.to = t.end(t.row(r.to) - 1) }
+  }
+  r
+}
+
 fn delimiter(key: string): ?{ left: u8, right: u8 } {
   if key is {
     "(" or ")" or "b" -> :some .{ left = 40, right = 41 },
@@ -138,9 +152,17 @@ ns for app {
           let final = if count == 1 pos else self.word(key, count - 1)
           return :some between(pos, word-stop(t, final, big))
         }
-        let dest = self.word(key, count)
-        let stop = if count == 1 and dest > t.end(row) and pos < t.end(row) t.end(row) else dest
-        :some between(pos, stop)
+        // Only the last word in a count stops at the end of its
+        // line. On an empty line the separator is the entire target.
+        let final = self.word(key, count - 1)
+        let last-row = t.row(final)
+        let stop = forward-word(t, final, big)
+        let end = t.end(last-row)
+        if stop >= end and last-row > row and pos <= first-text(t, row) {
+          return :some line-target(t, row, last-row)
+        }
+        if stop > end { stop = if t.start(last-row) == end t.after(last-row) else end }
+        :some exclusive(t, pos, stop)
       },
       _ -> :none
     }

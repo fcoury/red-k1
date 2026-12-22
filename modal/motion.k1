@@ -58,8 +58,14 @@ fn word-stop(t: *doc/text, at: size, big: bool): size {
 }
 
 fn forward-word(t: *doc/text, at: size, big: bool): size {
-  let n = word-stop(t, at, big)
-  if (class(t, n, big) is :space) word-stop(t, n, big) else n
+  // A forward word motion visits each empty line once. Indented
+  // whitespace-only rows are still part of the gap between words.
+  let n = if (class(t, at, big) is :space) next-byte(t, at) else word-stop(t, at, big)
+  while n < t.len() and class(t, n, big) is :space {
+    if t.byte-at(n - 1) == 10 and (t.byte-at(n) == 10 or t.byte-at(n) == 13) break
+    n = next-byte(t, n)
+  }
+  n
 }
 
 fn backward-word(t: *doc/text, at: size, big: bool): size {
@@ -88,8 +94,9 @@ ns for app {
     let w = self.view()
     w.screen-goal = :none
     let t = self.text()
-    let target = t.row(w.cursor) + delta
-    if delta > 0 and w.reflow is :steady { w.reflow = :forward }
+    let row = t.row(w.cursor)
+    let target = row + delta
+    if w.reflow is :steady { w.reflow = :vertical .{ row, top = t.row(w.top) } }
     w.cursor = self.at-row(self.skip-blocks(target, delta))
     self.clamp(self.mode is :insert)
     // Keep a scrolled continuation while the destination is on a later
@@ -155,6 +162,14 @@ ns for app {
           if n < t.len() prev-byte(t, word-stop(t, n, big)) else t.len()
         },
         _ -> forward-word(t, p, big)
+      }
+      // A trailing newline resolves to column zero of the next row.
+      // Normal and Visual motion clamp its row to the last visible one.
+      // Operators need the original byte position for the edit range.
+      if self.op.is-empty() and not self.mode is :insert {
+        if next == t.len() and next > 0 and t.byte-at(next - 1) == 10 {
+          next = t.start(t.rows() - 1)
+        }
       }
       if next == p break
       p = next

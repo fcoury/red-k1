@@ -205,6 +205,20 @@ fn fit-margin(
   center
 }
 
+// A counted vertical motion repeats one line at a time. In the middle
+// of a file the full margin applies. Near either edge a step can fit in
+// the reduced margin, then the next step restores the full margin. Only
+// the final two margins need replaying. Mirror the distances for EOF.
+fn toward-edge(origin: size, row: size, top: size, margin: size): size {
+  let first = origin.min(2 * margin)
+  let edge = if origin > first top.min(first - margin) else top
+  for i in 0.until((first - row).max(0)) {
+    let target = first - i - 1
+    if target < edge + margin.min(edge) { edge = (target - margin).max(0) }
+  }
+  edge
+}
+
 // Plugin viewport events describe the same usable rows as the grid.
 // A row can belong to a divider, a window bar or a directory heading.
 fn inner-height(area: rect): size { area.height - (if area.height >= 2 1 else 0) }
@@ -313,6 +327,13 @@ fn measure-view(a: *app, id: size, w: *window, bars: bool, fixed: bool): layout 
       let space = if wrapping or cards.non-empty() requested else 0
       top = top.min((lines.len - height).max(space))
       if wrapping and height > 0 and id == a.focus and cards.is-empty() {
+        // The visible first and last lines determine how much margin
+        // remains near a file edge. Start with the smallest move that
+        // brings the cursor onscreen, then fit the available margin.
+        if margin > 0 and rows > height {
+          let onscreen = requested.min(cursor).max(cursor + 1 - height)
+          top = fit-margin(lines.as-span(), cursor, onscreen, height, margin, rows - 1, true)
+        }
         let distance = row - t.row(view-start.min(t.len()))
         let far = distance > 0 and distance < height and cursor - requested >= 2 * height
         if far and lines.[cursor].column > 0 {
@@ -324,10 +345,24 @@ fn measure-view(a: *app, id: size, w: *window, bars: bool, fixed: bool): layout 
           // when the logical line count fits inside this window.
           let gap = a.options.scrolloff.min((height - 1) / 2)
           top = fit-margin(lines.as-span(), cursor, top, height, gap, rows - 1, true)
-        } else if w.reflow is :forward and far and lines.[requested].row < row {
+        } else if w.reflow is :vertical before and row > before.row and far and lines.[requested].row < row {
           // A logical j can skip a continuation taller than a full page.
           // Start with the destination line when a page cannot reveal it.
           while top < cursor and lines.[top].row < row { top = top + 1 }
+        }
+        if w.reflow is :vertical prior and margin > 0 and rows > height {
+          let full = rows - height
+          let last = rows - 1
+          // A display slice with one segment per source row can use
+          // source distances. Actual continuations use fit-margin above.
+          if prior.top <= full and lines.len == (origin + height + 1).min(rows) - start {
+            if row < prior.row and row < 2 * margin {
+              top = toward-edge(prior.row, row, prior.top, margin)
+            } else if row > prior.row and last - row < 2 * margin {
+              let bottom = toward-edge(last - prior.row, last - row, full - prior.top, margin)
+              top = (full - bottom - start).max(0)
+            }
+          }
         }
         // Scroll the final line's remaining continuations into view, but
         // never past the screen row containing the cursor.

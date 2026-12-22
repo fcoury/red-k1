@@ -149,6 +149,10 @@ def compare(oracle, report):
         raise ValueError("Missing original key checkpoints")
     cases = original + json.loads(ADDITIONAL.read_bytes()) + json.loads(WINDOWS.read_bytes())
     cases.extend(json.loads(REGISTER_COMPAT.read_bytes()))
+    compare_cases(oracle, report, cases)
+
+
+def compare_cases(oracle, report, cases):
     if len(set(case["id"] for case in cases)) != len(cases):
         raise ValueError("Duplicate editor scenario name")
     with tempfile.TemporaryDirectory(prefix="red-states-") as tmp:

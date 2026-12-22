@@ -61,13 +61,16 @@ ns for app {
       if r.value.is-empty() continue
       if out.peek().non-empty() out.write("  ")
       out.write("$key: ")
-      for ch in r.value {
-        out.write-char(if ch == '\n' or ch == '\r' or ch == '\t' { ' ' } else ch)
+      // Stop only between scalars so clipping a long Unicode register
+      // cannot leave an incomplete character in the status message.
+      for cp in std/utf8/code-points(r.value) {
+        if cp == 10 or cp == 13 or cp == 9 out.write(" ")
+        else std/utf8/write-codepoint(out.&, cp)
         if out.peek().len() >= 65536 break
       }
       if out.peek().len() >= 65536 break
     }
-    if out.peek().is-empty() self.say("no registers") else self.say(out.build())
+    if out.peek().is-empty() self.notice("no registers") else self.notice(out.build())
   }
 
   fn undo-tree(*self) {
