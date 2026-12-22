@@ -7,6 +7,7 @@ fn text-panel(
   a: *editor/app, w: *plugins/worker, method: string, name: string, second: json, third: json
 ): result[empty, string] {
   require w.lookup(:panel, name, 0) is :some layer else { return :ok }
+  if method != "RestorePanelFocus" and not layer.text-panel return :ok
   if method is {
     "EnterTextPanelContext" -> { let _ = layer.enter-filter(a, value/str(second, ""), third).try },
     "ExitTextPanelContext" -> layer.exit-filter(a),
@@ -23,28 +24,37 @@ fn text-panel(
     },
     "ClearTextPanelComposer" -> layer.composer.clear(),
     "FocusTextPanelComposer" or "RestorePanelFocus" -> {
-      layer.visible = true
+      if not layer.visible return :ok
       if method == "FocusTextPanelComposer" {
+        if layer.disabled or layer.composer.area.is-none() return :ok
         layer.region = :prompt
         if layer.composer.area is :some draft and not draft.mode is :insert {
           draft.start-insert(draft.view().cursor)
         }
+      } else if layer.text-panel and (layer.disabled or not layer.region is :prompt) {
+        editor/focus-transcript(layer, true)
       }
       a.focus-panel(name)
       if not a.error a.say("")
     },
     "SetTextPanelHeaderDetail" -> { let _ = w.publish(layer.header.&, second).try },
-    "SetTextPanelActions" -> { let _ = w.publish(layer.actions.&, second).try },
+    "SetTextPanelActions" -> { let _ = w.panel-actions(layer, second).try },
     "AppendTextPanel" -> {
       let id = value/str(second, "")
+      let delta = value/str(third, "")
       let rows = list/from-span(layer.rows())
+      let found = false
       for row in rows {
         if value/prop(row, "id") != id continue
-        let text = value/prop(row, "text").concat(value/str(third, ""))
+        let text = value/prop(row, "text").concat(delta)
         rows.[it-index] = value/with-field(row, "text", :str text)
-        let _ = a.replace-transcript(w, layer, :array rows.as-span()).try
+        found = true
         break
       }
+      if not found {
+        rows.append(std/json/to-value(.{ id, kind = "agent", format = "markdown", text = delta }))
+      }
+      let _ = a.replace-transcript(w, layer, :array rows.as-span()).try
     },
     _ -> { return :err "Unknown text panel operation" }
   }

@@ -1,0 +1,332 @@
+"""Replay live text-panel updates, changing actions, focus and owner events."""
+
+import argparse
+from copy import deepcopy
+from pathlib import Path
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lua_host import with_plugin, BINARY, frame, difference, settle
+
+PLUGIN = r"""
+local red = require("red")
+local id = "results"
+local events = red.array()
+local function command(name, run)
+    red.command {name="Panel"..name, run=run}
+end
+local function initial()
+    return {{id="first",key="Alt-u",label="First"}}
+end
+local function replacement()
+    return {
+        {id="next",key="Alt-u",label="Next",description="Next entry"},
+        {id="done",key="Alt-y",label="Finish",compact_label="OK"},
+        {id="more",key="Alt-p",label="Previous",show_in_header=false},
+    }
+end
+local function open(composer, actions)
+    red.ui.create_text_panel(id, {
+        side="left",width=42,title="Notes",
+        composer=composer and {placeholder="Ask",rows=3} or nil,
+        header_actions=actions
+    })
+end
+local function seed()
+    red.ui.update_text_panel(id, {{id="body",kind="text",text="first\nπ and 🌊\nthird"}})
+end
+local function block(id,kind,text)
+    return {id=id,kind=kind,text=text}
+end
+command("Turns",function()
+    red.ui.update_text_panel(id, {
+        block("first","user","Question one"),
+        block("p1","agent","one 👋"),
+        block("act","activity","checked"),
+        block("p2","agent","continuation"),
+        block("again","user","Question two"),
+        block("p3","agent","two"),
+    })
+end)
+command("NoAnswer",function()
+    red.ui.update_text_panel(id, {
+        block("first","user","Question one"),
+        block("a","agent","one"),
+        block("again","user","Unanswered"),
+    })
+end)
+command("Key",function()
+    red.ui.set_text_panel_actions(id,{
+        {id="letter",key="r",label="Read"},
+        {id="modified",key="Alt-z",label="Zoom"},
+        {id="function",key="F6",label="List",show_in_header=false},
+    })
+end)
+command("Open", function() open(false,nil) end)
+command("Start", function() open(false,initial());seed() end)
+command("Compose", function() open(true,initial());seed() end)
+command("Plain", function() open(true,nil);seed() end)
+command("Text", seed)
+command("Markdown", function() red.ui.update_text_panel(id, {
+    {id="a",kind="text",format="markdown",text="## Hi"},
+    {id="body",kind="agent",format="markdown",text="This **is"}
+}) end)
+command("Rows", function()
+    local rows={}
+    for n=1,45 do table.insert(rows,"Line "..n) end
+    red.ui.update_text_panel(id,{{id="body",kind="text",text=table.concat(rows,"\n")}})
+end)
+command("Add", function() red.ui.append_text_panel(id, "body", " and more 👋") end)
+command("Finish", function() red.ui.append_text_panel(id, "body", " complete**.\n\n- one\n- two") end)
+command("Lines", function() red.ui.append_text_panel(id, "body", "\nline a\nline b\nline c\nline d") end)
+command("Another", function() red.ui.append_text_panel(id, "second", "Other *text*") end)
+command("Empty", function() red.ui.append_text_panel(id, "empty", "") end)
+command("Replace", function() red.ui.set_text_panel_actions(id,replacement()) end)
+command("None", function() red.ui.set_text_panel_actions(id,red.array()) end)
+command("Disable", function()
+    red.ui.set_text_panel_actions(id,{{id="first",key="Alt-u",label="First",enabled=false}})
+end)
+command("Letters",function()
+    red.ui.set_text_panel_actions(id,{
+        {id="letter",key="j",label="Jump"},
+        {id="one",key="Alt-e",label="Go"},
+        {id="two",key="Alt-e",label="Other"},
+    })
+end)
+command("Off",function() red.ui.set_text_panel_composer_state(id,false,"Disabled") end)
+command("Hide", function() red.ui.set_panel_visible(id,false) end)
+command("Show", function() red.ui.set_panel_visible(id,true) end)
+command("Close", function() red.ui.close_panel(id) end)
+command("Focus", function() red.ui.focus_panel(id) end)
+command("Prompt", function() red.ui.focus_text_panel_composer(id) end)
+command("Restore", function() red.ui.restore_panel_focus(id) end)
+command("Report", function(ctx)
+    ctx.storage.set("report",{events=events,panels=ctx.editor.state().panels,source=ctx.buffers.text()})
+    ctx.ui.message("report ready")
+end)
+red.on("panel:event:results", function(ctx, ev)
+    table.insert(events,ev)
+end)
+"""
+CASES = {
+    "first-chunk": "Open Add",
+    "next-chunk": "Open Add Add Finish",
+    "append": "Open Text Add",
+    "lines": "Open Text Lines Lines",
+    "markdown": "Open Markdown Finish",
+    "markdown-second": "Open Markdown Another",
+    "empty": "Open Empty",
+    "clear": "Open Add Text",
+    "hidden": "Start Hide Add Show",
+    "hidden-restore": "Start Hide Restore",
+    "hidden-focus": "Start Hide Focus",
+    "restore": "Start Restore Out",
+    "restore-open": "Open Text Restore Out",
+    "restore-pos": "Start Focus Down Right Out Restore Out",
+    "long": "Open Rows Lines",
+    "scrolled": "Open Rows Focus Top Out Lines Restore Out",
+    "tail": "Open Rows Focus Bottom Out Lines Restore Out",
+    "offscreen": "Open Rows Focus Top Down Right Out Add Focus Out",
+    "absent": "Add Replace Restore",
+    "after-close": "Start Close Add Replace Restore",
+    "actions": "Open Text Replace",
+    "actions-change": "Start Replace",
+    "actions-none": "Start None",
+    "actions-disabled": "Start Disable",
+    "actions-reopen": "Start Replace Close Start",
+    "initial-key": "Start Focus First Out",
+    "new-key": "Start Replace Focus FinishKey Out",
+    "reused-key": "Start Replace Focus First Out",
+    "disabled-key": "Start Disable Focus First Out",
+    "cleared-key": "Start None Focus First Out",
+    "compose": "Compose",
+    "compose-append": "Compose Add",
+    "compose-actions": "Compose Replace",
+    "compose-none": "Compose None",
+    "compose-disabled": "Compose Disable",
+    "compose-restore": "Compose Prompt Type Out Restore Out",
+    "compose-scroll": "Compose Focus Down Out Restore Out",
+    "compose-new": "Compose Replace Prompt FinishKey Out",
+    "compose-hidden": "Compose Replace Prompt HiddenKey Out",
+    "compose-old": "Compose Replace Prompt First Out",
+    "plain-actions": "Plain Replace",
+    "key-simple": "Open Text Key Focus Letter Out",
+    "key-fn": "Open Text Key Focus Function Out",
+    "key-alt": "Open Text Key Focus Modified Out",
+    "key-scroll": "Open Rows Key Focus Top Modified Out",
+    "key-bottom": "Open Rows Key Focus Bottom Modified Out",
+    "compose-submit": "Compose Prompt Type Submit Out",
+    "compose-blank": "Compose Prompt Submit Out",
+    "compose-cancel": "Compose Prompt Type Esc Esc Out",
+    "compose-tab": "Compose Prompt Type Tab Down Out Restore Out",
+    "copy-turn": "Open Turns Focus Copy Out Paste",
+    "copy-bottom": "Open Turns Focus Bottom Copy Out Paste",
+    "copy-whole": "Open Turns Focus All Out Paste",
+    "copy-alone": "Open Markdown Focus Copy Out Paste",
+    "copy-alternate": "Open Turns Focus FinishKey Out Paste",
+    "copy-none": "Open NoAnswer Focus Bottom Copy Out",
+    "copy-plain": "Open Text Focus Copy Out",
+    "copy-scrolled": "Open Rows Focus All Out Paste",
+    "copy-none-retain": "Yank Open NoAnswer Focus Bottom Copy Out Paste",
+    "copy-whole-retain": "Yank Open Turns Focus All Out Paste",
+    "click-change": "Start Replace ClickNext Out",
+    "click-finish": "Start Replace ClickFinish Out",
+    "click-cleared": "Start None ClickFinish Out",
+    "click-disabled": "Start Disable ClickFinish Out",
+    "compose-click": "Compose Replace ClickBottom Out",
+    "compose-disabled-restore": "Compose Prompt Type Out Off Restore Out",
+    "compose-disabled-prompt": "Compose Off Prompt",
+    "compose-disabled-short": "Compose Off Focus First Out",
+    "compose-disabled-input": "Compose Off Focus Down Out",
+    "key-priority": "Start Letters Focus Down Out",
+    "key-duplicate": "Start Letters Focus Other Out",
+    "key-raw": "Start Focus Function Out",
+    "key-raw-modified": "Start Focus Modified Out",
+    "compose-key": "Compose Prompt Word Left Bksp RightOne Out",
+    "compose-motion": "Compose Prompt Word Esc MoveStart MoveEnd Out",
+    "compose-undo": "Compose Prompt Word Esc Undo Out",
+    "compose-redo": "Compose Prompt Word Esc Undo Redo Out",
+    "compose-undo-delete": "Compose Prompt Word Esc Undo Cut Submit Out",
+    "compose-undo-replace": "Compose Prompt Word Esc Undo Overwrite Submit Out",
+    "compose-undo-left": "Compose Prompt Word Esc Undo Left Cut Submit Out",
+    "compose-undo-type": "Compose Prompt Word Esc Undo Insert Submit Out",
+    "compose-redo-delete": "Compose Prompt Word Esc Undo Redo Cut Submit Out",
+    "compose-redo-left": "Compose Prompt Word Esc Undo Redo Left Cut Submit Out",
+    "compose-redo-type": "Compose Prompt Word Esc Undo Redo Insert Submit Out",
+    "compose-undo-emoji": "Compose Prompt Emoji Esc Undo Cut Submit Out",
+}
+KEYS = {
+    "Down": "j",
+    "Right": "ll",
+    "Out": "\x17l",
+    "Top": "gg",
+    "Bottom": "G",
+    "Type": "local 👋",
+    "First": "\x1bu",
+    "FinishKey": "\x1by",
+    "HiddenKey": "\x1bp",
+    "Letter": "r",
+    "Function": "\x1b[17~",
+    "Modified": "\x1bz",
+    "Submit": "\r",
+    "Esc": "\x1b",
+    "Tab": "\t",
+    "Copy": "y",
+    "All": "Y",
+    "Paste": "p",
+    "Yank": "yw",
+    "ClickNext": "\x1b[<0;29;1M\x1b[<0;29;1m",
+    "ClickFinish": "\x1b[<0;37;1M\x1b[<0;37;1m",
+    "ClickBottom": "\x1b[<0;5;23M\x1b[<0;5;23m",
+    "Other": "\x1be",
+    "Word": "abc",
+    "Left": "\x1b[D",
+    "Bksp": "\x7f",
+    "RightOne": "\x1b[C",
+    "MoveStart": "0",
+    "MoveEnd": "$",
+    "Undo": "u",
+    "Redo": "\x12",
+    "Cut": "x",
+    "Overwrite": "rZ",
+    "Insert": "iQ",
+    "Emoji": "β👋q",
+}
+
+
+def run(exe, reference, root, steps):
+    screens = []
+    with with_plugin(exe, reference, root, PLUGIN, content="one\ntwo\n") as (ed, read):
+        ed.resize(132, 25)
+        settle(ed, 0.2)
+        for step in steps.split():
+            ed.send(KEYS.get(step, ":Panel" + step + "\r"), frame=False)
+            settle(ed, 0.16)
+            screens.append((step, frame(ed)))
+        ed.send(":PanelReport\r", frame=False)
+        ed.sees("report ready")
+        result = read("report")
+        if "Paste" not in steps:
+            assert result["source"]["text"] == "one\ntwo\n", result
+        return screens, result
+
+
+def check_draft(name, rust, k1):
+    # Keep this known API difference visible without waiving any other field.
+    # Rust exposes private drafts in editor snapshots. K1 omits them.
+    if not (name.startswith("compose") or name == "plain-actions"):
+        return False
+    left = rust["panels"]["panels"][0]["text"]
+    right = k1["panels"]["panels"][0]["text"]
+    assert right["composer"] is None, right
+    draft = left["composer"]
+    expected = {
+        "compose-key": "ac",
+        "compose-motion": "abc",
+        "compose-undo": "ab",
+        "compose-redo": "abc",
+    }
+    if name in ("compose-restore", "compose-cancel", "compose-tab", "compose-disabled-restore"):
+        expected[name] = "local 👋"
+    assert draft["text"] == expected.get(name, ""), (name, draft)
+    assert 0 <= draft["cursor"] <= len(draft["text"])
+    submitted = {
+        "compose-undo-delete": "ab",
+        "compose-undo-replace": "ab",
+        "compose-undo-left": "a",
+        "compose-undo-type": "abQ",
+        "compose-redo-delete": "abc",
+        "compose-redo-left": "ab",
+        "compose-redo-type": "abcQ",
+        "compose-undo-emoji": "β👋",
+        "compose-submit": "local 👋",
+    }
+    if name in submitted:
+        for report in (rust, k1):
+            values = [event["text"] for event in report["events"] if event["action"] == "submit"]
+            assert values == [submitted[name]], (name, values)
+    return True
+
+
+def compare(red, names, show, strict):
+    frames = bad = wrong = events = drafts = 0
+    for name in names:
+        with tempfile.TemporaryDirectory(dir="/tmp", prefix="rk-stream-") as tmp:
+            root = Path(tmp).resolve() / "home"
+            expected, a = run(red, True, root, CASES[name])
+            root.rename(root.with_name("reference"))
+            actual, b = run(BINARY, False, root, CASES[name])
+            for (step, left), (_, right) in zip(expected, actual, strict=True):
+                frames += 1
+                if why := difference(left, right):
+                    bad += 1
+                    print(name, step, why)
+            events += len(a["events"])
+            comparable = a
+            if check_draft(name, a, b):
+                drafts += 1
+                if not strict:
+                    comparable = deepcopy(a)
+                    comparable["panels"]["panels"][0]["text"]["composer"] = None
+            wrong += comparable != b
+            if show or comparable != b:
+                print(name, "Rust", a, "K1", b)
+    print(
+        f"{frames-bad}/{frames} styled grids, {len(names)-wrong}/{len(names)} reports, "
+        f"{events} reference events, {drafts} draft differences."
+    )
+    if bad or wrong:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("red", type=Path)
+    parser.add_argument("cases", nargs="*")
+    parser.add_argument("--show", action="store_true")
+    parser.add_argument(
+        "--strict", action="store_true", help="Include the outstanding draft snapshot difference"
+    )
+    args = parser.parse_args()
+    compare(args.red.resolve(), args.cases or CASES, args.show, args.strict)

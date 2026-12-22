@@ -25,7 +25,6 @@ type view = {
   options: model,
   content: model,
   header: model,
-  actions: model,
   composer: composer/state,
   filter: panel-filter,
   search: row-search,
@@ -85,7 +84,6 @@ ns for view {
     self.options.clear()
     self.content.clear()
     self.header.clear()
-    self.actions.clear()
     self.composer.close()
     self.filter.destroy()
     self.search.close()
@@ -183,7 +181,7 @@ ns for worker {
   fn publication-size(*self, previous: size, data: json): result[size, string] {
     let n: size = 0
     for view in self.views {
-      n = n + view.options.bytes + view.content.bytes + view.header.bytes + view.actions.bytes
+      n = n + view.options.bytes + view.content.bytes + view.header.bytes
       n = n + view.filter.options.bytes + view.filter.content.bytes + view.filter.preview.bytes
     }
     let bytes = std/json/to-string(data).len()
@@ -193,6 +191,12 @@ ns for worker {
 
   fn publish(*self, target: *model, data: json): result[empty, string] {
     target.replace(data, self.publication-size(target.bytes, data).try)
+  }
+
+  // Rendering, keyboard dispatch and hit testing all read header_actions.
+  // Replace the options arena only after the new model fits the budget.
+  fn panel-actions(*self, layer: *view, actions: json): result[empty, string] {
+    self.publish(layer.options.&, value/with-field(layer.options.data, "header_actions", actions))
   }
 
   fn publish-tree(*self, layer: *view, data: json, filesystem: bool): result[empty, string] {

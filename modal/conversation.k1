@@ -102,10 +102,28 @@ ns for app {
         self.text-panel-action(w, layer, id)
         return
       }
-      if key.starts-with("<A-") {
-        if w.path == "builtin:agent" and layer.id == "agent-conversation" and self.follow-key(layer, key) return
+      if key.starts-with("<A-") and w.path == "builtin:agent" and layer.id == "agent-conversation" and
+         self.follow-key(layer, key) return
+      if layer.region is :transcript and transcript-motion(layer, key) return
+      if not w.rpc {
+        let reading = not layer.region is :prompt
+        if (reading and (key == "y" or key == "Y")) or key == "<A-y>" {
+          self.copy-transcript(layer, key == "Y")
+          return
+        }
         if panel-binding(layer, key) is :some action {
           self.text-panel-action(w, layer, action)
+          return
+        }
+        if key.starts-with("<A-") {
+          // Once the focused region declines a shortcut, Red offers
+          // global plugin commands before sending a raw panel key.
+          let name = setting-key(key)
+          let binding = value/nested(commands/configured-keys(self), "normal", name)
+          if value/field(binding, "PluginCommand") is :str command and commands/global-command(self, command) {
+            self.say("")
+            self.mapped-action(binding, 0)
+          } else self.text-panel-action(w, layer, name)
           return
         }
       }
@@ -139,7 +157,7 @@ ns for app {
           if layer.transcript-row is :some row and row < lines.len() {
             self.activate-row(w, layer, lines.[row])
           }
-        } else transcript-motion(layer, key)
+        } else if not w.rpc { self.panel-notice(w, layer, setting-key(key)) }
         return
       }
     }
@@ -147,19 +165,21 @@ ns for app {
     require layer.composer.area is :some draft else { return }
     self.say("")
     if layer.composer.key(key, paste, (layer.dock.box.width - 4).max(1)) is {
-      :cancel -> focus-transcript(layer, false),
+      :cancel -> {
+        focus-transcript(layer, false)
+        self.panel-notice(w, layer, "composer_blur")
+      },
       :submit -> {
         let text = draft.text().contents()
-        let message = std/json/to-string(.{
-          event = "panel:event:${layer.id}",
-          payload = .{ action = "submit", text, id = layer.id }
-        })
+        let message = panel-event(layer, "submit", :some text)
         if not self.send-prompt(w, text, message) return
         layer.composer.clear()
         layer.scrollback-held = false
         layer.top = 0
       },
-      _ -> {}
+      :editing -> {
+        self.panel-notice(w, layer, "composer_input")
+      }
     }
   }
 }
@@ -275,10 +295,11 @@ fn panel-binding(layer: *view, key: string): ?string {
   if shortcut.starts-with("Alt-") and key == "<A-${shortcut.drop(4)}>" {
     return :some value/prop(layer.header.data, "action")
   }
+  if not layer.region is :transcript return :none
   for action in value/elements(value/field(layer.options.data, "header_actions")) {
     if not value/yes(value/field(action, "enabled"), true) continue
     let label = value/prop(action, "key")
-    if label.starts-with("Alt-") and key == "<A-${label.drop(4)}>" return :some value/prop(action, "id")
+    if rpc-panels/shortcut(label) is :some token and token == key return :some value/prop(action, "id")
   }
   :none
 }
@@ -289,8 +310,7 @@ ns for app {
   fn activate-row(*self, w: *worker, layer: *view, row: transcript-line) {
     if w.rpc or row.action.is-empty() or self.vim.depth != 0 or self.mapping.running return
     if w.path == "builtin:agent" and row.action.starts-with("change:") self.chat.follow.clear()
-    let payload = .{ id = layer.id, action = "activate_block", text = row.action }
-    self.send-step(w, std/json/to-string(.{ event = "panel:event:${layer.id}", payload }), false)
+    self.send-panel-event(w, layer, "activate_block", row.action)
   }
 
   fn text-panel-action(*self, w: *worker, layer: *view, action: string) {
@@ -305,9 +325,7 @@ ns for app {
       // The connection decides whether to dispose a panel after close.
       return
     } else {
-      self.send-step(w, std/json/to-string(.{
-        event = "panel:event:${layer.id}", payload = .{ id = layer.id, action }
-      }), false)
+      self.panel-notice(w, layer, action)
     }
     if action == "close" {
       self.unzoom()

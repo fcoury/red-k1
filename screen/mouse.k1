@@ -232,6 +232,7 @@ ns for app {
         }
         if m.button != 0 return true
         if self.mode is :insert { self.finish-insert() }
+        let was-focused = layer.focused
         self.focus-panel-control(layer.id)
         self.reset-keys()
         self.say("")
@@ -239,19 +240,26 @@ ns for app {
         let bounds = transcript-layout(layer)
         if m.y == box.y and bounds.heading > 0 {
           let detail = controls.detail
-          if m.x >= detail.start and m.x < detail.end {
-            self.text-panel-action(w, layer, detail.action)
-          } else if controls.actions.hit(m.x) is :some action {
+          let button: ?string = if m.x >= detail.start and m.x < detail.end :some detail.action
+                       else controls.actions.hit(m.x)
+          if button is :some action {
+            if (not was-focused) and not w.rpc { layer.region = :actions }
             self.text-panel-action(w, layer, action)
-          } else if layer.rpc-id.non-empty() { focus-transcript(layer, true) }
+          } else {
+            focus-transcript(layer, true)
+            if not w.rpc { self.panel-notice(w, layer, "select") }
+          }
           return true
         }
         if layer.filter.active() { self.filter-click(w, layer, m); return true }
-        if m.y == box.y + box.height - 1 and (bounds.footer or layer.composer.area.is-some()) {
+        if m.y == box.y + box.height - 1 and (bounds.footer or (bounds.rows > 0 and layer.composer.area.is-some())) {
           if bounds.footer {
             let end = box.x + box.width - 1
             if m.x < end and m.x >= end - reading-bar(layer).layout.suffix.len() self.open-shortcuts-for(:reading-bar)
-          } else if controls.footer.hit(m.x) is :some action self.text-panel-action(w, layer, action)
+          } else if controls.footer.hit(m.x) is :some action {
+            if (not was-focused) and not w.rpc { layer.region = :actions }
+            self.text-panel-action(w, layer, action)
+          }
           return true
         }
         if m.y >= bounds.top and (not layer.disabled) and layer.composer.area is :some draft {

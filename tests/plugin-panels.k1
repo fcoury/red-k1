@@ -1,6 +1,54 @@
 #if k1/test ns test-live-panels {
   use std/json/json
 
+  fn(test-runtime) replaced-buttons-and-streamed-blocks-belong-to-one-panel() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("source.txt", "unchanged", :none)
+    let w = plugins/new-worker("fixture.lua", "fixture")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    let p = w.surface-for(:panel, "log", 0).!
+    p.text-panel = true
+    p.region = :transcript
+    p.dock.box = .{ x = 0, y = 0, width = 38, height = 12 }
+    let _ = p.options.set(std/json/to-value(.{ title = "Notes" })).!
+    let high: size = 0
+    for i in 0.until(48) {
+      let mark = mem/current-arena().mark()
+      let button = std/json/to-value(.{ key = "Alt-r", id = "run-$i", label = "Run $i" })
+      let _ = sdk/text-panel(a, w, "SetTextPanelActions", "log", :array [button], :null).!
+      let _ = sdk/text-panel(a, w, "AppendTextPanel", "log", :str "answer", :str "x").!
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(value/prop(p.options.data, "title"), "Notes")
+      assert-equals(editor/panel-binding(p, "<A-r>").!, "run-$i")
+      let controls = editor/panel-controls(a, p)
+      assert-equals(controls.actions.hit(controls.actions.x).!, "run-$i")
+      assert-equals(p.rows().len(), 1)
+      let block = p.rows().[0]
+      assert-equals(value/prop(block, "text"), editor/repeated("x", i + 1))
+      assert-equals(value/prop(block, "kind"), "agent")
+      assert-equals(value/prop(block, "format"), "markdown")
+      if i == 0 { high = lifetime/census/live }
+      assert-equals(lifetime/census/live, high)
+    }
+    // Account for the rest of a worker's publication budget without
+    // allocating a large payload. Rejection must keep the old button live.
+    let other = w.surface-for(:panel, "other", 0).!
+    other.content.bytes = child/LIMIT
+    assert(w.panel-actions(p, :array []) is :err _)
+    assert-equals(editor/panel-binding(p, "<A-r>").!, "run-47")
+    assert(w.panel-actions(other, :array []) is :err _)
+    assert(other.rows().is-empty())
+    other.content.bytes = 0
+    let _ = w.panel-actions(p, :array []).!
+    assert(editor/panel-binding(p, "<A-r>").is-none())
+    assert(editor/panel-controls(a, p).actions.buttons.is-empty())
+    assert(a.text().matches("unchanged"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
   fn(test-runtime) pending-rows-survive-scratch-reset-without-stealing-focus() {
     let before = lifetime/census/live
     let a = editor/new()

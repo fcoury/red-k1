@@ -74,17 +74,17 @@ ns for reading-point {
   }
 }
 
-fn transcript-motion(layer: *view, key: string) {
+fn transcript-motion(layer: *view, key: string): bool {
   let counting = key != "0" or layer.motion-count > 0
   if counting and key.len() == 1 and key.[0].to-ascii-digit() is :some digit {
     layer.motion-count = (layer.motion-count * 10 + digit.as-size()).min(100000)
-    return
+    return true
   }
   let count = layer.motion-count.max(1)
   layer.motion-count = 0
   let bounds = transcript-layout(layer)
   let lines = bounds.lines
-  if lines.is-empty() return
+  if lines.is-empty() return false
   let row = (layer.transcript-row ? bounds.offset).min(lines.len() - 1)
   let point = reading-point.{ lines, row, byte = 0 }
   point.at-column(layer.transcript-column)
@@ -95,7 +95,7 @@ fn transcript-motion(layer: *view, key: string) {
     "j" or "<Down>" -> { step = 1 },
     "k" or "<Up>" -> { step = -1 },
     "G" or "g" -> {
-      if not point.seek(if key == "g" 0 else lines.len() - 1, if key == "g" 1 else -1) return
+      if not point.seek(if key == "g" 0 else lines.len() - 1, if key == "g" 1 else -1) return true
       if key == "G" { point.byte = unicode/previous(point.text(), point.text().len()) }
     },
     "0" or "<Home>" -> { point.byte = 0 },
@@ -134,10 +134,10 @@ fn transcript-motion(layer: *view, key: string) {
       }
       point.at-column(goal)
     },
-    _ -> return
+    _ -> return false
   }
   if step != 0 {
-    if not point.seek(row + count * step, step) return
+    if not point.seek(row + count * step, step) return true
     layer.transcript-goal = :some (layer.transcript-goal ? goal)
     point.at-column(layer.transcript-goal.!)
   } else { layer.transcript-goal = :none }
@@ -147,4 +147,32 @@ fn transcript-motion(layer: *view, key: string) {
   layer.transcript-row = :some point.row
   layer.transcript-start = first
   layer.transcript-column = point.column()
+  true
+}
+
+// Copy the source text, including Markdown, regardless of how many
+// display rows it occupies. A queued prompt does not start a new turn.
+fn transcript-copy(layer: *plugins/view, all: bool): ?string {
+  let blocks = layer.rows()
+  let turn = if all 0 else selected-turn(layer, transcript-layout(layer).lines)
+  let texts: list[string] = []
+  for item in blocks.drop(turn) {
+    let kind = value/prop(item, "kind")
+    if (not all) and turn > 0 and kind == "user" break
+    let text = value/prop(item, "text")
+    if text.non-empty() and (all or kind == "agent") texts.append(text)
+  }
+  if not all {
+    if texts.is-empty() return :none
+    if turn == 0 return texts.last()
+  }
+  :some string/join(texts.as-span(), "\n\n")
+}
+
+ns for app {
+  fn copy-transcript(*self, layer: *plugins/view, all: bool) {
+    // The panel handles this key locally. No status row is published and
+    // an unanswered turn leaves the previous register untouched.
+    if transcript-copy(layer, all) is :some text self.default-register(text, false)
+  }
 }
