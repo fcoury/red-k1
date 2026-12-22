@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import subprocess
 import sys
 import tempfile
 import time
@@ -70,6 +71,7 @@ CASES = {
     "multi": [":e other.txt\r", "j", ":e sample.txt\r", "2l"],
     "unsaved": [":e other.txt\r", "iDraft\x1b", ":b#\r"],
     "changed": ["iDone \x1b", ":w!\r"],
+    "attached-wq": ["iEdited \x1b"],
     "stop-dirty": ["iDraft\x1b"],
     "stop-split": [":vs other.txt\r", "jl"],
     "crash": [],
@@ -142,6 +144,41 @@ def act(ed, case):
         settle(ed, 0.15)
 
 
+def attached_write(exe, reference, home, work, env, args):
+    # Use each editor's own client. A compatible client talking to a Rust
+    # owner would not exercise the shutdown race in codersauce/red#551.
+    directory = home / ("config/red/run" if reference else "state/red-k1/run")
+    env = dict(env, PATH="/usr/bin:/bin", TERM="xterm-256color")
+    owner = subprocess.Popen([exe, "--core-session", "tour", *args, work / "sample.txt"],
+                             cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    try:
+        deadline = time.monotonic() + 10
+        while not (directory / "tour.pid").is_file():
+            if owner.poll() is not None or time.monotonic() > deadline:
+                raise AssertionError("The session owner did not start")
+            time.sleep(0.02)
+        ed = Editor(work, ["--attach", "tour"], env, fresh=True, binary=exe)
+        try:
+            act(ed, "attached-wq")
+            ed.sees("Edited untouched")
+            ed.send(":wq\r", frame=False)
+            ed.wait(lambda: ed.proc.poll() is not None)
+            ed.pump_for(0.1)
+            assert owner.wait(timeout=6) == 0
+            ed.check_modes()
+            if reference and ed.proc.returncode == 1:
+                assert b"17B written" in ed.raw and b"Broken pipe" in ed.raw
+                print("Rust #551 returned 1 after writing 17 bytes and closing the owner.")
+            else:
+                assert ed.proc.returncode == 0 and b"Broken pipe" not in ed.raw, ed.proc.returncode
+        finally:
+            ed.close()
+    finally:
+        if owner.poll() is None:
+            owner.terminate()
+            owner.wait(timeout=5)
+
+
 def run(exe, reference, home, case):
     source = PROGRAM.replace("BODY", BODY.get(case, ""))
     if case in ("empty-init", "empty-reject"):
@@ -185,15 +222,22 @@ red.on("editor:ready",function(ctx) calls=calls+1 end)
             "XDG_CACHE_HOME": str(home / "cache"),
         }
         args = [arg for flag in [*OFFLINE, "key_hints.enabled=false"] for arg in ("-c", flag)]
-        ed = Editor(work, [*args, "sample.txt"], env, fresh=True, binary=exe)
-        try:
-            act(ed, case)
-            ed.quit()
-        finally:
-            ed.close()
+        if case == "attached-wq":
+            attached_write(exe, reference, home, work, env, args)
+        else:
+            ed = Editor(work, [*args, "sample.txt"], env, fresh=True, binary=exe)
+            try:
+                act(ed, case)
+                ed.quit()
+            finally:
+                ed.close()
     after = results(home, reference, start, int(time.time()))
     assert not (work / "must-not-run").exists()
     expected = b"Done untouched\n" if case == "changed" else b"untouched\n"
+    if case == "attached-wq":
+        expected = b"Edited untouched\n"
+        assert after["observe:complete"] is True and after["observe:count"] == 1
+        assert after["observe:snap"]["buffers"][0]["dirty"] is False
     assert (work / "sample.txt").read_bytes() == expected
     assert (work / "other.txt").read_bytes() == b"other\nsecond\n"
     assert "observe:late" not in after

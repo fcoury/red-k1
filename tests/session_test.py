@@ -193,6 +193,23 @@ class DetachTest(unittest.TestCase):
                 editor.wait(lambda: editor.proc.poll() is not None)
                 self.assertEqual(editor.proc.returncode, 0)
 
+    def test_eof_without_shutdown_confirmation_fails_even_after_a_save_notice(self):
+        with self.reference_listener(os.getpid()) as (listener, _):
+            editor = Editor(self.root, ["--attach", "ref.2"])
+            self.addCleanup(editor.close)
+            with listener.accept()[0] as peer, peer.makefile("rwb") as stream:
+                peer.settimeout(3)
+                self.assertEqual(json.loads(stream.readline())["type"], "connect")
+                stream.write(b'{"type":"connected","protocol_version":5,'
+                             b'"render":{"lines":[{"row":0,"text":"17B written"}]}}\n')
+                stream.flush()
+                editor.sees("17B written")
+            editor.wait(lambda: editor.proc.poll() is not None)
+            editor.pump(0)
+            self.assertEqual(editor.proc.returncode, 1)
+            self.assertIn(b"Session connection closed", editor.raw)
+            editor.check_modes()
+
     def test_foreign_owner_pid_is_checked_before_authentication(self):
         with self.reference_listener(999999999) as (sock, token):
             result = subprocess.run(
