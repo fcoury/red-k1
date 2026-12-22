@@ -90,36 +90,49 @@ fn omitted(reason: string): string {
   "Active editor context from red-buffer://omitted:\n\n```text\nEditor context omitted: the active file is $reason.\n```"
 }
 
-// The block tool uses grapheme columns, independent of the terminal's
-// tab stop and cell widths. Each selected line contributes a newline.
 fn selected-text(a: *app, limit: size): string {
+  if a.mode is :block { return block-text(a, limit) ? "" }
   let t = a.text()
-  if not a.mode is :block {
-    let range = a.selection()
-    let end = (range.from + limit).min(range.to)
-    while end > range.from and not t.is-boundary(end) { end = end - 1 }
-    return t.slice(range.from, end)
-  }
+  let range = a.selection()
+  let end = (range.from + limit).min(range.to)
+  while end > range.from and not t.is-boundary(end) { end = end - 1 }
+  t.slice(range.from, end)
+}
+
+// A block uses grapheme columns and contributes one newline per row.
+// A NUL outside the chosen columns does not belong to the selection.
+fn block-text(a: *app, limit: size): ?string {
+  let t = a.text()
   let w = a.view()
   let first = t.row(w.anchor)
   let last = t.row(w.cursor)
   let start = unicode/grapheme-index(t.line(first), w.anchor - t.start(first))
   let stop = unicode/grapheme-index(t.line(last), w.cursor - t.start(last))
   let out = string-builder/new()
+  let full = false
+  let end = t.end(first.max(last))
   for row in first.min(last).until(first.max(last) + 1) {
+    if full and not t.contains-byte(t.start(row), t.end(row), '\0') continue
     let line = t.line(row)
     let left = unicode/grapheme-byte(line, start.min(stop))
     let right = unicode/grapheme-byte(line, start.max(stop) + 1)
     let part = line.slice(left, right)
+    if part.contains('\0') return :none
+    if full continue
     let room = limit - out.peek().len()
-    if room <= part.len() { out.write(part.take(unicode/floor(part, room))); break }
-    out.writeln(part)
-    if out.peek().len() >= limit break
+    if room <= part.len() out.write(part.take(unicode/floor(part, room)))
+    else out.writeln(part)
+    full = room <= part.len() + 1
+    if full and not t.contains-byte(t.end(row), end, '\0') break
   }
-  out.build()
+  :some out.build()
 }
 
-fn describe(a: *app): json {
+fn describe(a: *app): json { active-context(a, local-plugin = false) }
+
+// Lua already sees the active name in editor.info(). Keep that label on
+// local omissions while leaving it out of context sent to the provider.
+fn active-context(a: *app, local-plugin: bool): json {
   let b = a.active()
   let t = a.text()
   let path = b.file.path
@@ -129,10 +142,11 @@ fn describe(a: *app): json {
   let line = t.row(w.cursor)
   let column = unicode/grapheme-index(t.line(line), w.cursor - t.start(line)) + 1
   let cursor = .{ line = line + 1, column }
+  let label: json = if local-plugin :str file else :null
   let withheld: ?string = if b.excluded-alias :some "a sensitive file" else omit(a.root, path)
   if withheld is :some reason {
     return std/json/to-value(.{
-      uri = "red-buffer://omitted", included = false, cursor, file = json:null,
+      uri = "red-buffer://omitted", included = false, cursor, file = label,
       summary = "context omitted ($reason)", text = "Editor context omitted: the active file is $reason."
     })
   }
@@ -152,7 +166,16 @@ fn describe(a: *app): json {
   // Cap the slice before decoding. UTF-8 uses at most four bytes per scalar.
   let stop = (from + MAX_CHARS * 4).min(to)
   while stop > from and not t.is-boundary(stop) { stop = stop - 1 }
-  let text = if (a.mode is :block) selected-text(a, MAX_CHARS * 4 + 1) else t.slice(from, stop)
+  // Test the entire source before truncation, even if the first NUL
+  // falls beyond the last character the provider would receive.
+  let source: ?string = if a.mode is :block { block-text(a, MAX_CHARS * 4 + 4) }
+                       else if t.contains-byte(from, to, '\0') :none else :some t.slice(from, stop)
+  require source is :some text else {
+    return std/json/to-value(.{
+      uri = "red-buffer://omitted", included = false, cursor, file = label,
+      summary = "context omitted (binary data)", text = "Editor context omitted: the active buffer contains binary data."
+    })
+  }
   if a.mode is :block { to = from + text.len() }
   let index: size = 0
   for 0.until(MAX_CHARS) {
@@ -160,19 +183,13 @@ fn describe(a: *app): json {
     index = unicode/decode(text, index).end
   }
   let body = text.take(index)
-  if body.contains-string("\0") {
-    return std/json/to-value(.{
-      uri = "red-buffer://omitted", included = false, cursor, file = json:null,
-      summary = "context omitted (binary data)", text = "Editor context omitted: the active buffer contains binary data."
-    })
-  }
   let dirty = if b.data.dirty " (unsaved)" else ""
   let out = string-builder/new()
   out.write("Active file: $file\n")
   out.write("Cursor: line ${line + 1}, column $column\nContext: $kind lines ${first + 1}-${last + 1}$dirty\n")
   let diagnostics: list[json] = []
   for note in b.language.diagnostics {
-    if note.line < first or note.line > last continue
+    if note.end-line < first or note.line > last continue
     if diagnostics.is-empty() out.write("Diagnostics:\n")
     let severity = if note.severity is {
       1 -> "Error", 2 -> "Warning", 3 -> "Information", 4 -> "Hint", _ -> "Diagnostic"

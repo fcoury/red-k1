@@ -12,6 +12,37 @@
     assert(snapshot.contains-string("context truncated"))
   }
 
+  fn(test-runtime) omitted-context-cannot-expose-an-early-excerpt-of-binary-text() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let long = editor/repeated("x", conversation/MAX_CHARS * 4 + 1)
+    let b = a.install("", "not for export$long\0end\n", :none)
+    let t = b.data.text.&
+    for gap in [0, 5, t.len() - 1, t.len()]: span[size] {
+      let mark = mem/current-arena().mark()
+      t.move-gap(gap)
+      let info = conversation/describe(a)
+      assert(value/field(info, "file") is :null)
+      assert-equals(value/prop(info, "uri"), "red-buffer://omitted")
+      assert(not value/prop(info, "text").contains-string("not for export"))
+      let local = conversation/active-context(a, local-plugin = true)
+      assert-equals(value/prop(local, "file"), "[No Name]")
+      assert-equals(value/prop(local, "text"), value/prop(info, "text"))
+      mem/current-arena().pop-to-mark(mark)
+    }
+  }
+
+  fn(test-runtime) block-omission-checks-only-selected-columns-even-after-the-limit() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("", "ab\ncd\nx\0\n", :none)
+    a.mode = :block
+    a.view().cursor = a.text().start(2)
+    assert-equals(conversation/block-text(a, 2).!, "a\n")
+    a.view().cursor = a.text().start(2) + 1
+    assert(conversation/block-text(a, 2).is-none())
+  }
+
   fn(test-runtime) ignore-rules-prefer-direct-matches-and-limit-work() {
     let budget: size = 100
     assert(conversation/apply-ignore("sub/file\n!sub/", "sub/file", false, false, budget.&).!)
