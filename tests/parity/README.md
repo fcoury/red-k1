@@ -263,6 +263,15 @@ python3 tests/parity/completion_server.py .cache/reference/target/release/red
 
 The [word cases](completion.py) compare each terminal grid, menu colors, bold matches, selection, caret, undo and redo. The [local server](completion_server.py) waits for an explicit release before it answers. The test compares the visible choices before and after the reply, UTF-16 request positions, trigger characters, saved bytes and undo. Cases cover typing during a request, retaining a manually selected word and dismissing a pending update.
 
+## Exchange large sessions
+
+```fish
+python3 tests/parity/large_session.py .cache/reference/target/release/red --buffers 502
+python3 tests/parity/large_session.py .cache/reference/target/release/red --buffers 1024
+```
+
+[The session comparison](large_session.py) starts with a different editor in each direction. It edits the last of many files in a vertical split, resumes the other editor from the generated snapshot and tries undo, redo and undo again. It checks every buffer index, path, dirty flag, text and original file, the active split and cursor, and the standalone terminal text. The [K1 process test](../session_test.py) also covers named workspaces and removing a middle file before an ordinary reopen.
+
 ## Compare Find Files
 
 ```fish

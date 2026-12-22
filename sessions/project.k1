@@ -69,7 +69,7 @@ fn project-data(a: *app): result[json, string] {
   :ok(legacy-project(a.root) ? json:null)
 }
 
-type mapping = { indices: buffer[size], old: size, new: size, target: size, focus: size }
+type mapping = { indices: std/map[size, size], old: size, new: size, target: size, focus: size }
 
 ns for mapping {
   // A deleted file can take a whole subtree with it. Promote its sibling
@@ -80,10 +80,10 @@ ns for mapping {
     if kind == "window" {
       let index = value/number(value/field(node, "buffer_index"), -1)
       self.old = self.old + 1
-      if index < 0 or index >= self.indices.len or self.indices.[index] < 0 return :none
+      let kept = self.indices.get(index).try
       if self.target == self.old - 1 { self.focus = self.new }
       self.new = self.new + 1
-      return :some value/with-field(node, "buffer_index", :int self.indices.[index])
+      return :some value/with-field(node, "buffer_index", :int kept)
     }
     if kind != "vertical" and kind != "horizontal" return :none
     let first = if (kind == "vertical") "left" else "top"
@@ -98,17 +98,18 @@ ns for mapping {
 
 fn refreshed(a: *app, data: json): result[json, string] {
   let old = value/elements(value/field(data, "buffers"))
-  if old.len() > 256 return :err "Too many workspace buffers"
+  if not fits-buffer-table(old.len()) return :err "Too many workspace buffers"
   let legacy = value/yes(value/field(data, "legacy"), false)
   let buffers: list[json] = []
   let layout = value/field(data, "window_layout")
   let map = mapping.0 | .{
-    indices = buffer/filled(256, -1),
+    // Legacy sessions can skip indices for dirty or removed files.
+    indices = std/map/new[size, size](),
     target  = num(layout, "active_window_id")
   }
   for record in old {
     let index = value/number(value/field(record, "index"), -1)
-    if index < 0 or index >= map.indices.len or map.indices.[index] >= 0 continue
+    if index < 0 or map.indices.contains(index) continue
     let path = value/prop(record, "path")
     let b = record
     if legacy and (path.is-empty() or value/yes(value/field(record, "dirty"), false)) continue
@@ -128,7 +129,7 @@ fn refreshed(a: *app, data: json): result[json, string] {
       let cursor = value/field(record, "cursor")
       b = b.merge(std/json/to-value(.{ cursor_x = num(cursor, "x"), cursor_y = num(cursor, "y") }))
     }
-    map.indices.[index] = buffers.len
+    map.indices.insert(index, buffers.len)
     buffers.append(value/with-field(b, "index", :int buffers.len))
   }
   if buffers.len == 0 return :ok :null
@@ -176,7 +177,7 @@ fn save-project(a: *app): result[empty, string] {
       for b in value/elements(value/field(data, "buffers")) {
         if value/prop(b, "path").non-empty() or value/prop(b, "directory").non-empty() continue
         if value/prop(b, "contents").len() <= 1 and not value/yes(value/field(b, "dirty"), false) continue
-        if buffers.len >= 256 return :err "Too many workspace buffers"
+        if not fits-buffer-table(buffers.len + 1) return :err "Too many workspace buffers"
         buffers.append(value/with-field(b, "index", :int buffers.len))
       }
       data = value/with-field(previous, "buffers", :array buffers.as-span())

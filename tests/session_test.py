@@ -280,6 +280,58 @@ class DetachTest(unittest.TestCase):
         e.quit(":wqa\r")
         self.assertEqual(self.file.read_bytes(), b"K1 abc\n")
 
+    def test_large_workspace_keeps_the_last_split_and_restores_its_draft(self):
+        files = [self.root / f"sheet-{i:03}.txt" for i in range(260)]
+        for path in files:
+            path.write_text(path.name + "\n")
+        e = Editor(self.root, [p.name for p in files])
+        self.addCleanup(e.close)
+        e.sees(files[0].name)
+        e.send(f":vsplit {files[-1].name}\r")
+        e.sees(files[-1].name)
+        e.send("iDraft ")
+        e.send("\x1b")
+        e.send(":SessionSave many\r")
+        e.sees("Saved workspace")
+        e.quit()
+        path = self.root / "state/red-k1/workspace-many.json"
+        before = path.read_bytes()
+        data = json.loads(before)
+        self.assertEqual([b["path"] for b in data["buffers"]], [str(p) for p in files])
+        self.assertTrue(data["buffers"][-1]["dirty"])
+        self.assertEqual(data["window_layout"]["root"]["right"]["buffer_index"], len(files) - 1)
+        for options in (["--session", "many"], ["--resume"]):
+            ed = Editor(self.root, options)
+            self.addCleanup(ed.close)
+            ed.sees("Draft sheet-259.txt")
+            ed.sees("sheet-000.txt")
+            ed.send("u")
+            ed.wait(lambda: "Draft " not in ed.screen and "sheet-259.txt" in ed.screen)
+            ed.send("\x12")
+            ed.sees("Draft sheet-259.txt")
+            ed.quit()
+            self.assertEqual(path.read_bytes(), before)
+
+        # An ordinary project launch uses disk contents. Drop a file in
+        # the middle so both the table size and the last pane index change.
+        key = hashlib.sha256(bytes(self.root)).hexdigest()
+        project = self.root / "state/red-k1/workspace-sessions" / key
+        project.mkdir(parents=True, mode=0o700, exist_ok=True)
+        (project / "latest.json").write_bytes(before)
+        (project / "latest.json").chmod(0o600)
+        files[125].unlink()
+        ed = Editor(self.root, [])
+        self.addCleanup(ed.close)
+        ed.sees("Restored 259 buffers and 2 windows")
+        ed.sees("sheet-259.txt")
+        self.assertNotIn("Draft ", ed.screen)
+        ed.quit(":qa\r")
+        latest = json.loads((project / "latest.json").read_bytes())
+        self.assertEqual(len(latest["buffers"]), 259)
+        self.assertEqual(latest["window_layout"]["root"]["right"]["buffer_index"], 258)
+        self.assertEqual(files[-1].read_bytes(), b"sheet-259.txt\n")
+        self.assertEqual(path.read_bytes(), before)
+
     def test_explicit_schema2_import_never_changes_the_snapshot(self):
         path = self.root / "legacy.json"
         doc = json.loads(Path(__file__).with_name("schema2.json").read_text())

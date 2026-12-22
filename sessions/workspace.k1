@@ -4,6 +4,12 @@ use std/json/json
 
 let MAX_BYTES: size = 256 * 1024 * 1024
 
+// A snapshot can contain many tiny or empty documents. Bound the
+// editor records they require as well as the encoded snapshot itself.
+fn fits-buffer-table(count: size): bool {
+  count <= MAX_BYTES / types/stride[editor/item]
+}
+
 fn path(dir: string, name: string): result[string, string] {
   if not plugins/permitted(name) return :err "Session name must be letters, digits, underscores or hyphens"
   let _ = recovery/prepare(dir).try
@@ -126,7 +132,7 @@ fn restore-data(a: *editor/app, data: json, kind: restore-kind): result[empty, s
     a.session.keep(data)
   }
   let buffers = value/elements(value/field(data, "buffers"))
-  if buffers.len() < 1 or buffers.len() > 256 return :err "Unsupported session size"
+  if buffers.is-empty() or not fits-buffer-table(buffers.len()) return :err "Unsupported session size"
   let detached: size = 0
   for b in buffers {
     if value/number(value/field(b, "index"), -1) != it-index return :err "Noncontiguous buffer index"
