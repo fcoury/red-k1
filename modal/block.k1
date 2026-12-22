@@ -1,0 +1,148 @@
+ns editor
+
+// This is the only state a block edit carries through Insert mode. Keep
+// byte positions separate from the display column on subsequent rows.
+type block-insert = {
+  document: size,
+  first: size,
+  last: size,
+  origin: size,
+  at: size,
+  column: size,
+  append: bool
+}
+
+ns for app {
+  fn block-operate(*self, op: string) {
+    let t = self.text()
+    let w = self.view()
+    let a = t.row(w.anchor)
+    let b = t.row(w.cursor)
+    let first = a.min(b)
+    let last = a.max(b)
+    let tabs = self.indent-options().tabs()
+    let ca = unicode/column(t.line(a), w.anchor - t.start(a), tabs)
+    let cb = unicode/column(t.line(b), w.cursor - t.start(b), tabs)
+    let lo = ca.min(cb)
+    let hi = ca.max(cb)
+    if op == ">" or op == "<" {
+      self.indent(first, last, op == ">", self.count.max(1))
+      return
+    }
+    if op != "y" and self.block-edit(self.active(), "Read-only buffer") { self.normal(); return }
+    let inserting = op == "I" or op == "A"
+    let out = string-builder/new()
+    let ranges: list[target] = []
+    let insert-at: size = 0
+    for row in first.until(last + 1) {
+      let base = t.start(row)
+      let line = t.line(row)
+      let l = unicode/at-column(line, lo, tabs)
+      let r = unicode/at-column(line, hi, tabs)
+      let end = unicode/next(line, r, hi, tabs).end
+      if row == first { insert-at = base + (if op == "A" end else l) }
+      if inserting break
+
+      // A row ending exactly on the left edge contributes an empty
+      // string. A shorter row yanks a full row of virtual spaces.
+      let short = l == line.len() and unicode/column(line, l, tabs) < lo
+      let bytes = if short hi - lo + 1 else end - l
+      if out.peek().len() + bytes + 1 > disk/LIMIT {
+        self.warn("Block exceeds the 64 MiB register limit")
+        return
+      }
+      out.writeln(if short spaces(bytes) else line.slice(l, end))
+      if op != "y" and end > l ranges.append(between(base + l, base + end))
+    }
+    // Retain top-to-bottom register order. Apply the batch from the last
+    // row so every offset still refers to the original document.
+    if op != "y" self.begin(:user)
+    for i in 0.until(ranges.len) {
+      let r = ranges.[ranges.len - 1 - i]
+      let _ = self.edit(r.from, r.to, "")
+    }
+    if not inserting self.remember(out.build(), false, true, if op == "y" :yank else :remove)
+    self.normal()
+    if inserting or op == "c" {
+      self.start-insert(insert-at)
+      self.vim.block = :some .{
+        document = w.buffer-id,
+        first,
+        last,
+        origin   = t.start(first) + unicode/at-column(t.line(first), lo, tabs),
+        at       = insert-at,
+        column   = if op == "A" hi + 1 else lo,
+        append   = op == "A"
+      }
+    } else {
+      self.moved(insert-at)
+      if op != "y" { let _ = self.commit() }
+    }
+  }
+
+  fn finish-block(*self): ?size {
+    let plan = self.vim.block.try
+    self.vim.block = :none
+    if plan.document != self.view().buffer-id return :none
+    let t = self.text()
+    let pos = self.view().cursor
+    if pos <= plan.at or t.row(pos) != plan.first or not t.is-boundary(plan.at) return :some plan.origin
+    let ins = t.slice(plan.at, pos).copied()
+    let tabs = self.indent-options().tabs()
+    let remaining = disk/LIMIT - t.len()
+    let insertions: list[{ at: size, padding: size }] = []
+    for row in (plan.first + 1).until((plan.last + 1).min(t.rows())) {
+      let line = t.line(row)
+      let rel = unicode/at-column(line, plan.column, tabs)
+      let pad = if rel == line.len() plan.column - unicode/column(line, rel, tabs) else 0
+      if pad > 0 and not plan.append continue
+      remaining = remaining - pad - ins.len()
+      if remaining < 0 {
+        self.warn("Block insertion exceeds the 64 MiB document limit")
+        return :some plan.origin
+      }
+      insertions.append(.{ at = t.start(row) + rel, padding = pad })
+    }
+    for i in 0.until(insertions.len) {
+      let entry = insertions.[insertions.len - 1 - i]
+      let value = if entry.padding > 0 spaces(entry.padding).concat(ins) else ins
+      let _ = self.edit(entry.at, entry.at, value)
+    }
+    :some plan.origin
+  }
+
+  fn put-block(*self, text: string, row: size, at: size, count: size) {
+    let t = self.text()
+    let tabs = self.indent-options().tabs()
+    let width = unicode/column(t.line(row), at - t.start(row), tabs)
+    let rows = if text.ends-with("\n") text.drop-right(1) else text
+    let insertions: list[{ pos: size, text: string }] = []
+    let extra = string-builder/new()
+    let budget = disk/LIMIT - t.len()
+    for chunk in rows.split("\n") {
+      let r = row + it-index
+      let missing = r >= t.starts.len
+      let line = if missing "" else t.line(r)
+      let offset = unicode/at-column(line, width, tabs)
+      let actual = unicode/column(line, offset, tabs)
+      let pad = if missing width else if chunk.non-empty() and offset == line.len() (width - actual).max(0) else 0
+      budget = budget - pad - chunk.len() * count - (if missing 1 else 0)
+      if budget < 0 { self.warn("Paste exceeds size limit"); return }
+      let bytes = spaces(pad).concat(repeated(chunk, count))
+      if missing { extra.write("\n"); extra.write(bytes) }
+      else insertions.append(.{ pos = t.start(r) + offset, text = bytes })
+    }
+    if extra.peek().non-empty() {
+      let n = insertions.len
+      if n > 0 and insertions.[n - 1].pos == t.len() {
+        let last = insertions.[n - 1].&
+        last.text = last.text.concat(extra.build())
+      } else insertions.append(.{ pos = t.len(), text = extra.build() })
+    }
+    for i in 0.until(insertions.len) {
+      let item = insertions.[insertions.len - 1 - i]
+      let _ = self.edit(item.pos, item.pos, item.text)
+    }
+    self.moved(at)
+  }
+}

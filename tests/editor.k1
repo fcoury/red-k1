@@ -818,3 +818,31 @@
     assert(not b.data.dirty)
   }
 }
+
+#if k1/test ns test-editor {
+  fn(test-runtime) block-registers-preserve-virtual-rows-but-insert-does-not-pad-them() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let original = "abcdef\n1\n12\n\nmnopqr\n"
+    let b = a.install("", original, :none)
+    let rectangle: span[string] = ["g", "g", "0", "2", "l", "<C-v>", "2", "l", "4", "j"]
+    keys(a, rectangle)
+    a.key("y")
+    assert-equals(a.vim.registers.[0].value, "cde\n   \n\n   \nopq\n")
+    assert(not b.data.dirty)
+    for op in ["I", "A", "c"]: span[string] {
+      keys(a, rectangle)
+      keys(a, [op, "!", "<Esc>"])
+      let expected = if op is {
+        "I" -> "ab!cdef\n1\n12!\n\nmn!opqr\n",
+        "A" -> "abcde!f\n1    !\n12   !\n     !\nmnopq!r\n",
+        _ -> "ab!f\n1\n12!\n\nmn!r\n"
+      }
+      assert-equals(b.data.text.contents(), expected)
+      assert(a.vim.block.is-none())
+      a.key("u")
+      assert(b.data.text.matches(original))
+      assert(not b.data.dirty)
+    }
+  }
+}

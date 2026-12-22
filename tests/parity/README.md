@@ -110,6 +110,8 @@ Run `python3 tests/parity/long_lines.py .cache/reference/target/release/red` to 
 
 Run `python3 tests/parity/vim_objects.py .cache/reference/target/release/red` to compare inner and around words, counted objects, Visual motions, and the column remembered after `$` or End. Each case compares styled screens and cursor positions, saves the result, undoes it and checks both files byte for byte. The default leaves Visual `o` unbound. Set `vim_visual_swap = true` to enable the K1 shortcut.
 
+Run `python3 tests/parity/vim_blocks.py .cache/reference/target/release/red` to compare rectangular edits across unequal line lengths, including rows ending at either edge of the rectangle. Insert and Change skip rows that stop before the left edge. Append pads them. Copy and paste preserve virtual spaces. The suite checks emoji insertion and files without a trailing newline. Rectangles crossing tabs and wide source characters remain open.
+
 Run `python3 tests/parity/scrolling.py .cache/reference/target/release/red` to compare Vim paging, line scrolling, jumps and the mouse wheel. Tests include custom scroll distances, zero wheel movement, wrapping, wide characters, scroll margins and split focus. A pending count must survive physical Page keys that have no default Vim binding.
 
 Run `python3 tests/parity/helix_wheel.py .cache/reference/target/release/red` for Helix wheel input before and after a selection exists. Compare the viewport, clicks, multiple ranges, Insert, replacement, saves and undo. For [Rust #536](https://github.com/codersauce/red/issues/536), the test takes the true selection and status from the preceding Rust frame. It checks the corrected cells separately while requiring the same file bytes for every edit.

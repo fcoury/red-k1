@@ -12,6 +12,7 @@ ns for app {
   fn start-insert(*self, at: size) {
     if self.block-edit(self.active(), "Buffer is read-only") return
     self.begin(:user)
+    self.vim.block = :none
     self.mode = :insert
     self.moved(at)
   }
@@ -26,7 +27,6 @@ ns for app {
   }
 
   fn finish-insert(*self) {
-    let block = self.vim.block-active
     // Red closes the edit at the original insertion point, before moving
     // the normal-mode cursor to the counted or rectangular result.
     let original = self.view().cursor
@@ -42,11 +42,11 @@ ns for app {
         self.type-text(repeated(t.slice(start, stop), repeats))
       }
     }
-    self.finish-block()
+    let origin = self.finish-block()
     self.clear-generated-indent()
     let w = self.view()
     let t = self.text()
-    if block { w.cursor = self.vim.block-origin.min(t.len()) }
+    if origin is :some at { w.cursor = at.min(t.len()) }
     else if w.cursor > t.start(t.row(w.cursor)) { w.cursor = prev-byte(t, w.cursor) }
     if t.row(w.cursor) >= t.rows() { w.cursor = t.start(t.rows() - 1) }
     self.normal()
