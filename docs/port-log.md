@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Docked text panels from RPC plugins
+
+At `82a36e6`, two plugins can use the same panel ID without sharing actions. Each connection can own up to 16 panels. Pressing `q` sends the owner a close request. The plugin decides when to dispose of the panel.
+
+The [strict comparison](../tests/parity/rpc_panels.py) passed 69 of 74 histories on the optimized Mac development build. All 362 replies and 80 events matched, along with 559 of 578 styled screens. The cases covered F1, clicks on the footer, syntax colors and tabs in code blocks.
+
+**Oversized panels still differ.** All 19 screen differences came from `overwide`, `overhigh`, `oversize`, `opposite` and `limit`. At 35 × 11 with NeoTree above the focused editor, Rust could hide the file while still accepting edits. Pressing `x` on a blank row and saving changed `the editor` to `he editor`. Undo restored the text. K1 shrinks the dock to keep the target visible. The [resize test](../tests/panel_layout_test.py) checks the cursor and saved bytes before and after undo.
+
+An early run passed 37 of 38 process tests. After removing an experimental layout change, all 82 process tests and 30 targeted sanitizer checks passed. The [panel tests](../tests/rpc-panels.k1) covered 48 replacements, duplicate IDs across owners, stale F1 actions and the panel limit. Hover checks matched 155 screens and six saves, with three cursor corrections checked separately.
+
 ### Applying and undoing edits from RPC plugins
 
 At `6db2fc6`, `DocumentApply` checks the expected revision and the [entire edit list](../services/rpc-edits.k1) before changing text. Up to 10,000 edits form one unsaved transaction. `DocumentUndo` can reverse only the latest transaction, and only for the plugin that made it. Requests with an unknown field or a missing tuple member previously changed text. K1 now rejects them.
