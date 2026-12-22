@@ -10,38 +10,43 @@ ns for app {
   }
 
   fn attach-language(*self, b: *item, explicit: bool) {
-    if b.file.path.is-empty() or b.readonly return
-    let route = lsp/resolve(self, b)
-    let lang = route.server
-    let spec = route.spec
-    if not lsp/enabled(route, self.config) {
-      if explicit self.warn("Language server disabled in settings")
-      return
-    }
+    if b.file.path.is-empty() or b.readonly or b.saving-as() return
     if b.data.text.len() > LSP_DOCUMENT_BYTES {
       if explicit self.warn("LSP document exceeds 8 MiB")
       return
     }
+    let route = lsp/resolve(self, b)
+    require self.language-server(route, explicit) is :some s else { return }
+    if b.language.server is :some old and old.as[ptr] == s.as[ptr] and b.language.language-id == route.language return
+    self.link-language(b, s, route.language)
+  }
+
+  fn language-server(*self, route: lsp/route, explicit: bool): ?*lsp/server {
+    let lang = route.server
+    let spec = route.spec
+    if not lsp/enabled(route, self.config) {
+      if explicit self.warn("Language server disabled in settings")
+      return :none
+    }
     for s in self.servers {
       if s.lang == lang and s.root == route.root and not s.failed {
-        self.link-language(b, s, route.language)
         if explicit self.say("${s.command} already running")
-        return
+        return :some s
       }
     }
     if not explicit {
       // External defaults are optional. Husk ships inside this binary.
-      if not lsp/available(route) return
+      if not lsp/available(route) return :none
     }
     if self.servers.len >= 32 {
       self.warn("Language server limit reached")
-      return
+      return :none
     }
     if lsp/spawn(lang, spec, route.root) is {
       :ok server -> {
         self.servers.append-in(self.registry.space(), server)
         for open in self.buffers {
-          if open.file.path.is-empty() or open.readonly or open.data.text.len() > LSP_DOCUMENT_BYTES continue
+          if open.file.path.is-empty() or open.readonly or open.saving-as() or open.data.text.len() > LSP_DOCUMENT_BYTES continue
           let other = lsp/resolve(self, open)
           if other.server == lang and other.root == route.root {
             open.language.close()
@@ -49,8 +54,9 @@ ns for app {
           }
         }
         if explicit or self.extra-language-commands() self.say("Starting ${server.command}")
+        :some server
       },
-      :err msg -> self.warn(msg)
+      :err msg -> { self.warn(msg); :none }
     }
   }
 
@@ -60,8 +66,10 @@ ns for app {
     let generation = self.reports.generation
     self.reports.destroy()
     self.reports.generation = generation + 1
-    for b in self.buffers { b.language.close() }
-    for s in self.servers { s.shutdown() }
+    // The server is going away with all of its documents. didClose
+    // belongs to a single document leaving a still-running server.
+    for b in self.buffers { b.drop-save(); b.language.release() }
+    lsp/shutdown-all(self.servers.as-span())
     self.servers.clear()
   }
 
@@ -179,6 +187,7 @@ ns for app {
       if self.extra-language-commands() self.say("${s.lang} language server ready")
       return
     }
+    if self.format-save-reply(s, id, msg) return
     if self.diagnostic-reply(s, id, msg) return
     if plugin-lsp/reply(self, s, id, msg) return
     if self.hover-response(s, id, msg) return
@@ -186,8 +195,6 @@ ns for app {
     if agent-tools/language-reply(self, s, id, msg) return
     if id == 0 or id != s.pending.id return
     let request = s.pending
-    let saving = s.saving
-    s.saving = false
     s.pending = .0
     let b = self.active()
     if request.action is :code-actions {
@@ -210,11 +217,10 @@ ns for app {
       self.hx-language-result(request, msg)
       return
     }
-    let document-edit = (not saving) and (request.action is :format or request.action is :rename)
+    let document-edit = request.action is :format or request.action is :rename
     let valid = if document-edit request.origin.unchanged(self) else request.origin.current(self)
     if (not valid) or not (self.mode is :normal or self.mode is :insert) {
-      if saving self.warn("Save cancelled. Document or cursor changed while formatting")
-      else self.say("Ignored stale language server reply")
+      self.say("Ignored stale language server reply")
       return
     }
     if msg.get("error") is :some err {
@@ -224,14 +230,7 @@ ns for app {
     }
     self.say("")
     let result = value/field(msg, "result")
-    if saving {
-      if self.apply-response(b, result, false) is :err err {
-        self.warn("Save cancelled. $err")
-        return
-      }
-      if self.save(b, "", s.save-force) is :err err { self.warn(err); return }
-      if s.save-close self.close-view(false)
-    } else self.language-result(b, request, result)
+    self.language-result(b, request, result)
   }
 
   fn publish-language(*self, b: *item): bool {
@@ -276,7 +275,12 @@ ns for app {
     let count = self.servers.len
     if count == 0 return false
     let update = false
-    for b in self.buffers { if self.publish-language(b) { update = true } }
+    for b in self.buffers {
+      if self.publish-language(b) { update = true }
+      if b.pending-save is :some save and save.renaming and b.data.text.len() <= LSP_DOCUMENT_BYTES {
+        save.target.publish(b.data.&, save.path)
+      }
+    }
     let tick = lsp/tick.0
     defer tick.finish(self)
     let first = self.next-server
@@ -312,38 +316,30 @@ ns for app {
         update = true
       }
     }
-    update
+    self.poll-format-saves() or update
   }
 
   fn schedule-save(*self, name: string, close: bool, force: bool): bool {
     let b = self.active()
     let cfg = value/field(self.config, "formatting")
     let fallback = value/yes(value/nested(self.config, "lsp", "format_on_save"), false)
-    if force { self.formatter.destroy(); return false }
+    if force { self.formatter.destroy(); self.cancel-format-save(b); return false }
+    if b.pending-save.is-some() {
+      self.notice("format-on-save is already pending for this buffer")
+      return true
+    }
     if b.readonly or (not value/yes(value/field(cfg, "on_save"), fallback)) return false
     let target = b.file.path
     if name.non-empty() {
       if disk/canonical(name) is :ok path { target = path } else return false
-      if target != b.file.path and disk/os/kind(target.to-c()) != -2 return false
+      if target != b.file.path and (self.existing(target).is-some() or disk/os/kind(target.to-c()) != -2) return false
     }
     if target.is-empty() or b.conflict return false
     if self.vim.depth == 0 {
       self.trim-before-save(target)
       if self.external-format(target, true, close) return true
     }
-    if name.non-empty() return false
-    require b.language.server is :some srv else { return false }
-    if srv.failed or (not srv.ready) or not srv.formatting return false
-    if self.vim.depth > 0 {
-      self.warn("Use :w directly to format and save")
-      return true
-    }
-    self.ask-server(:format, "")
-    srv.saving = true
-    srv.save-close = close
-    srv.save-force = force
-    self.say("Formatting before save…")
-    true
+    self.start-format-save(b, name, target, close)
   }
 
   fn request-language(*self, action: lsp/action, arg: string) {
@@ -399,14 +395,7 @@ ns for app {
           trimTrailingWhitespace = true, insertFinalNewline = false, trimFinalNewlines = false
         }
       }),
-      :format -> std/json/to-string(.{
-        textDocument = base.textDocument,
-        options      = .{
-          tabSize      = self.indent-options().shiftwidth,
-          insertSpaces = self.indent-options().expandtab,
-          trimTrailingWhitespace = true, insertFinalNewline = true, trimFinalNewlines = true
-        }
-      }),
+      :format -> lsp/format-params(a.uri, self.indent-options().shiftwidth, self.indent-options().expandtab),
       :rename -> std/json/to-string(.{
         textDocument = base.textDocument,
         position     = base.position,

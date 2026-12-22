@@ -112,6 +112,7 @@ ns for app {
   }
 
   fn rebind(*self, b: *item, path: string) {
+    if b.pending-save is :some job and not job.writing b.drop-save()
     // A checkpoint for the previous name is stale even when no text changed.
     self.resolve-file-notice(b)
     b.record.revision = -1
@@ -127,7 +128,13 @@ ns for app {
     b.manual-syntax = false
     b.indentation.destroy()
     b.indentation = indentation-for(self.config, self.options, b.syntax.lang)
-    self.attach-language(b, false)
+    if b.pending-save is :some job and job.renaming and job.path == path and not job.server.failed {
+      // Adopt the open destination so didSave follows the formatter's
+      // didChange without an intervening close/open pair.
+      b.language = job.target
+      job.target = .0
+      self.reports.bind(b, job.server.started)
+    } else self.attach-language(b, false)
   }
 }
 

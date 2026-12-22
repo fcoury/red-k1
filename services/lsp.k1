@@ -87,9 +87,6 @@ type server = {
   formatting: bool,
   completion: bool,
   triggers: list[string],
-  saving: bool,
-  save-close: bool,
-  save-force: bool,
   pending: request
 }
 type diagnostic = { line: size, column: size, end-line: size, severity: size, message: string }
@@ -205,7 +202,6 @@ ns for server {
   }
 
   fn cancel(*self) {
-    self.saving = false
     if self.pending.id == 0 return
     self.notify("\$/cancelRequest", std/json/to-string(.{ id = self.pending.id }))
     self.pending = .0
@@ -252,19 +248,59 @@ ns for server {
     } else self.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32601,\"message\":\"Unsupported method\"}}")
   }
 
-  fn shutdown(*self) {
-    if self.ready and (not self.failed) and not self.child.ended {
-      let _ = self.request("shutdown", "null")
-      self.notify("exit", "null")
-      let start = std/time/read-cpu-counter()
-      while std/time/elapsed-ms(start) < 250 and not self.child.ended {
-        self.child.pump()
-        if self.child.outgoing.view().is-empty() std/thread/sleep-ms(2)
+  fn shutdown(*self) { shutdown-all([self]) }
+}
+
+type closing = { server: *server, id: size, sent-exit: bool }
+
+// Late diagnostics and replies can precede shutdown. Drain a bounded
+// group without dispatching more editor work or starving a second server.
+fn acknowledged(s: *server, id: size): bool {
+  for 0.until(32) {
+    let mark = mem/current-arena().mark()
+    defer mem/current-arena().pop-to-mark(mark)
+    if next(s.child.incoming.&) is {
+      :ok :some msg -> {
+        if msg.get("method").is-none() and value/number(value/field(msg, "id"), -1) == id return true
+      },
+      :ok :none -> return false,
+      :err _ -> return true
+    }
+  }
+  false
+}
+
+// Give all servers the same one-second response window. A stopped or
+// silent server must not delay sending shutdown to the remaining ones.
+fn shutdown-all(servers: span[*server]) {
+  let waiting: list[closing] = []
+  for s in servers {
+    if s.ready and (not s.failed) and not s.child.ended {
+      waiting.append(.{ server = s, id = s.request("shutdown", "null"), sent-exit = false })
+    }
+  }
+  let start = std/time/read-cpu-counter()
+  while waiting.non-empty() and std/time/elapsed-ms(start) < 1250 {
+    let active = false
+    for i in 0.until(waiting.len) {
+      let job = waiting.[i].&
+      let s = job.server
+      s.child.pump()
+      if s.child.ended or s.child.failed continue
+      active = true
+      if job.sent-exit continue
+      if std/time/elapsed-ms(start) >= 1000 or acknowledged(s, job.id) {
+        s.notify("exit", "null")
+        job.sent-exit = true
       }
     }
-    self.child.destroy()
-    self.memory.release()
-    self.owner.release()
+    if not active break
+    std/thread/sleep-ms(2)
+  }
+  for s in servers {
+    s.child.destroy()
+    s.memory.release()
+    s.owner.release()
   }
 }
 
@@ -318,6 +354,10 @@ ns for attachment {
         std/json/to-string(.{ textDocument = .{ uri = self.uri } })
       )
     }
+    self.release()
+  }
+
+  fn release(*self) {
     self.messages.release()
     self.shadow.release()
     self.identity.release()

@@ -1,0 +1,160 @@
+// Save As temporarily opens the destination with its language server.
+// Keep the disk baseline, the recovery path and the source name intact
+// until the guarded write succeeds. A rejected reply reopens the source.
+ns editor
+use std/json/json
+
+ns for item {
+  fn saving-as(*self): bool {
+    if self.pending-save is :some job return job.renaming
+    false
+  }
+
+  // A server outlives its saves. Reload checks the owner before replacing
+  // it, and shutdown drains these attachments before retiring the servers.
+  fn drop-save(*self) {
+    require self.pending-save is :some job else { return }
+    self.pending-save = :none
+    if job.request != 0 and not job.server.failed {
+      job.server.notify("\$/cancelRequest", std/json/to-string(.{ id = job.request }))
+    }
+    job.target.close()
+    job.memory.release()
+  }
+}
+
+ns for app {
+  fn cancel-format-save(*self, b: *item) {
+    let reopen = b.saving-as()
+    b.drop-save()
+    if reopen self.attach-language(b, false)
+  }
+
+  fn start-format-save(*self, b: *item, name: string, path: string, close: bool): bool {
+    if b.data.text.len() > LSP_DOCUMENT_BYTES return false
+    let renaming = path != b.file.path
+    let target = lsp/attachment.0
+    let shift = b.indentation.shiftwidth
+    let spaces = b.indentation.expandtab
+    let server = if renaming {
+      let lang = language/syntax-for(path, b.data.text.contents(), self.config)
+      let route = lsp/route-for(self.config, self.explicit, self.root, path, lang)
+      require self.language-server(route, false) is :some s else { return false }
+      let options = indentation-for(self.config, self.options, lang)
+      shift = options.shiftwidth
+      spaces = options.expandtab
+      options.destroy()
+      target.attach(s, route.language)
+      s
+    } else {
+      require b.language.server is :some s else { return false }
+      if s.failed or (s.ready and not s.formatting) return false
+      s
+    }
+    if self.vim.depth > 0 {
+      target.close()
+      self.warn("Use :w directly to format and save")
+      return true
+    }
+    if renaming {
+      b.language.publish(b.data.&, b.file.path)
+      self.reports.forget(b)
+      b.language.close()
+    }
+    let memory = lifetime/region.0
+    let alloc = memory.space()
+    let job = alloc.new(lsp/format-save.{
+      memory, server, renaming, target, shift, spaces, close, request = 0, writing = false,
+      origin = .{ id = b.data.id, generation = b.generation, revision = b.data.revision },
+      saved = b.save-generation, window = self.window-identity(),
+      name = name.copied-in(alloc), path = path.copied-in(alloc),
+      started = std/time/read-cpu-counter()
+    })
+    b.pending-save = :some job
+    self.say("Formatting before save…")
+    if server.ready self.issue-format-save(b, job)
+    true
+  }
+
+  fn issue-format-save(*self, b: *item, job: *lsp/format-save) {
+    let doc = job.document(b)
+    doc.publish(b.data.&, job.path)
+    if not job.server.formatting { self.write-formatted(b, job, ""); return }
+    let params = lsp/format-params(doc.uri, job.shift, job.spaces)
+    job.request = job.server.request("textDocument/formatting", params)
+    job.started = std/time/read-cpu-counter()
+  }
+
+  fn poll-format-saves(*self): bool {
+    let updated = false
+    for b in self.buffers {
+      require b.pending-save is :some job else { continue }
+      let timeout = std/time/elapsed-ms(job.started) > 20000
+      if job.request != 0 and not (job.server.failed or timeout) continue
+      if not job.current(b) {
+        self.cancel-format-save(b)
+        self.warn("Save cancelled. Document changed while formatting")
+      } else if job.server.failed or timeout {
+        self.write-formatted(b, job, "language server unavailable")
+      } else if job.request == 0 and job.server.ready {
+        self.issue-format-save(b, job)
+      } else continue
+      updated = true
+    }
+    updated
+  }
+
+  fn format-save-reply(*self, s: *lsp/server, id: size, msg: json): bool {
+    if id == 0 return false
+    for b in self.buffers {
+      require b.pending-save is :some job and job.server.as[ptr] == s.as[ptr] and job.request == id else { continue }
+      job.request = 0
+      if (not job.current(b)) or b.data.recording {
+        self.cancel-format-save(b)
+        self.warn("Save cancelled. Document changed while formatting")
+        return true
+      }
+      if msg.get("error") is :some err {
+        self.write-formatted(b, job, value/prop(err, "message"))
+        return true
+      }
+      let changes: list[lsp/patch] = []
+      let result = value/field(msg, "result")
+      if lsp/edits(b.data.text.&, result, changes.&) is :err reason {
+        self.cancel-format-save(b)
+        self.warn("Save cancelled. $reason")
+        return true
+      }
+      if lsp/validate(b.data.text.&, changes.&) is :err reason {
+        self.cancel-format-save(b)
+        self.warn("Save cancelled. $reason")
+        return true
+      }
+      if changes.non-empty() self.apply-language-changes(b, changes.as-span())
+      self.write-formatted(b, job, "")
+      return true
+    }
+    false
+  }
+
+  fn write-formatted(*self, b: *item, job: *lsp/format-save, warning: string) {
+    let close = job.close and job.window == self.window-identity() and self.view().buffer-id == b.data.id
+    // Resolve the original spelling again before publication. A parent
+    // directory or link may have changed since the request was issued.
+    if job.name.non-empty() and (disk/canonical(job.name).as-ok() ? "") != job.path {
+      self.cancel-format-save(b)
+      self.warn("Save cancelled. Destination changed while formatting")
+      return
+    }
+    if job.renaming job.target.publish(b.data.&, job.path)
+    job.writing = true
+    if self.save(b, job.name, false) is :err reason {
+      self.cancel-format-save(b)
+      self.warn(reason)
+      return
+    }
+    b.drop-save()
+    if warning.non-empty() self.warn("format-on-save unavailable, saved unformatted: $warning")
+    if close self.close-view(false)
+  }
+}

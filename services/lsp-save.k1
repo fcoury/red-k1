@@ -1,0 +1,43 @@
+// Formatting a save belongs to the document. Ordinary requests may be
+// superseded by another view using the same server without losing a write.
+ns lsp
+
+type format-save = {
+  memory: lifetime/region,
+  server: *server,
+  request: size,
+  shift: size,
+  spaces: bool,
+  started: u64,
+  origin: version,
+  saved: size,
+  window: size,
+  name: string,
+  path: string,
+  renaming: bool,
+  target: attachment,
+  close: bool,
+  writing: bool
+}
+
+fn format-params(uri: string, shift: size, spaces: bool): string {
+  std/json/to-string(.{
+    textDocument = .{ uri },
+    options = .{
+      tabSize = shift, insertSpaces = spaces,
+      trimTrailingWhitespace = true, insertFinalNewline = true, trimFinalNewlines = true
+    }
+  })
+}
+
+ns for format-save {
+  fn current(*self, b: *editor/item): bool {
+    self.origin.id == b.data.id and self.origin.generation == b.generation and
+    self.origin.revision == b.data.revision and self.saved == b.save-generation and
+    not b.readonly
+  }
+
+  fn document(*self, b: *editor/item): *attachment {
+    if self.renaming self.target.& else b.language.&
+  }
+}

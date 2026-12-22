@@ -59,16 +59,22 @@ ns for app {
     if total > 10000 return :err "Too many workspace edits"
     for plan in plans {
       let b = self.lookup(plan.buffer-id).!
-      let active = b.data.id == self.view().buffer-id
-      b.data.begin(if active self.view().cursor else b.cursor, :lsp)
-      for i in 0.until(plan.changes.len) {
-        let patch = plan.changes.[plan.changes.len - 1 - i]
-        self.replace-in-views(b, patch.start, patch.stop, patch.text, :all)
-      }
-      if active { self.clamp(self.hx.enabled); self.restore-hx-cursor() }
-      let _ = b.data.commit(if active self.view().cursor else b.cursor)
+      self.apply-language-changes(b, plan.changes.as-span())
     }
     if self.extra-language-commands() self.say("$total edits in ${plans.len} buffers. Review before :wa")
     :ok
+  }
+
+  // One undo item per affected document, even when another pane has
+  // focus by the time the server replies. Callers validate all edits first.
+  fn apply-language-changes(*self, b: *item, changes: span[lsp/patch]) {
+    let active = b.data.id == self.view().buffer-id
+    b.data.begin(if active self.view().cursor else b.cursor, :lsp)
+    for i in 0.until(changes.len()) {
+      let patch = changes.[changes.len() - 1 - i]
+      self.replace-in-views(b, patch.start, patch.stop, patch.text, :all)
+    }
+    if active { self.clamp(self.hx.enabled); self.restore-hx-cursor() }
+    let _ = b.data.commit(if active self.view().cursor else b.cursor)
   }
 }

@@ -1,0 +1,46 @@
+#if k1/test ns test-lsp-save {
+  use std/json/json
+
+  fn(test-runtime) a-rejected-save-as-releases-only-its-own-destination() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("draft.txt", "draft\n", :none)
+    let spec = std/json/to-value(.{ command = "cat" })
+    let s = lsp/spawn("rust", spec, a.root).!
+    a.servers.append-in(a.registry.space(), s)
+    s.ready = true
+    s.sync = 2
+    s.formatting = true
+    let original = b.data.revision
+    a.say("ready")
+    let baseline = lifetime/census/live
+    for i in 0.until(48) {
+      let scratch = mem/current-arena().mark()
+      let name = "destination $i.rs"
+      assert(a.start-format-save(b, name, "${a.root}/$name", false))
+      let request = b.pending-save.!.request
+      assert(request != 0)
+      mem/current-arena().pop-to-mark(scratch)
+      let pending = b.pending-save.!
+      assert-equals(pending.name, "destination $i.rs")
+      assert-equals(pending.target.mirror, "draft\n")
+      assert-equals(b.file.path, "draft.txt")
+      let bad = std/json/to-value(.{ result = .{ invalid = true } })
+      assert(not a.format-save-reply(s, request - 1, bad))
+      assert(b.pending-save.is-some())
+      if i % 2 == 0 assert(a.format-save-reply(s, request, bad))
+      else a.cancel-format-save(b)
+      assert(not a.format-save-reply(s, request, bad))
+      assert(b.pending-save.is-none())
+      assert-equals(b.file.path, "draft.txt")
+      assert-equals(b.data.revision, original)
+      // The message log deliberately retains the failed call's warning.
+      // Release it to measure the document and server on their own.
+      a.messages.release()
+      assert-equals(lifetime/census/live, baseline)
+    }
+    s.failed = true
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}
