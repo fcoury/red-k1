@@ -8,6 +8,21 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Finding files by name or path
+
+At `1a348ac`, use `Ctrl-P` in Vim or `Space f` in Helix. Add `:42` to a filename to jump to line 42. `Ctrl-E` shows hidden and ignored files, `F6` resets filters and `Ctrl-R` refreshes the list. Helix opens splits with `Ctrl-S` and `Ctrl-V`. To use those keys in Vim, set `vim_file_picker_splits = true`.
+
+On Apple Silicon, optimized builds matched 377 [styled screens](../tests/parity/find_files.py) and 65 preference checks across 65 cases. The [checkout filter comparison](../tests/parity/file_picker_filters.py) matched nine screens and two preference files across six launches. In 12 [rapid Enter trials](../tests/parity/file_picker_race.py), both editors ended on the same file with the same screen and history. Rust needed a second Enter twice. K1 accepted the first Enter in all 12 trials.
+
+**Large folders.** At 2,050, 50,003 and 100,003 files, the [large-project check](../tests/parity/file_picker_large.py) matched six screens per size, including a line jump, reopening and a refresh. The table shows one run at 100,003 files with a Debian guest active. Times are milliseconds to terminal output and include polling. They exclude physical display latency.
+
+| Editor | First complete list | Query | Reopen | Refresh |
+| --- | ---: | ---: | ---: | ---: |
+| Rust Red `705bf1bd` | 206.8 | 103.2 | 103.5 | 205.0 |
+| K1 | 361.4 | 22.0 | 27.0 | 376.9 |
+
+In this sample K1 took longer to build and refresh the list and less time to query and reopen it. The focused run passed 20 sanitizer checks, the build check and self-check. Of 92 process tests, 91 passed and one was skipped. The Rust run passed 41 tests and skipped two manual benchmarks.
+
 ### Keeping Document Symbols input out of the file
 
 At `5261bb7`, Vim’s `Ctrl-T` and `:LspDocumentSymbols` reserve typed input for the picker while the language server is working. Pressing `Esc` discards the filter and cancels only that request. A late reply cannot reopen the picker.
