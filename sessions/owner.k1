@@ -9,6 +9,7 @@ type owner = {
   candidate: stream,
   push-updates: bool,
   frame: screen/cache,
+  agent-offer: u64,
   revision: size,
   paste: child/queue,
   chunking: bool,
@@ -27,6 +28,7 @@ ns for owner {
       peer         = .0,
       candidate    = .0,
       frame        = .0,
+      agent-offer  = 0,
       push-updates = false,
       revision     = 0,
       paste        = .0,
@@ -42,6 +44,8 @@ ns for owner {
     // a different terminal, so retain the working palette without guessing.
     self.editor.terminal-light = :none
     self.editor.detached = true
+    self.agent-offer = 0
+    self.editor.chat.presented(0)
     self.editor.end-gesture()
     self.clipboard-sequence = :none
     self.editor.clip.transfer.clear()
@@ -95,6 +99,9 @@ ns for owner {
       "{\"type\":\"connected\",\"protocol_version\":$VERSION,\"clipboard\":$policy,\"render\":$d}"
     } else "{\"type\":\"render\",\"sequence\":$sequence,\"delta\":$d}"
     self.peer.send(msg)
+    // Do not retain a pointer to a question while the stream drains.
+    self.agent-offer = f.agent-offer
+    if self.agent-offer == 0 a.chat.presented(0)
   }
 
   fn resize(*self, msg: json): bool {
@@ -217,6 +224,7 @@ ns for owner {
         return
       }
       peer.pump()
+      if peer.input.view().is-empty() and peer.output.view().is-empty() self.editor.chat.input-drained()
       for 0.until(64) {
         let mark = mem/current-arena().mark()
         require peer.next() is :some event else { break }
@@ -243,6 +251,10 @@ ns for owner {
     }
     if changed and self.push-updates and peer.fd > 0 and self.clipboard-sequence.is-none() self.draw(0, false)
     if peer.fd > 0 and peer.output.view().non-empty() peer.pump()
+    if self.agent-offer != 0 and peer.fd > 0 and (not peer.failed) and peer.output.view().is-empty() {
+      self.editor.chat.presented(self.agent-offer)
+      self.agent-offer = 0
+    }
     if peer.input.view().contains-string("\n") return
     let fd = if peer.fd == 0 -1i32 else peer.fd
     let other = if candidate.fd == 0 -1i32 else candidate.fd

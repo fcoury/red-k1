@@ -2,6 +2,47 @@
   use std/json/json
   use agent-native/review-text
 
+  fn(test-runtime) only-a-presented-question-can-arm-its-buttons() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("", "draft", :none)
+    a.chat.stage = :trust
+    let buttons = a.chat.trust.&
+    buttons.offered = 7
+    let initial = editor/paint(a)
+    assert-equals(initial.agent-offer, 7)
+    // Painting a frame for inspection cannot arm it. A late flush of a
+    // previous question cannot arm this one either.
+    a.chat.presented(6)
+    a.key("<Right>")
+    assert-equals(buttons.shown, 0)
+    assert-equals(buttons.index, 0)
+    a.chat.presented(initial.agent-offer)
+    let started = buttons.shown
+    assert(started > 0)
+    a.chat.presented(initial.agent-offer)
+    assert-equals(buttons.shown, started)
+    // Model a write that blocked for the entire delay. Dispatching a
+    // previously queued key must not arm the decision.
+    buttons.shown = 1
+    a.key("<Right>")
+    assert-equals(buttons.index, 0)
+    a.chat.input-drained()
+    a.key("<Right>")
+    assert-equals(buttons.index, 1)
+    a.surface-size(80, 5)
+    let small = editor/paint(a)
+    assert-equals(small.agent-offer, 0)
+    a.chat.presented(small.agent-offer)
+    assert-equals(buttons.shown, 0)
+    assert-equals(buttons.index, 0)
+    assert(not buttons.armed)
+    a.surface-size(80, 24)
+    a.key("<Right>")
+    assert-equals(buttons.index, 0)
+    assert(a.active().data.text.matches("draft"))
+  }
+
   fn(test-runtime) command-and-patch-reviews-preserve-visible-details() {
     let command = std/json/to-value(.{
       command = "one\n\t${terminal/ESC}[2J\\two", cwd = "/work", reason = "demo"

@@ -1,7 +1,6 @@
 """Provider messages for the native approval and activity trials."""
 
 import json
-import time
 
 from agent_tools_test import AgentFixture
 
@@ -104,7 +103,7 @@ class NativeApprovalTest(AgentFixture):
         ed.sees("Agent prompt")
         ed.send("local permission\r", frame=False)
         ed.sees("Trust this workspace?")
-        time.sleep(0.42)
+        ed.pump_for(0.42)
         ed.send("\t\r", frame=False)
         return ed
 
@@ -120,26 +119,26 @@ class NativeApprovalTest(AgentFixture):
         ed = self.begin("repeat")
         ed.sees("Allow once")
         ed.send("\t\r", frame=False)
-        time.sleep(0.43)
+        ed.pump_for(0.43)
         self.assertFalse(replies(self.root))
         ed.send("\x1b[200~\t\r\x1b[201~u", frame=False)
-        time.sleep(0.12)
+        ed.pump_for(0.12)
         self.assertFalse(replies(self.root))
         ed.send("\t\r", frame=False)
         ed.sees("repeat once")
-        time.sleep(0.42)
+        ed.pump_for(0.42)
         ed.send("\r", frame=False)
         self.check_results((11, "accept"), ("again", "decline"))
 
     def test_resolved_request_withdraws_the_current_selection(self):
         ed = self.begin("resolved")
         ed.sees("Agent approval")
-        time.sleep(0.42)
+        ed.pump_for(0.42)
         ed.send("\t")
         (self.root / "withdraw").touch()
         ed.sees("replacement")
         self.assertFalse(replies(self.root))
-        time.sleep(0.42)
+        ed.pump_for(0.42)
         ed.send("\r", frame=False)
         self.check_results(("new", "decline"))
 
@@ -147,12 +146,12 @@ class NativeApprovalTest(AgentFixture):
         ed = self.begin("updated")
         ed.sees("+updated")
         ed.sees(r"-\tplate")
-        time.sleep(0.42)
+        ed.pump_for(0.42)
         ed.send("\t")
         (self.root / "withdraw").touch()
         ed.sees("+edited")
         self.assertNotIn("+updated", ed.screen)
-        time.sleep(0.42)
+        ed.pump_for(0.42)
         ed.send("\r", frame=False)
         self.check_results(("patch-1", "decline"), ("new", "decline"))
 
@@ -163,7 +162,7 @@ class NativeApprovalTest(AgentFixture):
         data = json.loads(prefs.read_text())
         data["native_codex_workspaces"] = []
         prefs.write_text(json.dumps(data))
-        time.sleep(0.42)
+        ed.pump_for(0.42)
         ed.send("\t\r", frame=False)
         self.check_results((11, "decline"))
 
@@ -171,11 +170,11 @@ class NativeApprovalTest(AgentFixture):
         ed = self.begin("queued")
         ed.sees("Allow once")
         (self.root / "another").touch()
-        time.sleep(0.42)
+        ed.pump_for(0.42)
         ed.send("\t\r", frame=False)
         ed.sees("another")
         ed.send("\t\r", frame=False)
-        time.sleep(0.42)
+        ed.pump_for(0.42)
         ed.send("\r", frame=False)
         self.check_results((11, "accept"), ("queued", "decline"))
 

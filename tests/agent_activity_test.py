@@ -1,7 +1,6 @@
 """Check the Agent transcript through a local editor and a protocol fixture."""
 
 import json
-import time
 
 from agent_native_test import item
 from agent_tools_test import AgentFixture
@@ -35,7 +34,7 @@ class ActivityTest(AgentFixture):
         self.assertIn("Agent prompt", ed.screen)
         ed.send("review activity\r", frame=False)
         ed.sees("Trust this workspace?")
-        time.sleep(0.42)
+        ed.pump_for(0.42)
         ed.send("\t\r", frame=False)
         ed.sees("Fixture answer 1.")
         ed.sees("Worked for")

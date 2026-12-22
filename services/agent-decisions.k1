@@ -13,7 +13,9 @@ let DECISION_MS: u64 = 600000
 fn now-ms(): u64 { std/time/counter-to-nanos(std/time/read-cpu-counter()) / 1000000 }
 
 // The focused button and scroll offset belong to the exact question.
-type controls = { shown: u64, index: size, scroll: size }
+// The offer identifies one question while a frame is still in transit.
+// Only a frame containing its buttons starts the input delay.
+type controls = { offered: u64, shown: u64, armed: bool, index: size, scroll: size }
 
 type choice = either(u8) { keep, save, decline }
 type decision = { buffer: size, generation: size, save: size, answer: choice }
@@ -125,6 +127,6 @@ fn offer(a: *app, controls: *controls): bool {
      a.status.open or not (a.mode is :normal or a.visual() or a.mode is :insert) return false
   for w in a.workers { if (not w.failed) and w.dialog.non-empty() return false }
   if a.clock.last-input != 0 and std/time/elapsed-ms(a.clock.last-input) < 700 return false
-  controls.shown = std/time/read-cpu-counter()
+  controls.offered = std/time/read-cpu-counter()
   true
 }

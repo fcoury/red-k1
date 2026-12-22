@@ -139,6 +139,12 @@ class Editor:
     def screen(self):
         return "\n".join(self.lines.get(i, "") for i in range(1, self.rows + 1))
 
+    def pump_for(self, duration):
+        """Keep reading complete frames while a real-time UI delay elapses."""
+        end = time.monotonic() + duration
+        while (remaining := end - time.monotonic()) > 0:
+            self.pump(remaining)
+
     def wait(self, condition, timeout=4):
         stop = time.monotonic() + timeout
         while not condition():

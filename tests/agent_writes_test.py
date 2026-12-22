@@ -2,7 +2,6 @@
 
 import json
 import os
-import time
 import unittest
 
 from agent_tools_test import AgentFixture, replies, request
@@ -207,7 +206,7 @@ class AgentWritesTest(AgentFixture):
         self.question()
         ed = self.editor
         ed.send("\t\r", frame=False)
-        time.sleep(0.40)
+        ed.pump_for(0.40)
         ed.send("\x1b[200~n\x1b[201~", frame=False)
         ed.pump(0.12)
         ed.sees("Unsaved changes in dir/notes.txt")
@@ -224,7 +223,7 @@ class AgentWritesTest(AgentFixture):
     def test_late_save_answer_does_not_clobber_another_writer(self):
         self.question(repeat=False)
         ed = self.editor
-        time.sleep(0.40)
+        ed.pump_for(0.40)
         changed = b"another writer\n"
         (self.root / NOTES).write_bytes(changed)
         ed.send("\t\r", frame=False)

@@ -91,6 +91,11 @@ def trial(exe, reference, case):
         frames = []
         if deciding:
             question = wait(view, "Unsaved changes in", "Apply, keep unsaved")
+            # The approval and the Agent's busy label arrive independently.
+            # Compare the complete question after startup has settled.
+            if any("Starting agent…" in line for line in question[0]):
+                print(case, "saw the question during provider startup", exe)
+                question = wait(view, "Unsaved changes in", "Apply, keep unsaved", absent=("Starting agent…",))
             frames.append(question)
             assert len(replies(root)) == 1
             assert (root / NOTES).read_bytes() == ORIGINAL

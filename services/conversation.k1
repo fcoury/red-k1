@@ -196,7 +196,7 @@ ns for session {
 
   fn open-thread(*self, a: *app) {
     self.started = std/time/read-cpu-counter()
-    self.trust = .0 | .{ shown = self.started }
+    self.trust = .0 | .{ offered = self.started }
     self.stage = :trust
     self.publish(a)
     if self.native and not preferences/trusts-native(self.root) return
@@ -560,12 +560,35 @@ ns for session {
 
   fn visible-decision(*self): ?decision {
     if self.stage is :trust return :some :workspace self.trust.&
-    if self.question is :some q and q.controls.shown != 0 return :some :unsaved q
-    if self.execution.first() is :some q and q.controls.shown != 0 return :some :execution q
+    if self.question is :some q and q.controls.offered != 0 return :some :unsaved q
+    if self.execution.first() is :some q and q.controls.offered != 0 return :some :execution q
     :none
   }
 
   fn asking(*self): bool { self.visible-decision().is-some() }
+
+  // A slow terminal write can hold up the event loop past the delay
+  // while approval keys are already waiting. Only an empty input poll
+  // after the delay establishes that new keys belong to this question.
+  fn input-drained(*self) {
+    require self.visible-decision() is :some decision else { return }
+    let buttons = decision.controls()
+    if (not buttons.armed) and buttons.shown != 0 and std/time/elapsed-ms(buttons.shown) >= 350 {
+      buttons.armed = true
+    }
+  }
+
+  fn presented(*self, offer: u64) {
+    require self.visible-decision() is :some decision else { return }
+    let buttons = decision.controls()
+    if offer == 0 {
+      buttons.shown = 0
+      buttons.armed = false
+      buttons.index = 0
+    } else if offer == buttons.offered and buttons.shown == 0 {
+      buttons.shown = std/time/read-cpu-counter()
+    }
+  }
 
   fn cancel-jobs(*self) {
     for i in 0.until(self.tool-jobs.len) { self.tool-jobs.[i].&.close() }

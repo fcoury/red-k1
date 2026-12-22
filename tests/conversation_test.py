@@ -116,13 +116,27 @@ enabled_codex_features = ["apps", "orchestrator_mcp"]
         self.assertIn("first\nsecond\nthird\n", call["input"][1]["text"])
         self.assertEqual(self.file.read_bytes(), b"first\nsecond\nthird\n")
 
+    def test_queued_approval_cannot_outlast_the_delay_while_terminal_output_blocks(self):
+        ed = self.start(native=True)
+        self.begin(ed, "queued keys")
+        ed.sees("Trust this workspace?")
+        ed.send("\x1b[C\r", frame=False)
+        # Stop reading to let a repaint fill the PTY. Whether or not the
+        # write blocks, these early keys must never select Trust.
+        time.sleep(0.43)
+        ed.send("\x1b", frame=False)
+        ed.sees("Retry the saved prompt")
+        ed.sees("queued keys")
+        self.assertFalse(self.events.exists())
+        self.assertNotIn("native_codex_workspaces", json.loads(self.prefs.read_text()))
+
     def test_decline_then_retry_requires_fresh_consent_and_keeps_the_draft(self):
         ed = self.start(native=True)
         self.begin(ed, "save this prompt")
         ed.sees("Trust this workspace?")
         # Typeahead during setup and bracketed paste cannot approve.
         ed.send("\x1b[C\r", frame=False)
-        time.sleep(0.42)
+        ed.pump_for(0.42)
         ed.send("\x1b[200~l\r\x1b[201~y", frame=False)
         ed.send("\r", frame=False)
         ed.sees("Retry the saved prompt")
@@ -132,7 +146,7 @@ enabled_codex_features = ["apps", "orchestrator_mcp"]
         ed.send("\r", frame=False)
         ed.sees("Trust this workspace?")
         self.assertFalse(self.events.exists())
-        time.sleep(0.42)
+        ed.pump_for(0.42)
         ed.send("\x1b[C\x1b[C\r", frame=False)
         ed.sees("Fixture answer 1.")
         prefs = json.loads(self.prefs.read_text())
@@ -142,6 +156,23 @@ enabled_codex_features = ["apps", "orchestrator_mcp"]
         self.assertEqual(call["input"][0]["text"], "save this prompt")
         self.assertNotIn("sandboxPolicy", call)
         self.assertNotIn("needs attention", ed.screen)
+
+    def test_hidden_time_cannot_arm_restored_workspace_buttons(self):
+        ed = self.start(native=True)
+        self.begin(ed, "keep this local")
+        ed.sees("Trust this workspace?")
+        ed.resize(90, 5)
+        ed.sees("Resize or Esc to cancel")
+        time.sleep(0.42)
+        ed.resize(96, 26)
+        ed.sees("Trust this workspace?")
+        # A queued arrow and Enter must not approve a newly visible dialog.
+        ed.send("\x1b[C\r", frame=False)
+        ed.send("\x1b", frame=False)
+        ed.sees("Retry the saved prompt")
+        ed.sees("keep this local")
+        self.assertFalse(self.events.exists())
+        self.assertNotIn("native_codex_workspaces", json.loads(self.prefs.read_text()))
 
     def test_pending_prompt_loses_access_when_ignored_before_dispatch(self):
         ed = self.start()

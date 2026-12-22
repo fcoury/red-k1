@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -700,6 +701,42 @@ class DetachTest(unittest.TestCase):
         e.quit(":wq\r")
         self.assertEqual(p.wait(timeout=4), 0)
         self.assertEqual(self.file.read_bytes(), "👋abc\r\n".encode())
+
+    def test_reattaching_does_not_inherit_an_armed_approval(self):
+        existing_user(self.root)
+        program = self.root / "provider"
+        shutil.copyfile(Path(__file__).with_name("conversation_fixture.py"), program)
+        program.chmod(0o700)
+        cfg = self.root / "config/red-k1"
+        (cfg / "config.toml").write_text(
+            f'updates.mode="off"\n[agent]\ncommand="{program}"\nnative_codex=true\n'
+        )
+        owner = self.owner()
+        first = Editor(self.root, ["--attach", "test"])
+        self.addCleanup(first.close)
+        first.sees("NORMAL")
+        first.send(" A", frame=False)
+        first.sees("Agent prompt")
+        first.send("unsent draft\r", frame=False)
+        first.sees("Trust this workspace?")
+        first.pump_for(0.45)
+        first.send("\t")
+        first.quit("\x1c")
+
+        second = Editor(self.root, ["--attach", "test"])
+        self.addCleanup(second.close)
+        second.sees("Trust this workspace?")
+        second.send("\t\r", frame=False)
+        second.pump_for(0.45)
+        second.sees("Trust this workspace?")
+        # Enter by itself must still take the default Cancel choice.
+        second.send("\r", frame=False)
+        second.sees("Retry the saved prompt")
+        second.sees("unsent draft")
+        self.assertNotIn("native_codex_workspaces", json.loads((cfg / "preferences.json").read_text()))
+        self.assertFalse((self.root / "conversation.events").exists())
+        second.quit("\x1c")
+        self.assertIsNone(owner.poll())
 
     def test_appearance_is_owned_by_the_current_attachment(self):
         existing_user(self.root)
