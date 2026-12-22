@@ -36,6 +36,14 @@
 
 ## 22 December 2026
 
+### Restoring inline annotations without repeating the edit
+
+At `2e60977`, pressing `p` or `s` in inline history restores a change summary or comment. The [Mac development comparison](../tests/parity/inline_recovery.py) opened the same recorded K1 transaction in both editors, using the isolated Rust `8d4f5bb0` terminal. It checked file bytes, transaction IDs, undo, resolution and session exports. Restoring the annotation made no new calls to the offline provider.
+
+All 58 restored screens matched, including 33 history dialogs. The driver compared each row through its last visible character and ignored foreground color on spaces without underlining. Other checks matched 96 annotation screens, 25 offline history screens and 157 inline prompt checkpoints.
+
+The focused run passed 27 process tests and 16 sanitizer checks. The [lifetime tests](../tests/inline-history.k1) repeated show, dismiss and clear 32 times and checked that editor annotations stayed out of Agent tool state. These checks did not establish Space v change review or follow-up actions.
+
 ### Pasting whole lines over a Vim block
 
 At `6544434`, pasting a linewise register over a block preserves unselected cells when the block cuts through a tab or a wide character. It also keeps CRLF pairs together. The original comparison matched the first save in only one of 36 histories.
@@ -45,6 +53,10 @@ On the Mac development build against the isolated Rust `8d4f5bb0` terminal, the 
 All 64 groups across the block and text object suites passed. The totals include the new cases. Across 251 histories, 1,920 screens and 498 saves matched directly. Another 120 screens and four saves had separate checks. The focused run passed 47 sanitizer checks, including counts and tab widths of two, four and eight.
 
 Six cases also ran against the older Rust `705bf1bd` reference. They matched 43 screens and eight saves, with ten screens and four saves checked separately.
+
+The frozen Apple Silicon archive at `6544434` passed 548 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 136.032 seconds, with 441 passes and two skips. The desktop build and benchmarks passed with a guest running.
+
+A separate signed AppKit smoke test used a hidden window from the same archive. It checked native input, selection, command focus, menus, paste, two carets, directory navigation, a blocked Save As, saving during Insert mode, independent undo and Save All. The capture showed the expected text and project tree.
 
 ### Reading restored answers and following source links
 
