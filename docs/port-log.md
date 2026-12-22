@@ -20,6 +20,14 @@
 
 ## 22 December 2026
 
+### Resizing splits and releasing an interrupted drag
+
+At `60abffe`, losing focus ends a resize gesture. A later drag or release can no longer move the old divider. The [window comparison](../tests/parity/windows.py) went from 144 matching screens out of 231 to all 239 across 22 workflows, including an interrupted drag.
+
+The [theme comparison](../tests/parity/divider_themes.py) checked every cell in the split divider at rest, during keyboard resize and after release. All 438 columns matched across 134 bundled themes and 12 custom themes. Three fixes covered a cursor with only a background color, an invisible foreground and a translucent editor background. This comparison covered split dividers only.
+
+Nine Rust tests, 13 focused K1 sanitizer checks and 87 process tests passed. The frozen Apple Silicon archive passed 465 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two skips. The signed AppKit build and benchmarks passed.
+
 ### Reporting pane divider actions to Lua
 
 At `bf0b650`, Lua receives a named action for each keyboard move of a pane divider and for leaving resize mode. Switching focus between identical views still reports the focus change and skips a duplicate `viewport:changed` event.
@@ -35,6 +43,8 @@ In 31 initial workflows on a development build of `b72ca36`, 184 of 259 screens 
 The cases covered F1 help, dismissal, cancellation and returning to Insert or Visual mode after a mouse click. The [job tests](../tests/jobs_test.py) changed in three places after comparison with Rust. Ordinary command errors stay out of history. The search test now uses Alt-Backspace in place of Ctrl-W to delete a word. Page Down advances five rows of details.
 
 All 25 comparison groups passed, including concurrent cancellation, a lost session connection and undo after a filter. The run passed 58 Rust tests. The Mac development build passed 117 sanitizer checks and 139 process tests, with one Linux-only skip. The Windows x64 console and desktop executables passed static checks.
+
+Wine 8 also checked the `370af60` Windows terminal and desktop binaries (digest prefixes `520ac627` and `a693beed`). The Lua, session owner, console and desktop checks passed, including a project tree capture.
 
 **Full Mac run.** At `370af60`, the archive stopped at 463 of 464 tests. Rejecting a shortcut after the picker changed added an unwanted history record. At `7b130dd`, warnings about a changed picker or prompt still appear but stay out of `:messages`. The [regression test](../tests/content-search.k1) checks both the visible notice and the empty history.
 
@@ -59,6 +69,8 @@ All 88 groups passed on the final development build. The [request comparison](..
 The frozen Apple Silicon archive at `b72ca36` passed 461 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 427 passes and two skips. The AppKit build passed strict signature verification. The benchmark completed 100,000 moves and redraws in 1,972 ms.
 
 The Windows x64 terminal and desktop cross-builds (digest prefixes `ef382944` and `11ea8258`) passed under Wine 8. Checks included writing from a private console, session ownership, desktop input, undo and project tree capture.
+
+The Debian x86-64 guest at `b72ca36` passed 460 tests per runtime configuration and 22 keyboard cases. The process suite had 428 passes and one skip. The export and package verified, and all 63 terminal replays passed before and after installation.
 
 ### Checking plugin prerelease versions
 
@@ -1552,6 +1564,7 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 
 | Revision | Editor entries | Partial | Unverified | Blocked |
 | --- | ---: | ---: | ---: | ---: |
+| `c021333` | 6,172 | 2,415 | 3,753 | 4 |
 | `68c5366` | 6,172 | 2,335 | 3,833 | 4 |
 | `6597bd8` | 6,172 | 2,287 | 3,881 | 4 |
 | `a13ba45` | 6,172 | 2,205 | 3,963 | 4 |
@@ -1590,6 +1603,8 @@ The [evidence](../tests/parity/evidence.json) covers overlapping workflows, comm
 | `e4c49ee` | 6,172 | 959 | 5,209 | 4 |
 | `1960a42` | 6,172 | 918 | 5,250 | 4 |
 | `27ed6b6` | 6,172 | 898 | 5,270 | 4 |
+
+At `c021333`, the inventory added 80 partial records, refreshed six and preserved 1,879 unchanged. All 65 distinct test references in the updates resolved across nine revisions.
 
 At `68c5366`, the inventory added 48 partial records for timers, plugin status, reloads and dependencies. All 1,837 earlier records stayed unchanged. The 29 distinct test references resolved across seven revisions.
 
