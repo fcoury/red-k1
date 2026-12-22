@@ -36,6 +36,14 @@
 
 ## 22 December 2026
 
+### Reading restored answers and following source links
+
+At `d6f97b6`, inline history shows linked source locations, status, Markdown, code and both sides of a diff. The [recovery comparison](../tests/parity/inline_recovery.py) used the isolated Rust `8d4f5bb0` terminal on Mac. All 19 restored screens matched, including every styled cell in 16 visible dialogs. The tests checked the resolved flag in the export and confirmed that both editors could undo the same restored transaction without another provider call.
+
+The run also matched 25 offline history screens, 157 prompt checks including styles and 42 styled Markdown screens. Eight focused sanitizer checks passed before the final test rename.
+
+Five of the first six comparison groups passed. The annotation view matched 94 of 96 screens because it omitted `No matches` for an empty filter result. At `ceec7c2`, the shared message restored both screens. All four groups in the final rerun passed, covering 96 annotation screens, inline history, recovery and prompts.
+
 ### Reading inline history and diagnostic badges
 
 At `51cc747`, inline history and messages share the layout for selected rows. A pending configuration warning no longer changes the color of the foreground notice. The Apple Silicon development build was compared with the isolated Rust `8d4f5bb0` terminal.
@@ -43,6 +51,8 @@ At `51cc747`, inline history and messages share the layout for selected rows. A 
 The [history comparison](../tests/parity/inline.py) improved from 12 matching screens out of 25 to all 25. All 19 [restored history](../tests/parity/inline_recovery.py) text screens matched. The [prompt comparison](../tests/parity/inline_prompt.py) improved from 54 of 157 checks to all 157, including 145 prompt screens.
 
 The configuration comparison went from 118 matches to all 122 screens. Message history matched 392 screens. RPC notices matched 75 replies and 94 screens. At `b875916`, diagnostic badges blend with the background of each status line section. The [status line comparison](../tests/parity/statusline.py) improved from 126 of 134 bundled themes to all 134. Fifteen focused sanitizer checks passed.
+
+The GTK desktop at `b875916` passed under Xvfb on Debian x86-64. Checks covered native keys, menus, drafts, directory input, clipboard, save, undo and redo. The 1080 × 655 capture showed the text and project tree. The archive checksum matched and the extracted desktop executable was byte-identical to the tested binary (digest prefix `b1905930fca3`).
 
 ### Confirming Git changes and creating worktrees
 
