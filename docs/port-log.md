@@ -26,9 +26,11 @@ In the initial 28 cases, 72 of 96 screens and four callback histories matched. A
 
 The focused run passed 22 sanitizer checks, including 32 [preview replacements](../tests/plugin-dialog.k1). Of 48 process tests, 47 passed and one was skipped. All 74 regression groups matched, including Buffers, project search, symbols, Git commits, dialogs, themes and configuration screens.
 
-The frozen Apple Silicon archive passed 411 runtime tests per mode, 22 keyboard cases and 63 terminal replays. Of 420 process tests, 418 passed and two were skipped. Desktop signing and benchmarks passed. The Windows x64 cross-build passed executable checks.
+The frozen Apple Silicon archive passed 411 runtime tests per mode, 22 keyboard cases and 63 terminal replays. Of 420 process tests, 418 passed and two were skipped. Desktop signing and benchmarks passed. GTK passed under Xvfb and the extracted executable matched the tested binary (digest prefix `ab9340e7`). The Windows x64 cross-build passed executable checks. Wine 8 covered console, Lua file operations, session ownership, desktop input, tree, undo and capture.
 
-**Limits at this revision.** Longer typing trials exposed missing callbacks. A separate attempt to generate 52,000 rows exceeded the Lua encoder’s instruction budget.
+**Rapid input.** Earlier trials delivered 130 of 192 notifications and 135 of 512. An intermediate build delivered 4,066 of 4,096. At `205d3ef`, K1 shares the common prefixes of queued queries. One long write blocked in the test driver, so it now drains terminal output while sending the remaining input. Three consecutive runs each matched ten screens and 4,308 callbacks.
+
+The expanded 60 workflows matched all 211 screens and 4,451 callbacks. The 47 regression groups included 304 project search screens, 235 symbol screens and 163 dialog screens. All 41 sanitizer checks passed. Of 54 process tests, 52 passed and two were skipped. A separate trial at `f43ae11` exceeded the Lua encoder’s instruction budget when generating 52,000 rows.
 
 ### Writing and amending a Git commit
 
