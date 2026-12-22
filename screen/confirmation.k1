@@ -7,6 +7,12 @@ type confirmation-layout = {
   box: rect, message: span[string], details: span[json], labels: span[string], buttons: size, limit: size
 }
 
+// Keep the complete target visible for review before the user accepts.
+fn expanded-confirmation(w: *plugins/worker): bool {
+  w.input.text.contains('\n') or display-cells(w.input.text) > 60 or
+    value/elements(value/field(w.choice.options.data, "rows")).non-empty()
+}
+
 fn confirmation-layout(w: *plugins/worker, cols: size, rows: size): confirmation-layout {
   let details = value/elements(value/field(w.choice.options.data, "rows"))
   let labels = w.choice.labels()
@@ -14,13 +20,14 @@ fn confirmation-layout(w: *plugins/worker, cols: size, rows: size): confirmation
   let width = buttons
   for line in w.input.text.split("\n") { width = width.max(display-cells(line)) }
   for row in details { width = width.max(display-cells(sdk/lines(row, ""))) }
-  let cap: size = if details.is-empty() 60 else 76
+  let expanded = expanded-confirmation(w)
+  let cap: size = if expanded 76 else 60
   width = width.min(cap.max(buttons)).min(cols - 2).max(1)
   let lines: list[string] = []
-  if details.is-empty() lines.append(w.input.text)
-  else {
-    for part in composer/rows(w.input.text, width) { lines.append(part.text) }
-  }
+  if expanded {
+    for line in w.input.text.split("\n") { lines.append-span(cell-rows(line, width)) }
+    if lines.len > 0 and display-cells(lines.[lines.len - 1]) == width lines.append("")
+  } else lines.append(w.input.text)
   let height = (lines.len + details.len() + 3).min(rows - 2).max(0)
   let box: rect = .{ x = ((cols - width - 2) / 2).max(0), y = ((rows - 2 - height) / 2).max(0),
                      width = width + 2, height }

@@ -72,6 +72,22 @@ fn draw-rename(a: *app, f: *screen/frame, view: rect) {
   draw-field(f, view.height, "Rename symbol", a.prompt, a.prompt-at, a.rename.selected)
 }
 
+// Both prompt kinds scroll in display cells, but their editors keep
+// byte offsets. Never begin the visible slice halfway through a glyph.
+fn visible-field(text: string, at: size, room: size): { start: size, column: size } {
+  let column = unicode/column(text, at, 1)
+  if column <= room return .{ start = 0, column }
+  let hidden = column - room
+  let start = unicode/at-column(text, hidden, 1)
+  let left = unicode/column(text, start, 1)
+  if left < hidden and start < at {
+    let glyph = unicode/next(text, start, left, 1)
+    start = glyph.end
+    left = left + glyph.cells
+  }
+  .{ start, column = (column - left).max(0) }
+}
+
 fn draw-field(f: *screen/frame, height: size, title: string, text: string, at: size, initial: bool) {
   if f.cols < 3 or f.rows < 3 return
   let width = (f.cols - 2).min(60)
@@ -82,10 +98,12 @@ fn draw-field(f: *screen/frame, height: size, title: string, text: string, at: s
   }
   bordered-box(f, box, :dialog-text, :dialog, :dialog-edge)
   box-title(f, box, title, :dialog-text, :dialog)
-  let _ = f.label(box.x + 1, box.y + 1, width, text,
+  // Leave a cell for the caret, advancing past a wide glyph as a unit.
+  let field = visible-field(text, at, width - 1)
+  let _ = f.label(box.x + 1, box.y + 1, width, text.drop(field.start),
                   if initial :dialog-selected-text else :dialog-text,
                   if initial :dialog-selection else :dialog, false)
-  f.cursor-x = box.x + 1 + unicode/column(text, at, 1).min(width - 1)
+  f.cursor-x = box.x + 1 + field.column
   f.cursor-y = box.y + 1
   f.bar = true
   f.hide = false

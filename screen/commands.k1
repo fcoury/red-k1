@@ -68,11 +68,11 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
                else (available * 4 / 5).max(4).min(f.rows - 1)
   let packs = p.kind is :packs
   let inline = packs and p.pack-page is :list
-  if p.kind is :annotations { height = height.min(p.entries.len.max(4) + 3) }
+  if p.kind is :annotations { height = height.min(p.entries.len.max(4) + 4) }
   if packs {
     width = pack-width(p).min(f.cols - 2)
     let rows = p.entries.len.max(4).min(if inline 14 else 8)
-    height = (rows + 3).min((available - 1).max(3))
+    height = (rows + 4).min((available - 1).max(3))
   }
   let x = if compact f.cols - width - 2 else (f.cols / 2 - width / 2).min(f.cols - width - 2).max(0)
   let y = if compact (available - height - 1) / 2 else (available / 2 - height / 2).max(0)
@@ -83,9 +83,7 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
   let themes = p.kind is :themes
   let popup = themes or packs or p.location-picker() or p.commands.non-empty()
   let bottom = value/str(value/nested(a.config, "picker", "input_position"), "bottom") != "top"
-  let reset = p.files.enabled and p.badges.non-empty() and width >= RESET_LABEL.len()
-  let actions = themes or p.bindings.non-empty() or reset
-  let controls = if actions and height >= 6 1 else 0
+  let controls = if height >= 6 1 else 0
   let input = if bottom y + height - 1 - controls else y + 1
   let divider = if bottom input - 1 else input + 1
   let start = if bottom y + 1 else y + 3
@@ -113,24 +111,14 @@ fn draw-filter(a: *app, f: *frame, title: string, hint: string, status: string, 
     if themes draw-theme-bar(a, f, x + 1, y + height - 1, width)
     else draw-picker-actions(p, f, x + 1, y + height - 1, width)
   }
-  f.put(x + 1, input, "›", 1, if popup :picker-prompt else :accent, panel, not popup)
-  let col = unicode/column(a.prompt, a.prompt-at, 1)
-  // Round the clipped prefix up to a complete grapheme. Keeping half
-  // of a wide cell would push the insertion point onto the border.
+  f.put(x + 1, input, QUERY_MARKER, 1, if popup :picker-prompt else :accent, panel, not popup)
   let query-width = (width - 2 - (if inline reserved else 0)).max(0)
-  let hidden = (col - query-width).max(0)
-  let skip = unicode/at-column(a.prompt, hidden, 1)
-  let left = unicode/column(a.prompt, skip, 1)
-  if left < hidden and skip < a.prompt-at {
-    let glyph = unicode/next(a.prompt, skip, left, 1)
-    skip = glyph.end
-    left = left + glyph.cells
-  }
+  let field = visible-field(a.prompt, a.prompt-at, query-width)
   let empty = a.prompt.is-empty()
-  let query = if empty hint else a.prompt.drop(skip)
+  let query = if empty hint else a.prompt.drop(field.start)
   let tone: role = if popup { if empty :choice else :picker-prompt } else if empty :dim else :bright
   let _ = f.label(x + 3, input, query-width, query, tone, if empty bg else panel, false)
-  f.cursor-x = x + 3 + (col - left).min((query-width - 1).max(0))
+  f.cursor-x = x + 3 + field.column.min((query-width - 1).max(0))
   f.cursor-y = input
   f.hide = false
   f.bar = true
@@ -145,18 +133,6 @@ fn picker-style(a: *app): string {
   if (a.plain-icons and style == "nerd_font") "unicode" else style
 }
 
-// An unselected result can still differ from the empty popup frame
-// when the theme specifies a translucent background.
-fn result-row(f: *frame, area: rect, row: size, selected: bool): { fg: role, bg: role } {
-  if not selected {
-    if f.rgb(:popup-frame) != f.rgb(:popup) { f.fill-styled(area.x, row, area.width, :choice, :popup) }
-    return .{ fg = :choice, bg = :popup }
-  }
-  f.fill-styled(area.x, row, area.width, :result-text, :result-selection)
-  f.put(area.x, row, "›", 1, :picker-prompt, :result-selection, false)
-  .{ fg = :result-text, bg = :result-selection }
-}
-
 fn draw-commands(a: *app, f: *frame) {
   let p = a.chooser.&
   let status = ""
@@ -166,6 +142,7 @@ fn draw-commands(a: *app, f: *frame) {
     status = if detail.non-empty() "$detail · $count" else count
   }
   let area = draw-filter(a, f, "Commands", "Type a command, keymap, or :command", status, false)
+  if p.hits.is-empty() { empty-results(f, area, "No matches", false); return }
   let width = area.width
   let x = area.x - 1
   let start = area.y

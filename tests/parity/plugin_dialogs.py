@@ -29,6 +29,7 @@ CASES = {
     "confirm-tab": ["\x1b[Z", "\t", "\x1b[Z", ENTER],
     "confirm-help": [HELP, ESC, ENTER],
     "confirm-long": [(36, 12), "h", ENTER],
+    "confirm-wrapped": [(38, 10), "\x1b[B", "\x1b[A", HELP, ESC, ENTER],
     "confirm-options": [LEFT, ENTER],
     "confirm-many": [(58, 12), "\x1b[B", "\x1b[B", "\x1b[A", ENTER],
     "confirm-themed": ["h", "l", "y"],
@@ -53,6 +54,7 @@ CASES = {
     "input-control-word": ["\x17", "x", ENTER],
     "input-alt": ["word two", "\x1b\x7f", "x", ENTER],
     "input-long": [(42, 14), "\x05", "x" * 48, LEFT, ENTER],
+    "input-wide-scroll": [(22, 12), "https://example.test/日本/長い/雪.git", LEFT, "\x01", "\x05", ENTER],
     "input-unicode": ["é界👩‍💻", LEFT, "\x7f", "波", ENTER],
     "input-help": [HELP, ESC, "word", ENTER],
     "input-wait": ["x", ENTER],
@@ -68,7 +70,9 @@ local message = "Apply the proposed change?"
 local initial = "winter.txt"
 local handle
 if kind == "input-empty" then initial = "" end
-if kind == "confirm-long" then
+if kind == "confirm-wrapped" then
+    message = "Rename this file?\\n" .. string.rep("nested/", 18) .. "重要.txt"
+elseif kind == "confirm-long" then
     message = "Check the text carefully before making a choice about this operation."
 end
 local function record(action, value)

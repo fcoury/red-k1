@@ -314,6 +314,7 @@ ns for app {
       return true
     }
     if help-key(key) { help.close(); return true }
+    let page = (shortcut-box(self.cols, self.rows).height - 8).max(1)
     if key is {
       "<Esc>" -> {
         if help.searching or help.query.non-empty() { help.searching = false; help.edit("") }
@@ -321,10 +322,12 @@ ns for app {
       },
       "<Tab>" or "<S-Tab>" -> { help.all = not help.all; help.filter() },
       "<Up>" -> help.move(-1), "<Down>" -> help.move(1),
-      "<PageUp>" -> help.move(0 - (shortcut-box(self.cols, self.rows).height - 8).max(1)),
-      "<PageDown>" -> help.move((shortcut-box(self.cols, self.rows).height - 8).max(1)),
+      "<PageUp>" -> help.move(0 - page),
+      "<PageDown>" or "<C-d>" -> help.move(page),
+      "<Home>" -> { help.index = 0 },
+      "<End>" -> { help.index = (help.hits.len - 1).max(0) },
       "<Enter>" -> self.choose-shortcut(),
-      "<C-u>" -> help.edit(""),
+      "<C-u>" -> if help.query.is-empty() help.move(0 - page) else help.edit(""),
       "<BS>" -> {
         if help.searching and help.query.non-empty() {
           help.edit(help.query.take(unicode/previous(help.query, help.query.len())))
@@ -363,13 +366,13 @@ ns for shortcut-browser {
       self.local("Esc", labels.[1].copied-in(alloc), "<Esc>")
       self.local("y", labels.[0].copied-in(alloc), "y")
       self.local("n", labels.[1].copied-in(alloc), "n")
-      if value/elements(value/field(w.choice.options.data, "rows")).non-empty() {
+      if expanded-confirmation(w) {
         self.local("↑ / ↓", "Scroll the message", "")
       }
     } else {
       self.field-actions()
-      self.local("Esc", "Cancel", "<Esc>")
-      self.local("Enter", "Submit", "<Enter>")
+      self.local("Esc", "cancel", "<Esc>")
+      self.local("Enter", "submit", "<Enter>")
     }
     self.add(.0 | .{ group = "Help", key = "F1 or Alt+/", label = "Toggle keyboard shortcuts", here = true })
     self.rows.sort-by(fn item. "${item.group}\0${item.label}\0${item.key}")
@@ -467,15 +470,16 @@ ns for shortcut-browser {
     self.picker-tag = p.tag.copied-in(a)
     // Clicking the bar opens a reference for that region. Its reset
     // button is separate and only keyboard help can run an action.
-    self.local("Enter", "select", if bar "" else "<Enter>")
-    self.local("Esc", "cancel", if bar "" else "<Esc>")
+    self.local("Enter", p.accept-label(), if bar "" else "<Enter>")
+    self.local("Esc", "close", if bar "" else "<Esc>")
     for action in p.bindings {
       if bar and action.name == "reset_filters" continue
       let token = if bar "" else action.tokens.[0].copied-in(a)
-      self.local(action.key.copied-in(a), action.label.copied-in(a), token)
+      let label = if (action.name == "reset_filters") "reset filters" else action.label.copied-in(a)
+      self.local(action.key.copied-in(a), label, token)
     }
     if p.files.enabled and not bar {
-      self.local("F6", "Reset filters", "<F6>")
+      self.local("F6", "reset filters", "<F6>")
       self.local("Ctrl+e", "Toggle hidden and ignored files", "")
       self.local("Ctrl+r", "Refresh file index", "")
       self.local(">", "Open commands when the query is empty", "")

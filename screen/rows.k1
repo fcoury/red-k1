@@ -1,0 +1,52 @@
+// List rows reserve the marker cell even when nothing is selected.
+// A wrapped continuation keeps the selection color without a second marker.
+ns editor
+use screen/frame
+use screen/role
+
+let QUERY_MARKER: string = "/"
+let ROW_MARKER: string = "›"
+let ROW_PREFIX: size = 2
+type row-style = { fg: role, bg: role }
+
+fn empty-results(f: *frame, area: rect, text: string, error: bool) {
+  if area.width <= ROW_PREFIX or area.height <= 0 return
+  let fg: role = if error :diagnostic-error else :picker-muted
+  let x = area.x + ROW_PREFIX
+  let n = f.label(x, area.y, area.width - ROW_PREFIX, text, fg, :popup, false)
+  if error contrast-text(f, x, area.y, n, fg, :popup)
+}
+
+fn contrast-text(f: *frame, x: size, y: size, width: size, fg: role, bg: role) {
+  let ink = screen/channels(f.rgb(fg))
+  let visible = ink.contrast(screen/channels(f.rgb(bg)), 4.5)
+  f.tint(x, y, width, visible.decimal())
+}
+
+fn paint-selection(f: *frame, x: size, y: size, width: size, colors: row-style, marker: bool) {
+  if width <= 0 return
+  f.fill-styled(x, y, width, colors.fg, colors.bg)
+  if marker {
+    f.put(x, y, ROW_MARKER, 1, :picker-prompt, colors.bg, false)
+    contrast-text(f, x, y, 1, :picker-prompt, colors.bg)
+  }
+}
+
+fn dialog-row(f: *frame, x: size, y: size, width: size, selected: bool, marker: bool): row-style {
+  if not selected return .{ fg = :dialog-text, bg = :dialog }
+  let colors: row-style = .{ fg = :dialog-selected-text, bg = :dialog-selection }
+  paint-selection(f, x, y, width, colors, marker)
+  colors
+}
+
+// An unselected result may differ from the outer frame when the
+// theme specifies a translucent popup background.
+fn result-row(f: *frame, area: rect, row: size, selected: bool): row-style {
+  if not selected {
+    if f.rgb(:popup-frame) != f.rgb(:popup) { f.fill-styled(area.x, row, area.width, :choice, :popup) }
+    return .{ fg = :choice, bg = :popup }
+  }
+  let colors: row-style = .{ fg = :result-text, bg = :result-selection }
+  paint-selection(f, area.x, row, area.width, colors, true)
+  colors
+}

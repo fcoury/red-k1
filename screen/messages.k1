@@ -127,7 +127,7 @@ fn draw-issue(
   if store.fallback.non-empty() {
     count = count + 1
     let label = "! ${store.fallback} [not retained]"
-    draw-attention(f, y, room, label, :text, count)
+    draw-attention(f, y, room, label, :diagnostic-error, count)
     return true
   }
   let show-notice = room == f.cols and (message.non-empty() or count == 0)
@@ -165,8 +165,19 @@ fn draw-issue(
   if message.non-empty() and style is :ordinary and issue.issue != "config" and not message.starts-with("! ") return false
   let label = if message.non-empty() message
               else if (issue.severity is :warning) "! ${issue.summary}" else "× ${issue.source}: ${issue.summary}"
-  draw-attention(f, y, room, label, if (style is :success) :added else :text, count)
+  let ink: role = if style is {
+    :success -> :added, :warning -> :diagnostic-warning,
+    _ -> if message.is-empty() or issue.issue == "config" severity-ink(issue.severity) else :text
+  }
+  draw-attention(f, y, room, label, ink, count)
   true
+}
+
+fn severity-ink(level: messages/severity): role {
+  if level is {
+    :warning -> :diagnostic-warning, :error -> :diagnostic-error,
+    :success -> :added, :info -> :text
+  }
 }
 
 fn draw-attention(f: *frame, y: size, room: size, label: string, ink: role, count: size) {
@@ -176,6 +187,7 @@ fn draw-attention(f: *frame, y: size, room: size, label: string, ink: role, coun
   if display-cells(suffix) + 1 >= room { suffix = "" }
   let width = display-cells(suffix)
   let available = if width > 0 room - width - 1 else room
-  let _ = f.label(0, y, available, elide-right(label, available), ink, :paper, false)
+  let n = f.label(0, y, available, elide-right(label, available), ink, :paper, false)
+  if not ink is :text { contrast-text(f, 0, y, n, ink, :paper) }
   let _ = f.label(room - width, y, width, suffix, :hint, :paper, false)
 }

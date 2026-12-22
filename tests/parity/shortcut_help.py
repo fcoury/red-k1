@@ -14,6 +14,9 @@ ESC, HELP, PAGE = "\x1b", "\x1bOP", "\x1b[6~"
 FILTER = ["/composer", " insert", ESC, "/completions", "\r", "\r", ESC, "/picker", ESC,
           "/text panel", " scrollback", ESC, "/find in files", ESC, "/prompt", ESC]
 CASES = {
+    "page-keys": ("", 87, 23, ["\x04", "\x15", "\x1b[F", "\x1b[H", "reset", "\x15", ESC, HELP]),
+    "wrapped-click": ("", 46, 19, ["\t", PAGE, "\x1b[<0;8;10M\x1b[<0;8;10m", "\x1b[<65;8;11M", HELP]),
+    "no-matches": ("", 65, 21, ["/abcdefnonexistent", "\r", ESC, HELP]),
     "normal": ("", 120, 31, ["\t", *([PAGE] * 22), "\t", PAGE, HELP]),
     "search": ("", 108, 34, ["\t", *FILTER, HELP]),
     "insert": ("i", 101, 33, ["\t", "/insert", ESC, "\t", HELP, ESC]),

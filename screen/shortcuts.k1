@@ -28,7 +28,7 @@ fn draw-shortcuts(a: *app, f: *frame) {
   let _ = f.label(x + 1, y, w - 2, " Keyboard shortcuts ", :dialog-text, :dialog, true)
   if w > 35 { let _ = f.label(x + w - 14, y, 13, " F1 or Alt+/ ", :hint, :dialog, false) }
   if w < 16 or h < 10 {
-    let _ = f.label(x + 2, y + 1, room, "F1 or Alt+/ · Esc back", :dialog-key, :dialog, false)
+    let _ = f.label(x + 2, y + 1, room, "F1 or Alt+/ · Esc close", :dialog-key, :dialog, false)
     return
   }
   let _ = f.label(x + 2, y + 1, room, help.surface, :dialog-hint, :dialog, false)
@@ -38,13 +38,15 @@ fn draw-shortcuts(a: *app, f: *frame) {
   let caret = if help.searching "▏" else ""
   let _ = f.label(x + 2, y + 3, room, "/ $query$caret", :dialog-key, :dialog, false)
   for col in 2.until(w - 2) { f.put(x + col, y + 4, "─", 1, :dialog-hint, :dialog, false) }
+  // The hit map and selection must wrap at the same column.
+  let content = w - 3 - ROW_PREFIX
   let key-width: size = 0
   for id in help.hits {
     let key = help.rows.[id].key
     key-width = key-width.max(unicode/column(key, key.len(), 1))
   }
-  key-width = key-width.min((room - 12).max(room / 3)).min(room / 2)
-  let label-width = (room - key-width - 2).max(1)
+  key-width = key-width.min((content - 12).max(content / 3)).min(content / 2)
+  let label-width = (content - key-width - 2).max(1)
   let view-rows = h - 8
   let last = ""
   let first: size = 0
@@ -75,22 +77,30 @@ fn draw-shortcuts(a: *app, f: *frame) {
     help.visible.[it-index] = row.index
     if row.index is :some i {
       let chosen = i == help.index
-      let bg: role = if chosen :list-selection else :dialog
-      if chosen f.fill-styled(x + 1, line, w - 2, :dialog-selected-text, bg)
-      let _ = f.label(x + 2, line, key-width, row.key, :surface-accent, bg, true)
-      let _ = f.label(x + 4 + key-width, line, label-width, row.label, if chosen :dialog-selected-text else :dialog-text, bg, false)
+      let at = first + it-index
+      let top = at == 0 or not (lines.[at - 1].index is :some previous and previous == i)
+      let color = dialog-row(f, x + 1, line, w - 2, chosen, top)
+      let key-x = x + 1 + ROW_PREFIX
+      let used = f.label(key-x, line, key-width, row.key, :surface-accent, color.bg, true)
+      if chosen contrast-text(f, key-x, line, used, :surface-accent, color.bg)
+      let _ = f.label(key-x + key-width + 2, line, label-width, row.label, color.fg, color.bg, false)
     } else { let _ = f.label(x + 2, line, room, row.label, :dialog-hint, :dialog, false) }
   }
-  let run = ""
+  let actions: list[bar-item] = []
+  if help.searching actions.append(bar-action("Enter done", 0))
   if help.hits.len == 0 {
-    let _ = f.label(x + 2, y + 5, room, "No matching shortcuts", :dialog-hint, :dialog, false)
+    let _ = f.label(x + 1 + ROW_PREFIX, y + 5, w - 2 - ROW_PREFIX, "No matching shortcuts", :dialog-hint, :dialog, false)
   } else {
     let item = help.rows.[help.hits.[help.index]]
-    if item.runnable() { run = "↵ run · " }
+    if (not help.searching) and item.runnable() actions.append(bar-action("Enter run", 0))
     let detail = if item.description.non-empty() item.description else item.label
     let _ = f.label(x + 2, y + h - 3, room, detail, :dialog-hint, :dialog, false)
   }
   let number = (help.index + 1).min(help.hits.len)
-  let footer = "${run}Tab scope · / find · Esc back  $number/${help.hits.len}"
-  let _ = f.label(x + 2, y + h - 2, room, footer, :dialog-key, :dialog, false)
+  actions.append(bar-action("Tab scope", 1))
+  if not help.searching actions.append(bar-action("/ find", 1))
+  let close = if help.searching or help.query.non-empty() "Esc clear" else "Esc close"
+  actions.append(bar-action(close, 0))
+  let layout = layout-bar(room, "", "", actions.as-span(), "$number/${help.hits.len}", false)
+  draw-key-bar(f, x + 2, y + h - 2, room, layout, :dialog, [])
 }

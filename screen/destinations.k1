@@ -100,7 +100,7 @@ fn draw-location-picker(a: *app, f: *frame) {
   }
   if changed and p.hits.non-empty() { status = "${p.total}/${p.entries.len}" }
   if p.busy {
-    let label = if actions "Loading actions..." else status
+    let label = if actions "Loading actions…" else status
     status = "${screen/SPINNER.[p.spinner]} $label"
   }
   let label = if diagnostics or labels or files or p.file-search or report p.title else picker/title(p.kind)
@@ -113,24 +113,6 @@ fn draw-location-picker(a: *app, f: *frame) {
            else "Filter configuration problems and CLI overrides"
   }
   let area = draw-filter(a, f, label, hint, status, p.compact())
-  if files and p.hits.is-empty() {
-    let text = if p.files.error.non-empty() "Failed to load files" else if p.busy "Loading files..." else "No matching files"
-    let _ = f.label(area.x + 1, area.y, area.width - 1, text, :choice, :popup, false)
-    return
-  }
-  if changed and p.hits.is-empty() {
-    let _ = f.label(area.x + 1, area.y, area.width - 1, "No changed files", :choice, :popup, false)
-    return
-  }
-  if labels and p.hits.is-empty() and p.fixed-preview.is-none() return
-  if diagnostics and p.entries.is-empty() {
-    let _ = f.label(area.x + 1, area.y, area.width - 1, if errors "No errors" else "No diagnostics", :choice, :popup, false)
-    return
-  }
-  if p.busy and (not labels) and not files {
-    let _ = f.label(area.x + 1, area.y, area.width - 1, "Fetching available code actions...", :choice, :popup, false)
-    return
-  }
   let layout = if not p.visible-preview() .{ list = area, preview = rect.0 } else location-layout(a, f, area)
   p.preview-height = layout.preview.height
   let list = layout.list
@@ -158,6 +140,18 @@ fn draw-location-picker(a: *app, f: *frame) {
       let box = layout.preview
       let _ = f.label(box.x, box.y, box.width, p.preview, :choice, :popup, false)
     }
+  }
+  if p.hits.is-empty() {
+    let failed = files and p.files.error.non-empty()
+    let text = if failed "Could not load files"
+               else if files { if p.busy "Loading files…" else "No matching files" }
+               else if changed "No changed files"
+               else if diagnostics { if errors "No errors" else "No diagnostics" }
+               else if actions "Loading code actions…"
+               else if p.busy "Loading…"
+               else if a.prompt.is-empty() "No items" else "No matches"
+    empty-results(f, list, text, failed)
+    return
   }
   let title: size = 0
   let annotation: size = 0
