@@ -36,6 +36,16 @@
 
 ## 22 December 2026
 
+### Writing to the clipboard from an RPC plugin
+
+At `8bc3061`, a direct user command permits one clipboard write by its plugin before the command replies. A panel action permits one write within three seconds while that panel remains visible. A new key, paste, loss of focus or disconnect revokes the permission.
+
+**RPC v1 limitation.** The protocol carries no parent action ID. Another callback in the same worker can consume that one write.
+
+On the Apple Silicon development build, the [clipboard comparison](../tests/parity/rpc_clipboard.py) matched 15 replies and transfers against Rust `705bf1bd`. Seven blocked writes were checked separately, including six paired permission cases and one K1 reconnect case. An in-memory client checked the transferred text. A [private terminal test](../tests/rpc_clipboard_test.py) decoded OSC 52 output. Neither used the live system clipboard.
+
+The first run passed 32 of 33 comparison groups. The file-open case produced identical final events and passed three isolated retries. After the driver waited for receipt of `file:opened`, all 33 groups passed. All 53 activation histories matched across 135 messages, including the ordered method list with `red/ClipboardWrite`. The run also matched 12 shutdown histories, 75 message replies and 94 screens. It passed 74 sanitizer checks and 78 process tests.
+
 ### Keeping the edit target visible after a resize
 
 At `cec870e`, shrinking the terminal to 35 × 11 with NeoTree above the file keeps the first `t` in `the editor` visible. Both editors placed the cursor at column 5, row 5. Rust showed a blank row there. In both editors, pressing `x` and saving wrote `he editor`. Undo and a second save restored `the editor`. The original scroll position returned when the window grew and the save notice cleared.
@@ -270,7 +280,7 @@ At `e5d0937`, a native plugin starts on its first declared command or event. Sup
 
 While the worker starts, the [activation queue](../services/rpc-activation.k1) holds up to 64 events within 16 MiB. A command that started the worker runs before queued file events. The 65th event stops only that worker.
 
-The initial [comparison](../tests/parity/rpc_activation.py) matched two of 32 histories. The final run matched 52 of 53 across 135 reference messages. The remaining difference was the list of host methods. K1 did not advertise `red/ClipboardWrite` at this revision.
+The initial [comparison](../tests/parity/rpc_activation.py) matched two of 32 histories. The final run at `e5d0937` matched 52 of 53 across 135 reference messages. K1 did not advertise `red/ClipboardWrite` at that revision. The [later clipboard comparison](#writing-to-the-clipboard-from-an-rpc-plugin) verified the complete method list at `8bc3061`.
 
 An older [package test](../tests/package_test.py) waited for a startup notice before the first trigger. It now checks the stored count, saves the file and verifies the delivered event. The focused run passed 64 process tests with one skip, 33 sanitizer checks and 55 comparison groups.
 
