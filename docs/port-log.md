@@ -36,6 +36,27 @@
 
 ## 22 December 2026
 
+### Confirming Git changes and creating worktrees
+
+At `053d024`, K1 imported six Git plugin files from [Rust Red’s dialog update](https://github.com/codersauce/red/pull/540). All 199 runtime assets were checked. Discard and `:GitHunkReset` default to **Cancel**. A confirmed discard changes the working file outside the editor’s undo history.
+
+The Apple Silicon development checks used the isolated Rust `8d4f5bb0` terminal and disposable repositories with no remotes. The first 16 cases matched 76 of 90 styled screens. A destructive action lacked its icon. All file and index checks matched. A test reading a file during Git’s replacement briefly found no file. It now waits for the refreshed view before checking final bytes.
+
+The expanded [dialog comparison](../tests/parity/git_dialogs.py) matched 102 screens in 19 repositories. It verified the file, staged index and HEAD at each step, plus branch names, detached worktrees, file bytes and paths containing spaces. Both editors rejected the single added line in the fixture and left the file unchanged. Discarding the two-line selection, the whole hunk or the file succeeded.
+
+**Related checks.** The dashboard matched 208 screens and working files with 205 index checks. One earlier gutter color difference after staging did not recur in three repeats or either later dashboard run. Its cause remains unknown. Hunk navigation matched 58 screens and indexes and two saves. Before the final icon color cleanup, range review matched 527 screens and indexes with 67 HEAD checks.
+
+An earlier combined run passed 22 of 24 groups. The following results came from separate reruns after correcting the test drivers.
+
+- The [commit comparison](../tests/parity/git_commit.py) now checks HEAD before confirmation and waits for **Amend commit** and **Cancel**. The rerun matched 119 screens and index checks and nine local commits, including amends.
+- The [draft comparison](../tests/parity/git_generation.py) initially matched 104 of 105 screens. After waiting for the previous success notice to clear before a second draft, it matched 105 screens, 178 local provider records and three disposable commits.
+
+### Picker icons and early plugin replies
+
+At `28a99e1`, one [generated table](../screen/picker-glyphs.k1) covers 85 Rust icon kinds in three styles. Tests matched 41 Lua screens, 32 callbacks and 23 command screens, including Git and status icons in light and dark themes. All 32 focused sanitizer checks passed.
+
+With AI disabled, the Rust fixture saved its plugin result before the first client attached in two of 14 runs and again on follow-up. At `295c9fc`, the test driver accepts an early result only after verifying the expected error and zero provider messages. Sixteen repeats and the enabled startup and command cases passed.
+
 ### Reopening NeoTree help and filtering symbols
 
 At `cc1401a`, K1 imported NeoTree, Fidget and LSP Symbols from Rust Red `8d4f5bb0`. The [upstream NeoTree fix](https://github.com/codersauce/red/pull/539) keeps the plugin running when the user presses `?`. The [help test](../tests/parity/neotree.py) selects an entry, cancels a second search, moves in the tree and opens help a third time.
