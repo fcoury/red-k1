@@ -1,0 +1,114 @@
+#if k1/test ns test-rpc-ui {
+  use std/json/json
+  use rpc-ui/PICKER
+
+  fn connect(a: *editor/app, name: string): *plugins/worker {
+    let w = plugins/new-worker("/$name/red-plugin.toml", name)
+    w.rpc = true
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    w
+  }
+
+  fn menu(n: size): json {
+    let row = std/json/to-value(.{ id = "item", label = "run $n", data = .{ generation = n } })
+    std/json/to-value(.{ id = "tasks", title = "Tasks", items = [row]: span[json] })
+  }
+
+  fn(test-runtime) picker-replacement-and-delivery-retain-only-the-current-callback() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("", "kept", :none)
+    let w = connect(a, "tasks")
+    w.child = child/start(["cat"]).!
+    let live: size = 0
+    for i in 0.until(64) {
+      let mark = mem/current-arena().mark()
+      let _ = a.rpc-host(w, PICKER, menu(i)).!
+      let invalid = std/json/parse[json](`{"id":"tasks","items":[{"id":"x","label":"bad"},{}]}`).!
+      require a.rpc-host(w, PICKER, invalid) is :err rejected else { crash("invalid row accepted") }
+      assert-equals(rejected.code, -32602)
+      mem/current-arena().pop-to-mark(mark)
+      assert(a.mode is :picker)
+      assert-equals(a.chooser.current().!.title, "run $i")
+      assert(w.child.outgoing.view().is-empty())
+      if i == 0 { live = lifetime/census/live }
+      assert-equals(lifetime/census/live, live)
+    }
+    a.choose("")
+    assert(a.mode is :normal)
+    let event = std/json/parse[json](w.child.outgoing.view()).!
+    let params = value/field(event, "params")
+    assert-equals(value/prop(event, "method"), "picker/event")
+    assert-equals(value/prop(params, "id"), "tasks")
+    assert-equals(value/prop(params, "event"), "selected")
+    let item = value/field(params, "item")
+    assert-equals(value/prop(item, "label"), "run 63")
+    assert-equals(value/number(value/nested(item, "data", "generation"), 0), 63)
+    assert(a.text().matches("kept"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) an-old-shortcut-cannot-choose-a-new-picker-with-the-same-name() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("", "kept", :none)
+    let one = connect(a, "first")
+    let two = connect(a, "second")
+    for w in [one, two]: span[*plugins/worker] { w.child = child/start(["cat"]).! }
+    let _ = a.rpc-host(one, PICKER, menu(0)).!
+    for w in [one, two]: span[*plugins/worker] {
+      a.open-shortcuts()
+      a.shortcuts.edit("Enter select")
+      assert-equals(a.shortcuts.hits.len, 1)
+      assert(a.shortcuts.rows.[a.shortcuts.hits.[0]].runnable())
+      let _ = a.rpc-host(w, PICKER, menu(it-index + 1)).!
+      a.choose-shortcut()
+      assert(not a.shortcuts.open)
+      assert(a.mode is :picker)
+      assert-equals(a.chooser.owner, w.instance)
+      assert(one.child.outgoing.view().is-empty() and two.child.outgoing.view().is-empty())
+    }
+    a.cancel-picker()
+    assert(a.mode is :normal)
+    assert(one.child.outgoing.view().is-empty())
+    let reply = std/json/parse[json](two.child.outgoing.view()).!
+    let params = value/field(reply, "params")
+    assert-equals(value/prop(params, "event"), "cancelled")
+    assert-equals(value/prop(params, "id"), "tasks")
+    assert(params.get("item").is-none() and params.get("action").is-none())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}
+
+#if k1/test ns test-rpc-ui {
+  fn(test-runtime) a-successful-reload-retires-only-the-previous-owners-picker() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    a.config = config/BUILTIN
+    let _ = a.install("", "kept", :none)
+    let initial = connect(a, "same")
+    let _ = a.rpc-host(initial, PICKER, menu(1)).!
+    a.open-shortcuts()
+    let next = connect(a, "same")
+    next.ready = false
+    a.publish-plugin(next)
+    assert(initial.failed and next.ready)
+    assert(a.mode is :normal and not a.shortcuts.open)
+    assert(a.chooser.owner.is-empty())
+    let _ = a.rpc-host(next, PICKER, menu(2)).!
+    let other = connect(a, "other")
+    a.publish-plugin(other)
+    let _ = a.poll-plugins()
+    assert(a.mode is :picker)
+    assert-equals(a.chooser.owner, next.instance)
+    assert-equals(a.chooser.current().!.title, "run 2")
+    assert(a.text().matches("kept"))
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+}

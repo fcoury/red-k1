@@ -2,7 +2,9 @@
 // The typed request borrows the decoded frame through dispatch only.
 ns rpc-panels
 use std/json/json
-use plugins/rpc-error
+use rpc-ui/check-keys
+use rpc-ui/required
+use rpc-ui/optional
 use plugins/wrong-type
 use plugins/variant-name
 
@@ -19,30 +21,6 @@ let ACTION_FIELDS: span[string] = [
 let BLOCK_FIELDS: span[string] = ["id", "kind", "format", "language", "text"]
 
 type request = { id: string, side: dock/side, width: size, title: ?string, actions: span[json], blocks: span[json] }
-
-fn check-keys(data: json, schema: string, keys: span[string]): result[empty, string] {
-  require data is :object entries else { return :err wrong-type(data, "struct $schema") }
-  for item in entries {
-    let key = item.key
-    if keys.contains(key) continue
-    let expected = if keys.len() == 1 "`${keys.[0]}`" else value/expected(keys)
-    return :err "unknown field `$key`, expected $expected"
-  }
-  :ok
-}
-
-fn required(data: json, key: string): result[string, string] {
-  require data.get(key) is :some v else { return :err "missing field `$key`" }
-  if v is :str s return :ok s
-  :err wrong-type(v, "a string")
-}
-
-fn optional(data: json, key: string): result[?string, string] {
-  let v = value/field(data, key)
-  if v is :null return :ok :none
-  if v is :str s return :ok :some s
-  :err wrong-type(v, "a string")
-}
 
 fn blocks(data: json): result[span[json], string] {
   require data is :array rows else { return :err wrong-type(data, "a sequence") }

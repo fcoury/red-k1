@@ -1,0 +1,101 @@
+// RPC controls borrow fields only until the host accepts a request.
+// IDs are scoped to the connection that opened the surface.
+ns rpc-ui
+use plugins/wrong-type
+use plugins/rpc-error
+use std/json/json
+
+fn check-keys(data: json, schema: string, keys: span[string]): result[empty, string] {
+  require data is :object entries else { return :err wrong-type(data, "struct $schema") }
+  for item in entries {
+    let key = item.key
+    if keys.contains(key) continue
+    let expected = if keys.len() == 1 "`${keys.[0]}`" else value/expected(keys)
+    return :err "unknown field `$key`, expected $expected"
+  }
+  :ok
+}
+
+fn required(data: json, key: string): result[string, string] {
+  require data.get(key) is :some v else { return :err "missing field `$key`" }
+  if v is :str s return :ok s
+  :err wrong-type(v, "a string")
+}
+
+fn optional(data: json, key: string): result[?string, string] {
+  let v = value/field(data, key)
+  if v is :null return :ok :none
+  if v is :str s return :ok :some s
+  :err wrong-type(v, "a string")
+}
+
+fn invalid(message: string): rpc-error { .{ code = -32602, message } }
+
+fn resource-id(method: string, id: string): result[empty, rpc-error] {
+  if id.len() > 128 or unicode/trim-text(id).is-empty() {
+    return :err invalid("$method id must contain 1 to 128 UTF-8 bytes")
+  }
+  :ok
+}
+
+let PICKER: string = "red/PickerOpen"
+let MAX_ITEMS: size = 4096
+
+fn picker-request(data: json): result[json, string] {
+  let _ = check-keys(data, "RpcPickerOpenParams", ["id", "title", "items"]).try
+  let _ = required(data, "id").try
+  let _ = optional(data, "title").try
+  require data.get("items") is :some entries else { return :err "missing field `items`" }
+  require entries is :array rows else { return :err wrong-type(entries, "a sequence") }
+  // Bound temporary storage before retaining any entries. Still check
+  // later fields so a malformed row takes precedence over the size limit.
+  if rows.len() > MAX_ITEMS {
+    for row in rows {
+      let mark = mem/current-arena().mark()
+      let _ = picker-item(row).try
+      mem/current-arena().pop-to-mark(mark)
+    }
+    return :ok data
+  }
+  let items = list/new[json](rows.len())
+  for row in rows { items.append(picker-item(row).try) }
+  :ok value/with-field(data, "items", :array items.as-span())
+}
+
+fn picker-item(data: json): result[json, string] {
+  let schema = "RpcPickerItem"
+  if data is :object _ {
+    let _ = check-keys(data, schema, ["id", "label", "detail", "data"]).try
+  }
+  let name = plugins/part(data, schema, "id", 0, 4).try
+  require name is :str id else { return :err wrong-type(name, "a string") }
+  let caption = plugins/part(data, schema, "label", 1, 4).try
+  require caption is :str label else { return :err wrong-type(caption, "a string") }
+  let detail = if data is :array args value/arg(args, 2) else value/field(data, "detail")
+  if not (detail is :null or detail is :str _) return :err wrong-type(detail, "a string")
+  let _ = plugins/finish-array(data, 4).try
+  // Keep a validated object intact unless it explicitly sets detail
+  // to null. The picker adds missing data in the callback itself.
+  if data is :object _ and (data.get("detail").is-none() or not detail is :null) return :ok data
+  let opaque = if data is :array args value/arg(args, 3) else value/field(data, "data")
+  if detail is :null return :ok std/json/to-value(.{ id, label, data = opaque })
+  :ok std/json/to-value(.{ id, label, detail, data = opaque })
+}
+
+fn open-picker(a: *editor/app, w: *plugins/worker, data: json): result[string, rpc-error] {
+  let params = if picker-request(data) is {
+    :ok request -> request,
+    :err why -> return :err plugins/invalid-params(PICKER, why)
+  }
+  let _ = resource-id(PICKER, value/prop(params, "id")).try
+  if value/elements(value/field(params, "items")).len() > MAX_ITEMS {
+    return :err invalid("$PICKER may contain at most $MAX_ITEMS items")
+  }
+  // Opening a validated replacement releases the old callback. No
+  // cancellation event belongs to either owner on this path.
+  if not (a.mode is :normal or (a.mode is :picker and a.chooser.kind is :plugin)) {
+    return :err .{ code = -32003, message = "Editor busy" }
+  }
+  a.plugin-picker(w, params)
+  :ok "null"
+}

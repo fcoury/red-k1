@@ -12,6 +12,24 @@ fn wrong-type(v: json, expected: string): string {
   if (v is :null) "invalid type: null, expected $expected" else value/mismatch(v, expected)
 }
 
+// Nested request fields also accept arrays in declaration order.
+// Read and validate each element before checking for the next one.
+// Callers decide which fields have defaults when an array ends early.
+fn part(data: json, kind: string, key: string, at: size, count: size): result[json, string] {
+  if data is :array items {
+    if at >= items.len() return :err "invalid length ${items.len()}, expected struct $kind with $count elements"
+    return :ok items.[at]
+  }
+  if not data is :object _ return :err wrong-type(data, "struct $kind")
+  if data.get(key) is :some member return :ok member
+  :err "missing field `$key`"
+}
+
+fn finish-array(data: json, count: size): result[empty, string] {
+  if data is :array items and items.len() > count return :err "invalid length ${items.len()}, expected fewer elements in array"
+  :ok
+}
+
 fn unsigned-index(n: json): result[size, string] {
   if n is :int x {
     if x < 0 return :err "invalid value: integer `$x`, expected usize"

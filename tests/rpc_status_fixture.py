@@ -21,7 +21,7 @@ def receive():
             return None
         message = json.loads(raw)
         method = message.get("method")
-        if method not in ("document/event", "panel/event"):
+        if method not in ("document/event", "panel/event", "picker/event"):
             return message
         kind = method.split("/")[0]
         with (root / f"{command}-{kind}-events.jsonl").open("a") as output:
@@ -66,16 +66,26 @@ while (msg := receive()) is not None:
                         raise TimeoutError(i)
                     time.sleep(0.01)
             params = resolve(params)
-        send(id=request, method=method, params=params)
-        response = receive()
-        assert response["id"] == request
+        # Multiple picker requests from one command exercise replacement
+        # without entering an editor command through an open picker.
+        batch = method == "red/PickerOpen" and isinstance(params, dict) and "$batch" in params
+        answers = []
+        for index, data in enumerate(params["$batch"] if batch else [params]):
+            token = f"{request}-{index}" if batch else request
+            send(id=token, method=method, params=data)
+            response = receive()
+            assert response["id"] == token
+            answers.append(response)
+        response = answers if batch else answers[0]
         temp = root / (request + ".tmp")
         temp.write_text(json.dumps(response))
         temp.rename(temp.with_suffix(".json"))
         # Let the message and issue requests own the foreground row.
         result = {"message": f"reply {i} ready"} if method.startswith("red/Statusline") else {}
         send(id=msg["id"], result=result)
-        if params == {"text": "Z disconnect"}:
+        if params == {"text": "Z disconnect"} or (
+            method == "red/PickerOpen" and isinstance(params, dict) and params.get("title") == "to disconnect"
+        ):
             stop = time.monotonic() + 5
             while not (root / "disconnect").is_file() and time.monotonic() < stop:
                 time.sleep(0.01)

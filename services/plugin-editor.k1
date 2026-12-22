@@ -326,6 +326,15 @@ ns for app {
     .0 | .{ path = local, id, row }
   }
 
+  // Retiring a callback is not a user cancellation. The worker may
+  // already be gone, and a replacement can reuse the same public ID.
+  fn retire-picker(*self, w: *worker) {
+    if (not self.mode is :picker) or self.chooser.owner != w.instance return
+    if self.shortcuts.open and self.shortcuts.mode is :picker { self.shortcuts.close() }
+    self.chooser.close()
+    self.normal()
+  }
+
   fn plugin-picker(*self, w: *worker, params: json) {
     let options = value/field(params, "options")
     self.begin-picker(:plugin, value/prop(options, "initial_query"))
@@ -337,7 +346,10 @@ ns for app {
     p.symbol-list = w.path == "builtin:lsp_symbols"
     p.file-search = w.path == "builtin:project_search"
     p.title = value/prop(params, "title").copied-in(results)
-    if p.title.trim-ascii-space().non-empty() {
+    if w.rpc {
+      p.rpc-instance = doc/transaction-id().copied-in(results)
+      p.untitled = value/field(params, "title") is :null
+    } else if p.title.trim-ascii-space().non-empty() {
       p.history-key = "picker:${p.title}".copied-in(results)
     }
     p.tag = value/prop(params, "id").copied-in(results)
@@ -380,7 +392,7 @@ ns for app {
         hints       = picker/row-hints(entry, results),
         category    = kind,
         annotation  = value/prop(entry, "annotation"),
-        payload     = std/json/to-string(if w.rpc entry else picker/callback-item(entry))
+        payload     = std/json/to-string(picker/callback-item(entry))
       })
     }
     p.rank(self.prompt, true)
@@ -411,10 +423,13 @@ ns for app {
     for w in self.workers {
       if w.instance != p.owner or w.failed or not w.ready continue
       if w.rpc {
-        let params = "{\"event\":${value/quote(event)},\"id\":${value/quote(p.tag)},\"item\":$item,\"action\":${value/quote(action)}}"
-        w.notify("picker/event", params)
+        let params = if event == "selected" {
+          `{"event":"selected","id":${value/quote(p.tag)},"item":$item}`
+        } else std/json/to-string(.{ event = "cancelled", id = p.tag })
         p.close()
         self.normal()
+        self.say("")
+        w.notify("picker/event", params)
       } else if action.non-empty() {
         // The callback owns dismissal. A split request can still be
         // declined, for example when the chosen buffer is unnamed.
@@ -727,12 +742,6 @@ ns for app {
           self.failures.replace(w.path, w.name, err)
         } else if w.configured-lua() or (w.automatic and w.activating) or
                   (w.ready and (w.rpc or w.scope.ui-callback())) {
-          // A failed callback can outlive the picker that requested it.
-          // Only dismiss a dialog still owned by this worker generation.
-          if self.mode is :picker and self.chooser.owner == w.instance {
-            self.chooser.close()
-            self.normal()
-          }
           let runtime = w.ready or (w.automatic and w.activating)
           let stage: plugins/failure-stage = if runtime :runtime
             else if err.contains-string(": syntax error: ") :compile else :activation
@@ -759,6 +768,7 @@ ns for app {
     let keep: size = 0
     for w in self.workers {
       if w.failed {
+        self.retire-picker(w)
         self.cancel-playback(w.ticket)
         self.cancel-playback(w.launch-ticket)
         for entry in w.inbox { self.cancel-playback(entry.ticket) }

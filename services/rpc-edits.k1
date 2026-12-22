@@ -5,6 +5,8 @@ use std/json/json
 use plugins/rpc-error
 use plugins/invalid-params
 use plugins/wrong-type
+use plugins/part
+use plugins/finish-array
 
 let APPLY: string = "red/DocumentApply"
 let APPLY_KEYS: span[string] = ["path", "document_id", "allow_inactive", "expected_revision", "label", "edits"]
@@ -13,24 +15,6 @@ let UNDO_KEYS: span[string] = ["path", "document_id", "allow_inactive", "transac
 type edit = { start: doc/position, end: doc/position, text: string, expected: ?string }
 
 fn rejected(why: string): rpc-error { .{ code = -32003, message = why } }
-
-// Nested request fields also accept arrays in declaration order.
-// Read and validate each element before checking for the next one.
-// In an array even a nullable final field must occupy its own slot.
-fn part(data: json, kind: string, key: string, at: size, count: size): result[json, string] {
-  if data is :array items {
-    if at >= items.len() return :err "invalid length ${items.len()}, expected struct $kind with $count elements"
-    return :ok items.[at]
-  }
-  if not data is :object _ return :err wrong-type(data, "struct $kind")
-  if data.get(key) is :some member return :ok member
-  :err "missing field `$key`"
-}
-
-fn finish-array(data: json, count: size): result[empty, string] {
-  if data is :array items and items.len() > count return :err "invalid length ${items.len()}, expected fewer elements in array"
-  :ok
-}
 
 fn point(data: json): result[doc/position, string] {
   let row = plugins/unsigned-index(part(data, "TextPosition", "line", 0, 2).try).try
