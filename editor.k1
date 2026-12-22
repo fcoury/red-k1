@@ -68,12 +68,13 @@ type window = {
   scroll-lines: ?size,
   scroll-height: size,
   page-locked: bool,
-  reflow: either(u8) { steady, resized, origin-removed },
+  reflow: either(u8) { steady, resized, origin-removed, edited, forward },
   wheel-scrolled: bool,
   buffer-id: size,
   cursor: size,
   anchor: size,
   preferred: size,
+  screen-goal: ?size,
   top: size,
   skip: size,
   left: size,
@@ -413,6 +414,7 @@ ns for app {
     self.view().cursor = at
     self.clamp(self.mode is :insert or self.hx.enabled)
     self.view().preferred = -1
+    self.view().screen-goal = :none
     if self.hx.enabled { self.hx.input-version = self.hx.input-version + 1 }
   }
 
@@ -511,11 +513,13 @@ ns for app {
       let w = p.view.&
       w.cursor = doc/map-anchor(w.cursor, d)
       w.anchor = doc/map-anchor(w.anchor, d)
+      if w.reflow is :steady or w.reflow is :forward { w.reflow = :edited }
       if d.at < w.top {
         if w.top < d.at + d.removed { w.reflow = :origin-removed; w.skip = 0 }
         w.top = doc/map-anchor(w.top, d)
       }
       w.preferred = -1
+      w.screen-goal = :none
     }
   }
 
@@ -667,6 +671,7 @@ ns for app {
       view.top = next.text.start(b.data.text.row(view.top).min(next.text.rows() - 1))
       view.skip = 0
       view.preferred = -1
+      view.screen-goal = :none
     }
     b.data.destroy()
     b.data = next

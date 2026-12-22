@@ -178,6 +178,37 @@
     assert-equals(lifetime/census/live, before)
   }
 
+  fn(test-runtime) very-long-lines-keep-a-bounded-window-of-wrapped-rows() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let source = editor/repeated("abcd", 256 * 1024).concat("Z\nnext\n")
+    let b = a.install("long.txt", source, :none)
+    a.surface-size(39, 12)
+    a.options.wrap = true
+    a.layout()
+    let w = a.view()
+    let t = b.data.text.&
+    let end = t.end(0)
+    let high = lifetime/census/live
+    for at in [0, end / 2, end - 1, 0]: span[size] {
+      let mark = mem/current-arena().mark()
+      w.cursor = at
+      let rows = editor/content-lines(a, w, b, 35, true, 0, 2, at)
+      assert(rows.len <= 3 * 65)
+      assert(rows.[0].start <= at and rows.[rows.len - 1].end > at)
+      let m = editor/measure(a, a.focus)
+      let current = m.lines.[m.cursor-line]
+      assert(current.start <= at and at < current.end)
+      assert-equals(m.cursor-column, at % 35)
+      assert-equals(w.left, 0)
+      mem/current-arena().pop-to-mark(mark)
+      assert-equals(lifetime/census/live, high)
+    }
+    assert-equals(b.data.nodes.len, 1)
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
   fn(test-runtime) screen-motions-skip-continuations-when-counting-source-lines() {
     let a = editor/new()
     defer editor/destroy(a)

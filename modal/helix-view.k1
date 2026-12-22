@@ -4,46 +4,15 @@ use doc/directed
 type goal = { row: size, column: size }
 type travel = { at: size, goal }
 
-// Selection changes reveal the nearest safe row. A distant jump centers
-// the target and fills the last page from above, including the final empty row.
-fn hx-top(
-  lines: span[segment], cursor: size, top: size, height: size, margin: size, last: size, wrap: bool
-): size {
-  let end = height - 1
-  let full = (lines.len() - height).max(0)
-  let center = (cursor - end / 2).max(0).min(full)
-  if not wrap {
-    if top - cursor >= height or cursor - top - end >= height return center
-    let row = lines.[cursor].row
-    let upper = cursor - margin.min(row)
-    let lower = cursor - end + margin.min(last - row)
-    return top.min(upper).max(lower).max(0)
-  }
-
-  // Wrapping counts screen rows but reduces the margin at file boundaries
-  // using source lines. Only the candidate edges need to be inspected.
-  let start = top
-  for 0.until(height + 1) {
-    let first = lines.[start].row
-    let final = lines.[(start + end).min(lines.len() - 1)].row
-    if cursor < start + margin.min(first) and start > 0 { start = start - 1 }
-    else if cursor > start + end - margin.min(last - final) and start < cursor { start = start + 1 }
-    else return start
-  }
-  center
-}
-
 ns for app {
   fn hx-height(*self): size {
     (self.view().area.height - 1).max(1)
   }
 
-  fn hx-rows(*self, row: size): span[segment] {
-    let rows: list[segment] = []
+  fn hx-rows(*self, row: size): source-rows {
     let area = self.view().area
     let gutter = self.gutter(area.width, self.active())
-    segments(self, self.view(), self.active(), row, (area.width - gutter).max(1), rows.&)
-    rows.as-span()
+    source-rows/new(self, self.view(), self.active(), row, (area.width - gutter).max(1))
   }
 
   // j/k advance by visible rows. gj/gk preserve the continuation row even
@@ -54,31 +23,39 @@ ns for app {
     let row = t.row(at)
     let parts = self.hx-rows(row)
     let index: size = 0
-    for part in parts { if part.start <= at { index = it-index } }
-    let target: goal = goal-in ? .{ row = index, column = hx-column(t, at, tabs) - parts.[index].left(0) }
+    let current = parts.next()
+    while (not parts.done) and current.end <= at {
+      current = parts.next()
+      index = index + 1
+    }
+    let target: goal = goal-in ? .{ row = index, column = hx-column(t, at, tabs) - current.left(0) }
     let goal-row: size = 0
     if logical {
       row = (row + delta).max(0).min(t.starts.len - 1)
-      parts = self.hx-rows(row)
       goal-row = index.max(target.row)
       index = goal-row
-      if index >= parts.len() return .{ at = t.end(row), goal = target | .{ row = goal-row } }
     } else {
       index = index + delta
       while index < 0 and row > 0 {
         row = row - 1
         parts = self.hx-rows(row)
-        index = index + parts.len()
+        while not parts.done { let _ = parts.next(); index = index + 1 }
       }
-      while index >= parts.len() and row + 1 < t.starts.len {
+      index = index.max(0)
+    }
+    parts = self.hx-rows(row)
+    let part = parts.next()
+    while index > 0 {
+      if parts.done {
+        if logical return .{ at = t.end(row), goal = target | .{ row = goal-row } }
+        if row + 1 >= t.starts.len break
         row = row + 1
-        index = index - parts.len()
         parts = self.hx-rows(row)
       }
-      index = index.max(0).min(parts.len() - 1)
+      part = parts.next()
+      index = index - 1
     }
-    let part = parts.[index]
-    let edge = if index + 1 < parts.len() prev-byte(t, part.end) else part.end
+    let edge = if parts.done part.end else prev-byte(t, part.end)
     let pos = hx-offset(t, row, part.source-column(target.column, 0), tabs).min(edge).max(part.start)
     .{ at = pos, goal = target | .{ row = goal-row } }
   }

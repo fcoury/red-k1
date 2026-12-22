@@ -147,34 +147,42 @@ ns for app {
     if wrapped self.clamp-to-view(view)
   }
 
-  // Advance in bounded groups. A large count must not retain a layout of
-  // the entire file. Only the final slice is used to place the cursor.
   fn shift-rows(*self, view: layout, down: bool, distance: size) {
+    let w = self.view()
+    let t = self.text()
+    let byte = self.shifted-row(view, w.top + w.skip, down, distance)
+    w.top = t.start(t.row(byte))
+    w.skip = byte - w.top
+  }
+
+  // Scroll and counted screen motions can cross the visible page. Retain
+  // only a byte between groups, since projected cells live in scratch.
+  fn shifted-row(*self, view: layout, start: size, down: bool, distance: size): size {
     let b = self.active()
     let t = b.data.text.&
     let w = self.view()
+    let byte = start
     let remaining = distance
     let scratch = mem/current-arena()
     while remaining > 0 {
       let mark = scratch.mark()
       defer scratch.pop-to-mark(mark)
       let step = remaining.min(64)
-      let current = t.row(w.top)
+      let current = t.row(byte)
       let first = if down current else (current - step).max(0)
       let limit = if down (current + step + 1).min(t.rows()) else current + 1
-      let rows = content-lines(self, w, b, view.width, true, first, limit)
-      if rows.is-empty() return
+      let rows = content-lines(self, w, b, view.width, true, first, limit, byte)
+      if rows.is-empty() break
       let at: size = 0
       for part in rows {
-        if part.start <= w.top + w.skip { at = it-index }
+        if part.start <= byte { at = it-index }
       }
       let index = if down (at + step).min(rows.len - 1) else (at - step).max(0)
       if index == at break
-      let row = rows.[index]
-      w.top = t.start(row.row)
-      w.skip = row.start - w.top
+      byte = rows.[index].start
       remaining = remaining - (index - at).abs()
     }
+    byte
   }
 
   fn clamp-to-view(*self, view: layout) {
@@ -183,7 +191,8 @@ ns for app {
     let w = self.view()
     let first = t.row(w.top)
     let count = if self.hx.enabled t.starts.len else t.rows()
-    let rows = content-lines(self, w, b, view.width, true, first, (first + view.height + 1).min(count))
+    let stop = (first + view.height + 1).min(count)
+    let rows = content-lines(self, w, b, view.width, true, first, stop, w.top + w.skip)
     if rows.is-empty() return
     let start: size = 0
     for part in rows { if part.start <= w.top + w.skip { start = it-index } }

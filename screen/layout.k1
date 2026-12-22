@@ -9,6 +9,8 @@ type segment = {
   column: size,
   inset: size,
   clipped: bool,
+  // Wrapped rows borrow one logical source line until this frame ends.
+  source: string,
   table: bool,
   continuation: bool,
   projection: ?span[markdown/glyph],
@@ -54,44 +56,66 @@ fn continuation-inset(line: string, width: size, tabs: unicode/stops): size {
   column.min(limit)
 }
 
-fn segments(
-  a: *app, w: *window, b: *item, row: size, width: size, result: *list[segment]
-) {
-  let t = b.data.text.&
-  let tabs = b.indentation.tabs()
-  let wrap = w.wrap ? a.options.wrap
-  let first = t.start(row)
-  let end = t.end(row)
-  if (not wrap) or end - first > 16384 {
-    result.append(.0 | .{ row, start = first, end, column = 0, clipped = true })
-    return
-  }
-  let line = t.line(row)
-  let inset: size = 0
-  let start: size = 0
-  let byte: size = 0
-  let col: size = 0
-  let base: size = 0
-  while byte < line.len() {
-    let g = unicode/next(line, byte, col, tabs)
-    let cells = unicode/source-width(line, byte, g, a.hx.enabled)
-    if col > base and col + cells - base + inset > width {
-      result.append(.0 | .{
-        row,
-        start   = first + start,
-        end     = first + byte,
-        column  = base,
-        inset,
-        clipped = false
-      })
-      if base == 0 and a.options.breakindent { inset = continuation-inset(line, width, tabs) }
-      start = byte
-      base = col
+// Keep enough screen rows on either side for scrolling and cursor margins.
+// Drop a page at a time, so a long source line never allocates its entire
+// wrapped layout. The anchor is a document byte, even after a resize.
+type row-limit = { anchor: size, radius: size }
+
+ns for row-limit {
+  fn add(self, rows: *list[segment], part: segment): bool {
+    if part.start > self.anchor {
+      if rows.len >= self.radius and rows.[rows.len - self.radius].start > self.anchor return false
+    } else if rows.len >= self.radius * 2 {
+      let begin = rows.len - self.radius
+      for i in 0.until(self.radius) { rows.[i] = rows.[begin + i] }
+      rows.len = self.radius
     }
-    col = col + cells
-    byte = g.end
+    rows.append(part)
+    true
   }
-  result.append(.0 | .{ row, start = first + start, end, column = base, inset, clipped = false })
+}
+
+// A line can span thousands of screens. Painting consumes a bounded
+// window, and Helix can count or seek rows without allocating a list.
+type source-rows = {
+  row: size, first: size, end: size, line: string, tabs: unicode/stops,
+  width: size, indent: size, helix: bool, clipped: bool,
+  byte: size, column: size, done: bool
+}
+
+ns for source-rows {
+  fn new(a: *app, w: *window, b: *item, row: size, width: size): source-rows {
+    let t = b.data.text.&
+    let first = t.start(row)
+    let end = t.end(row)
+    if not (w.wrap ? a.options.wrap) return .0 | .{ row, first, end, clipped = true }
+    let tabs = b.indentation.tabs()
+    let line = t.slice(first, end)
+    let indent = if a.options.breakindent continuation-inset(line, width, tabs) else 0
+    .0 | .{ row, first, end, line, tabs, width, indent, helix = a.hx.enabled }
+  }
+
+  // Even an empty logical line yields one row. A grapheme wider than
+  // the viewport occupies its own row so the scan always advances.
+  fn next(*self): segment {
+    let part = segment.0 | .{
+      row = self.row, start = self.first + self.byte, end = self.end, column = self.column,
+      source = self.line,
+      inset = if self.byte == 0 0 else self.indent, clipped = self.clipped
+    }
+    while self.byte < self.line.len() {
+      let g = unicode/next(self.line, self.byte, self.column, self.tabs)
+      let width = unicode/source-width(self.line, self.byte, g, self.helix)
+      if self.column > part.column and self.column + width - part.column + part.inset > self.width {
+        part.end = self.first + self.byte
+        return part
+      }
+      self.column = self.column + width
+      self.byte = g.end
+    }
+    self.done = true
+    part
+  }
 }
 
 ns for app {
@@ -118,8 +142,10 @@ ns for app {
 }
 
 fn content-lines(
-  a: *app, w: *window, b: *item, width: size, active: bool, first: size, stop: size
+  a: *app, w: *window, b: *item, width: size, active: bool, first: size, stop: size, anchor: size
 ): list[segment] {
+  // A scroll step can span up to 64 rows even in a shorter window.
+  let limit: row-limit = .{ anchor, radius = (w.area.height * 2 + 2).max(65) }
   let lines: list[segment] = []
   let t = b.data.text.&
   let tabs = b.indentation.tabs()
@@ -139,10 +165,44 @@ fn content-lines(
     if markdown and a.display-line(b, w, i, active, width) is :some projected {
       let inset = if a.options.breakindent continuation-inset(t.line(i), width, tabs) else 0
       project-line(t, i, projected, width, inset, lines.&)
-    } else segments(a, w, b, i, width, lines.&)
+    } else {
+      let source = source-rows/new(a, w, b, i, width)
+      while not source.done {
+        if not limit.add(lines.&, source.next()) return lines
+      }
+    }
     i = i + 1
   }
   lines
+}
+
+// Selection changes reveal the nearest safe row. A distant jump centers
+// the target and fills the last page from above, including the final empty row.
+fn fit-margin(
+  lines: span[segment], cursor: size, top: size, height: size, margin: size, last: size, wrap: bool
+): size {
+  let end = height - 1
+  let full = (lines.len() - height).max(0)
+  let center = (cursor - end / 2).max(0).min(full)
+  if not wrap {
+    if top - cursor >= height or cursor - top - end >= height return center
+    let row = lines.[cursor].row
+    let upper = cursor - margin.min(row)
+    let lower = cursor - end + margin.min(last - row)
+    return top.min(upper).max(lower).max(0)
+  }
+
+  // Wrapping counts screen rows but reduces the margin at file boundaries
+  // using source lines. Only the candidate edges need to be inspected.
+  let start = top
+  for 0.until(height + 1) {
+    let first = lines.[start].row
+    let final = lines.[(start + end).min(lines.len() - 1)].row
+    if cursor < start + margin.min(first) and start > 0 { start = start - 1 }
+    else if cursor > start + end - margin.min(last - final) and start < cursor { start = start + 1 }
+    else return start
+  }
+  center
 }
 
 fn measure(a: *app, id: size): layout {
@@ -189,7 +249,8 @@ fn measure-view(a: *app, id: size, w: *window, bars: bool, fixed: bool): layout 
   // A Helix jump can advance by a full page before Red centers the target.
   let start = (origin - height).max(0)
   if a.hx.enabled and (not independent) and t.row(w.top) < start { start = (start - height).max(0) }
-  let lines = content-lines(a, w, b, width, id == a.focus, start, (origin + height + 1).min(rows))
+  let anchor = if independent w.top + w.skip else w.cursor
+  let lines = content-lines(a, w, b, width, id == a.focus, start, (origin + height + 1).min(rows), anchor)
   let cursor: size = 0
   let top: size = 0
   // Store the line start separately so edits above the viewport can remap it.
@@ -223,16 +284,40 @@ fn measure-view(a: *app, id: size, w: *window, bars: bool, fixed: bool): layout 
     let above = a.options.scrolloff.min(((height - 1) / 2).max(0)).min(lines.[top].row)
     if top + above < lines.len { margin = above }
   }
+  let wrapping = w.wrap ? a.options.wrap
   // A jump can deliberately center a line near EOF. Keep that origin
   // while bounding ordinary downward scrolling by the last full page.
   if a.hx.enabled and (not independent) and id == a.focus and height > 0 and cards.is-empty() {
-    top = hx-top(lines.as-span(), cursor, top, height, margin, rows - 1, w.wrap ? a.options.wrap)
+    top = fit-margin(lines.as-span(), cursor, top, height, margin, rows - 1, wrapping)
   } else if not independent {
     let requested = top
     top = top.min(cursor - margin).max(cursor + 1 - height + margin).max(0)
     if not a.hx.enabled {
-      let space = if (w.wrap ? a.options.wrap) or cards.non-empty() requested else 0
+      let space = if wrapping or cards.non-empty() requested else 0
       top = top.min((lines.len - height).max(space))
+      if wrapping and height > 0 and id == a.focus and cards.is-empty() {
+        let distance = row - t.row(view-start.min(t.len()))
+        let far = distance > 0 and distance < height and cursor - requested >= 2 * height
+        if far and lines.[cursor].column > 0 {
+          // The source line can be visible while the actual edit target
+          // is many screens away. Reveal that segment and backfill at EOF.
+          top = (cursor - (height - 1) / 2).max(0).min((lines.len - height).max(0))
+        } else if w.reflow is :edited and lines.[top].column > 0 {
+          // Reflow after an edit restores the margin in screen rows, even
+          // when the logical line count fits inside this window.
+          let gap = a.options.scrolloff.min((height - 1) / 2)
+          top = fit-margin(lines.as-span(), cursor, top, height, gap, rows - 1, true)
+        } else if w.reflow is :forward and far and lines.[requested].row < row {
+          // A logical j can skip a continuation taller than a full page.
+          // Start with the destination line when a page cannot reveal it.
+          while top < cursor and lines.[top].row < row { top = top + 1 }
+        }
+        // Scroll the final line's remaining continuations into view, but
+        // never past the screen row containing the cursor.
+        if row == rows - 1 and lines.[cursor].column > 0 {
+          top = top.max(cursor.min(lines.len - height))
+        }
+      }
     }
   }
   // Keep deliberate scrolling on a short document. Only move to the

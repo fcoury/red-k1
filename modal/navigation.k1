@@ -220,7 +220,7 @@ ns for app {
     let t = b.data.text.&
     let first = (t.row(w.top) - height - 1).max(0)
     let last = (t.row(w.cursor) + 2 * height + 2).min(t.rows())
-    let rows = content-lines(self, w, b, layout.width, true, first, last)
+    let rows = content-lines(self, w, b, layout.width, true, first, last, w.cursor)
     if rows.is-empty() return
     let top: size = 0
     let cursor: size = 0
@@ -281,17 +281,32 @@ ns for app {
       self.moved(current.start + start.len())
     } else if key == "\$" self.moved(prev-byte(t, current.end).max(current.start))
     else {
+      let w = self.view()
       let down = key == "j"
       let ix = m.cursor-line + (if down count else 0 - count)
+      let dest = current
       if ix >= 0 and ix < m.lines.len() {
-        let dest = m.lines.[ix]
-        if current.table and dest.table and current.row != dest.row {
-          self.vertical(dest.row - current.row)
-          return
-        }
-        let pos = screen-byte(t, dest, dest.source-column(m.cursor-column, self.view().left), self.indent-options().tabs(), self.hx.enabled)
-        self.moved(pos.min(dest.end))
-      } else self.vertical(if down count else 0 - count)
+        dest = m.lines.[ix]
+      } else if current.clipped {
+        self.vertical(if down count else 0 - count)
+        return
+      } else {
+        let byte = self.shifted-row(m, current.start, down, count)
+        if byte == current.start return
+        let row = t.row(byte)
+        let parts = content-lines(self, w, self.active(), m.width, true, row, row + 1, byte)
+        for part in parts { if part.start <= byte { dest = part } }
+      }
+      if current.table and dest.table and current.row != dest.row {
+        self.vertical(dest.row - current.row)
+        return
+      }
+      let goal = w.screen-goal ? m.cursor-column
+      let col = dest.source-column(goal, w.left)
+      let pos = screen-byte(t, dest, col, self.indent-options().tabs(), self.hx.enabled)
+      if dest.end > dest.start and pos >= dest.end { pos = prev-byte(t, dest.end) }
+      self.moved(pos.max(dest.start).min(dest.end))
+      w.screen-goal = :some goal
     }
   }
 
