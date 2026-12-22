@@ -207,7 +207,8 @@ ns for app {
     }
     self.keep-visual()
     self.mode = previous.mode
-    self.moved(previous.cursor)
+    // A saved selection can end at the insertion boundary after a replacement.
+    self.place-caret-at(previous.cursor, allow-end = true)
     self.view().anchor = previous.anchor.min(self.text().len())
   }
 
@@ -347,26 +348,5 @@ ns for app {
       self.moved(pos.max(dest.start).min(dest.end))
       w.screen-goal = :some goal
     }
-  }
-
-  fn adjust-number(*self, amount: size) {
-    let t = self.text()
-    let at = self.view().cursor
-    let row = t.row(at)
-    let end = t.end(row)
-    let n = at
-    while n < end and (t.byte-at(n) < 48 or t.byte-at(n) > 57) { n = n + 1 }
-    if n >= end { self.say("No number on this line"); return }
-    let start = n
-    while start > t.start(row) and t.byte-at(start - 1) >= 48 and t.byte-at(start - 1) <= 57 { start = start - 1 }
-    if start > t.start(row) and t.byte-at(start - 1) == 45 { start = start - 1 }
-    while n < end and t.byte-at(n) >= 48 and t.byte-at(n) <= 57 { n = n + 1 }
-    let old = t.slice(start, n)
-    if old.len() > 18 { self.warn("Integer too large"); return }
-    require i64/from-string(old) is :ok value else { return }
-    let next = "${value + amount}"
-    self.begin(:user)
-    if self.edit(start, n, next) self.moved(start + next.len() - 1)
-    let _ = self.commit()
   }
 }

@@ -61,7 +61,16 @@ fn single(v: json): bool {
   if v is :str name return value/prop(ACTIONS, canonical(name)) == "unit"
   require v is :object fields and fields.len() == 1 else { return false }
   let field = fields.[0]
-  argument(value/prop(ACTIONS, canonical(field.key)), field.value)
+  let name = canonical(field.key)
+  if name == "AdjustNumber" {
+    let valid = if value/field(field.value, "delta") is {
+      :int n -> n >= -2147483648 and n <= 2147483647,
+      :uint n -> n <= 2147483647,
+      _ -> false
+    }
+    return valid and value/field(field.value, "progressive") is :bool _
+  }
+  argument(value/prop(ACTIONS, name), field.value)
 }
 
 fn repeated(items: span[json]): bool {

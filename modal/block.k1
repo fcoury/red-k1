@@ -26,6 +26,12 @@ fn block-edge(t: *doc/text, at: size, tabs: unicode/stops): { row: size, col: si
 }
 
 ns for block-shape {
+  fn between(t: *doc/text, anchor: size, cursor: size, tabs: unicode/stops): block-shape {
+    let a = block-edge(t, anchor, tabs)
+    let b = block-edge(t, cursor, tabs)
+    .{ first = a.row.min(b.row), last = a.row.max(b.row), left = a.col.min(b.col), right = a.end.max(b.end) }
+  }
+
   fn covers(self, row: size, start: size, end: size): bool {
     self.first <= row and row <= self.last and start < self.right and self.left < end
   }
@@ -90,12 +96,8 @@ ns for block-shape {
 
 ns for app {
   fn rectangle(*self): block-shape {
-    let t = self.text()
     let w = self.view()
-    let tabs = self.indent-options().tabs()
-    let a = block-edge(t, w.anchor, tabs)
-    let b = block-edge(t, w.cursor, tabs)
-    .{ first = a.row.min(b.row), last = a.row.max(b.row), left = a.col.min(b.col), right = a.end.max(b.end) }
+    block-shape/between(self.text(), w.anchor, w.cursor, self.indent-options().tabs())
   }
 
   fn block-operate(*self, op: string) {

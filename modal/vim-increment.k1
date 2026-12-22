@@ -1,0 +1,72 @@
+// Vim scans the first eligible token in each selected line. A selection
+// can cut through a number, so no byte outside the slice participates.
+ns increment
+use std/u128
+
+type signed-magnitude = { negative: bool, value: u64 }
+
+fn decimal(value: u64, negative: bool, delta: size): signed-magnitude {
+  let change = delta.abs().u()
+  if (delta < 0) == negative {
+    let room = u64/max-value - value
+    if change <= room return .{ negative, value = value + change }
+    // Decimal wraps across [-u64::MAX, u64::MAX]. Crossing one past
+    // either endpoint flips the sign and lands on the other endpoint.
+    return .{ negative = not negative, value = u64/max-value - (change - room - 1) }
+  }
+  if change > value { .{ negative = not negative, value = change - value } }
+  else .{ negative, value = value - change }
+}
+
+fn unsigned(value: u64, delta: size): u64 {
+  if delta >= 0 return value.add-overflow(delta.u()).value
+  let amount = delta.abs().u()
+  if amount <= value value - amount else u64/max-value - (amount - value - 1)
+}
+
+fn prefix-base(text: string): u64 {
+  if text.len() < 3 or text.[0] != '0' return 10
+  let next = screen/hex-digit(text.[2].as-u8())
+  if next < 0 return 10
+  if text.[1] is {
+    'x' or 'X' -> 16,
+    'b' or 'B' -> if next < 2 2 else 10,
+    _ -> 10
+  }
+}
+
+fn vim-token(text: string, from: size, delta: size): ?doc/patch {
+  let at: size = 0
+  while at < text.len() {
+    if text.[at].to-ascii-digit().is-none() { at = at + 1; continue }
+    let start = at
+    let base = prefix-base(text.drop(at))
+    if base != 10 { at = at + 2 }
+    else if at > 0 and text.[at - 1] == '-' { start = start - 1 }
+    let first = at
+    let upper = base != 10 and text.[at - 1].is-ascii-upper()
+    let value: u64 = 0
+    while at < text.len() {
+      let c = text.[at]
+      let digit = screen/hex-digit(c.as-u8())
+      if digit < 0 or digit >= base.i() break
+      if c.is-ascii-letter() { upper = c.is-ascii-upper() }
+      // The reference saturates an oversized literal before applying
+      // the change. Still scan to the end for width and hex case.
+      if value > (u64/max-value - digit.u()) / base { value = u64/max-value }
+      else { value = value * base + digit.u() }
+      at = at + 1
+    }
+    if at <= from continue
+    let width = if base != 10 or text.[first] == '0' at - first else 0
+    let prefix = text.slice(start, first)
+    if base == 10 {
+      let sum = decimal(value, prefix == "-", delta)
+      prefix = if sum.negative and sum.value != 0 "-" else ""
+      value = sum.value
+    } else { value = unsigned(value, delta) }
+    let number = digits(u128/from-u64(value), base, upper)
+    return :some .{ start, stop = at, text = prefix.concat(padded(number, width)) }
+  }
+  :none
+}

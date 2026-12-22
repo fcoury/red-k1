@@ -74,7 +74,8 @@ CASES = {
 }
 
 
-def run(exe, reference, home, name, case, changed=True, helix=False, *, filename="file.txt", overrides=(), prepare=None):
+def run(exe, reference, home, name, case, changed=True, helix=False, *, filename="file.txt",
+        overrides=(), prepare=None, welcome=True):
     source, steps, *expected = case
     options = ["key_hints.enabled=false", "completion.auto_trigger=false", "formatting.on_save=false"]
     if helix:
@@ -82,10 +83,11 @@ def run(exe, reference, home, name, case, changed=True, helix=False, *, filename
     options.extend(overrides)
     views, writes = [], []
     with first_launch(
-        exe, reference, name=filename, home=home, options=options, content=source, prepare=prepare,
+        exe, reference, name=filename, home=home, options=options, content=source, prepare=prepare, expect_welcome=welcome,
     ) as (ed, _):
         path = home / filename
-        ed.send("q")
+        if welcome:
+            ed.send("q")
         ed.sees("NOR" if helix else "NORMAL")
         for key in [*steps, ":w!\r", "u", ":w!\r"]:
             ed.send(key, frame=False)

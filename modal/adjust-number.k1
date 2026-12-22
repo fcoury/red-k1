@@ -1,0 +1,109 @@
+ns editor
+
+// Dot remembers the selected extent, not the old byte offsets. In a
+// multiline character selection, only the last column is absolute.
+type number-change = { amount: size, progressive: bool, shape: mode, rows: size, columns: size }
+
+// Red's typed count is a u16. A prefix overrides the magnitude of a
+// mapped delta while keeping its sign. No prefix keeps the mapping.
+fn number-step(delta: size, count: size): size {
+  if count == 0 or delta == 0 return delta
+  let magnitude = count.min(65535)
+  if delta < 0 0 - magnitude else magnitude
+}
+
+ns for number-change {
+  fn capture(a: *app, amount: size, progressive: bool): number-change {
+    let plan = number-change.0 | .{ amount, progressive, shape = a.mode }
+    if not a.visual() return plan
+    let t = a.text()
+    let w = a.view()
+    let tabs = a.indent-options().tabs()
+    let start = block-edge(t, w.cursor.min(w.anchor), tabs)
+    let last = block-edge(t, w.cursor.max(w.anchor), tabs)
+    plan.rows = last.row - start.row
+    plan.columns = if a.mode is {
+      :lines -> 0,
+      :block -> start.end.max(last.end) - start.col.min(last.col) - 1,
+      _ -> if plan.rows == 0 last.col - start.col else last.col
+    }
+    plan
+  }
+
+  fn endpoint(self, t: *doc/text, at: size, tabs: unicode/stops): size {
+    let start = block-edge(t, at, tabs)
+    let last = start.row + self.rows
+    let relative = self.rows == 0 or self.shape is :block
+    let col = self.columns + (if relative start.col else 0)
+    // Vimlet resolves an overlong extent against EOF, including its
+    // empty row when the file ends in a line break.
+    let end = if last >= t.starts.len t.len()
+      else t.start(last) + unicode/at-column(t.line(last), col, tabs)
+    let row = t.row(end)
+    if end == t.end(row) and end > t.start(row) prev-byte(t, end) else end
+  }
+}
+
+ns for app {
+  fn adjust-number(*self, delta: size, count: size, progressive: bool) {
+    if self.hx.enabled or (not (self.mode is :normal or self.visual())) or delta == 0 return
+    self.apply-number(number-change/capture(self, number-step(delta, count), progressive))
+  }
+
+  fn apply-number(*self, change: number-change) {
+    if self.block-edit(self.active(), "Read-only buffer") { self.normal(); return }
+    let w = self.view()
+    let t = self.text()
+    let tabs = self.indent-options().tabs()
+    let selected = not change.shape is :normal
+    // Replaying a Visual extent must not replace the marks used by gv.
+    let anchor = if self.visual() w.anchor else w.cursor
+    let head = if selected and not self.visual() change.endpoint(t, w.cursor, tabs) else w.cursor
+    let first = t.row(anchor.min(head))
+    let last = t.row(anchor.max(head))
+    let area = if self.visual() self.selection()
+      else if (change.shape is :lines) line-target(t, first, last)
+      else between(anchor, if selected next-byte(t, head) else anchor)
+    let block = if (change.shape is :block) block-shape/between(t, anchor, head, tabs) else block-shape.0
+    let cursor = if (change.shape is :block) block.range(t, first, tabs).from else area.from
+    let delta = change.amount
+    let edits: list[doc/patch] = []
+    for i in first.until(last + 1) {
+      let start = t.start(i)
+      let end = t.end(i)
+      if change.shape is :block {
+        let row = block.range(t, i, tabs)
+        start = row.from
+        end = row.to
+      } else if selected {
+        start = start.max(area.from)
+        end = end.min(area.to)
+      }
+      if end <= start continue
+      let from = if selected 0 else cursor - start
+      require increment/vim-token(t.slice(start, end), from, delta) is :some patch else { continue }
+      edits.append(patch | .{ start = start + patch.start, stop = start + patch.stop })
+      if change.progressive { delta = delta + change.amount }
+    }
+    let limit = if self.prompt-buffer composer/LIMIT else disk/LIMIT
+    if t.check-patches(edits.as-span(), limit) is :err reason { self.warn(reason); return }
+    if self.visual() {
+      self.normal()
+      self.moved(cursor)
+    }
+    if edits.is-empty() {
+      if selected self.moved(cursor)
+      return
+    }
+    if not selected { cursor = edits.[0].start + edits.[0].text.len() - 1 }
+    self.begin(:user)
+    for i in 0.until(edits.len) {
+      let patch = edits.[edits.len - i - 1]
+      let _ = self.edit(patch.start, patch.stop, patch.text)
+    }
+    self.moved(cursor)
+    if self.commit() and (not self.vim.repeating) and not self.vim.suppress {
+      self.vim.number = :some change
+    }
+  }
+}

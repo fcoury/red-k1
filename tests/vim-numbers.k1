@@ -1,0 +1,62 @@
+#if k1/test ns test-vim-numbers {
+  use std/json/json
+
+  fn(test-runtime) whole-tokens-wrap-and-keep-base-and-padding() {
+    for sample in [
+      .{ text = "0xFf", step = -1, result = "0xfe" },
+      .{ text = "0X09", step = 1, result = "0X0A" },
+      .{ text = "0b0", step = -1, result = "0b".concat(editor/repeated("1", 64)) },
+      .{ text = "-001", step = 1, result = "000" },
+      .{ text = "000", step = -2, result = "-002" },
+      .{ text = "-18446744073709551615", step = -2, result = "18446744073709551614" },
+      .{ text = "18446744073709551615", step = 2, result = "-18446744073709551614" },
+      .{ text = "18446744073709551616", step = -1, result = "18446744073709551614" }
+    ]: span[{ text: string, step: size, result: string }] {
+      let line = "α ".concat(sample.text).concat(" 5")
+      for at in 0.until(3 + sample.text.len()) {
+        let edit = increment/vim-token(line, at, sample.step).!
+        assert-equals(edit.start, 3)
+        assert-equals(edit.stop, 3 + sample.text.len())
+        assert-equals(edit.text, sample.result)
+      }
+      assert-equals(increment/vim-token(line, 3 + sample.text.len(), 1).!.text, "6")
+    }
+  }
+
+  fn(test-runtime) dot-repeats-visual-step-and-leaves-gv-at-the-original-rows() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let source = "x 009 3\nsome\n0b001\n7\n8\n9"
+    let b = a.install("numbers.txt", source, :none)
+    test-editor/keys(a, ["V", "j", "j", "2", "g", "<C-a>"])
+    assert(b.data.text.matches("x 011 3\nsome\n0b101\n7\n8\n9"))
+    test-editor/keys(a, ["4", "G", "3", "."])
+    assert(b.data.text.matches("x 011 3\nsome\n0b101\n9\n12\n15"))
+    assert-equals(b.data.nodes.[b.data.current].changes.len, 3)
+    test-editor/keys(a, ["g", "v"])
+    assert(a.mode is :lines)
+    assert-equals(a.view().anchor, 0)
+    assert-equals(b.data.text.row(a.view().cursor), 2)
+    test-editor/keys(a, ["<Esc>", "u", "u"])
+    assert(b.data.text.matches(source))
+    assert(not b.data.dirty)
+  }
+
+  fn(test-runtime) no-target-retains-dot-and-an-ordinary-edit-replaces-it() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let b = a.install("", "09\nempty\n05\nword\n", :none)
+    test-editor/keys(a, ["3", "<C-a>", "j", "0", "<C-x>", "j", "0", "."])
+    assert(b.data.text.matches("12\nempty\n08\nword\n"))
+    test-editor/keys(a, ["j", "0", "x", "."])
+    assert(b.data.text.matches("12\nempty\n08\nrd\n"))
+  }
+
+  fn(test-runtime) adjust-number-binding-needs-a-signed-step-and-progressive-flag() {
+    let valid = std/json/to-value(.{ AdjustNumber = .{ delta = -7, progressive = false } })
+    assert(bindings/single(valid))
+    assert(not bindings/single(std/json/to-value(.{ AdjustNumber = .{ delta = 3 } })))
+    assert(not bindings/single(std/json/to-value(.{ AdjustNumber = .{ delta = "1", progressive = true } })))
+    assert(not bindings/single(std/json/to-value(.{ AdjustNumber = .{ delta = 2147483648, progressive = false } })))
+  }
+}
