@@ -30,6 +30,8 @@ The Mac development build matched 208 replies, 242 styled screens, three saves a
 
 The 39 regression groups included the earlier macro safety exception for denied or busy plugin commands. The run passed 127 process tests and 23 sanitizer checks after the stale transaction test was updated to expect the actual error wording.
 
+The frozen Apple Silicon archive at `6db2fc6` passed 482 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 429 passes and two skips. The signed desktop build and benchmarks passed.
+
 ### Creating and watching documents from RPC plugins
 
 At `36f3762`, `DocumentCreate` creates an editable buffer without changing focus. `DocumentShow` opens it. The editor keeps the document, its syntax and the initial undo entry after the creating plugin disconnects. Plugins can request snapshots by ID or path, including selections.
@@ -40,13 +42,17 @@ All 19 initial workflows failed with 166 differences. The [expanded comparison](
 
 The 26 sanitizer checks included [tests](../tests/rpc-documents.k1) for 1,024 revisions on one watch and the 8 MiB response limit. The size includes the encoded request ID and string quotes. A response exactly at the limit succeeded and one extra byte produced an error. Another 73 process tests and 11 pinned Rust tests passed.
 
-The frozen Apple Silicon archive at `36f3762` passed 480 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 429 passes and two skips. The desktop build and benchmarks passed. Windows x64 verification covered static checks.
+The frozen Apple Silicon archive at `36f3762` passed 480 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite had 429 passes and two skips. The desktop build and benchmarks passed.
+
+Both Windows x64 cross-builds passed static checks and a Wine 8 smoke test. Checks covered console input, Lua file operations, authenticated sessions, desktop editing, undo and a visual check of the capture.
 
 ### JSON highlighting and built-in shortcuts
 
 At `791b76e`, JSON and JSONC share a Tree-sitter query verified against Rust Red’s locked dependency by the [highlight importer](../tools/highlights.py). The same seven cases went from zero matches to 87 of 87 styled screens. All 513 screens in the [full syntax comparison](../tests/parity/syntax_views.py) matched.
 
 After correcting an escaped newline in the test input, eight focused sanitizer checks passed. The [replacement test](../tests/source-render.k1) switched between JSON and JSONC 24 times and checked the same highlight ranges for a key, an escape and a Boolean.
+
+The `791b76e` build on Debian x86-64 under QEMU (digest prefix `f38a4d57`) passed 476 tests per runtime configuration, 22 keyboard cases and 429 process tests, with one Mac-only skip. Package and installation checks passed, including all 63 replays before and after installation.
 
 Installing a package without key bindings had also broken built-in key sequences. The [regression test](../tests/package_test.py) timed out switching to the first pane. At `fa4e4b8`, all 14 package tests passed. The new case switched panes with Ctrl-W h and Ctrl-W l, checked `G` and `gg`, and confirmed that only the intended file changed after saving. The development build included other RPC changes in progress.
 
