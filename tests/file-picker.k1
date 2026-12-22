@@ -156,6 +156,17 @@
     assert-equals(lifetime/census/live, before)
   }
 
+  // The stand-in worker is cat. Consume its request echo before
+  // queuing a synthetic page so the two cannot race in the same pipe.
+  fn echoed-request(slot: *file-picker/slot): file-picker/request {
+    let start = std/time/read-cpu-counter()
+    while (not slot.proc.incoming.view().contains('\n')) and std/time/elapsed-ms(start) < 3000 {
+      slot.proc.pump()
+      std/thread/sleep-ms(1)
+    }
+    std/json/parse[file-picker/request](slot.proc.incoming.take-line("\n").!).!
+  }
+
   fn(test-runtime) only-publish-a-refresh-when-its-final-page-arrives() {
     let before = lifetime/census/live
     let cache = file-picker/cache.0
@@ -178,6 +189,8 @@
     let _ = p.poll-files("")
     assert-equals(p.current().!.title, "old")
     assert(p.busy and p.status.contains-string("Refreshing... 1 files"))
+    let request = echoed-request(next)
+    assert(request.replacing and request.generation == 9)
     let done = incoming | .{ done = true }
     assert(next.proc.incoming.append(std/json/to-string(done).concat("\n")))
     assert(p.poll-files(""))
@@ -241,12 +254,7 @@
     assert-equals(p.current().!.title, "gamma")
     let _ = p.poll-files("")
     assert(p.pending and slot.busy)
-    let start = std/time/read-cpu-counter()
-    while (not slot.proc.incoming.view().contains('\n')) and std/time/elapsed-ms(start) < 3000 {
-      slot.proc.pump()
-      std/thread/sleep-ms(1)
-    }
-    let next = std/json/parse[file-picker/request](slot.proc.incoming.take-line("\n").!).!
+    let next = echoed-request(slot)
     assert-equals(next.keep, "gamma")
     assert-equals(next.generation, 8)
     let ready = final | .{ generation = next.generation, selected = 2 }
