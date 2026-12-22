@@ -19,6 +19,25 @@
     assert(a.text().matches("xy"))
   }
 
+  fn(test-runtime) prompt-history-retains-the-end-in-normal-mode() {
+    let draft = composer/state.0
+    defer draft.close()
+    draft.begin(1, "", [])
+    let a = draft.area.!
+    for key in ["β", "👋", "q", "<Esc>", "u"]: span[string] { let _ = draft.key(key, false, 32) }
+    assert(a.mode is :normal)
+    assert(a.text().matches("β👋"))
+    assert-equals(a.view().cursor, a.text().len())
+    for key in ["x", "r", "Z"]: span[string] { let _ = draft.key(key, false, 32) }
+    assert(a.text().matches("β👋"))
+    assert-equals(a.view().cursor, a.text().len())
+    let _ = draft.key("<C-r>", false, 32)
+    assert(a.text().matches("β👋q"))
+    assert-equals(a.view().cursor, a.text().len())
+    for key in ["<Left>", "x", "i", "Q"]: span[string] { let _ = draft.key(key, false, 32) }
+    assert(a.text().matches("βQ👋"))
+  }
+
   fn(test-runtime) drafts-retain-only-their-own-text-and-history() {
     let before = lifetime/census/live
     let draft = composer/state.0

@@ -427,9 +427,13 @@ ns for app {
   }
 
   fn place-caret(*self, at: size) {
+    self.place-caret-at(at, self.mode is :insert or self.hx.enabled)
+  }
+
+  fn place-caret-at(*self, at: size, allow-end: bool) {
     self.view().wheel-scrolled = false
     self.view().cursor = at
-    self.clamp(self.mode is :insert or self.hx.enabled)
+    self.clamp(allow-end)
     self.view().preferred = :unset
     self.view().screen-goal = :none
     if self.hx.enabled { self.hx.input-version = self.hx.input-version + 1 }
@@ -634,7 +638,10 @@ ns for app {
     if self.block-edit(b, "Buffer is read-only") return
     if self.replay-document(b, redo) is {
       :some at -> {
-        if self.hx.enabled and b.hx-selection(self.view().identity).is-some() self.restore-hx-cursor()
+        // A prompt restores the recorded insertion boundary, including
+        // the cell after its final grapheme even in Normal mode.
+        if self.prompt-buffer self.place-caret-at(at.byte, allow-end = true)
+        else if self.hx.enabled and b.hx-selection(self.view().identity).is-some() self.restore-hx-cursor()
         else self.moved(at.byte)
         // Only the active window returns to the transaction's viewport.
         // Other views keep the anchors adjusted by replay-document.
