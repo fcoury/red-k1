@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Plugin status and startup
+
+At `6517dcf`, `:plugin-status` uses the same registrations as commands, key hints and completion. Persistent window features start immediately. Other workers start when a command or event needs them. An active command can therefore appear before its worker starts.
+
+An experiment that started every bundled worker at launch failed seven of 427 process tests, including rapid file-tree input. All seven passed three times each on the first build that registered commands separately from starting their workers.
+
+The final focused run matched 133 [plugin status screens](../tests/parity/plugin_status.py), 122 configuration screens and 39 plugin command screens with four stored replies. It passed 106 sanitizer checks and 138 process tests.
+
+Before the last cleanup of the plugin state enum, 31 comparison groups passed. They included 379 Buffers screens, 69 histories and eight saves, 289 theme screens and configuration states with 18 updates, 144 command screens and 57 keymap screens including 40 styled popups.
+
 ### Lua timers and plugin command names
 
 At `5629d9e`, each plugin worker owns its timers. Cancelling one timer preserves the order of the others. Starting a replacement Git status request stops the previous child process. The [offline comparison](../tests/parity/lua_timers.py) matched 42 `plugin try` transcripts. The [live comparison](../tests/parity/lua_timer_live.py) matched 17 event histories and styled screens, including a burst of 160 callbacks and a case with 80 cancellations.
@@ -27,6 +37,8 @@ At `5629d9e`, each plugin worker owns its timers. Cancelling one timer preserves
 The [lifetime checks](../tests/plugin-timers.k1) repeated 160 callbacks across 32 cycles. Git status matched 24 screens and 21 replies, and plugin dialogs matched 163 screens and 40 replies. The focused run passed 65 sanitizer checks and 60 process tests with two skips.
 
 At `e2c1727`, Lua plugins can define their own commands named `:Plugins`, `:PluginLoad`, `:PluginUnload` and `:RpcLoad`. Set `k1_plugin_commands = true` to enable K1’s versions. Before the final configuration schema formatting change, the [command comparison](../tests/parity/plugin_commands.py) matched 39 screens and four Lua overrides. Afterward, 81 sanitizer checks and 137 process tests passed, with two skips.
+
+The full Apple Silicon archive at `e2c1727` passed 443 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 113.070 seconds, with 425 passes and two skips. The desktop build and benchmarks passed.
 
 ### Rectangular edits and Unicode case changes
 
