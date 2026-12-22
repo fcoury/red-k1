@@ -151,6 +151,16 @@ ns for app {
         return :ok :null
       },
       "RefreshDiagnostics" -> { self.refresh-diagnostics(); return :ok :null },
+      "OpenScratchBuffer" -> {
+        if (not self.mode is :normal) or w.input-at-dispatch != self.clock.last-input {
+          return :err "Plugin command context changed"
+        }
+        return :ok self.open-scratch(w, text, value/str(value/arg(args, 1), ""), value/arg(args, 2))
+      },
+      "CloseScratchBuffer" -> {
+        self.close-scratch(w, value/number(first, -1))
+        return :ok :null
+      },
       "RestoreEditorState" -> {
         if (not self.mode is :normal) or w.input-at-dispatch != self.clock.last-input {
           return :err "Plugin command context changed"
@@ -158,9 +168,7 @@ ns for app {
         let origin = self.input-state()
         let restored = workspace/restore-editor-state(self, first).try
         if value/yes(value/field(restored, "restored"), false) {
-          w.snapshot = :none
-          w.from-id = self.view().buffer-id
-          w.from-revision = self.active().data.revision
+          self.follow-document(w)
           self.notify-input(origin, method, local = false)
           let payload = value/with-field(sdk/windows(self), "cause", :str method)
           self.plugin-event("editor:state_restored", std/json/to-string(payload))

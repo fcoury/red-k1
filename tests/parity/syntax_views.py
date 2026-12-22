@@ -48,7 +48,40 @@ first
 last"""
 '''
 TOML_EDITS = ["j", "j", "j", "j", "$", "a7", ESC, "u", "2j", "2j", "j", "3j", "G", "gg"]
+COMMIT = """feat(git): review changes
+
+# --- Red commit context (not part of the commit message) ---
+# Commands:
+# On branch fëat/delivery
+# Your branch is ahead of 'origin/main' by 1 commit.
+# Changes to be committed:
+#  modified:  src/文.rs
+#  renamed:   Café.txt -> café.md
+#  new file:  tests/abc
+#  deleted: old name
+# M  local.py
+# ??  untracked.go
+# Staged diff:
+"""
+PATCH = """diff --git a/a.txt b/a.txt
+index 123abc..abc123 100644
+--- a/a.txt
++++ b/a.txt
+@@ -1,2 +1,2 @@ title
+  original
+-removed
++inserted
+++ plus
+-- minus
++++not a header
+---not a header
+@single
+"""
+GIT_EDITS = ["j", "j", "0x", "u", "G", "gg", "3j", "$", "A!", ESC, "u"]
 CASES = {
+    **{"commit" + variant: ("COMMIT_EDITMSG", COMMIT, GIT_EDITS) for variant in ("", "-light", "-nord")},
+    **{"patch" + variant: ("changes.diff", PATCH, GIT_EDITS) for variant in ("", "-light", "-nord")},
+    "embedded-patch": ("COMMIT_EDITMSG", COMMIT + "".join("# " + line for line in PATCH.splitlines(True)), GIT_EDITS),
     "toml": ("test.toml", TOML, TOML_EDITS),
     "toml-light": ("test.toml", TOML, TOML_EDITS),
     "toml-nord": ("test.toml", TOML, TOML_EDITS),
@@ -90,8 +123,8 @@ CASES = {
 
 def trial(exe, reference, case):
     name, content, steps = CASES[case]
-    options = ["theme=red-light.json"] if case in ("light", "toml-light") else []
-    if case == "toml-nord":
+    options = ["theme=red-light.json"] if case == "light" or case.endswith("-light") else []
+    if case.endswith("-nord"):
         options.append("theme=nord.json")
     if case in ("prefix", "burst", "paste", "tokens"):
         # An automatic completion popup can obscure the source colors.

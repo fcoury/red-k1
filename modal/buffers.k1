@@ -204,17 +204,19 @@ ns for app {
         .{ lang, label = lang }
       }
     }
-    let lang = choice.lang
-    let next = if choice.load(self.config) is {
-      :ok state -> state, :err message -> { self.warn(message); return }
-    }
+    if self.apply-syntax(b, choice, key != "auto") is :err message { self.warn(message); return }
+    let selected = if (key == "auto" or key == "off") key else choice.lang
+    self.say("syntax: $selected")
+  }
+
+  fn apply-syntax(*self, b: *item, choice: language/choice, manual: bool): result[empty, string] {
+    let next = choice.load(self.config).try
     b.markdown.clear()
     b.syntax.destroy()
     b.syntax = next
-    b.manual-syntax = key != "auto"
+    b.manual-syntax = manual
     b.indentation.destroy()
-    b.indentation = indentation-for(self.config, self.options, lang)
-    let selected = if (key == "auto" or key == "off") key else lang
-    self.say("syntax: $selected")
+    b.indentation = indentation-for(self.config, self.options, choice.lang)
+    :ok
   }
 }

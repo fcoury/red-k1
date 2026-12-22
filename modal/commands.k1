@@ -45,7 +45,7 @@ ns for app {
       let failure: ?string = :none
       let written: size = 0
       for b in self.buffers {
-        if not b.data.dirty continue
+        if b.scratch.is-some() or not b.data.dirty continue
         if self.save(b, "", force) is {
           :ok -> { written = written + 1 },
           :err reason -> { if failure.is-none() { failure = :some reason.copied() } }
@@ -58,6 +58,7 @@ ns for app {
     }
     let b = self.active()
     if cmd != "x" or b.data.dirty {
+      if b.scratch.is-some() { self.notice(SCRATCH_WRITE); return }
       if b.directory.is-some() { self.notice(DIRECTORY_READONLY); return }
       if self.schedule-save(path, cmd == "wq" or cmd == "x", force) return
       if self.save(b, path, force) is :err reason { self.warn(reason); return }
@@ -96,6 +97,7 @@ ns for app {
     if cmd == "bufdo" { self.buffer-do(call.range, arg); return }
     if cmd == "j" or cmd == "join" { self.join-lines(call); return }
     if call.range.non-empty() { self.warn("command ${value/quote(cmd)} does not support a line range"); return }
+    if (not batch) and self.scratch-command(input) return
     if self.guide-command(cmd, arg) return
     // Rust exposes these actions through keys and the palette. Its Ex
     // parser leaves the spellings available to user-defined commands.

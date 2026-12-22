@@ -31,11 +31,25 @@ def with_plugin(exe, reference, home, plugin, *, options=(), settings="", conten
 
         def recorded(key):
             path = cfg / "preferences.json" if reference else home / f"state/red-k1/plugin-observe.{key}.json"
-            ed.wait(lambda: path.exists() and (
-                not reference or f"observe:{key}" in json.loads(path.read_bytes()).get("plugin_storage", {})
-            ), timeout=10)
-            data = json.loads(path.read_bytes())
-            return data["plugin_storage"][f"observe:{key}"] if reference else data
+            # Red can be partway through rewriting preferences. Keep the
+            # complete read that contains the requested callback result.
+            found = []
+
+            def published():
+                try:
+                    data = json.loads(path.read_bytes())
+                except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
+                    return False
+                if reference:
+                    storage = data.get("plugin_storage", {})
+                    if f"observe:{key}" not in storage:
+                        return False
+                    data = storage[f"observe:{key}"]
+                found.append(data)
+                return True
+
+            ed.wait(published, timeout=10)
+            return found[0]
 
         yield ed, recorded
 

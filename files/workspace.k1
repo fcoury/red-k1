@@ -111,6 +111,7 @@ ns for app {
 
   fn save(*self, b: *item, name: string, force: bool): result[empty, string] {
     if b.directory.is-some() return :err DIRECTORY_READONLY
+    if b.scratch.is-some() return :err SCRATCH_WRITE
     if b.readonly return :err "Read-only buffer"
     let path = if name.is-empty() b.file.path else disk/canonical(name).try
     if path.is-empty() return :err "No file name. Use :w path"
@@ -171,7 +172,7 @@ ns for app {
   fn quit-all(*self, force: bool) {
     if not force {
       for b in self.buffers {
-        if b.data.dirty and (b.file.path.non-empty() or not self.session.enabled) {
+        if b.data.dirty and (b.listed-file() or not self.session.enabled) {
           self.warn("Unsaved changes in ${display-name(self.root, b.file.path)}. Use :w or :qa!")
           return
         }

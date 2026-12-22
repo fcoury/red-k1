@@ -137,17 +137,50 @@ fn undo-tree(d: *doc/document, cursor: size): json {
   })
 }
 
-fn split(a: *editor/app, id: size): json {
-  let p = a.panes.[id]
+// Compact once when a project excludes a plugin's temporary buffer.
+// Every mark, jump and window must use the same resulting indices.
+type snapshot-index = {
+  buffers: span[*editor/item],
+  indices: std/map[size, size],
+  windows: span[size],
+  focus: size
+}
+
+fn snapshot-index-for(a: *editor/app, project: bool): snapshot-index {
+  let buffers: list[*editor/item] = list/new(a.buffers.len)
+  let indices = std/map/new[size, size]()
+  for b in a.buffers {
+    if project and b.scratch.is-some() continue
+    indices.insert(b.data.id, buffers.len)
+    buffers.append(b)
+  }
+  let windows: list[size] = []
+  let focus: size = 0
+  for id in a.windows() {
+    if not indices.contains(a.panes.[id].view.buffer-id) continue
+    if id == a.focus { focus = windows.len }
+    windows.append(id)
+  }
+  .{ buffers = buffers.as-span(), indices, windows = windows.as-span(), focus }
+}
+
+fn split(a: *editor/app, id: size, index: *snapshot-index): json {
+  let p = a.panes.[id].&
   if p.first != 0 {
-    let first = split(a, p.first)
-    let second = split(a, p.second)
+    let first = split(a, p.first, index)
+    let second = split(a, p.second, index)
+    if first is :null return second
+    if second is :null return first
     let ratio = if p.ratio > 0.0 p.ratio else 0.5
     if p.vertical return std/json/to-value(.{ kind = "vertical", ratio, left = first, right = second })
     return std/json/to-value(.{ kind = "horizontal", ratio, top = first, bottom = second })
   }
-  let w = p.view
-  let b = a.lookup(w.buffer-id).!
+  let w = p.view.&
+  require index.indices.get(w.buffer-id) is :some slot else { return :null }
+  window-entry(a, w, index.buffers.[slot], slot)
+}
+
+fn window-entry(a: *editor/app, w: *editor/window, b: *editor/item, slot: size): json {
   let t = b.data.text.&
   let cursor = t.caret-at(w.cursor)
   let top = t.row(w.top).min(cursor.y)
@@ -155,7 +188,7 @@ fn split(a: *editor/app, id: size): json {
   let skipped = unicode/column(first, w.skip.min(first.len()), b.indentation.tabs())
   let leaf = std/json/to-value(.{
     kind         = "window",
-    buffer_index = sdk/index-of(a, w.buffer-id),
+    buffer_index = slot,
     vtop         = top,
     vleft        = w.left,
     skipcol      = skipped,
@@ -169,9 +202,15 @@ fn split(a: *editor/app, id: size): json {
   leaf
 }
 
-fn window-layout(a: *editor/app, windows: span[size]): json {
-  let focused = windows.find-index(fn[a] id. id == a.focus) ? 0
-  std/json/to-value(.{ active_window_id = focused, root = split(a, 0) })
+fn window-layout(a: *editor/app, index: *snapshot-index): json {
+  let root = split(a, 0, index)
+  if root is :null and index.buffers.non-empty() {
+    // All visible panes were temporary. Keep one hidden user document.
+    let b = index.buffers.[0]
+    let view = editor/window.0 | .{ cursor = b.cursor, top = b.top }
+    root = window-entry(a, view.&, b, 0)
+  }
+  std/json/to-value(.{ active_window_id = index.focus, root })
 }
 
 // For a document shown in several windows Red chooses the last visible
@@ -191,14 +230,15 @@ fn buffer-position(a: *editor/app, b: *editor/item, windows: span[size]): { at: 
   .{ at, cursor }
 }
 
-fn capture(a: *editor/app, generation: size): result[string, string] {
+fn describe(a: *editor/app, generation: size, project: bool): result[json, string] {
   if not fits-buffer-table(a.buffers.len) return :err "Too many buffers for one snapshot"
+  let index = snapshot-index-for(a, project)
+  if index.buffers.is-empty() return :ok :null
   let buffers: list[json] = []
   let bytes: size = 0
-  let windows = a.windows()
-  for b in a.buffers {
+  for b in index.buffers {
     let d = b.data.&
-    let location = buffer-position(a, b, windows.as-span())
+    let location = buffer-position(a, b, index.windows)
     let pos = location.cursor
     let path: json = if b.file.path.is-empty() :null else :str b.file.path
     let disk: json = if b.file.present and d.saved.len() <= 8388608 :str d.saved else :null
@@ -222,6 +262,11 @@ fn capture(a: *editor/app, generation: size): result[string, string] {
     if b.directory is :some folder { record = value/with-field(record, "directory", :str folder.path) }
     buffers.append(record)
   }
+  let active: size = 0
+  if index.windows.non-empty() {
+    let pane = index.windows.[index.focus]
+    active = index.indices.get(a.panes.[pane].view.buffer-id).!
+  }
   let current = std/json/to-value(.{
     version              = 2,
     inline_history       = if inline-log/enabled(a.config) a.inline-history.current(a) else inline-log/EMPTY,
@@ -229,12 +274,15 @@ fn capture(a: *editor/app, generation: size): result[string, string] {
     cwd                  = a.root,
     saved_at_ms          = (std/time/unix-nanos() / 1000000).i(),
     buffers              = buffers.as-span(),
-    current_buffer_index = sdk/index-of(a, a.view().buffer-id),
-    window_layout        = window-layout(a, windows.as-span())
+    current_buffer_index = active,
+    window_layout        = window-layout(a, index.&)
   })
   let base = a.session.fields()
-  let data = base.merge(current).merge(navigation(a, base)).merge(panels(a, base))
-  let out = std/json/to-string(data)
+  :ok base.merge(current).merge(navigation(a, base, index.&)).merge(panels(a, base))
+}
+
+fn capture(a: *editor/app, generation: size): result[string, string] {
+  let out = std/json/to-string(describe(a, generation, project = false).try)
   if out.len() > MAX_BYTES return :err "Workspace exceeds snapshot limit"
   :ok out
 }

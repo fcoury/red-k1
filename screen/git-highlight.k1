@@ -1,0 +1,58 @@
+// Git commit comments can contain a second language, the staged diff.
+// Both paths use the same line prefixes and theme scopes.
+ns highlight
+use screen/role
+
+fn diff-color(text: string): ?role {
+  if text.starts-with("+") and not text.starts-with("+++") return :some :syntax-diff-inserted
+  if text.starts-with("-") and not text.starts-with("---") return :some :syntax-diff-deleted
+  if text.starts-with("diff --git ") or text.starts-with("index ") or text.starts-with("@@") or
+     text.starts-with("--- ") or text.starts-with("+++ ") return :some :syntax-diff-changed
+  :none
+}
+
+fn commit-heading(text: string): bool {
+  text == "--- Red commit context (not part of the commit message) ---" or
+    text == "Commands:" or text == "Staged diff:" or text.ends-with("files:") or
+    text.ends-with("paths:") or text.ends-with("committed:") or text.ends-with("commit:")
+}
+
+fn commit-path(text: string): ?{ status: size, path: size } {
+  if text.starts-with("On branch ") return :some .{ status = 10, path = 10 }
+  for label in ["new file:", "modified:", "deleted:", "renamed:"]: span[string] {
+    if text.starts-with(label) {
+      let path = text.drop(label.len()).drop-while(fn c. c.is-ascii-space())
+      return :some .{ status = label.len(), path = text.len() - path.len() }
+    }
+  }
+  let prefix = text.split-once("  ")
+  require prefix.after is :some name and name.non-empty() else { return :none }
+  if prefix.before is {
+    "A" or "M" or "D" or "R" or "C" or "U" or "??" ->
+      :some .{ status = prefix.before.len(), path = prefix.before.len() + 2 },
+    _ -> :none
+  }
+}
+
+fn git-commit(text: string, start: size): token {
+  let end = text.len()
+  if not text.starts-with("#") return .{ end, color = :text }
+  let body = text.drop(1).drop-while(fn c. c.is-ascii-space())
+  let first = end - body.len()
+  if start < first return .{ end = first, color = :syntax-comment }
+  if diff-color(body) is :some color return .{ end, color }
+  if commit-path(body) is :some label {
+    if start < first + label.status return .{ end = first + label.status, color = :syntax-keyword }
+    if start < first + label.path return .{ end = first + label.path, color = :syntax-comment }
+    return .{ end, color = :syntax-string }
+  }
+  let color: role = if commit-heading(body) :syntax-heading else :syntax-comment
+  // A status sentence can quote a reference without a branch prefix.
+  if body.index-of-string("'") is :some quote and body.drop(quote + 1).index-of-string("'") is :some length {
+    let left = first + quote
+    let right = left + length + 2
+    if start < left return .{ end = left, color }
+    if start < right return .{ end = right, color = :syntax-string }
+  }
+  .{ end, color }
+}

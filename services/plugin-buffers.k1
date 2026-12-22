@@ -1,0 +1,72 @@
+// A scratch name appears in buffer lists and the status bar. It is never
+// a file to watch, submit to a language server, or use as a save target.
+ns editor
+use std/json/json
+use plugins/worker
+
+type scratch-buffer = { owner: string, submit: string, cancel: string }
+
+let SCRATCH_WRITE: string = "Scratch buffers cannot be written to disk; use :w to submit"
+
+ns for item {
+  fn listed-file(*self): bool { self.file.path.non-empty() or self.scratch.is-some() }
+}
+
+ns for app {
+  // The running callback may continue after a host call that changes
+  // the active document. Other queued callbacks keep their own anchors.
+  fn follow-document(*self, w: *worker) {
+    w.snapshot = :none
+    w.from-id = self.view().buffer-id
+    w.from-revision = self.active().data.revision
+  }
+
+  fn open-scratch(*self, w: *worker, title: string, text: string, commands: json): json {
+    let index = self.buffers.len
+    let b = self.register-file(self.allocate-buffer-id(), "", title, text, :none)
+    let alloc = b.metadata.space()
+    b.scratch = :some alloc.new(scratch-buffer.{
+      owner  = w.instance.copied-in(alloc),
+      submit = value/prop(commands, "submit").copied-in(alloc),
+      cancel = value/prop(commands, "cancel").copied-in(alloc)
+    })
+    let syntax = language/highlighter(value/prop(commands, "syntax"))
+    if syntax.non-empty() {
+      let _ = self.apply-syntax(b, .{ lang = syntax, label = syntax }, true)
+    }
+    self.switch-to(b)
+    if self.hx.enabled self.hx-cursor()
+    self.follow-document(w)
+    std/json/to-value(.{ buffer_index = index })
+  }
+
+  fn close-scratch(*self, w: *worker, index: size) {
+    // Lua receives an index, which can be reused after a buffer closes.
+    // It must still name this generation's active scratch document.
+    let b = self.active()
+    require b.scratch is :some scratch and scratch.owner == w.instance else { return }
+    if index != sdk/index-of(self, b.data.id) return
+    self.delete-buffer(true)
+    self.follow-document(w)
+  }
+
+  fn scratch-command(*self, input: string): bool {
+    require self.active().scratch is :some buffer else { return false }
+    let cmd = if input is {
+      "w" or "w!" or "write" or "write!" or "wq" or "wq!" -> buffer.submit,
+      "q" or "q!" or "quit" or "quit!" -> buffer.cancel,
+      _ -> return false
+    }
+    if cmd.is-empty() return false
+    for w in self.workers {
+      if w.instance != buffer.owner continue
+      if w.ready and (not w.failed) and plugins/matches(w.commands, cmd) {
+        self.plugin-command(w, cmd, "", self.plugin-ticket())
+        return true
+      }
+      break
+    }
+    self.warn("The plugin that owns this scratch buffer is unavailable")
+    true
+  }
+}

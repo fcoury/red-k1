@@ -423,6 +423,39 @@ class DetachTest(unittest.TestCase):
             )
             self.assertEqual(result.returncode, status)
 
+    def test_project_skips_plugin_scratch_but_keeps_surrounding_user_buffers(self):
+        (self.root / "draft.lua").write_text("""
+local red = require("red")
+red.command {name="Draft", run=function(ctx)
+    ctx.buffers.scratch("temporary.txt", "plugin draft", {})
+end}
+""")
+        e = Editor(self.root, [])
+        self.addCleanup(e.close)
+        e.sees("NORMAL")
+        e.send("iuser draft")
+        e.send("\x1b")
+        e.send(":vs\r")
+        e.send(":PluginLoad draft.lua\r")
+        e.sees("Loaded draft")
+        e.send(":Draft\r")
+        e.sees("plugin draft")
+        e.send(":sp main.txt\r")
+        e.sees("abc")
+        e.send("lmz")
+        e.quit(":qa\r")
+        restored = Editor(self.root, [])
+        self.addCleanup(restored.close)
+        restored.sees("Restored 2 buffers and 2 windows")
+        restored.sees("user draft")
+        restored.sees("abc")
+        self.assertNotIn("plugin draft", restored.screen)
+        restored.send("0`z")
+        restored.sees("1:2")
+        restored.quit()
+        self.assertFalse((self.root / "temporary.txt").exists())
+        self.assertEqual(self.file.read_bytes(), b"abc\n")
+
     def test_project_reopens_disk_and_scratch_and_skips_deleted_files(self):
         file2 = self.root / "later.txt"
         file2.write_text("later\n")

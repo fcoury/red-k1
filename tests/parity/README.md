@@ -281,6 +281,7 @@ python3 tests/parity/settings.py .cache/reference/target/release/red --group the
 python3 tests/parity/lua_navigation.py .cache/reference/target/release/red
 python3 tests/parity/lua_state.py .cache/reference/target/release/red
 python3 tests/parity/lua_panels.py .cache/reference/target/release/red
+python3 tests/parity/lua_buffers.py .cache/reference/target/release/red
 python3 tests/parity/lua_language.py .cache/reference/target/release/red
 ./tools/k1 test . --sanitize -- language-tool-tests
 ```
@@ -292,6 +293,8 @@ python3 tests/parity/lua_language.py .cache/reference/target/release/red
 [The ownership tests](../plugin-state.k1) check that snapshots omit file contents and undo history, keep registry allocations bounded and reject invalid layouts before changing a window. [Process tests](../plugin_test.py) cover later input in the same document and an external link. As with other plugin locations, K1 limits unopened files to the workspace. A snapshot does not grant new file access.
 
 [Panel snapshots](lua_panels.py) compare live visibility, stacking order, both sizes, selected IDs and transcript positions. The tests close, replace and repopulate panels, then inspect the pending restore event and terminal cells. The [package example](../panel.lua) also checks focus on a Markdown heading. [Lifetime tests](../plugin-panels.k1) reset scratch between receiving the snapshot and publishing the missing row. Unsent composer text stays with the worker that owns it.
+
+[Temporary buffers](lua_buffers.py) compare the local submit and cancel commands, exact draft bytes, active document, window identities and syntax. The return from a Vim scratch buffer checks the two cursor cells separately for the [stale goal-column issue](https://github.com/codersauce/red/issues/535). The file must change from `second` to `seond` on `x`, then return to `second` after undo. Check staged diff lines, Git commit comments and ordinary files with [syntax comparisons](syntax_views.py).
 
 ## Compare plugin coordinates
 

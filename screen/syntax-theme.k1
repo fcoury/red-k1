@@ -7,6 +7,9 @@ type face = { bold: bool, italic: bool, underline: bool }
 let SCOPES: json = std/json/parse[json](catalog/read("syntax-scopes.json")).!
 let CAPTURES: span[{ name: string, role }] = [
   .{ name = "markup.heading", role = :syntax-heading },
+  .{ name = "markup.inserted.diff", role = :syntax-diff-inserted },
+  .{ name = "markup.deleted.diff", role = :syntax-diff-deleted },
+  .{ name = "markup.changed.diff", role = :syntax-diff-changed },
   .{ name = "attribute", role = :syntax-attribute },
   .{ name = "comment", role = :syntax-comment },
   .{ name = "comment.documentation", role = :syntax-comment-documentation },
@@ -80,6 +83,10 @@ fn token-styles(theme: json): array[syntax-match, ROLE_COUNT] {
     let scope = value/field(item, "scope")
     if scope is :str name consider(matches.&, name, settings, paper)
     for name in value/elements(scope) { consider(matches.&, value/str(name, ""), settings, paper) }
+  }
+  for name in [role:syntax-heading, :syntax-diff-changed]: span[role] {
+    let entry = matches.[name.enum-value().as-size()].&
+    if entry.rank == 0 { entry.* = matches.[role:syntax-keyword.enum-value().as-size()] }
   }
   matches
 }

@@ -107,8 +107,9 @@ fn mark(b: *editor/item, index: size, name: string, offset: size, right: bool): 
   })
 }
 
-fn jump(a: *app, target: editor/place): json {
-  require a.lookup(target.id) is :some b else { return :null }
+fn jump(index: *snapshot-index, target: editor/place): json {
+  require index.indices.get(target.id) is :some slot else { return :null }
+  let b = index.buffers.[slot]
   let t = b.data.text.&
   let byte = target.byte.max(0).min(t.len())
   let pos = t.caret-at(byte)
@@ -116,18 +117,18 @@ fn jump(a: *app, target: editor/place): json {
     file         = file-name(b),
     x            = pos.x,
     y            = pos.y,
-    buffer_index = sdk/index-of(a, b.data.id),
+    buffer_index = slot,
     char_index   = t.scalar-offset(byte)
   })
 }
 
-fn write-jumps(a: *app, w: *editor/window, index: size): json {
+fn write-jumps(snapshot: *snapshot-index, w: *editor/window, index: size): json {
   let list: list[json] = []
-  let previous = if w.jumps.previous is :some dest jump(a, dest) else json:null
+  let previous = if w.jumps.previous is :some dest jump(snapshot, dest) else json:null
   let position: size = 0
   for j in 0.until(w.jumps.len) {
     let entry = w.jumps.path.[j]
-    let data = jump(a, entry)
+    let data = jump(snapshot, entry)
     if data is :null continue
     if j < w.jumps.index { position = position + 1 }
     list.append(data)
@@ -140,7 +141,7 @@ fn write-jumps(a: *app, w: *editor/window, index: size): json {
   })
 }
 
-fn navigation(a: *app, base: json): json {
+fn navigation(a: *app, base: json, snapshot: *snapshot-index): json {
   let registers = value/field(base, "registers")
   if not registers is :object _ { registers = :object [] }
   for i in 0.until(REGISTERS.len()) {
@@ -162,7 +163,7 @@ fn navigation(a: *app, base: json): json {
   let global: list[json] = []
   let special: list[json] = []
   let visual: list[json] = []
-  for b in a.buffers {
+  for b in snapshot.buffers {
     let index = it-index
     for i in 0.until(26) {
       let name = REGISTERS.slice(i + 1, i + 2)
@@ -184,8 +185,9 @@ fn navigation(a: *app, base: json): json {
     }
   }
   let jumps: list[json] = []
-  for id in a.windows() { jumps.append(write-jumps(a, a.panes.[id].view.&, it-index)) }
-  let current = write-jumps(a, a.view(), 0)
+  for id in snapshot.windows { jumps.append(write-jumps(snapshot, a.panes.[id].view.&, it-index)) }
+  let current = if jumps.is-empty() std/json/to-value(.{ jumps = json:array [], jump_index = 0 })
+                else jumps.[snapshot.focus]
   std/json/to-value(.{
     registers,
     local_marks            = local.as-span(),

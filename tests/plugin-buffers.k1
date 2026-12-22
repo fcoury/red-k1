@@ -1,0 +1,80 @@
+#if k1/test ns test-plugin-buffers {
+  use std/json/json
+
+  fn worker(a: *editor/app): *plugins/worker {
+    let w = plugins/new-worker("fixture.lua", "fixture")
+    w.ready = true
+    a.workers.append-in(a.registry.space(), w)
+    w
+  }
+
+  fn(test-runtime) a-scratch-index-does-not-authorize-a-different-worker-or-a-reused-slot() {
+    let before = lifetime/census/live
+    let a = editor/new()
+    let b = a.install("", "user text", :none)
+    let owner = worker(a)
+    let other = worker(a)
+    let original = a.window-identity()
+    let capacity: size = 0
+    let live: size = 0
+    for pass in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      defer mem/current-arena().pop-to-mark(mark)
+      let opened = a.open-scratch(owner, "temporary-$pass", "draft", :null)
+      let slot = workspace/num(opened, "buffer_index")
+      assert-equals(slot, 1)
+      assert(a.active().file.path.is-empty())
+      assert(a.save(a.active(), "", true) is :err why and why == editor/SCRATCH_WRITE)
+      a.close-scratch(other, slot)
+      assert-equals(a.buffers.len, 2)
+      a.close-scratch(owner, slot)
+      assert-equals(a.buffers.len, 1)
+      let next = a.install("", "another draft", :none)
+      a.close-scratch(owner, slot)
+      assert-equals(a.active().data.id, next.data.id)
+      a.delete-buffer(true)
+      assert-equals(a.active().data.id, b.data.id)
+      assert-equals(a.window-identity(), original)
+      assert(b.data.text.matches("user text"))
+      if pass == 0 { capacity = a.registry.reserved(); live = lifetime/census/live }
+      assert-equals(a.registry.reserved(), capacity)
+      assert-equals(lifetime/census/live, live)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, before)
+  }
+
+  fn(test-runtime) project-omits-plugin-drafts-and-preserves-the-remaining-indices() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let first = a.install("", "one", :none)
+    assert(a.split(true))
+    let _ = a.open-scratch(worker(a), "compose", "temporary draft", :null)
+    let temporary = a.active().data.id
+    assert(a.split(false))
+    let last = a.install("", "three", :none)
+    a.view().jumps.remember(.{ id = first.data.id, byte = 0 })
+    a.view().jumps.remember(.{ id = temporary, byte = 1 })
+    a.view().jumps.remember(.{ id = last.data.id, byte = 2 })
+    last.marks.[2] = :some 1
+    a.moved(2)
+    let state = workspace/describe(a, 1, true).!
+    assert(not std/json/to-string(state).contains-string("temporary draft"))
+    assert-equals(value/elements(value/field(state, "buffers")).len(), 2)
+    assert-equals(workspace/num(state, "current_buffer_index"), 1)
+    let layout = value/field(state, "window_layout")
+    assert-equals(workspace/num(layout, "active_window_id"), 1)
+    assert-equals(workspace/num(value/nested(layout, "root", "right"), "buffer_index"), 1)
+    let restored = editor/new()
+    defer editor/destroy(restored)
+    let _ = workspace/restore-data(restored, state, :project).!
+    assert-equals(restored.windows().len, 2)
+    assert(restored.text().matches("three"))
+    assert-equals(restored.view().cursor, 2)
+    assert-equals(restored.active().marks.[2].!, 1)
+    assert-equals(restored.view().jumps.len, 2)
+    assert-equals(restored.view().jumps.path.[0].id, restored.buffers.[0].data.id)
+    assert-equals(restored.view().jumps.path.[1].id, restored.buffers.[1].data.id)
+    assert-equals(a.buffers.len, 3)
+  }
+}
