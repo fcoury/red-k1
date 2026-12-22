@@ -20,6 +20,28 @@
 
 ## 22 December 2026
 
+### Separating workspace history and sharing checkout filters
+
+At `c83b5c8`, Agent transcripts and prompt histories follow both the workspace and the provider. K1 leaves older unscoped Agent files untouched and does not load them. Session restore checks the saved working directory before applying an older snapshot.
+
+Eight of 15 stored values initially differed. The [expanded comparison](../tests/parity/storage_scope.py) matched all 26 across launches, including malformed preferences and a symlink whose target stayed unchanged. The test used a local script with both provider executables disabled.
+
+Find Files and Find in Files keep separate filters. Subdirectories share the checkout’s filters. A linked worktree has its own settings. The [filter comparison](../tests/parity/file_picker_filters.py) covered 14 launches and four settings files. All 20 screens with at most one result matched exactly.
+
+**Result order varied.** All six multi-file searches returned the same paths and details. Five listed them in a different order in the final run, up from four earlier. Repeating one query produced four orders in five Rust runs and one order in three K1 runs. Each editor’s preview matched its selected row. Saved bytes confirmed the edit and undo in the selected file.
+
+The first Find Files run matched 376 of 377 screens. Five repeats of the Helix `main:2` case matched all 20 screens. The optimized Mac build passed 57 comparison groups, including 377 Find Files screens, 304 Find in Files screens with nine saves, 121 RPC replies outside the purge case and 38 storage histories. Eight focused sanitizer checks, 77 process tests and 11 pinned Rust tests passed.
+
+### Which writes survive a failed Lua command
+
+K1 used to save pending plugin writes even when the command failed before Rust would have processed them. At `07320fb`, reads can see pending updates. Each reply commits writes up to that request’s sequence number. Successful completion commits the rest. Failure or cancellation discards writes still pending. Each [batch](../services/plugin-writes.k1) holds up to 4,096 writes and 8 MiB of keys and values.
+
+Initially seven of 24 histories matched. The [expanded comparison](../tests/parity/storage_order.py) matched all 38, including nested callbacks, delayed reads and cancelled searches. Every case began with an existing value so the comparison could distinguish a discarded write from deletion.
+
+Before cleanup, 113 comparison groups passed. The final optimized build passed 43 focused groups, including the 38 histories and 121 RPC replies outside the open purge case. Six sanitizer checks included 32 cycles of 64 pending writes. The plugin process suite had 54 passes and two skips.
+
+The frozen Apple Silicon archive passed 471 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. Of 429 process tests, 427 passed and two were skipped. The signed desktop build passed. One benchmark completed 100,000 moves and redraws in 1,965 ms, with 70,336 bytes of peak sampled scratch space and a 3,641-byte retained frame. A guest and other comparisons ran concurrently, so this single result cannot establish a performance trend.
+
 ### Plugin settings and storage across restarts
 
 At `130f479`, each RPC plugin reads its own configuration and stored values. Keys that differ only in case or Unicode spelling stay distinct. The [Lua comparison](../tests/parity/lua_storage.py) recovered all 16 keys after restart, including an empty string, path separators and embedded NULs. Four malformed calls were rejected both live and offline.
