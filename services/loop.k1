@@ -74,6 +74,16 @@ ns for app {
     // A small pipe can fill between two bounded reads. Check user input
     // between chunks and resume the normal idle wait when progress stops.
     if self.chooser.job.active-pipe() or self.chooser.files.active-pipe() or self.tree-paths.proc.active-pipe() return 0
+    // Agent tools reply over two pipes. A worker may accept only part
+    // of the request before the provider can receive the tool result.
+    let provider = self.chat.child.&
+    if provider.active-pipe() and provider.outgoing.view().non-empty() return 0
+    let starting-tool = false
+    for i in 0.until(self.chat.tool-jobs.len) {
+      let job = self.chat.tool-jobs.[i].&
+      if job.child.active-pipe() return 0
+      if time/elapsed-ms(job.started) < 250 { starting-tool = true }
+    }
     for w in self.workers {
       if w.child.active-pipe() and (w.child.incoming.view().non-empty() or w.child.outgoing.view().non-empty()) return 0
       if w.searches.non-empty() and w.searches.[0].process.active-pipe() return 0
@@ -88,6 +98,7 @@ ns for app {
         for i in 0.until(w.processes.len) { if w.processes.[i].child.active-pipe() return 0 }
       }
     }
+    if starting-tool or provider.active-pipe() return 1
     for w in self.workers {
       if (not w.rpc) and w.pending > 0 and time/elapsed-ms(w.started) < 250 return 1
     }

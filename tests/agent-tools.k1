@@ -43,6 +43,22 @@
 }
 
 #if k1/test ns agent-tool-tests {
+  fn(test-runtime) new-tool-jobs-wake-the-editor-only-during-startup-or-pipe-progress() {
+    let a = editor/new()
+    defer editor/destroy(a)
+    let _ = a.install("", "untouched", :none)
+    let idle = a.wait-ms()
+    assert(idle > 1)
+    let chat = a.chat.&
+    chat.tool-jobs.append-in(chat.memory.space(), .0 | .{ started = std/time/read-cpu-counter() })
+    assert-equals(a.wait-ms(), 1)
+    // Model a silent worker that has been alive since boot.
+    chat.tool-jobs.[0].started = 0
+    assert-equals(a.wait-ms(), idle)
+    chat.cancel-tools()
+    assert-equals(a.wait-ms(), idle)
+  }
+
   fn(test-runtime) stale-or-cancelled-scan-closes-the-live-child() {
     let before = lifetime/census/live
     let a = editor/new()

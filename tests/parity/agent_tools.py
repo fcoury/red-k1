@@ -79,7 +79,7 @@ def with_commands(root, helper, cfg):
     command_plugin(root, cfg)
 
 
-def trial(exe, reference, case):
+def trial(exe, reference, case, timings=False):
     setup_case = with_commands if case == "plugin_commands" else prepare
     with terminal(exe, reference, setup=setup_case) as (root, view, send, _):
         calls = reads()
@@ -124,6 +124,8 @@ def trial(exe, reference, case):
             calls = [request("get_editor_state"), request("read_file", path="dir/notes.txt"),
                      request("get_editor_state")]
         (root / "tool-calls.json").write_text(json.dumps(calls))
+        if timings:
+            (root / "runtime-policy.json").write_text(json.dumps({"measure_tools": True}))
         send(" A")
         wait(view, "Agent prompt")
         send("editor tools")
@@ -132,6 +134,9 @@ def trial(exe, reference, case):
                      absent=("agent working", "Thinking…", "Writing…", "Working…"), timeout=30)
         data = replies(root)
         assert len(data) == len(calls)
+        if timings:
+            elapsed_ms = int((root / "turn.ns").read_text()) / 1e6
+            print(f"{case} {exe.name} {len(calls)} tools in {elapsed_ms:.2f} ms at the fixture")
         if case == "plugin_commands":
             assert "must not run" not in "\n".join(frame[0])
         if case == "directories":
@@ -162,11 +167,11 @@ def trial(exe, reference, case):
     return normalized, frame, tools
 
 
-def compare(red, cases):
+def compare(red, cases, timings=False):
     total = matched = screens = 0
     for case in cases:
-        target, left, reference = trial(red, True, case)
-        actual, right, available = trial(BINARY, False, case)
+        target, left, reference = trial(red, True, case, timings)
+        actual, right, available = trial(BINARY, False, case, timings)
         assert all(reference[name] == spec for name, spec in available.items())
         if left == right:
             screens += 1
@@ -193,5 +198,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("red", type=Path)
     parser.add_argument("cases", nargs="*")
+    parser.add_argument("--timings", action="store_true", help="Report local provider turn time with the same checks")
     options = parser.parse_args()
-    compare(options.red.resolve(), options.cases or ("clean", "unsaved", "pages", "split", "vsplit", "replace", "nested", "filtered", "directories", *SEQUENCES))
+    cases = options.cases or ("clean", "unsaved", "pages", "split", "vsplit", "replace", "nested", "filtered", "directories", *SEQUENCES)
+    compare(options.red.resolve(), cases, options.timings)

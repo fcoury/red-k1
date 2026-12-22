@@ -180,6 +180,7 @@ for line in sys.stdin:
              params={"threadId": thread, "turnId": params["turnId"], "delta": "late after stop"})
         continue
     elif method == "turn/start":
+        turn_started = time.monotonic_ns()
         counter += 1
         turn = f"turn-{counter}"
         send(id=ident, result={"turn": {"id": turn}})
@@ -261,8 +262,11 @@ for line in sys.stdin:
             "threadId": thread, "turnId": turn,
             "item": {"type": "agentMessage", "text": f"Fixture answer {counter}.", "id": f"item-{counter}"},
         })
+        elapsed = time.monotonic_ns() - turn_started
         send(method="turn/completed", params={
             "threadId": thread, "turn": {"id": turn, "status": "completed", "items": []},
         })
+        if OPTIONS.get("measure_tools"):
+            (ROOT / "turn.ns").write_text(str(elapsed))
         continue
     send(id=ident, result=result)
