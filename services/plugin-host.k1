@@ -52,11 +52,11 @@ ns for app {
       let args = plugins/arguments(command, spec, :str raw, live = true).try
       return :ok std/json/to-string(.{ command, args })
     }
-    :ok std/json/to-string(.{
-      name     = command,
-      raw_args = raw,
-      args     = raw.split-by-ascii-space().as-span()
-    })
+    if raw.non-empty() and plugins/command-spec(w.specifications, command) is :some spec and
+       not value/yes(value/field(spec, "arguments"), false) {
+      return :err "unknown plugin command `$command $raw`"
+    }
+    :ok std/json/to-string(.{ name = command, raw_args = raw, args = plugins/command-words(raw) })
   }
 
   fn plugin-document(*self, w: *worker, method: string, params: json): result[string, string] {

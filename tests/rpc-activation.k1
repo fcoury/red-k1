@@ -1,0 +1,102 @@
+#if k1/test ns test-rpc-activation {
+  use std/json/json
+  use plugins/worker
+  use test-rpc-ui/connect
+
+  fn pending(a: *editor/app): *worker {
+    let w = connect(a, "observer")
+    w.ready = false
+    w.child = child/start(["cat"]).!
+    w.pending = 1
+    w.serial = 1
+    w.declared.append-in(w.memory.space(), "Observe")
+    w.startup-events = [:str "file:saved", :str "file:opened"]
+    w
+  }
+
+  fn next(w: *worker): json {
+    std/json/parse[json](w.child.outgoing.take-line("\n").!).!
+  }
+
+  fn(test-runtime) the-triggering-command-precedes-events-without-retaining-startup-storage() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("original", "safe", :none)
+    let w = pending(a)
+    w.set-text(w.launch.&, "Observe one two")
+    for i in 0.until(64) {
+      let mark = mem/current-arena().mark()
+      let payload = std/json/to-string(.{ file = "item-$i" })
+      a.plugin-event(if i % 2 == 0 "file:opened" else "file:saved", payload)
+      a.plugin-event("cursor:moved", "{}")
+      mem/current-arena().pop-to-mark(mark)
+    }
+    assert-equals(w.queued-events.frames.len, 64)
+    assert(w.child.outgoing.view().is-empty())
+    let scratch = mem/current-arena().mark()
+    let message = std/json/parse[json](`{
+      "jsonrpc":"2.0","id":"1","result":{
+        "protocol_version":1,
+        "commands":[{"name":"Observe", "metadata":{"title":"Observe changes", "arguments":true}}],
+        "events":["file:opened","file:saved"]
+      }
+    }`).!
+    assert(a.plugin-message(w, message))
+    mem/current-arena().pop-to-mark(scratch)
+    assert(w.ready and not w.failed)
+    assert-equals(w.queued-events.memory.reserved(), 0)
+    let spec = plugins/command-spec(w.specifications, "Observe").!
+    assert-equals(value/prop(spec, "title"), "Observe changes")
+    assert-equals(value/prop(next(w), "method"), "initialized")
+    let invocation = next(w)
+    assert-equals(value/prop(invocation, "method"), "command/execute")
+    assert-equals(value/str(value/nested(invocation, "params", "raw_args"), ""), "one two")
+    assert-equals(value/elements(value/nested(invocation, "params", "args")).len(), 2)
+    for i in 0.until(64) {
+      let entry = next(w)
+      assert-equals(value/prop(entry, "method"), "event/notify")
+      let params = value/field(entry, "params")
+      assert-equals(value/prop(params, "name"), if i % 2 == 0 "file:opened" else "file:saved")
+      assert-equals(value/str(value/nested(params, "payload", "file"), ""), "item-$i")
+    }
+    assert(w.child.outgoing.view().is-empty())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) a-sixty-fifth-notification-stops-only-the-starting-worker() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("original", "safe", :none)
+    let w = pending(a)
+    let other = connect(a, "observer2")
+    for i in 0.until(65) { a.plugin-event("file:saved", std/json/to-string(.{ file = "$i" })) }
+    assert(w.failed and not other.failed)
+    assert-equals(w.queued-events.frames.len, 64)
+    assert-equals(w.fatal, "RPC plugin `observer` has too many queued events")
+    assert(w.child.outgoing.view().is-empty())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) an-undeclared-subscription-cannot-observe-the-triggering-file() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("original", "safe", :none)
+    let w = pending(a)
+    w.startup-events = [:str "file:opened"]
+    a.plugin-event("file:opened", `{"file":"item"}`)
+    let reply = std/json/parse[json](`{
+      "jsonrpc":"2.0","id":"1","result":{
+        "protocol_version":1,"commands":[{"name":"Observe"}],"events":["file:saved"]
+      }
+    }`).!
+    let _ = a.plugin-message(w, reply)
+    a.plugin-event("file:saved", `{"file":"other"}`)
+    assert(w.failed and not w.ready)
+    assert-equals(w.fatal, "RPC plugin events do not match [activation].events")
+    assert(w.child.outgoing.view().is-empty())
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+}

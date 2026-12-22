@@ -39,6 +39,16 @@ ns for app {
         } else if w.announce self.say("Loading ${w.name}…")
       },
       :err reason -> {
+        if rpc {
+          for pkg in self.packages {
+            if (not pkg.rpc) or pkg.entry-point() != name continue
+            let names: list[string] = []
+            for command in pkg.commands() { names.append(value/str(command, "")) }
+            self.record-quarantine(name, pkg.id, :activation, reason, names.as-span())
+            if launch.non-empty() self.stopped-command(launch.split-once(" ").before, pkg.id, reason)
+            return
+          }
+        }
         self.failures.replace(name, disk/basename(name), reason)
         self.warn(reason)
       }
@@ -132,7 +142,15 @@ ns for app {
     for pkg in self.packages {
       if not (pkg.rpc or pkg.lua or pkg.husk) continue
       let events = value/elements(value/nested(pkg.manifest, "activation", "events"))
-      if pkg.commands().is-empty() or events.non-empty() self.load-plugin(pkg.root, pkg.rpc, "", announce = pkg.rpc)
+      if pkg.rpc and events.non-empty() {
+        self.rpc-listeners.append-in(self.registry.space(), pkg)
+      } else if pkg.commands().is-empty() or events.non-empty() {
+        self.load-plugin(pkg.entry-point(), pkg.rpc, "", announce = false)
+      }
+    }
+    self.start-rpc-listeners("editor:ready")
+    for w in self.workers {
+      if w.rpc and w.subscribed("editor:ready") w.rpc-event("editor:ready", "{}")
     }
     // The client can attach while workers are still starting. They all
     // receive the same initial layout, before any window bars exist.
@@ -149,6 +167,17 @@ ns for app {
     }
   }
 
+  fn start-rpc-listeners(*self, name: string) {
+    for pkg in self.rpc-listeners {
+      let events = value/elements(value/nested(pkg.manifest, "activation", "events"))
+      if events.find-index(fn[name] v. value/str(v, "") == name).is-none() continue
+      let path = pkg.entry-point()
+      if self.failures.get(path).is-some() continue
+      if self.workers.find-index(fn[path] w. w.path == path).is-some() continue
+      self.load-plugin(path, true, "", announce = false)
+    }
+  }
+
   fn plugin-event(*self, name: string, payload: string) {
     // A command may already have started the worker. Start it only once
     // and deliver the triggering event behind the startup handshake.
@@ -162,9 +191,10 @@ ns for app {
       }
     }
     self.start-listeners(name)
+    if name == "file:opened" or name == "file:saved" self.start-rpc-listeners(name)
     for w in self.workers {
       if w.subscribed(name) {
-        if w.rpc w.notify("event/notify", "{\"name\":${value/quote(name)},\"payload\":$payload}")
+        if w.rpc w.rpc-event(name, payload)
         else {
           let snapshot: ?sdk/view-state = if name == "cursor:moved" {
             :some sdk/view-state/capture(self, initial = false)
@@ -228,7 +258,7 @@ ns for app {
   fn run-plugin(*self, cmd: string, arg: string): bool {
     for w in self.workers {
       if w.ready and (not w.failed) and plugins/matches(w.commands, cmd) {
-        if arg.non-empty() and (not w.rpc) and plugins/command-spec(w.specifications, cmd) is :some spec and
+        if arg.non-empty() and plugins/command-spec(w.specifications, cmd) is :some spec and
            not value/yes(value/field(spec, "arguments"), false) {
           self.unknown-command("$cmd $arg")
           return true
@@ -260,6 +290,11 @@ ns for app {
     let launch = if arg.is-empty() command else "$command $arg"
     for w in self.workers {
       if w.path != path or w.ready or w.failed continue
+      if rpc and (w.launch.non-empty() or w.queued-events.frames.non-empty()) {
+        let reason = if w.launch.non-empty() "already has a command waiting" else "is handling the event that started it"
+        self.routine-warning("plugin `${w.name}` is still starting and $reason; run `$command` again once it is ready")
+        return
+      }
       if w.launch.is-empty() {
         w.set-text(w.launch.&, launch)
         w.launch-ticket = self.plugin-ticket()
@@ -294,7 +329,7 @@ ns for app {
       if not (pkg.lua or pkg.rpc or pkg.husk) continue
       for cmd in pkg.commands() {
         if value/str(cmd, "") != command continue
-        self.start-command(pkg.root, pkg.rpc, command, arg)
+        self.start-command(pkg.entry-point(), pkg.rpc, command, arg)
         return true
       }
     }
@@ -498,10 +533,13 @@ ns for app {
         return true
       }
       // Startup failures are published once when the worker is retired.
-      if w.ready self.warn("${w.name}: ${value/prop(error, "message")}")
+      let message = value/prop(error, "message")
+      if w.rpc { message = "RPC error ${value/number(value/field(error, "code"), 0)}: $message" }
       w.pending = 0
       w.set-text(w.staged.&, "")
-      if not w.ready { w.failed = true; w.fatal = value/prop(error, "message").copied-in(w.memory.space()) }
+      if not w.ready { w.frame-error(message) }
+      else if w.rpc self.routine-warning(message)
+      else self.warn("${w.name}: $message")
       return true
     }
     let result = value/field(msg, "result")
@@ -527,6 +565,8 @@ ns for app {
           }
         }
       }
+      w.notify("initialized", "{}")
+      if w.failed return true
       if w.rpc {
         w.snapshot = :none
         self.publish-plugin(w)
@@ -749,7 +789,7 @@ ns for app {
             if w.pending > 0 "RPC plugin closed stdout" else "RPC connection closed"
           } else "Plugin stopped before completing its request"
         }
-        let replacing = w.configured-lua() and (not w.ready) and self.workers.find-index(
+        let replacing = (w.configured-lua() or w.rpc) and (not w.ready) and self.workers.find-index(
           fn[w] prior. prior.ready and (not prior.failed) and prior.path == w.path
         ).is-some()
         if (not w.ready) and w.configured-lua() and self.source-watch(w.path) is :some source {
@@ -760,19 +800,19 @@ ns for app {
             if prior.path == w.path and prior.generation == w.reload.peer prior.reload.clear()
           }
           self.failures.replace(w.path, w.name, err)
-        } else if w.configured-lua() or (w.automatic and w.activating) or
-                  (w.ready and (w.rpc or w.scope.ui-callback())) {
+        } else if w.rpc or w.configured-lua() or (w.automatic and w.activating) or
+                  (w.ready and w.scope.ui-callback()) {
           let runtime = w.ready or (w.automatic and w.activating)
           let stage: plugins/failure-stage = if runtime :runtime
             else if err.contains-string(": syntax error: ") :compile else :activation
           if w.activating and not err.starts-with("runtime error:") { err = "runtime error: $err" }
           let reason = err.split-once("\n").before.trim-ascii-space()
-          let commands: span[string] = if runtime w.commands.as-span() else []
+          let commands: span[string] = if runtime w.commands.as-span() else w.declared.as-span()
           if (not w.ready) and self.source-watch(w.path) is :some source {
             commands = source.info.commands.as-span()
           }
           self.record-quarantine(w.path, w.name, stage, err, commands)
-          if w.launch.non-empty() self.stopped-command(w.launch.split-once(" ").before, w.name, reason)
+          if (not w.rpc) and w.launch.non-empty() self.stopped-command(w.launch.split-once(" ").before, w.name, reason)
           w.failed = true
           if w.ready and w.configured-lua() self.stop-dependents(w.path)
           self.layout()

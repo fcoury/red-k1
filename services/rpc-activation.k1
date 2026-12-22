@@ -1,0 +1,175 @@
+// A native worker negotiates exactly the commands and events in its
+// manifest. Nothing becomes dispatchable until both lists match.
+ns plugins
+use std/json/json
+
+let RPC_EVENTS: span[string] = ["editor:ready", "file:opened", "file:saved"]
+let RPC_METADATA: span[string] = [
+  "title", "category", "description", "aliases", "visible", "scope", "arguments", "completions"
+]
+let INVALID_METADATA: string = "RPC plugin returned invalid initialization metadata"
+let EVENT_LIMIT: size = 64
+let DECLARATION_LIMIT: size = 256
+
+fn manifest-events(manifest: json): result[span[json], string] {
+  let entries = value/elements(value/nested(manifest, "activation", "events"))
+  let declared: list[string] = []
+  for entry in entries {
+    let event = value/str(entry, "")
+    if declared.as-span().contains(event) return :err "RPC manifest declares duplicate events"
+    if not RPC_EVENTS.contains(event) return :err "RPC event `$event` is not supported by protocol version 1"
+    declared.append(event)
+  }
+  :ok entries
+}
+
+fn strings(data: json): bool {
+  require data is :array items else { return false }
+  for item in items { if not item is :str _ return false }
+  true
+}
+
+// Serde accepts named objects and positional arrays for declarations.
+// Preserve declaration order and default only omitted trailing fields.
+fn declaration(data: json, keys: span[string]): ?json {
+  if data is :array values {
+    if values.len() > keys.len() return :none
+    let entries: list[{ key: string, value: json }] = []
+    for v in values { entries.append(.{ key = keys.[it-index], value = v }) }
+    return :some :object entries.as-span()
+  }
+  if rpc-ui/check-keys(data, "declaration", keys) is :err _ return :none
+  :some data
+}
+
+fn command-metadata(data: json): bool {
+  require data is :object fields else { return false }
+  for pair in fields {
+    let v = pair.value
+    if pair.key is {
+      "title" or "description" or "category" -> { if not (v is :null or v is :str _) return false },
+      "arguments" or "visible" -> { if not v is :bool _ return false },
+      "scope" -> { if variant-name(v, ["editor", "global"]) is :err _ return false },
+      "aliases" -> { if not strings(v) return false },
+      "completions" -> {
+        require v is :array columns else { return false }
+        for column in columns { if not strings(column) return false }
+      },
+      _ -> return false
+    }
+  }
+  true
+}
+
+fn rpc-command(data: json): ?json {
+  let item = declaration(data, ["name", "metadata"]).try
+  require value/field(item, "name") is :str name else { return :none }
+  require item.get("metadata") is :some raw else { return :some item }
+  let metadata = declaration(raw, RPC_METADATA).try
+  if not command-metadata(metadata) return :none
+  if metadata.get("scope") is :some :object fields {
+    metadata = value/with-field(metadata, "scope", :str fields.[0].key)
+  }
+  // Keep a single declaration shape for Lua, completion and the palette.
+  :some value/with-field(metadata, "name", :str name)
+}
+
+fn completion-rules(spec: json): result[empty, string] {
+  let columns = value/elements(value/field(spec, "completions"))
+  if columns.is-empty() return :ok
+  if not value/yes(value/field(spec, "arguments"), false) {
+    return :err "command completions require arguments = true"
+  }
+  for column in columns {
+    for item in value/elements(column) {
+      let choice = value/str(item, "")
+      if choice.is-empty() or unicode/trim-text(choice) != choice or command-words(choice).len() != 1 {
+        return :err "command completion choices must be nonempty single arguments"
+      }
+    }
+  }
+  :ok
+}
+
+ns for worker {
+  fn rpc-declarations(*self, data: json): result[span[json], string] {
+    require declaration(data, ["protocol_version", "commands", "events"]) is :some response else {
+      return :err INVALID_METADATA
+    }
+    let version = value/number(value/field(response, "protocol_version"), -1)
+    if version < 0 or version > 4294967295 return :err INVALID_METADATA
+    let events = response.get("events") ? json:array []
+    if (not strings(events)) or value/elements(events).len() > DECLARATION_LIMIT return :err INVALID_METADATA
+    require (response.get("commands") ? json:array []) is :array rows else { return :err INVALID_METADATA }
+    if rows.len() > DECLARATION_LIMIT return :err INVALID_METADATA
+    let specs = list/new[json](rows.len())
+    for row in rows {
+      require rpc-command(row) is :some spec else { return :err INVALID_METADATA }
+      specs.append(spec)
+    }
+    if version != 1 return :err "invalid RPC protocol version"
+    let names: list[string] = []
+    for event in value/elements(events) {
+      let name = value/str(event, "")
+      if names.as-span().contains(name) return :err "RPC plugin returned duplicate events"
+      names.append(name)
+    }
+    let mismatch = "RPC plugin events do not match [activation].events"
+    if names.len != self.startup-events.len() return :err mismatch
+    for event in self.startup-events {
+      if not names.as-span().contains(value/str(event, "")) return :err mismatch
+    }
+    let commands: list[string] = []
+    for spec in specs {
+      let _ = completion-rules(spec).try
+      let name = value/prop(spec, "name")
+      if commands.as-span().contains(name) return :err "RPC plugin returned duplicate command `$name`"
+      commands.append(name)
+    }
+    let wrong = "RPC plugin commands do not match [activation].commands"
+    if commands.len != self.declared.len return :err wrong
+    for name in self.declared { if not commands.as-span().contains(name) return :err wrong }
+    :ok specs.as-span()
+  }
+}
+
+// The event which triggered activation can be followed by more events
+// before the child responds. Retain complete encoded frames in order.
+// Release this region as soon as the connection accepts or rejects them.
+type activation-queue = { memory: lifetime/region, frames: list[string], bytes: size }
+
+ns for activation-queue {
+  fn release(*self) {
+    self.memory.release()
+    self.* = .0
+  }
+}
+
+ns for worker {
+  fn rpc-event(*self, event: string, payload: string) {
+    let params = `{"name":${value/quote(event)},"payload":$payload}`
+    if self.ready { self.notify("event/notify", params); return }
+    let queue = self.queued-events.&
+    if queue.frames.len >= EVENT_LIMIT {
+      self.frame-error("RPC plugin `${self.name}` has too many queued events")
+      return
+    }
+    let frame = notification("event/notify", params)
+    let bytes = frame.len() + 1
+    if bytes > FRAME_LIMIT { self.frame-error("RPC frame exceeds $FRAME_LIMIT bytes"); return }
+    if queue.bytes + bytes > 2 * FRAME_LIMIT {
+      self.frame-error("RPC plugin `${self.name}` queued events exceed ${2 * FRAME_LIMIT} bytes")
+      return
+    }
+    let alloc = queue.memory.space()
+    queue.frames.append-in(alloc, frame.copied-in(alloc))
+    queue.bytes = queue.bytes + bytes
+  }
+
+  fn send-queued-events(*self) {
+    defer self.queued-events.release()
+    for frame in self.queued-events.frames {
+      if not self.send(frame) { self.frame-error("RPC outgoing queue is full"); return }
+    }
+  }
+}

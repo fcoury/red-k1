@@ -70,9 +70,11 @@ STEPS = [
 ]
 
 
-def install(exe, root, env, steps=STEPS, *, fixture="rpc_status_fixture.py"):
+def install(exe, root, env, steps=STEPS, *, fixture="rpc_status_fixture.py", events=None):
     (root / "statusline-cases.json").write_text(json.dumps(steps))
     for name, command in [("zulu-status", ZULU), ("alpha-status", ALPHA)]:
+        if events is not None and command != ALPHA:
+            continue
         package = root / name
         package.mkdir()
         (package / "fixture-root").write_text(str(root))
@@ -81,6 +83,7 @@ def install(exe, root, env, steps=STEPS, *, fixture="rpc_status_fixture.py"):
             f'schema_version=1\n[plugin]\nid="{name}"\nname="{name}"\n'
             'version="0.1.0"\nred_api="^0.19.0"\n[rpc]\ncommand="python3"\n'
             f'args=["fixture.py","{command}"]\n[activation]\ncommands=["{command}"]\n'
+            + (f"events={json.dumps(events)}\n" if events is not None else "")
         )
         subprocess.run(
             [exe, "plugin", "install", "--path", package],

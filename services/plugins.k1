@@ -6,9 +6,6 @@ use std/json/json
 let MAX_WORKERS: size = 32
 let FRAME_LIMIT: size = 8 * 1024 * 1024
 let METHODS: span[string] = [
-  "red/MessageShow",
-  "red/IssuePublish",
-  "red/IssueResolve",
   "red/DocumentCreate",
   "red/DocumentShow",
   "red/DocumentWatch",
@@ -16,10 +13,7 @@ let METHODS: span[string] = [
   "red/DocumentSnapshot",
   "red/DocumentApply",
   "red/DocumentUndo",
-  "red/PickerOpen",
   "red/ConfigGet",
-  "red/StatuslineSet",
-  "red/StatuslineClear",
   "red/StorageGet",
   "red/StorageSet",
   "red/StorageDelete",
@@ -27,7 +21,13 @@ let METHODS: span[string] = [
   "red/TextPanelSetActions",
   "red/TextPanelSetContent",
   "red/TextPanelFocus",
-  "red/TextPanelDispose"
+  "red/TextPanelDispose",
+  "red/MessageShow",
+  "red/IssuePublish",
+  "red/IssueResolve",
+  "red/StatuslineSet",
+  "red/StatuslineClear",
+  "red/PickerOpen"
 ]
 
 // Built-in command and event declarations are available before a worker
@@ -166,6 +166,7 @@ type worker = {
   specifications: json,
   events: list[string],
   startup-events: span[json],
+  queued-events: activation-queue,
   declared: list[string],
   launch: string,
   applied: size,
@@ -195,6 +196,10 @@ fn permitted(name: string): bool {
     if (not c.is-ascii-lower()) and (not c.is-ascii-upper()) and (c < '0' or c > '9') and c != '-' and c != '_' return false
   }
   true
+}
+
+fn notification(method: string, params: string): string {
+  `{"jsonrpc":"2.0","method":${value/quote(method)},"params":$params}`
 }
 
 fn new-worker(path: string, id: string): *worker {
@@ -264,6 +269,7 @@ ns for worker {
     for i in 0.until(self.watches.len) { self.watches.[i].&.destroy() }
     for i in 0.until(self.processes.len) { self.processes.[i].&.destroy() }
     self.early-input.release()
+    self.queued-events.release()
     self.choice.clear()
     self.composer.close()
     self.child.destroy()
@@ -341,7 +347,7 @@ ns for worker {
   }
 
   fn notify(*self, method: string, params: string) {
-    let ok = self.send("{\"jsonrpc\":\"2.0\",\"method\":${value/quote(method)},\"params\":$params}")
+    let ok = self.send(notification(method, params))
     if not ok { self.failed = true }
   }
 
@@ -350,16 +356,21 @@ ns for worker {
   }
 
   fn handshake(*self, response: json): bool {
-    if value/number(value/field(response, "protocol_version"), 0) != 1 return false
-    let commands = value/elements(value/field(response, "commands"))
-    let events = value/elements(value/field(response, "events"))
-    if commands.len() > 256 or events.len() > 256 return false
-    if self.rpc and commands.len() != self.declared.len return false
+    let commands = if self.rpc {
+      if self.rpc-declarations(response) is {
+        :err why -> { self.frame-error(why); return false },
+        :ok list -> list
+      }
+    } else {
+      if value/number(value/field(response, "protocol_version"), 0) != 1 return false
+      value/elements(value/field(response, "commands"))
+    }
+    let events = if self.rpc self.startup-events else value/elements(value/field(response, "events"))
+    if commands.len() > DECLARATION_LIMIT or events.len() > DECLARATION_LIMIT return false
     let a = self.memory.space()
     for c in commands {
       let name = value/prop(c, "name")
       if (not permitted(name)) or matches(self.commands, name) return false
-      if self.rpc and not matches(self.declared, name) return false
       self.commands.append-in(a, name.copied-in(a))
     }
     // Completion and the palette need metadata after the handshake frame
@@ -377,8 +388,6 @@ ns for worker {
       self.agent-source = value/prop(response, "agent_source").copied-in(a)
       self.activating = true
     }
-    self.ready = self.rpc
-    self.notify("initialized", "{}")
     true
   }
 }
@@ -408,11 +417,13 @@ fn start(name: string, rpc: bool, launch: string, unchecked: bool): result[*work
   let dir: string = ""
   let args: list[string] = []
   let declared: list[string] = []
+  let subscriptions: span[json] = []
   if rpc {
     if disk/os/kind(path.to-c()) == 1 { path = "$path/red-plugin.toml" }
     let manifest = config/parse(disk/read(path, 1048576).try.content).try
     if value/number(value/field(manifest, "schema_version"), 0) != 1 return :err "Unsupported RPC manifest"
     id = value/prop(value/field(manifest, "plugin"), "id")
+    subscriptions = manifest-events(manifest).try
     let spec = value/field(manifest, "rpc")
     let cmd = packages/executable(spec)
     dir = std/files/dir-of(path)
@@ -458,6 +469,7 @@ fn start(name: string, rpc: bool, launch: string, unchecked: bool): result[*work
   w.set-text(w.launch.&, launch)
   let a = w.memory.space()
   for name in declared { w.declared.append-in(a, name.copied-in(a)) }
+  if subscriptions.non-empty() { w.startup-events = value/elements(value/retained(:array subscriptions, a)) }
   let params = .{
     protocol_versions = [1]: span[size],
     red_api_version   = "0.23.0",
