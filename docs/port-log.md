@@ -8,6 +8,20 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Reopening large sessions and preserving the last split
+
+K1’s former 256-buffer limit prevented it from reopening a Rust session with 502 buffers and an unsaved edit in the last split. At `6e29536`, the encoded snapshot and the storage for K1 buffer records have separate 256 MiB limits.
+
+The [Mac comparison](../tests/parity/large_session.py) started with a four-buffer control. At both 502 and 1,024 buffers, each editor resumed the other editor’s snapshot. Nine terminal frames matched at each size. The checks covered the active split and cursor, every buffer index and dirty flag, undo and redo, and the exact bytes of all files and original snapshots.
+
+In a separate [260-file test](../tests/session_test.py), both `--session` and `--resume` restored the last file’s draft. An ordinary project reopen after deleting file 125 used saved disk contents and kept both windows. The last file moved from buffer index 259 to 258 and stayed in the right split.
+
+### Vim jumps across tabs and wide characters
+
+At `dfff585`, `G` and `gg` carry the grapheme column across lines containing tabs, emoji and combining marks. The seven added cases went from 29 of 56 matching screens to 56 of 56. Both editors produced the same bytes in 14 saves after replacement and undo.
+
+The integrated Mac rerun passed 22 groups, including all 423 [scrolling screens](../tests/parity/scrolling.py), 109 drag screens and 66 drag saves. Eleven focused sanitizer checks passed. The session and scrolling comparisons used a development build that included other picker work in progress.
+
 ### Finding files by name or path
 
 At `1a348ac`, use `Ctrl-P` in Vim or `Space f` in Helix. Add `:42` to a filename to jump to line 42. `Ctrl-E` shows hidden and ignored files, `F6` resets filters and `Ctrl-R` refreshes the list. Helix opens splits with `Ctrl-S` and `Ctrl-V`. To use those keys in Vim, set `vim_file_picker_splits = true`.
@@ -35,6 +49,8 @@ All 47 comparison groups passed at `a161e47`, including nine checkout filter scr
 | Changed files | 346 | 341 Git index snapshots |
 | Symbols | 235 | 147 messages and two saves |
 | References | 171 | 75 messages |
+
+The frozen Apple Silicon build at `a161e47` passed 383 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite recorded 407 passes and two skips. Desktop signature verification passed. Other workloads were active during the redraw and typing benchmarks.
 
 ### Keeping Document Symbols input out of the file
 
