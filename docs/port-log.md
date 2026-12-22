@@ -8,6 +8,24 @@
 
 **Scope change.** Standalone Husk and legacy Husk plugins are outside the remaining parity work. At `560a4bc`, the [inventory](../tests/parity/README.md) separated 482 dedicated entries from the 6,172 editor entries. The earlier evidence stays in the catalog without counting toward acceptance.
 
+### Lua character counts and terminal cells
+
+At `fbfc761`, Lua character indices count Unicode scalars. The editor cursor counts graphemes, and its display column accounts for tab stops and the width of joined emoji. The [width calculation](../document/display-width.k1) uses Unicode 16 data exported offline. Helix now paints the cursor and secondary selections across the cells of a joined emoji.
+
+None of the first 215 new API calls matched. The expanded [comparison](../tests/parity/lua_coordinates.py) matched all 588 direct and callback replies and 35 styled screens. The focused runs covered 37 sanitizer checks, 48 process tests and 36 comparison groups before the last simplification of the width loop.
+
+### Switching buffers and reopening a split
+
+At `389ed22`, press `Space b` in Vim or Helix, `Ctrl-J` in Vim, or run `:BufferPicker`. Recent visits come first. Unvisited files keep their argument order. Press `Ctrl-S` or `Ctrl-V` to open a saved file in a horizontal or vertical split at its remembered position. Set `k1_buffer_picker = true` for K1’s original shortcuts.
+
+The initial run matched 40 of 113 screens and 15 of 24 histories. The expanded [Buffers comparison](../tests/parity/buffer_picker.py) matched all 379 styled screens, 69 histories and eight saves. It covered starting with 502 files, the 500-result limit and cursor positions in visible splits with UTF-8 text. After two startup races, the driver waited for Lua readiness while still sending burst keys together.
+
+**Known failure.** Pressing `Ctrl-V` with no matches caused the bundled Lua worker to fail in both editors. Both isolated the failing worker. The [runtime checks](../tests/buffer-picker.k1) also verify that Agent exclusions follow stable buffer IDs as the visible order changes.
+
+The focused run passed 78 sanitizer checks and 133 process tests. The 12 rapid Document Symbols cases repeated 13 K1 saves and four Rust saves.
+
+**Mac follow-up.** At `389ed22`, both ordinary and optimized builds passed 388 tests each and all 63 terminal replays passed. The 410 process tests included 407 passes, two skips and one failure. Long labels hid filenames in a plugin picker. At `7055e9d`, [pickers without a preview](../tests/plugin_test.py) use the full list width, keep the filename visible and rank filename matches ahead of shared directory names. The focused run passed 29 sanitizer checks and 54 process tests. The full retry remained pending.
+
 ### Reopening large sessions and preserving the last split
 
 K1’s former 256-buffer limit prevented it from reopening a Rust session with 502 buffers and an unsaved edit in the last split. At `6e29536`, the encoded snapshot and the storage for K1 buffer records have separate 256 MiB limits.
@@ -51,6 +69,10 @@ All 47 comparison groups passed at `a161e47`, including nine checkout filter scr
 | References | 171 | 75 messages |
 
 The frozen Apple Silicon build at `a161e47` passed 383 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite recorded 407 passes and two skips. Desktop signature verification passed. Other workloads were active during the redraw and typing benchmarks.
+
+The frozen Debian x86-64 export at `a161e47` (SHA-256 prefix `0f3c8a8d`) passed 382 tests per runtime configuration and 22 keyboard cases. The process suite took 311.162 seconds, with 408 passes and one skip. Package checksum verification passed, and both the build and the installed terminal passed all 63 replays.
+
+At `a161e47`, the Windows x64 smoke test passed under Wine 8, including desktop undo and an inspected project tree capture. At `389ed22`, Windows verification covered the executable format only.
 
 ### Keeping Document Symbols input out of the file
 
