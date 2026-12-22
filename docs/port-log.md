@@ -20,6 +20,16 @@
 
 ## 22 December 2026
 
+### Sending a picker choice to the right plugin
+
+At `adeee85`, `PickerOpen` accepts up to 4,096 items. K1 checks the entire request before replacing a list. Enter sends the selection to the connection that opened the picker. Escape and Ctrl-C send a cancellation without the highlighted item. Replacing a picker sends neither event.
+
+None of the first 37 workflows matched completely. The [expanded comparison](../tests/parity/rpc_picker.py) matched all 56, with 64 replies, 192 styled screens and 42 events. Two plugins reused the same local ID. Other cases covered object and array rows, filtering, 4,096 and 4,097 items, replacement, F1 and disconnects.
+
+The run passed 72 process tests and 29 sanitizer checks. The [host tests](../tests/rpc-ui.k1) covered 64 successive replacements, stale shortcuts and reloading a plugin from the same path.
+
+The 50 development comparison groups included RPC edits, macros, 219 Lua picker screens with 4,454 callbacks and 224 Lua panel screens with 95 records. A separate rerun of 74 RPC text panel histories still had the [five oversized layouts](#docked-text-panels-from-rpc-plugins) open.
+
 ### Finding the reason a plugin stopped
 
 The frozen Apple Silicon run at `82a36e6` passed 485 ordinary and 485 optimized tests, 22 keyboard cases and 63 terminal replays. The 431 process tests included two skips and one failing test. Its exit and invalid-result cases both waited for the old `Stopped rpc-document` notice. The file bytes stayed unchanged in both cases. The run stopped before sanitizer verification.
