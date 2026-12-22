@@ -70,19 +70,6 @@ ns for app {
   fn dispatch-next(*self, w: *worker) {
     if w.rpc or (not w.ready) or w.failed return
     for i in 0.until(w.watches.len) { w.watches.[i].&.poll(self, w) }
-    let count: size = 0
-    for timer in w.timers {
-      if std/time/elapsed-ms(timer.start).i() < timer.delay {
-        w.timers.[count] = timer
-        count = count + 1
-      } else {
-        self.send-step(w, std/json/to-string(.{
-          event   = "timeout:callback",
-          payload = .{ timer_id = "timer-${timer.id}" }
-        }), false)
-      }
-    }
-    w.timers.len = count
     while w.pending == 0 and w.inbox.len > 0 {
       let item = w.inbox.[0]
       for i in 1.until(w.inbox.len) { w.inbox.[i - 1] = w.inbox.[i] }
@@ -102,6 +89,22 @@ ns for app {
       }
       if (not accepted) and item.submission is :some prompt prompt.destroy()
       item.storage.release()
+    }
+
+    // A handler can cancel its own zero-delay timeout before returning.
+    // Dispatch one due callback per free slot, in registration order.
+    // Remaining timers stay outside the inbox so a burst cannot drop them.
+    if w.pending != 0 return
+    for i in 0.until(w.timers.len) {
+      let timer = w.timers.[i].&
+      if std/time/elapsed-ms(timer.start) < timer.delay continue
+      let data = std/json/to-string(.{
+        event   = "timeout:callback",
+        payload = .{ timer_id = timer.token() }
+      })
+      w.timers.remove(i)
+      self.send-step(w, data, false)
+      break
     }
   }
 
@@ -270,22 +273,14 @@ ns for app {
         if method == "SpawnProcess" return plugin-process/spawn(self, w, first)
         return plugin-process/kill(self, w, first)
       },
-      "MonotonicTime" -> { return :ok :int std/time/elapsed-ms(w.clock).i() },
-      "SetTimeout" -> {
-        let delay = value/number(first, -1)
-        if w.timers.len >= 256 or delay < 0 or delay > 2147483647 return :err "Invalid plugin timer"
-        w.next-timer = w.next-timer + 1
-        w.timers.append-in(w.memory.space(), .{ id = w.next-timer, start = std/time/read-cpu-counter(), delay })
-        return :ok :str "timer-${w.next-timer}"
+      "MonotonicTime" -> {
+        if self.clock.plugin-epoch == 0 { self.clock.plugin-epoch = std/time/read-cpu-counter() }
+        return :ok :int std/time/elapsed-ms(self.clock.plugin-epoch).i()
       },
+      "SetTimeout" -> { return :ok :str w.schedule-timeout(sdk/unsigned(first) ? 0).try },
       "CancelTimeout" -> {
-        for timer in w.timers {
-          if text == "timer-${timer.id}" {
-            w.timers.[it-index] = w.timers.[w.timers.len - 1]
-            w.timers.len = w.timers.len - 1
-            break
-          }
-        }
+        require first is :str token else { return :err "CancelTimeout requires a timer id" }
+        w.cancel-timeout(token)
         return :ok :null
       },
       "Print" or "PrintWarning" or "RecordCursorMoved" or "RecordModeChanged" or
@@ -388,6 +383,15 @@ ns for app {
 
   fn runtime-step(*self, w: *worker, result: json) {
     let method = value/prop(result, "method")
+    // The Lua task has already retired its continuation. Cancel only
+    // jobs owned by this worker. A queued reply may still arrive by ID.
+    if value/prop(result, "kind") == "supersede" {
+      let old = value/number(value/field(result, "id"), -1)
+      if method == "GetGitStatus" git-status/cancel(w, old)
+      else if method == "SearchWorkspaceContent" grep/cancel(w, old)
+      w.resume-step("{}")
+      return
+    }
     let unchanged = self.view().buffer-id == w.from-id and self.active().data.revision == w.from-revision
     if w.snapshot is :some state and not state.initial { unchanged = unchanged and state.current(self) }
     // Escape may overtake a queued command or a reply already running

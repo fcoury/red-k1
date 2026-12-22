@@ -2,7 +2,7 @@
 -- serialize only the arguments the K1 owner is allowed to inspect.
 local array, encode, null = loader.array, loader.encode, loader.null
 local tasks, deferred, latest, dialogs, listeners = {}, {}, {}, {}, {}
-local instance, current, serial, handle, done, value
+local instance, current, serial, handle, done, value, fixture
 local calls = array()
 
 local names = {}
@@ -23,7 +23,32 @@ local function resume(task, ...)
 end
 
 local function live(task)
-    return not task.key or latest[task.key] == task.thread
+    return not task.key or latest[task.key] == task
+end
+
+local function retire(task)
+    if task.key and live(task) then latest[task.key] = nil end
+end
+
+-- Release the old continuation as soon as its key is superseded.
+-- Scripted replies address requests by position, even after cancellation.
+local function supersede(task, key)
+    local old = latest[key]
+    retire(task)
+    latest[key], task.key = task, key
+    if not old or old == task then return end
+    local list = deferred[old.name] or {}
+    for i, waiting in ipairs(list) do
+        if waiting == old then
+            if fixture then
+                list[i] = { id = old.id, retired = true }
+            else
+                table.remove(list, i)
+                return old
+            end
+            break
+        end
+    end
 end
 
 local function finish(task, reply, err)
@@ -104,7 +129,8 @@ local function input(frame)
         end
         assert(index >= 1 and index <= #list, "No pending request: " .. name)
         local task = table.remove(list, index)
-        if not frame.cancelled then finish(task, frame.value, frame.error) end
+        if frame.cancelled then retire(task)
+        elseif not task.retired then finish(task, frame.value, frame.error) end
     elseif frame.dialog then
         local previous = dialogs[frame.id]
         if not previous then return end
@@ -129,14 +155,18 @@ local function answer(reply)
     if reply.abandon then
         -- Only these tasks belong to the active dispatch. Other events are
         -- still in the editor's queue, and deferred replies have their own IDs.
-        if task.key and live(task) then latest[task.key] = nil end
+        retire(task)
         tasks = {}
         return
     end
     if reply.cancel then
         local list = deferred[reply.target] or {}
         for i, pending in ipairs(list) do
-            if pending.id == reply.cancel then table.remove(list, i); break end
+            if pending.id == reply.cancel then
+                retire(pending)
+                table.remove(list, i)
+                break
+            end
         end
     end
     if task.dialog then
@@ -145,8 +175,9 @@ local function answer(reply)
         if task.dialog.waiting then return end
     end
     if task.callback then
-        local continuation = { thread = task.thread, callback = task.callback, id = task.id,
-                               key = task.key }
+        -- Only a suspended task belongs to tasks.latest. A callback
+        -- passed to the SDK has its own lifetime and receives its reply.
+        local continuation = { callback = task.callback, id = task.id }
         task.callback = nil
         if reply.wait then defer(task.name, continuation) else finish(continuation, reply.value, reply.error) end
         resume(task, task.id)
@@ -164,6 +195,7 @@ local function advance()
             local results = table.pack(coroutine.resume(task.thread, table.unpack(task.args,1,task.args.n)))
             if not results[1] then error(results[2], 0) end
             if coroutine.status(task.thread) == "dead" then
+                retire(task)
                 if results[3] ~= nil and results[2] == nil then
                     local err = results[3]
                     error(type(err) == "table" and err.message or tostring(err), 0)
@@ -193,7 +225,11 @@ local function advance()
                     list[#list + 1] = results[4]
                     resume(task, nil)
                 elseif kind == "latest" then
-                    latest[name], task.key = task.thread, name
+                    local old = supersede(task, name)
+                    if old then
+                        current = task
+                        return encode({kind="supersede", method=old.name, id=old.id})
+                    end
                     resume(task, nil)
                 else
                     local request = kind == "request" or kind == "start"
@@ -253,9 +289,21 @@ end
 
 function reset_runtime(mode)
     local pkg = loader.package()
+    fixture = mode ~= "reuse"
     instance = mode == "reuse" and loader.active() or loader.instance(pkg, pkg.entry)
-    tasks, deferred, latest, dialogs, listeners = {}, {}, {}, {}, {}
-    calls, serial, handle, current, done, value = array(), 0, 0, nil, false, null
+    -- A fixture can deliver replies from before a reload. Retain only
+    -- their positions and IDs, never the retired VM's callbacks.
+    if mode == "reload" then
+        for _, list in pairs(deferred) do
+            for i, pending in ipairs(list) do
+                list[i] = { id = pending.id, retired = true }
+            end
+        end
+    else
+        deferred, serial = {}, 0
+    end
+    tasks, latest, dialogs, listeners = {}, {}, {}, {}
+    calls, handle, current, done, value = array(), 0, nil, false, null
     return "ok"
 end
 

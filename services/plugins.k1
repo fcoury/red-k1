@@ -22,7 +22,14 @@ let METHODS: span[string] = [
   "red/TextPanelDispose"
 ]
 
-type timer = { id: size, start: u64, delay: size }
+// Store UUID bytes inline. Cancelling or firing a timer frees its slot
+// without growing the worker arena on every periodic reschedule.
+type timer = { id: array[u8, 36], start: u64, delay: u64 }
+
+ns for timer {
+  fn token(*self): string { string/wrap-bytes(self.id.&.as-span()) }
+}
+
 type scope = either(u8) { event, document, conversation, panel, picker, picker-input, symbol-picker(size) }
 
 ns for scope {
@@ -107,7 +114,6 @@ type worker = {
   staged: string,
   staged-warning: bool,
   fatal: string,
-  clock: u64,
   next-timer: size,
   timers: list[timer],
   searches: list[grep/request],
@@ -201,6 +207,27 @@ fn matches(names: list[string], target: string): bool {
 }
 
 ns for worker {
+  fn schedule-timeout(*self, delay: u64): result[string, string] {
+    if self.timers.len >= 2048 return :err "too many live resources"
+    let token = doc/transaction-id()
+    self.next-timer = self.next-timer + 1
+    self.timers.append-in(self.memory.space(), .{
+      id = token.span-bytes().to-array[u8, 36](),
+      start = std/time/read-cpu-counter(),
+      delay
+    })
+    :ok token
+  }
+
+  fn cancel-timeout(*self, token: string) {
+    for i in 0.until(self.timers.len) {
+      if token == self.timers.[i].&.token() {
+        self.timers.remove(i)
+        return
+      }
+    }
+  }
+
   fn subscribed(*self, event: string): bool {
     if self.failed return false
     if self.ready return matches(self.events, event)
@@ -335,7 +362,6 @@ ns for worker {
       self.agent-source = value/prop(response, "agent_source").copied-in(a)
       self.activating = true
     }
-    self.clock = std/time/read-cpu-counter()
     self.ready = self.rpc
     self.notify("initialized", "{}")
     true

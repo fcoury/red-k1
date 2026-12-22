@@ -5,6 +5,24 @@ use std/json/json
 use editor/app
 use plugins/worker
 
+// Lua accepts computed numbers and decimal strings for optional ranges
+// and timeout durations. Callers decide what a missing argument means.
+fn unsigned(data: json): ?u64 {
+  if data is {
+    :int n -> if n < 0 :none else :some n.u(),
+    :uint n -> :some n,
+    :float n -> {
+      if n < 0.0 return :none
+      if n >= u64/max-value.to-f64() :some u64/max-value else :some n.trunc[u64]
+    },
+    :str s -> {
+      let digits = if s.starts-with("+") s.drop(1) else s
+      if u64/from-string(digits) is :ok n :some n else :none
+    },
+    _ -> :none
+  }
+}
+
 fn is-request(name: string): bool {
   for call in value/elements(value/field(catalog/HOST, "calls")) {
     if value/prop(call, "name") == name return value/prop(call, "kind") == "request"

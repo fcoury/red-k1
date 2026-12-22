@@ -62,6 +62,16 @@ red.command {name="ChangesCancel", run=function()
     red.ui.message("request cancelled")
 end}
 
+local attempt = 0
+red.command {name="ChangesLatest", run=function()
+    attempt = attempt + 1
+    local key = attempt == 1 and "first" or "second"
+    red.tasks.latest("status", function(ctx)
+        local status = ctx.workspace.git_status(directory)
+        record(key, status)
+    end)
+end}
+
 red.command {name="ChangesRepeat", run=function()
     local first = red.workspace.git_status(directory)
     local second = red.workspace.git_status(directory)
@@ -110,6 +120,7 @@ CASES = {
     "error": ".",
     "cancel": ".",
     "overlap": ".",
+    "latest": ".",
     "repeat": ".",
     "mutation": ".",
     "many": ".",
@@ -163,7 +174,7 @@ def setup(root, env, reference, name):
     if name == "many":
         for i in range(520):
             (root / "more" / f"{i}.rs").touch()
-    if name in ("cancel", "overlap"):
+    if name in ("cancel", "overlap", "latest"):
         (control / "hold").touch()
     if name == "error":
         (control / "fail").touch()
@@ -218,15 +229,20 @@ def run(exe, reference, name, home):
             answers.append(data)
             return data
 
-        if name in ("cancel", "overlap"):
-            command("Start", "request running")
+        if name in ("cancel", "overlap", "latest"):
+            if name == "latest":
+                ed.send(":ChangesLatest\r", frame=False)
+            else:
+                command("Start", "request running")
             first = control / "first/pid"
             ed.wait(first.is_file)
             pid = int(first.read_text())
             if name == "cancel":
                 command("Cancel", "request cancelled")
                 ed.wait(lambda: gone(pid))
-            data = answer("Second", "second")
+            data = answer("Latest" if name == "latest" else "Second", "second")
+            if name == "latest":
+                ed.wait(lambda: gone(pid), timeout=1.0)
             assert data["root"] == str(root) and saved("first") is None, data
             (control / "release").touch()
             if name == "overlap":
@@ -276,7 +292,7 @@ def run(exe, reference, name, home):
         if initial is not None:
             assert git(root, ed.env, "ls-files", "--stage", "-z") == initial
             count = len((control / "requests").read_text().splitlines())
-            if name in ("many", "cancel", "overlap", "mutation", "retarget"):
+            if name in ("many", "cancel", "overlap", "latest", "mutation", "retarget"):
                 assert count == 2, (name, count)
             elif name != "repeat":
                 assert count == 1, (name, count)

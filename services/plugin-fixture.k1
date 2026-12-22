@@ -57,7 +57,13 @@ fn run-tests(p: ptr, name: string, commands: json): result[json, string] {
   }
 }
 
-type alarm = { id: string, due: size, active: bool }
+type alarm = { id: string, due: u64, active: bool }
+
+fn later(now: u64, delta: u64): u64 {
+  let sum = now.add-overflow(delta)
+  if sum.overflowed u64/max-value else sum.value
+}
+
 type process = { id: string, command: string, live: bool }
 type fixture = {
   p: ptr,
@@ -68,7 +74,7 @@ type fixture = {
   allowed: span[json],
   processes: list[process],
   timers: list[alarm],
-  now: size,
+  now: u64,
   calls: list[string],
   storage: json,
   report: json
@@ -200,12 +206,11 @@ ns for fixture {
         self.storage = value/with-field(self.storage, value/str(first, ""), value/arg(args, 1))
         return :ok :null
       },
-      "MonotonicTime" -> { return :ok :int self.now },
+      "MonotonicTime" -> { return :ok :int self.now.i() },
       "SetTimeout" -> {
-        let duration = value/number(first, -1)
-        if duration < 0 or duration > 2147483647 return :err "invalid timeout"
+        require sdk/unsigned(first) is :some duration else { return :err "invalid timeout" }
         let token = "fixture-${self.timers.len + 1}"
-        self.timers.append(.{ id = token, due = self.now + duration, active = true })
+        self.timers.append(.{ id = token, due = later(self.now, duration), active = true })
         return :ok :str token
       },
       "CancelTimeout" -> {
@@ -244,9 +249,8 @@ ns for fixture {
     sdk/host(self.a, self.w, method, args, id)
   }
 
-  fn advance(*self, duration: size): result[empty, string] {
-    if duration < 0 or duration > 2147483647 return :err "invalid advance_ms"
-    self.now = self.now + duration
+  fn advance(*self, duration: u64): result[empty, string] {
+    self.now = later(self.now, duration)
     let due: list[alarm] = []
     for i in 0.until(self.timers.len) {
       let t = self.timers.[i].&
@@ -273,7 +277,9 @@ ns for fixture {
   fn step(*self, step: json): result[empty, string] {
     if step.get("advance_ms") is :some ms {
       let _ = value/validate-fields(step, ["advance_ms"]).try
-      return self.advance(value/number(ms, -1))
+      if ms is :uint n return self.advance(n)
+      if ms is :int n and n >= 0 return self.advance(n.u())
+      return :err "invalid advance_ms"
     }
     if step.get("process") is :some name and name is :str command {
       let _ = value/validate-fields(step, ["process", "value"]).try
@@ -301,7 +307,10 @@ ns for fixture {
       let _ = value/validate-fields(step, ["reload"]).try
       if value/yes(flag, false) {
         let _ = self.dispatch("{\"deactivate\":true}").try
-        let _ = lua/call(self.p, "reset_runtime", "").try
+        // The clock and timer sequence belong to the fixture. Handlers
+        // and scheduled callbacks belong to the retiring plugin.
+        for i in 0.until(self.timers.len) { self.timers.[i].active = false }
+        let _ = lua/call(self.p, "reset_runtime", "reload").try
         return self.dispatch("{\"activate\":true}")
       }
       return :ok

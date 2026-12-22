@@ -1,0 +1,77 @@
+#if k1/test ns test-plugin-timers {
+  fn(test-runtime) timer-tokens-survive-scratch-without-growing-on-every-tick() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "fixture\n", :none)
+    let w = plugins/new-worker("clock.lua", "clock")
+    a.workers.append-in(a.registry.space(), w)
+    w.ready = true
+    w.child = child/start(["cat"]).!
+    let peak: size = 0
+    for pass in 0.until(32) {
+      let mark = mem/current-arena().mark()
+      let ids: list[string] = []
+      // More timers than could fit in the worker's input queue. Keep
+      // a handler active until the middle timeout has been cancelled.
+      w.pending = 1
+      for i in 0.until(160) {
+        let scratch = mem/current-arena().mark()
+        let token = a.live-action(w, "SetTimeout", [:int 0], i).!
+        let id = value/str(token, "")
+        assert-equals(id.len(), 36)
+        assert(id.[14] == '4')
+        mem/current-arena().pop-to-mark(scratch)
+        ids.append(w.timers.[i].&.token().copied())
+      }
+      a.dispatch-next(w)
+      assert(w.inbox.is-empty())
+      assert-equals(w.timers.len, 160)
+      let _ = a.live-action(w, "CancelTimeout", [:str ids.[10]], 0).!
+      for i in 0.until(ids.len) {
+        if i == 10 continue
+        w.pending = 0
+        a.dispatch-next(w)
+        let packet = w.child.outgoing.take-line("\n").!
+        assert(packet.contains-string(ids.[i]))
+      }
+      assert(w.inbox.is-empty() and w.timers.is-empty())
+      if pass == 0 { peak = w.memory.reserved() }
+      assert-equals(w.memory.reserved(), peak)
+      mem/current-arena().pop-to-mark(mark)
+    }
+    editor/destroy(a)
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn pending(w: *plugins/worker, id: size): i32 {
+    let search = grep/request.0 | .{ id, process = child/start(["cat"]).! }
+    w.searches.append-in(w.memory.space(), search)
+    search.process.pid
+  }
+
+  fn(test-runtime) latest-cancels-the-old-search-in-one-worker() {
+    let live = lifetime/census/live
+    let a = editor/new()
+    let _ = a.install("", "fixture\n", :none)
+    let w = plugins/new-worker("search.lua", "search")
+    let other = plugins/new-worker("other.lua", "other")
+    a.workers.append-in(a.registry.space(), w)
+    a.workers.append-in(a.registry.space(), other)
+    w.child = child/start(["cat"]).!
+    let old = pending(w, 3)
+    let fresh = pending(w, 4)
+    let separate = pending(other, 3)
+    let cancel = std/json/to-value(.{ kind = "supersede", method = "SearchWorkspaceContent", id = 3 })
+    a.runtime-step(w, cancel)
+    a.runtime-step(w, cancel)
+    assert-equals(w.searches.len, 1)
+    assert-equals(w.searches.[0].id, 4)
+    assert-equals(disk/os/alive(old), 0)
+    assert-equals(disk/os/alive(fresh), 1)
+    assert-equals(disk/os/alive(separate), 1)
+    editor/destroy(a)
+    assert-equals(disk/os/alive(fresh), 0)
+    assert-equals(disk/os/alive(separate), 0)
+    assert-equals(lifetime/census/live, live)
+  }
+}
