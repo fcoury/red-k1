@@ -260,7 +260,9 @@ fn host(a: *app, w: *worker, method: string, args: span[json], id: size): result
       }
       let params = value/record(.{ key = text, value = second })
       let action = if (method == "GetStorage") "red/StorageGet" else "red/StorageSet"
-      let raw = a.plugin-storage(w, action, params).try
+      let raw = if a.plugin-storage(w, action, params) is {
+        :ok data -> data, :err problem -> { return :err problem.message }
+      }
       if method == "GetStorage" {
         let data = std/json/parse[json](raw).!
         return :ok value/record(.{ value = data })

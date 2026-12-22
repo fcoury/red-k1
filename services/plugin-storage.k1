@@ -1,0 +1,138 @@
+// RPC and Lua share the same plugin-owned slots. The two protocols have
+// different key and value limits, but neither can supply a file path.
+ns editor
+use std/json/json
+use plugins/worker
+use plugins/rpc-error
+
+let RPC_VALUE_LIMIT: size = 1024 * 1024
+
+fn storage-error(reason: string): rpc-error { .{ code = -32603, message = reason } }
+
+// Lua allows the empty string as a key. Validate before staging a
+// callback or a shutdown write, while null and "" are distinguishable.
+fn check-storage-call(method: string, args: span[json]): result[empty, string] {
+  if (method == "GetStorage" or method == "SetStorage") and not value/arg(args, 0) is :str _ {
+    return :err "$method requires a storage key"
+  }
+  :ok
+}
+
+fn storage-key(method: string, owner: string, params: json): result[string, rpc-error] {
+  if owner.contains(':') return :err .{
+    code = -32005, message = "$method is unavailable for a plugin owner containing `:`"
+  }
+  let write = method == "red/StorageSet"
+  let schema = if write "struct RpcStorageSetParams" else "struct RpcStorageKeyParams"
+  require params is :object fields else {
+    return :err plugins/invalid-params(method, plugins/wrong-type(params, schema))
+  }
+  for f in fields {
+    if f.key == "key" {
+      if not f.value is :str _ return :err plugins/invalid-params(method, plugins/wrong-type(f.value, "a string"))
+    } else if (not write) or f.key != "value" {
+      let expected = if write "`key` or `value`" else "`key`"
+      return :err plugins/invalid-params(method, "unknown field `${f.key}`, expected $expected")
+    }
+  }
+  require params.get("key") is :some :str key else { return :err plugins/invalid-params(method, "missing field `key`") }
+  if write and params.get("value").is-none() return :err plugins/invalid-params(method, "missing field `value`")
+  let valid = key.non-empty() and key.len() <= 128 and not key.contains(':')
+  if valid {
+    for c in std/utf8/code-points(key) { if unicode/is-control(c.i()) { valid = false; break } }
+  }
+  if not valid return :err .{
+    code = -32602,
+    message = "$method key must contain 1 to 128 UTF-8 bytes without `:` or control characters"
+  }
+  :ok key
+}
+
+fn storage-file(root: string, owner: string, key: string): result[string, rpc-error] {
+  if not plugins/permitted(owner) return :err storage-error("Invalid plugin storage owner")
+  let prefix = "plugin-$owner."
+  // Preserve existing simple names. realpath reports the entry's actual
+  // spelling on case-insensitive volumes. Never adopt another key's file.
+  let plain = ""
+  if plugins/permitted(key) {
+    let name = "$prefix$key.json"
+    let legacy = "$root/$name"
+    let kind = disk/os/kind(legacy.to-c())
+    if kind == 0 {
+      require disk/resolve(legacy) is :ok path else { return :err storage-error("Cannot resolve plugin storage") }
+      if disk/basename(path) == name return :ok legacy
+    } else if kind != -2 {
+      return :err storage-error("Invalid plugin storage entry")
+    } else if name.to-ascii-lower() == name { plain = legacy }
+  }
+  // @ cannot occur in a legacy key. Include the exact owner in the
+  // digest while preserving the prefix used for explicit package purge.
+  let hash = grammar/sha256("$owner\0$key")
+  let encoded = "$root/$prefix@$hash.json"
+  let kind = disk/os/kind(encoded.to-c())
+  if kind == -2 and plain.non-empty() return :ok plain
+  if kind != -2 and kind != 0 return :err storage-error("Invalid plugin storage entry")
+  :ok encoded
+}
+
+fn rpc-config(cfg: json, owner: string, params: json): result[string, rpc-error] {
+  let method = "red/ConfigGet"
+  require params is :object fields else {
+    return :err plugins/invalid-params(method, plugins/wrong-type(params, "struct RpcEmptyParams"))
+  }
+  if fields.non-empty() return :err plugins/invalid-params(method, "unknown field `${fields.[0].key}`, there are no fields")
+  let data = std/json/to-string(value/nested(cfg, "plugin_config", owner))
+  if data.len() > RPC_VALUE_LIMIT return :err .{
+    code = -32005, message = "plugin configuration exceeds $RPC_VALUE_LIMIT serialized bytes"
+  }
+  :ok data
+}
+
+ns for app {
+  // The configured key identifies stored values even if two scripts
+  // have the same basename. A manual load keeps its declared identifier.
+  fn storage-owner(*self, w: *worker): string {
+    if w.configured-lua() and self.source-watch(w.path) is :some entry and plugins/permitted(entry.name) {
+      return entry.name
+    }
+    w.name
+  }
+
+  fn plugin-storage(*self, w: *worker, method: string, params: json): result[string, rpc-error] {
+    let owner = self.storage-owner(w)
+    let key = if w.rpc storage-key(method, owner, params).try else value/prop(params, "key")
+    if recovery/prepare(self.state-dir) is :err why return :err storage-error(why)
+    let file = storage-file(self.state-dir, owner, key).try
+    // Leave space in the Lua frame for the envelope. RPC counts the
+    // serialized value alone, including quotes and escape sequences.
+    let limit = if w.rpc RPC_VALUE_LIMIT else plugins/FRAME_LIMIT - 1024
+    if method == "red/StorageGet" {
+      if disk/os/kind(file.to-c()) == -2 return :ok "null"
+      let contents = if disk/read(file, limit) is {
+        :ok saved -> saved.content,
+        :err reason -> {
+          if reason == "File exceeds size limit" return :err .{
+            code = -32005, message = "stored value exceeds $limit serialized bytes"
+          }
+          return :err storage-error(reason)
+        }
+      }
+      require std/json/parse[json](contents) is :ok v else { return :err storage-error("Invalid storage entry") }
+      return :ok std/json/to-string(v)
+    }
+    if method == "red/StorageDelete" {
+      if disk/os/kind(file.to-c()) != -2 and std/files/remove(file) is :err _ {
+        return :err storage-error("Could not delete plugin storage")
+      }
+      return :ok "null"
+    }
+    let data = std/json/to-string(value/field(params, "value"))
+    if data.len() > limit return :err .{
+      code = -32602, message = "$method value may not exceed $limit serialized bytes"
+    }
+    if disk/os/checkpoint(file.to-c(), data.data-ptr(), data.len()) < 0 {
+      return :err storage-error("Could not write plugin storage")
+    }
+    :ok "null"
+  }
+}

@@ -466,6 +466,10 @@ ns for app {
       return
     }
     let args = value/elements(value/field(result, "args"))
+    if check-storage-call(method, args) is :err why {
+      w.reject-call(why)
+      return
+    }
     let kind = value/prop(result, "kind")
     let request: ?size = if kind == "request" or kind == "start" {
       :some self.lua-requests.next()
@@ -476,10 +480,7 @@ ns for app {
     if hook and plugins/deferred-effect(kind, method) {
       if w.stage-action(self.dialog-ids.&, method, args, id, kind == "start") is {
         :ok text -> w.resume-call(request, text),
-        :err reason -> {
-          if w.reload.running-hook() w.resume-step(std/json/to-string(.{ reject = reason }))
-          else { w.fatal = reason.copied-in(w.memory.space()); w.failed = true }
-        }
+        :err reason -> w.reject-call(reason)
       }
       return
     }

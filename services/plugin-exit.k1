@@ -17,6 +17,11 @@ ns for app {
     let method = value/prop(result, "method")
     if method.is-empty() { w.pending = 0; return }
     let args = value/elements(value/field(result, "args"))
+    if check-storage-call(method, args) is :err why {
+      // Retire the suspended call before the next lifecycle hook.
+      w.resume-step(std/json/to-string(.{ reject = why }))
+      return
+    }
     if method == "SetStorage" and w.stopping is :storage {
       if w.ready self.exit-storage(w, args)
       else if w.reload.collect(method, args, 0, false, :none) is :err _ { w.failed = true; return }
@@ -50,7 +55,7 @@ ns for app {
     if self.storage-owner(w) == "session_restore" and key == "latest" and self.session.project-lock <= 0 return
     let data = value/record(.{ key, value = value/arg(args, 1) })
     if self.plugin-storage(w, "red/StorageSet", data) is :err why {
-      eprintln("Could not finish saving ${w.name} plugin storage: $why")
+      eprintln("Could not finish saving ${w.name} plugin storage: ${why.message}")
     }
   }
 

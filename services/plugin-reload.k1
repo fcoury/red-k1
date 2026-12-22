@@ -156,6 +156,13 @@ fn deferred-effect(kind: string, method: string): bool {
 }
 
 ns for worker {
+  fn reject-call(*self, reason: string) {
+    // An export failure rejects only the candidate. The original worker
+    // must still be able to handle the next command.
+    if self.reload.running-hook() self.resume-step(std/json/to-string(.{ reject = reason }))
+    else { self.fatal = reason.copied-in(self.memory.space()); self.failed = true }
+  }
+
   fn stage-action(
     *self, ids: *handles, method: string, args: span[json], id: size, callback: bool
   ): result[string, string] {

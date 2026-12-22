@@ -191,6 +191,10 @@ Run `python3 tests/parity/git_generation.py .cache/reference/target/release/red`
 
 Run `python3 tests/parity/git_dashboard.py .cache/reference/target/release/red` to compare Git dashboard frames, cursors, exact index entries and working files in temporary repositories. The setup creates only local commits. No remotes are configured. The trials cover navigation, filtering, metadata, line and hunk staging, unstaging and deleted paths. Add case names to run a subset.
 
+Run `python3 tests/parity/rpc_storage.py .cache/reference/target/release/red` for configuration and storage replies across two locally installed RPC packages, normal removal, reinstall and purge. The strict comparison reports an open difference for `purge`. Rust says saved data was purged, but after reinstall the removed plugin can still read its old value from preferences. K1 clears that plugin's stored values. The test uses disposable homes and keys.
+
+Run `python3 tests/parity/lua_storage.py .cache/reference/target/release/red` for Lua storage keys across restarts. Check case differences, Unicode normalization, path separators, empty strings and embedded NULs. Four invalid calls are checked live and offline. The [K1 storage tests](../plugin-storage.k1) also exercise case-preserving legacy filenames and RPC limits.
+
 Run `python3 tests/parity/rpc_messages.py .cache/reference/target/release/red` for native plugin notices. Two isolated packages use the same issue key. The driver checks that only the publisher can resolve an issue, an invalid update leaves the old remedy intact, and transient messages never enter history. Compare the advertised notification methods, exact responses, severity markers and the styled message browser.
 
 Run `python3 tests/parity/rpc_status.py .cache/reference/target/release/red` to install two RPC fixtures in temporary homes and compare exact replies and styled status lines. The driver checks ordering, placement, narrow terminals, rejected updates, repeated clears and disconnects. It also checks that invalid request framing removes only the offending plugin's text.

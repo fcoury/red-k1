@@ -10,16 +10,60 @@
     defer w.destroy()
     let limit = 1024 * 1024
     // The two quotes are part of the serialized value.
+    let read = std/json/to-value(.{ key = "results" })
     let at = std/json/to-value(.{ key = "results", value = editor/spaces(limit - 2) })
     let above = std/json/to-value(.{ key = "results", value = editor/spaces(limit - 1) })
     w.rpc = true
     let _ = a.plugin-storage(w, "red/StorageSet", at).!
     assert(a.plugin-storage(w, "red/StorageSet", above) is :err _)
-    assert-equals(a.plugin-storage(w, "red/StorageGet", at).!.len(), limit)
+    assert(a.plugin-storage(w, "red/StorageGet", at) is :err _)
+    assert-equals(a.plugin-storage(w, "red/StorageGet", read).!.len(), limit)
     w.rpc = false
     let _ = a.plugin-storage(w, "red/StorageSet", above).!
-    assert-equals(a.plugin-storage(w, "red/StorageGet", above).!.len(), limit + 1)
+    assert-equals(a.plugin-storage(w, "red/StorageGet", read).!.len(), limit + 1)
     w.rpc = true
-    assert(a.plugin-storage(w, "red/StorageGet", above) is :err _)
+    assert(a.plugin-storage(w, "red/StorageGet", read) is :err _)
+  }
+}
+
+#if k1/test ns test-plugin-storage {
+  fn(test-runtime) an-existing-mixed-case-key-does-not-shadow-its-lowercase-sibling() {
+    let live = lifetime/census/live
+    let dir = disk/temporary-directory("red-slots").!
+    let legacy = "$dir/plugin-sample.Key.json"
+    let _ = std/files/write-entire-file(legacy, "42").!
+    let a = editor/new()
+    a.state-dir = dir
+    let w = plugins/new-worker("sample", "sample")
+    w.rpc = true
+    a.workers.append-in(a.registry.space(), w)
+    let upper = std/json/to-value(.{ key = "Key" })
+    let lower = std/json/to-value(.{ key = "key" })
+    assert-equals(a.plugin-storage(w, "red/StorageGet", upper).!, "42")
+    assert-equals(a.plugin-storage(w, "red/StorageGet", lower).!, "null")
+    let write = std/json/to-value(.{ key = "key", value = 17 })
+    let _ = a.plugin-storage(w, "red/StorageSet", write).!
+    assert-equals(std/files/read-to-string(legacy).!, "42")
+    let _ = a.plugin-storage(w, "red/StorageDelete", upper).!
+    assert-equals(a.plugin-storage(w, "red/StorageGet", lower).!, "17")
+    let _ = a.plugin-storage(w, "red/StorageDelete", lower).!
+    editor/destroy(a)
+    assert(std/files/list-dir(dir).!.is-empty())
+    let _ = std/files/remove-dir(dir).!
+    assert-equals(lifetime/census/live, live)
+  }
+
+  fn(test-runtime) rpc-config-counts-serialized-bytes-and-never-accepts-an-owner() {
+    let empty = std/json/json:object []
+    assert-equals(editor/rpc-config(empty, "sample", empty).!, "null")
+    let limit = editor/RPC_VALUE_LIMIT
+    let data = std/json/to-value(.{ plugin_config = .{
+      sample = editor/spaces(limit - 2), other = editor/spaces(limit - 1)
+    } })
+    let claimed = std/json/to-value(.{ owner = "other" })
+    assert(editor/rpc-config(data, "sample", claimed) is :err _)
+    assert-equals(editor/rpc-config(data, "sample", empty).!.len(), limit)
+    require editor/rpc-config(data, "other", empty) is :err problem else { crash("Oversized config accepted") }
+    assert-equals(problem.code, -32005)
   }
 }
