@@ -20,13 +20,21 @@
 
 ## 22 December 2026
 
+### Plugin author commands and API examples
+
+The first literal comparison matched 61 of 82 commands. Ten differences came from examples and usage text naming the installed executable. The [driver](../tests/parity/plugin_author.py) now accounts for that name and temporary paths, then compares standard output, standard error, exit status and generated files. Project files must match byte for byte.
+
+The expanded suite went from 77 of 110 matches to 91 at `385a08e`, then 117 of 121. At `d2fd367`, all 124 author commands matched. A separate sweep matched all 258 API symbol and event descriptions. Thirty-five sanitizer checks passed. The process run had 38 passes and one skip.
+
+In a separate Agent rerun, all 52 replies and three of four final screens matched. The plugin command case repeatedly differed on the elapsed-time label (`Worked for 1s` and `Worked for <1s`).
+
 ### Lua event recorders and command arguments
 
 At `f281c6d`, the [event recorder comparison](../tests/parity/lua_records.py) improved from five matching screens out of 22 to all 22. It checked the messages shown for cursor movement, mode changes and searches. For eight offline rejections, both editors returned the same JSON, standard error and exit code. The run passed 20 comparison groups, 33 sanitizer checks and 36 process tests.
 
 At `385a08e`, K1 validates Lua command arguments before dispatch from the editor, test fixtures or the Agent. The [live comparison](../tests/parity/lua_arguments.py) improved from 13 of 25 matching screens to all 25. It checked duplicate, missing and mistyped arguments and the next valid command after rejection.
 
-All 36 comparison groups and 41 sanitizer checks passed at `385a08e`. Of 54 process tests, 53 passed and one was skipped. The Windows x64 cross-build passed. Both milestones repeated the 13 bundled scenarios and 39 plugin tests in each editor.
+All 36 comparison groups and 41 sanitizer checks passed at `385a08e`. Of 54 process tests, 53 passed and one was skipped. The Windows x64 build passed under Wine 8, including file, Lua, private console, authenticated session and desktop capture checks. Both milestones repeated the 13 bundled scenarios and 39 plugin tests in each editor.
 
 ### Lua picker selections, previews and callbacks
 
@@ -39,6 +47,8 @@ The frozen Apple Silicon archive passed 411 runtime tests per mode, 22 keyboard 
 **Rapid input.** Earlier trials delivered 130 of 192 notifications and 135 of 512. An intermediate build delivered 4,066 of 4,096. At `205d3ef`, K1 shares the common prefixes of queued queries. One long write blocked in the test driver, so it now drains terminal output while sending the remaining input. Three consecutive runs each matched ten screens and 4,308 callbacks.
 
 The expanded 60 workflows matched all 211 screens and 4,451 callbacks. The 47 regression groups included 304 project search screens, 235 symbol screens and 163 dialog screens. All 41 sanitizer checks passed. Of 54 process tests, 52 passed and two were skipped.
+
+At `205d3ef`, Debian x86-64 under QEMU passed 410 tests per runtime configuration and 22 keyboard cases. The process suite took 273.634 seconds, with 419 passes and one skip. The package checksum and exported binary digest (prefix `d6fc27e3`) matched. The build and installed terminal each passed all 63 replays.
 
 **Large menus.** The original Lua encoder opened 10,000 rows but exhausted its instruction budget at 20,000 and 52,000. At `56ea234`, [K1 encodes plain requests](../services/lua-frame.k1) through Lua’s raw API without extra C code or a higher instruction limit. Lua still handles floating-point formatting and malformed or unsupported values.
 
