@@ -20,6 +20,18 @@
 
 ## 22 December 2026
 
+### Starting RPC plugins on a command or file event
+
+At `e5d0937`, a native plugin starts on its first declared command or event. Supported events are `editor:ready`, `file:opened` and `file:saved`. The editor starts one worker per manifest and checks that the plugin reports the commands and events it declared.
+
+While the worker starts, the [activation queue](../services/rpc-activation.k1) holds up to 64 events within 16 MiB. A command that started the worker runs before queued file events. The 65th event stops only that worker.
+
+The initial [comparison](../tests/parity/rpc_activation.py) matched two of 32 histories. The final run matched 52 of 53 across 135 reference messages. The remaining difference was the list of host methods. K1 did not advertise `red/ClipboardWrite` at this revision.
+
+An older [package test](../tests/package_test.py) waited for a startup notice before the first trigger. It now checks the stored count, saves the file and verifies the delivered event. The focused run passed 64 process tests with one skip, 33 sanitizer checks and 55 comparison groups.
+
+The frozen Apple Silicon archive passed 496 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 110.221 seconds, with 429 passes and two skips. The signed desktop build, benchmarks and static Windows x64 checks passed.
+
 ### Shutting down RPC plugins together
 
 At `dfa0efd`, the editor [waits for plugins concurrently](../services/rpc-exit.k1). Each active plugin has two seconds to acknowledge shutdown and another two seconds to exit after acknowledgement. Only a matching acknowledgement triggers the exit request. A retiring worker can no longer change the document or stored values.
@@ -48,7 +60,7 @@ The run passed 72 process tests and 29 sanitizer checks. The [host tests](../tes
 
 The 50 development comparison groups included RPC edits, macros, 219 Lua picker screens with 4,454 callbacks and 224 Lua panel screens with 95 records. A separate rerun of 74 RPC text panel histories still had the [five oversized layouts](#docked-text-panels-from-rpc-plugins) open.
 
-The frozen Apple Silicon archive at `adeee85` passed 488 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 110.583 seconds, with 429 passes and two skips. The signed desktop build and benchmarks passed. Windows x64 verification covered static checks only.
+The frozen Apple Silicon archive at `adeee85` passed 488 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. The process suite took 110.583 seconds, with 429 passes and two skips. The signed desktop build and benchmarks passed. Both Windows x64 builds passed static checks and the Wine 8 smoke test, including console input, Lua operations, authenticated sessions, desktop input, undo and capture.
 
 ### Finding the reason a plugin stopped
 
