@@ -6,7 +6,7 @@
 
 ## Rust Red bugs
 
-**K1 decisions for #551–#553 still need integrated verification.**
+**The K1 decision for #553 still needs integrated verification.**
 
 | Upstream issue | What happens in Rust Red at `705bf1bd` | K1 behavior or decision |
 | --- | --- | --- |
@@ -18,8 +18,8 @@
 | [#548](https://github.com/codersauce/red/issues/548) | Vim hides a NUL byte, so two edit targets can share a cursor cell. | K1 [shows a middle dot](#seeing-which-control-byte-an-edit-will-change) in Vim and Helix. |
 | [#549](https://github.com/codersauce/red/issues/549) | Vim’s `$x` can target an invisible CR or CRLF line ending. | K1 [deletes the last visible character](#editing-the-last-visible-character) and preserves the line ending. |
 | [#550](https://github.com/codersauce/red/issues/550) | A leading tab can make Visual Block delete text outside the highlight. | K1 [uses the same display columns](#matching-visual-block-highlights-to-edits) for highlighting and editing. |
-| [#551](https://github.com/codersauce/red/issues/551) | An attached client can exit with status 1 after a successful `:wq`. | Report success only after the session confirms the close. |
-| [#552](https://github.com/codersauce/red/issues/552) | A plugin can recover saved values after `remove --purge` and reinstall. | Remove only the specified plugin’s persisted data. |
+| [#551](https://github.com/codersauce/red/issues/551) | An attached client can exit with status 1 after a successful `:wq`. | K1 [requires a confirmed close](#confirming-a-session-close-after-saving) before reporting success. |
+| [#552](https://github.com/codersauce/red/issues/552) | A plugin can recover saved values after `remove --purge` and reinstall. | K1 [purges only the named plugin’s data](#purging-one-plugins-saved-data). |
 | [#553](https://github.com/codersauce/red/issues/553) | Resizing with NeoTree above the editor can hide a file that still accepts edits. | Shrink the panels to keep the edit cursor visible. |
 
 <details>
@@ -37,6 +37,22 @@
 </details>
 
 ## 22 December 2026
+
+### Purging one plugin’s saved data
+
+At `33c6e1a`, the [#552 comparison](../tests/parity/rpc_storage.py) installed two plugins and checked files and stored values for both. Normal removal preserved both sets. After `remove --purge` and reinstall, K1 returned `null` for the removed plugin’s `count` and `foo/bar` keys. The other plugin kept its file and the values `72` and `second`.
+
+Of 133 RPC replies, 131 matched directly. Two checks verified that Rust returned `31` and `first` where K1 returned `null`. Every other field matched. The `--strict` comparison reports both differences. The installed-package purge test also passed.
+
+### Confirming a session close after saving
+
+At `a80b7fc`, the [#551 comparison](../tests/parity/plugin_exit.py) repeated `:wq` ten times with each editor’s own attached client. Both saved the same 17 bytes, reported a clean buffer and completed the shutdown hook. Both session owners returned status 0. Rust’s client returned status 1 with `Broken pipe`. K1’s client returned 0 after the owner confirmed shutdown.
+
+In a [separate test](../tests/session_test.py), the connection closed after the save notice without a final acknowledgement. K1 correctly returned status 1. All 27 shutdown histories and 40 session and formatter tests passed.
+
+### Pasting into a Visual Block selection
+
+All 20 initial cases changed extra rows. At `31c13fa`, pasting a character or block register replaces one range per selected row. The [comparison](../tests/parity/vim_block_cells.py) matched 216 screens and 40 saves. Six additional screens checked corrected highlights for [Rust #550](https://github.com/codersauce/red/issues/550). All 48 comparison groups and 58 focused sanitizer checks passed. Pasting a linewise register remained open at this revision.
 
 ### Matching Visual Block highlights to edits
 
@@ -392,7 +408,7 @@ K1 used to save pending plugin writes even when the command failed before Rust w
 
 Initially seven of 24 histories matched. The [expanded comparison](../tests/parity/storage_order.py) matched all 38, including nested callbacks, delayed reads and cancelled searches. Every case began with an existing value so the comparison could distinguish a discarded write from deletion.
 
-Before cleanup, 113 comparison groups passed. The final optimized build passed 43 focused groups, including the 38 histories and 121 RPC replies outside the open purge case. Six sanitizer checks included 32 cycles of 64 pending writes. The plugin process suite had 54 passes and two skips.
+Before cleanup, 113 comparison groups passed. The final optimized build passed 43 focused groups, including the 38 histories and 121 RPC replies outside the purge case. Six sanitizer checks included 32 cycles of 64 pending writes. The plugin process suite had 54 passes and two skips.
 
 The frozen Apple Silicon archive passed 471 tests per runtime configuration, 22 keyboard cases and 63 terminal replays. Of 429 process tests, 427 passed and two were skipped. The signed desktop build passed. One benchmark completed 100,000 moves and redraws in 1,965 ms, with 70,336 bytes of peak sampled scratch space and a 3,641-byte retained frame. A guest and other comparisons ran concurrently, so this single result cannot establish a performance trend.
 
@@ -402,7 +418,7 @@ At `130f479`, each RPC plugin reads its own configuration and stored values. Key
 
 The initial [RPC comparison](../tests/parity/rpc_storage.py) matched 37 of 122 replies. After adding rejected writes and testing purge separately, all 121 replies outside the purge case matched. The run passed 36 comparison groups outside that case. A [unit test](../tests/plugin-storage.k1) now expects a read with an extra value to be rejected.
 
-**Purge remains open.** Five of six replies matched when removing and reinstalling a plugin. Rust reported a successful purge and removed the plugin data directory, but after reinstall the plugin could still read its old value from preferences. K1 returned `null`. Two repeats with the key `count` reproduced the difference. The other plugin retained its value of `72`.
+**Initial purge comparison.** Five of six replies matched when removing and reinstalling a plugin. Rust reported a successful purge and removed the plugin data directory, but after reinstall the plugin could still read its old value from preferences. K1 returned `null`. Two repeats with the key `count` reproduced the difference. The other plugin retained its value of `72`. The [expanded checks](#purging-one-plugins-saved-data) verified both owners’ files and values.
 
 The frozen Apple Silicon archive at `130f479` passed 469 tests per runtime configuration and 63 terminal replays. The process suite had 427 passes and two skips. The AppKit build, benchmarks and Windows x64 cross-build passed.
 
@@ -508,7 +524,7 @@ At `a4f0a0c`, active workers run [`before_exit` hooks](../services/plugin-exit.k
 
 The [storage comparison](../tests/parity/plugin_exit.py) matched 26 final results, including 23 standalone runs and three session stop or detach cases. These covered hooks that crashed, blocked or suspended. The driver checked each snapshot timestamp against that run’s clock and compared the remaining fields. Fourteen immediate-quit checks ran before the final cleanup. The Mac development build passed 37 comparison groups, 77 sanitizer checks and 98 process tests, with two skips.
 
-**Exit status still differs.** In three trials with `--attach` and `:wq`, both editors saved the same 17 bytes. Rust reported `Broken pipe` and exited with status 1. K1 received a stop acknowledgement and exited with status 0.
+**Initial exit status comparison.** In three trials with `--attach` and `:wq`, both editors saved the same 17 bytes. Rust reported `Broken pipe` and exited with status 1. K1 received a stop acknowledgement and exited with status 0. The [expanded checks](#confirming-a-session-close-after-saving) also covered a dropped connection.
 
 ### Keeping split windows on the same text after a reload
 
